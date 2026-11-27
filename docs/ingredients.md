@@ -1,0 +1,24 @@
+# Ingredients
+
+Third-party libraries Cyallo builds on, and what each one is for.
+
+| Role | Choice | Notes |
+| --- | --- | --- |
+| Allocator | [mimalloc](https://crates.io/crates/mimalloc) | In `Cargo.toml` |
+| JIT, baseline | [Winch](https://github.com/bytecodealliance/wasmtime/tree/main/winch), modified and vendored | Upstream Winch is Wasmtime's baseline compiler and translates WebAssembly. Ours is modified to translate Cyallo bytecode (see [Bytecode](./design_note.md#bytecode)) |
+| JIT, efficiency and performance tiers | [Cranelift](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift), used directly | Efficiency: `opt_level = none`. Performance: `opt_level = speed`. Both use the `backtracking` register allocator. See [Execution tiers](./design_note.md#execution-tiers) |
+| Unicode identifiers | [unicode-ident](https://crates.io/crates/unicode-ident) | The lexer's XID check for identifiers with non-ASCII characters. Used only in `crates/cyallo-lexer/src/unicode.rs` |
+| Property testing | [proptest](https://crates.io/crates/proptest) | Dev-dependency only, for tests that check a property over generated input. Used in the tests of `cyallo-lexer`, `cyallo-highlight`, `cyallo-lsp` and the `cyallo` binary |
+| Diagnostics | [oxc_diagnostics](https://crates.io/crates/oxc_diagnostics) | Has its own graphical renderer (since 0.160 it no longer builds on `miette`). Used in `src/diagnostics.rs` for the lexing reports of `cyallo pretty` |
+| CLI | [clap](https://crates.io/crates/clap) | In `Cargo.toml` |
+| Terminal | [crossterm](https://crates.io/crates/crossterm) | |
+| Error boxing and display | [color-eyre](https://crates.io/crates/color-eyre) | For the binary only; library crates use typed errors (see the proposal in [Code quality](./code_quality_enforcements.md#proposed-additions)) |
+
+## Vendored code
+
+Vendored, modified upstream code (Winch) needs to record:
+
+- the upstream version or commit it was taken from
+- what was changed, and why
+
+That makes it possible to audit the changes and to pull in upstream fixes later.
