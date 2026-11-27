@@ -1,0 +1,10 @@
+[package]
+name = "cyallo-highlight"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cyallo-lexer = { path = "../cyallo-lexer" }
+
+[dev-dependencies]
+proptest = "1.12.0"

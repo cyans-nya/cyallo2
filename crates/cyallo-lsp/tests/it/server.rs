@@ -1,0 +1,171 @@
+//! The server, driven over an in-memory connection.
+
+use std::thread;
+use std::time::Duration;
+
+use cyallo_lsp::{ServerError, run};
+use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
+use serde_json::{Value, json};
+
+/// How long to wait for the server before a test fails.
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// JSON-RPC error code for a method the server does not have.
+const METHOD_NOT_FOUND: i32 = -32601;
+
+const URI: &str = "file:///a.ya";
+
+/// The client side of the connection.
+struct Client {
+    connection: Connection,
+    next_id: i32,
+}
+
+impl Client {
+    fn request(&mut self, method: &str, params: Value) -> Response {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.send(Message::Request(Request::new(
+            id.clone(),
+            method.to_owned(),
+            params,
+        )));
+        loop {
+            match self
+                .connection
+                .receiver
+                .recv_timeout(TIMEOUT)
+                .expect("the server answers")
+            {
+                Message::Response(response) if response.id == id => return response,
+                _ => {}
+            }
+        }
+    }
+
+    fn notify(&self, method: &str, params: Value) {
+        self.send(Message::Notification(Notification::new(
+            method.to_owned(),
+            params,
+        )));
+    }
+
+    fn send(&self, message: Message) {
+        self.connection
+            .sender
+            .send(message)
+            .expect("the server is listening");
+    }
+
+    /// The `data` array of the semantic tokens of the open document.
+    fn tokens(&mut self, uri: &str) -> Vec<u32> {
+        let response = self.request(
+            "textDocument/semanticTokens/full",
+            json!({ "textDocument": { "uri": uri } }),
+        );
+        let result = response
+            .response_result
+            .expect("tokens are answered with a result");
+        serde_json::from_value(result["data"].clone()).expect("data is a list of numbers")
+    }
+
+    fn open(&self, text: &str) {
+        self.notify(
+            "textDocument/didOpen",
+            json!({ "textDocument": { "uri": URI, "languageId": "cyallo", "version": 1, "text": text } }),
+        );
+    }
+}
+
+/// Starts a server and finishes the start-up handshake.
+fn started() -> (Client, thread::JoinHandle<Result<(), ServerError>>, Value) {
+    let (server_side, client_side) = Connection::memory();
+    let handle = thread::spawn(move || run(&server_side));
+    let mut client = Client {
+        connection: client_side,
+        next_id: 0,
+    };
+    let response = client.request(
+        "initialize",
+        json!({ "processId": null, "rootUri": null, "capabilities": {} }),
+    );
+    let capabilities =
+        response.response_result.expect("initialize succeeds")["capabilities"].clone();
+    client.notify("initialized", json!({}));
+    (client, handle, capabilities)
+}
+
+/// Shuts the server down the way a client does, and returns its result.
+fn finished(mut client: Client, handle: thread::JoinHandle<Result<(), ServerError>>) {
+    client.request("shutdown", Value::Null);
+    client.notify("exit", Value::Null);
+    handle
+        .join()
+        .expect("the server thread ends")
+        .expect("the server ends cleanly");
+}
+
+#[test]
+fn the_legend_lists_every_token_type() {
+    let (client, handle, capabilities) = started();
+    let legend = &capabilities["semanticTokensProvider"]["legend"]["tokenTypes"];
+    assert_eq!(
+        legend,
+        &json!([
+            "keyword",
+            "comment",
+            "string",
+            "number",
+            "lifetime",
+            "operator",
+            "punctuation",
+            "error"
+        ])
+    );
+    assert_eq!(capabilities["semanticTokensProvider"]["full"], json!(true));
+    assert_eq!(capabilities["textDocumentSync"], json!(1));
+    finished(client, handle);
+}
+
+#[test]
+fn an_open_document_gets_tokens_and_changes_replace_them() {
+    let (mut client, handle, _) = started();
+    client.open("fn a");
+    assert_eq!(client.tokens(URI), [0, 0, 2, 0, 0]);
+
+    client.notify(
+        "textDocument/didChange",
+        json!({ "textDocument": { "uri": URI, "version": 2 }, "contentChanges": [{ "text": "let x" }] }),
+    );
+    assert_eq!(client.tokens(URI), [0, 0, 3, 0, 0]);
+
+    client.notify(
+        "textDocument/didClose",
+        json!({ "textDocument": { "uri": URI } }),
+    );
+    assert_eq!(client.tokens(URI), Vec::<u32>::new());
+    finished(client, handle);
+}
+
+#[test]
+fn an_unknown_document_has_no_tokens() {
+    let (mut client, handle, _) = started();
+    assert_eq!(client.tokens("file:///other.ya"), Vec::<u32>::new());
+    finished(client, handle);
+}
+
+#[test]
+fn an_unsupported_request_is_declined_and_the_server_goes_on() {
+    let (mut client, handle, _) = started();
+    let response = client.request("textDocument/hover", json!({}));
+    assert_eq!(
+        response
+            .response_result
+            .expect_err("an error response")
+            .code,
+        METHOD_NOT_FOUND
+    );
+    client.open("fn");
+    assert_eq!(client.tokens(URI), [0, 0, 2, 0, 0]);
+    finished(client, handle);
+}

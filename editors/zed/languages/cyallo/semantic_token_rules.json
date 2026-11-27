@@ -1,0 +1,5 @@
+[
+  { "token_type": "lifetime", "style": ["lifetime", "label"] },
+  { "token_type": "punctuation", "style": ["punctuation"] },
+  { "token_type": "error", "foreground_color": "#e5484d" }
+]

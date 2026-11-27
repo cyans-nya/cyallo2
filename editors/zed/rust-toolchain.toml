@@ -1,0 +1,5 @@
+# Zed builds extensions with stable Rust for WebAssembly. This file keeps the
+# repository's pinned nightly (the lexer needs it) away from this folder.
+[toolchain]
+channel = "stable"
+targets = ["wasm32-wasip2"]

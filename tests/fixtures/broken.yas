@@ -1,0 +1,3 @@
+let s = "bad \q escape";
+let n = 0b12 + 1e;
+let c = `;

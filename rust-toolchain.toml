@@ -1,0 +1,4 @@
+# Pinned nightly: the lexer needs `#![feature(portable_simd)]`.
+[toolchain]
+channel = "nightly-2026-10-19"
+components = ["clippy", "rustfmt"]

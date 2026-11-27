@@ -1,0 +1,10 @@
+id = "cyallo"
+name = "Cyallo"
+version = "0.0.1"
+schema_version = 1
+authors = ["Cyan Changes"]
+description = "Syntax highlighting for Cyallo, from the cyallo language server"
+
+[language_servers.cyallo]
+name = "Cyallo"
+languages = ["Cyallo"]

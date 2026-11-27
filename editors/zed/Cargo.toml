@@ -1,0 +1,14 @@
+[package]
+name = "cyallo-zed"
+version = "0.0.1"
+edition = "2021"
+
+[lib]
+path = "src/lib.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+zed_extension_api = "0.7.0"
+
+# Not part of the root workspace: Zed builds it on its own, for WebAssembly.
+[workspace]

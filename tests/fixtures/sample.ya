@@ -1,0 +1,9 @@
+// Area of a rectangle.
+pub fn area(w: u32, h: u32) -> Option<u32> {
+    let label = "w * h"; /* nested /* ok */ */
+    let lit = "// /* inside */"; // "123"
+    let mask = 0xFF_u8 + 1_000i32 as u32;
+    for i in 0..=h { w.checked_mul(i)?; }
+    'outer: loop { break 'outer; }
+    w.checked_mul(h)
+}

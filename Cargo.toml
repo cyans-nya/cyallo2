@@ -1,0 +1,22 @@
+[package]
+name = "cyallo2"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+members = ["crates/*"]
+
+[[bin]]
+name = "cyallo"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.9", features = ["derive"] }
+cyallo-highlight = { path = "crates/cyallo-highlight" }
+cyallo-lexer = { path = "crates/cyallo-lexer" }
+cyallo-lsp = { path = "crates/cyallo-lsp" }
+mimalloc = "0.1.52"
+oxc_diagnostics = "0.160.0"
+
+[dev-dependencies]
+proptest = "1.12.0"
