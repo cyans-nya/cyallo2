@@ -1,0 +1,21 @@
+[package]
+name = "cyallo-playground"
+version = "0.1.0"
+edition = "2024"
+description = "WebAssembly entry points for the playground: lexes and parses a source and returns JSON."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+cyallo-highlight = { path = "../../crates/cyallo-highlight" }
+cyallo-hir = { path = "../../crates/cyallo-hir" }
+cyallo-lexer = { path = "../../crates/cyallo-lexer" }
+cyallo-parser = { path = "../../crates/cyallo-parser" }
+
+[profile.release]
+lto = true
+codegen-units = 1
+
+# Not part of the root workspace: it is built on its own, for WebAssembly.
+[workspace]

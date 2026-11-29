@@ -1,0 +1,4 @@
+# The playground runs in browsers, which all support Wasm SIMD128, so the
+# lexer's `u8x16` scans compile to real vector instructions.
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "target-feature=+simd128"]

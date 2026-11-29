@@ -12,6 +12,7 @@ Third-party libraries Cyallo builds on, and what each one is for.
 | Diagnostics | [oxc_diagnostics](https://crates.io/crates/oxc_diagnostics) | Has its own graphical renderer (since 0.160 it no longer builds on `miette`). Used in `src/diagnostics.rs` for the lexing reports of `cyallo pretty` |
 | CLI | [clap](https://crates.io/crates/clap) | In `Cargo.toml` |
 | Terminal | [crossterm](https://crates.io/crates/crossterm) | |
+| Playground site | [Svelte](https://svelte.dev) 5, [shadcn-svelte](https://www.shadcn-svelte.com) (on [Bits UI](https://bits-ui.com) and [Tailwind CSS](https://tailwindcss.com)), [CodeMirror](https://codemirror.net) 6, built and run with [Vite+](https://viteplus.dev) (which pins Node.js and pnpm) | Only in `playground/web`, which is not part of the Rust build. See [playground/README.md](../playground/README.md) |
 | Error boxing and display | [color-eyre](https://crates.io/crates/color-eyre) | For the binary only; library crates use typed errors (see the proposal in [Code quality](./code_quality_enforcements.md#proposed-additions)) |
 
 ## Vendored code

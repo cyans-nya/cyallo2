@@ -1,0 +1,70 @@
+//! WebAssembly entry points for the playground.
+//!
+//! The page and this module share one input buffer and one output buffer,
+//! both owned here, so no Rust code reads through a raw pointer:
+//!
+//! 1. the page calls [`input_buffer`] with the source length and writes the
+//!    UTF-8 source into the returned memory;
+//! 2. it calls [`analyze`], which lexes and parses the source and writes a
+//!    JSON report;
+//! 3. it reads [`output_len`] bytes of JSON from [`output_ptr`].
+//!
+//! The JSON shape is described in `playground/README.md`. Offsets are byte
+//! offsets into the UTF-8 source.
+
+mod json;
+mod report;
+mod tree;
+
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// The buffers shared with the page.
+struct Buffers {
+    input: Vec<u8>,
+    output: Vec<u8>,
+}
+
+static BUFFERS: Mutex<Buffers> = Mutex::new(Buffers {
+    input: Vec::new(),
+    output: Vec::new(),
+});
+
+fn buffers() -> MutexGuard<'static, Buffers> {
+    // A panic while holding the lock leaves plain byte buffers behind, which
+    // are still safe to reuse.
+    BUFFERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Resizes the input buffer to `len` bytes and returns its address, for the
+/// page to write the source into. The address is valid until the next call.
+#[unsafe(no_mangle)]
+pub extern "C" fn input_buffer(len: usize) -> *mut u8 {
+    let mut b = buffers();
+    b.input.clear();
+    b.input.resize(len, 0);
+    b.input.as_mut_ptr()
+}
+
+/// Analyzes the source in the input buffer and stores the JSON report in
+/// the output buffer. `entry` says what to parse the source as: 0 lexes
+/// only, 1 is an expression, 2 a type, 3 a pattern, 4 a block body
+/// (statements) and 5 a whole file.
+#[unsafe(no_mangle)]
+pub extern "C" fn analyze(entry: u32) {
+    let mut b = buffers();
+    let input = std::mem::take(&mut b.input);
+    b.output = report::analyze(&input, report::Entry::from_code(entry)).into_bytes();
+    b.input = input;
+}
+
+/// Address of the JSON report from the last [`analyze`].
+#[unsafe(no_mangle)]
+pub extern "C" fn output_ptr() -> *const u8 {
+    buffers().output.as_ptr()
+}
+
+/// Length in bytes of the JSON report from the last [`analyze`].
+#[unsafe(no_mangle)]
+pub extern "C" fn output_len() -> usize {
+    buffers().output.len()
+}

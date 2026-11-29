@@ -1,0 +1,379 @@
+//! Builds the JSON report the playground shows.
+
+use cyallo_highlight::class_of;
+use cyallo_lexer::{Interner, LexError, Lexed, SourceBuffer, TokenKind, lex};
+use cyallo_parser::{
+    ParseError, parse_block_body, parse_expr, parse_file, parse_pat, parse_type, print,
+};
+
+use cyallo_hir::{LowerError, lower_expr, lower_file};
+
+use crate::json::Json;
+use crate::tree::{Converter, Node};
+
+/// What to parse the source as. The parser builds expressions, types and
+/// patterns so far (step 1); whole files come with items in step 3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry {
+    /// Lex only.
+    None,
+    Expression,
+    Type,
+    Pattern,
+    /// The inside of a block: statements and an optional tail.
+    Statements,
+    /// A whole file: items.
+    File,
+}
+
+impl Entry {
+    /// The entry for the number the page passes to `analyze`.
+    pub fn from_code(code: u32) -> Self {
+        match code {
+            1 => Self::Expression,
+            2 => Self::Type,
+            3 => Self::Pattern,
+            4 => Self::Statements,
+            5 => Self::File,
+            _ => Self::None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::None => "nothing",
+            Self::Expression => "expression",
+            Self::Type => "type",
+            Self::Pattern => "pattern",
+            Self::Statements => "statements",
+            Self::File => "file",
+        }
+    }
+}
+
+/// The parse result in the generic shape: the tree, the parser's own text
+/// dump, and its diagnostics.
+struct ParseOutput {
+    root: Node,
+    text: String,
+    diagnostics: Vec<ParseError>,
+    /// The lowered HIR, for files, expressions and statements. Types and
+    /// patterns are only lowered as parts of those.
+    hir: Option<HirOutput>,
+}
+
+/// The HIR as text: plain, and with desugaring markers.
+struct HirOutput {
+    text: String,
+    marked: String,
+    diagnostics: Vec<LowerError>,
+}
+
+/// Lowers one expression (an expression entry, or a block body) to HIR.
+fn hir_expr(
+    ast: &cyallo_parser::ast::Ast,
+    root: cyallo_parser::ExprId,
+    interner: &Interner,
+    buffer: &SourceBuffer,
+) -> HirOutput {
+    let l = lower_expr(ast, root);
+    HirOutput {
+        text: cyallo_hir::print::print_expr(&l.hir, l.root, interner, buffer),
+        marked: cyallo_hir::print::print_expr_marked(&l.hir, l.root, interner, buffer),
+        diagnostics: l.diagnostics,
+    }
+}
+
+fn parse(
+    entry: Entry,
+    buffer: &SourceBuffer,
+    lexed: &Lexed,
+    interner: &Interner,
+) -> Option<ParseOutput> {
+    match entry {
+        Entry::None => None,
+        Entry::Expression => {
+            let p = parse_expr(buffer, lexed);
+            let conv = Converter::new(&p.ast, interner, buffer.bytes());
+            Some(ParseOutput {
+                root: conv.expr(p.root),
+                text: print::print_expr(&p.ast, p.root, interner, buffer),
+                diagnostics: p.diagnostics,
+                hir: Some(hir_expr(&p.ast, p.root, interner, buffer)),
+            })
+        }
+        Entry::Type => {
+            let p = parse_type(buffer, lexed);
+            let conv = Converter::new(&p.ast, interner, buffer.bytes());
+            Some(ParseOutput {
+                root: conv.ty(p.root),
+                text: print::print_type(&p.ast, p.root, interner, buffer),
+                diagnostics: p.diagnostics,
+                hir: None,
+            })
+        }
+        Entry::File => {
+            let p = parse_file(buffer, lexed);
+            let conv = Converter::new(&p.ast, interner, buffer.bytes());
+            Some(ParseOutput {
+                root: conv.file(&p.root),
+                text: print::print_file(&p.ast, p.root, interner, buffer),
+                diagnostics: p.diagnostics,
+                hir: {
+                    let l = lower_file(&p.ast, p.root);
+                    Some(HirOutput {
+                        text: cyallo_hir::print::print_file(&l.hir, l.root, interner, buffer),
+                        marked: cyallo_hir::print::print_file_marked(
+                            &l.hir, l.root, interner, buffer,
+                        ),
+                        diagnostics: l.diagnostics,
+                    })
+                },
+            })
+        }
+        Entry::Statements => {
+            let p = parse_block_body(buffer, lexed);
+            let conv = Converter::new(&p.ast, interner, buffer.bytes());
+            Some(ParseOutput {
+                root: conv.expr(p.root),
+                text: print::print_expr(&p.ast, p.root, interner, buffer),
+                diagnostics: p.diagnostics,
+                hir: Some(hir_expr(&p.ast, p.root, interner, buffer)),
+            })
+        }
+        Entry::Pattern => {
+            let p = parse_pat(buffer, lexed);
+            let conv = Converter::new(&p.ast, interner, buffer.bytes());
+            Some(ParseOutput {
+                root: conv.pat(p.root),
+                text: print::print_pat(&p.ast, p.root, interner, buffer),
+                diagnostics: p.diagnostics,
+                hir: None,
+            })
+        }
+    }
+}
+
+/// Lexes `source`, parses it as `entry`, and returns the report as JSON.
+pub fn analyze(source: &[u8], entry: Entry) -> String {
+    let mut j = Json::default();
+    j.begin_object();
+    j.field_num("sourceLen", source.len() as u64);
+    match SourceBuffer::new(source.to_vec()) {
+        Ok(buffer) => {
+            let interner = Interner::new();
+            let lexed = lex(&buffer, &interner);
+            let parsed = parse(entry, &buffer, &lexed, &interner);
+            j.key("tokens");
+            write_tokens(&mut j, &lexed);
+            j.key("diagnostics");
+            j.begin_array();
+            write_lex_diagnostics(&mut j, &lexed.diagnostics);
+            if let Some(p) = &parsed {
+                write_parse_diagnostics(&mut j, &p.diagnostics);
+                if let Some(h) = &p.hir {
+                    write_hir_diagnostics(&mut j, &h.diagnostics);
+                }
+            }
+            j.end_array();
+            j.key("ast");
+            match &parsed {
+                Some(p) => {
+                    j.begin_object();
+                    j.field_str("entry", entry.name());
+                    j.key("root");
+                    p.root.write(&mut j);
+                    j.field_str("text", &p.text);
+                    j.end_object();
+                }
+                None => j.null(),
+            }
+            j.key("hir");
+            match parsed.as_ref().and_then(|p| p.hir.as_ref()) {
+                Some(h) => {
+                    j.begin_object();
+                    j.field_str("text", &h.text);
+                    j.field_str("marked", &h.marked);
+                    j.end_object();
+                }
+                None => j.null(),
+            }
+            j.key("error");
+            j.null();
+        }
+        Err(error) => {
+            j.key("tokens");
+            j.begin_array();
+            j.end_array();
+            j.key("diagnostics");
+            j.begin_array();
+            j.end_array();
+            j.key("ast");
+            j.null();
+            j.key("hir");
+            j.null();
+            j.field_str("error", &error.to_string());
+        }
+    }
+    j.end_object();
+    j.finish()
+}
+
+/// The variant name of a value's `Debug` output, such as `UnterminatedString`
+/// for `UnterminatedString { span: .. }`.
+fn variant_name(debug: &str) -> &str {
+    let end = debug
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(debug.len());
+    &debug[..end]
+}
+
+fn write_tokens(j: &mut Json, lexed: &Lexed) {
+    let tokens = &lexed.tokens;
+    let mut idents = tokens.idents.iter();
+    j.begin_array();
+    for i in 0..tokens.len() {
+        let (Some(kind), Some(span)) = (tokens.kind(i), tokens.span(i)) else {
+            continue;
+        };
+        j.begin_object();
+        j.field_str("kind", &format!("{kind:?}"));
+        j.field_num("start", u64::from(span.start));
+        j.field_num("end", u64::from(span.end));
+        j.key("class");
+        match class_of(kind) {
+            Some(class) => j.string(&format!("{class:?}")),
+            None => j.null(),
+        }
+        j.key("trivia");
+        j.bool(kind.is_trivia());
+        j.key("symbol");
+        // The k-th `Ident` token owns the k-th entry of `idents`.
+        match (kind == TokenKind::Ident).then(|| idents.next()).flatten() {
+            Some(symbol) => j.number(u64::from(symbol.0)),
+            None => j.null(),
+        }
+        j.end_object();
+    }
+    j.end_array();
+}
+
+/// One diagnostic, from either stage.
+struct Diag<'a> {
+    stage: &'a str,
+    debug: String,
+    message: String,
+    start: u32,
+    end: u32,
+}
+
+fn write_diagnostic(j: &mut Json, d: &Diag<'_>) {
+    j.begin_object();
+    j.field_str("stage", d.stage);
+    j.field_str("code", variant_name(&d.debug));
+    j.field_str("message", &d.message);
+    j.field_num("start", u64::from(d.start));
+    j.field_num("end", u64::from(d.end));
+    j.end_object();
+}
+
+fn write_lex_diagnostics(j: &mut Json, diagnostics: &[LexError]) {
+    for d in diagnostics {
+        let span = d.span();
+        let diag = Diag {
+            stage: "lexer",
+            debug: format!("{d:?}"),
+            message: d.to_string(),
+            start: span.start,
+            end: span.end,
+        };
+        write_diagnostic(j, &diag);
+    }
+}
+
+fn write_parse_diagnostics(j: &mut Json, diagnostics: &[ParseError]) {
+    for d in diagnostics {
+        let span = d.span();
+        let diag = Diag {
+            stage: "parser",
+            debug: format!("{d:?}"),
+            message: d.to_string(),
+            start: span.start,
+            end: span.end,
+        };
+        write_diagnostic(j, &diag);
+    }
+}
+
+fn write_hir_diagnostics(j: &mut Json, diagnostics: &[LowerError]) {
+    for d in diagnostics {
+        let span = d.span();
+        let diag = Diag {
+            stage: "hir",
+            debug: format!("{d:?}"),
+            message: d.to_string(),
+            start: span.start,
+            end: span.end,
+        };
+        write_diagnostic(j, &diag);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Entry, analyze, variant_name};
+
+    #[test]
+    fn variant_names() {
+        assert_eq!(
+            variant_name("UnterminatedString { span: x }"),
+            "UnterminatedString"
+        );
+        assert_eq!(variant_name("Ident"), "Ident");
+    }
+
+    #[test]
+    fn report_lists_tokens_and_diagnostics() {
+        let out = analyze(b"let x = \"a", Entry::None);
+        assert!(out.contains(r#""kind":"KwLet""#), "{out}");
+        assert!(out.contains(r#""kind":"Ident""#), "{out}");
+        assert!(out.contains(r#""code":"UnterminatedString""#), "{out}");
+        assert!(out.contains(r#""kind":"Eof""#), "{out}");
+        assert!(out.contains(r#""ast":null"#), "{out}");
+    }
+
+    #[test]
+    fn report_has_a_tree_for_each_entry() {
+        let expr = analyze(b"1 + f(x) as? i32", Entry::Expression);
+        assert!(expr.contains(r#""type":"Binary""#), "{expr}");
+        assert!(expr.contains(r#""op":"Add""#), "{expr}");
+        assert!(expr.contains(r#""type":"Cast""#), "{expr}");
+        let ty = analyze(b"gc dynamic { a?: i32, .. }", Entry::Type);
+        assert!(ty.contains(r#""type":"PointerType""#), "{ty}");
+        assert!(ty.contains(r#""optional":true"#), "{ty}");
+        let pat = analyze(b"Some(x) | None", Entry::Pattern);
+        assert!(pat.contains(r#""type":"OrPat""#), "{pat}");
+        let body = analyze(b"let x = 1; x + 1", Entry::Statements);
+        assert!(body.contains(r#""type":"LetStmt""#), "{body}");
+        assert!(body.contains(r#""field":"tail""#), "{body}");
+        let file = analyze(
+            b"const S = enum { A, B: i32 };\npub proc main(const T: type, &self) { use a::{b, c as d}; }",
+            Entry::File,
+        );
+        assert!(file.contains(r#""type":"EnumType""#), "{file}");
+        assert!(file.contains(r#""type":"RoutineItem""#), "{file}");
+        assert!(file.contains(r#""type":"UseGroup""#), "{file}");
+        let hir = analyze(b"for x in 0..n { f(x)?; }", Entry::Statements);
+        assert!(hir.contains("<lang IntoIterator::into_iter>"), "{hir}");
+        assert!(hir.contains("<lang Try::branch>"), "{hir}");
+        assert!(hir.contains(r#""marked":"#), "{hir}");
+        let none = analyze(b"i32", Entry::Type);
+        assert!(none.contains(r#""hir":null"#), "{none}");
+    }
+
+    #[test]
+    fn parser_diagnostics_are_reported() {
+        let out = analyze(b"1 +", Entry::Expression);
+        assert!(out.contains(r#""stage":"parser""#), "{out}");
+    }
+}

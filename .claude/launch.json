@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "playground",
+      "runtimeExecutable": "sh",
+      "runtimeArgs": ["-c", "PATH=\"$HOME/.vite-plus/bin:$PATH\"; cd playground/web && exec vp dev --port 5173 --strictPort"],
+      "port": 5173
+    }
+  ]
+}
