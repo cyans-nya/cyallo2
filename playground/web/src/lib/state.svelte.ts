@@ -3,10 +3,14 @@
 
 import type { Analyzer, AstNode, Report } from "./analysis";
 import { SourceMap, type ByteRange } from "./offsets";
+import { isOutputTab, type OutputTab, type TreeView } from "./output";
 import { ENTRIES, SAMPLES, type Entry } from "./sample";
 
 const STORAGE_KEY = "cyallo-playground-source";
 const ENTRY_KEY = "cyallo-playground-entry";
+/** Kept in session storage: a new browser tab starts on the first pane. */
+const TAB_KEY = "cyallo-playground-tab";
+const DEFAULT_TAB: OutputTab = "tokens";
 /** The share link is `#as=<entry>&code=<base64url of the UTF-8 source>`. */
 const DEFAULT_ENTRY: Entry = "file";
 
@@ -30,22 +34,41 @@ function isEntry(value: string | null): value is Entry {
   return ENTRIES.some((e) => e.value === value);
 }
 
-function readStorage(key: string): string | null {
+type StorageKind = "local" | "session";
+
+// Reading `localStorage` or `sessionStorage` can itself throw, so it is done
+// inside the `try`.
+function storage(kind: StorageKind): Storage {
+  return kind === "local" ? localStorage : sessionStorage;
+}
+
+function readStorage(key: string, kind: StorageKind = "local"): string | null {
   try {
-    return localStorage.getItem(key);
+    return storage(kind).getItem(key);
   } catch {
     // Storage can be unavailable (private windows); defaults are fine.
     return null;
   }
 }
 
-function writeStorage(key: string, value: string) {
+function writeStorage(key: string, value: string, kind: StorageKind = "local") {
   try {
-    localStorage.setItem(key, value);
+    storage(kind).setItem(key, value);
   } catch {
     // Ignore: saving is a convenience only.
   }
 }
+
+function initialTab(): OutputTab {
+  const saved = readStorage(TAB_KEY, "session");
+  return isOutputTab(saved) ? saved : DEFAULT_TAB;
+}
+
+/** Something that went wrong outside the report: the module did not load,
+ *  or it failed while analysing. `cause` is what was thrown. */
+export type PlaygroundError =
+  | { kind: "load"; cause: unknown }
+  | { kind: "analyze"; cause: unknown };
 
 function initialState(): { entry: Entry; source: string } {
   const hash = new URLSearchParams(location.hash.slice(1));
@@ -65,11 +88,20 @@ const initial = initialState();
 class Playground {
   entry = $state<Entry>(initial.entry);
   source = $state(initial.source);
-  report = $state<Report | null>(null);
+  /** Raw, not deeply reactive: each run replaces the whole report, and
+   *  proxying every node of a large one made each keystroke slow. */
+  report = $state.raw<Report | null>(null);
   millis = $state(0);
-  loadError = $state<string | null>(null);
+  error = $state<PlaygroundError | null>(null);
+  /** The output pane shown on the right. */
+  tab = $state<OutputTab>(initialTab());
+  /** Choices made inside the panes, kept while another pane is shown. */
+  astView = $state<TreeView>("tree");
+  hirView = $state<TreeView>("tree");
+  hirMarked = $state(true);
+  showTrivia = $state(false);
   /** Range hovered in an output pane, shown in the editor. */
-  hover = $state<ByteRange | null>(null);
+  hover = $state.raw<ByteRange | null>(null);
   /** Cursor position in the editor, as a byte offset. */
   cursor = $state(0);
   map = $derived(new SourceMap(this.source));
@@ -81,6 +113,15 @@ class Playground {
   attach(analyzer: Analyzer) {
     this.analyzer = analyzer;
     this.run();
+  }
+
+  failToLoad(cause: unknown) {
+    this.error = { kind: "load", cause };
+  }
+
+  setTab(tab: OutputTab) {
+    this.tab = tab;
+    writeStorage(TAB_KEY, tab, "session");
   }
 
   /** Set by the editor component, so a new sample can replace its text. */
@@ -108,8 +149,9 @@ class Playground {
       const { report, millis } = this.analyzer.analyze(this.source, this.entry);
       this.report = report;
       this.millis = millis;
-    } catch (e) {
-      this.loadError = String(e);
+      if (this.error?.kind === "analyze") this.error = null;
+    } catch (cause) {
+      this.error = { kind: "analyze", cause };
     }
   }
 
@@ -119,6 +161,15 @@ class Playground {
 
   resetToSample() {
     this.replaceEditorText(SAMPLES[this.entry]);
+  }
+
+  /** Loads an example program, parsed as a whole file, and opens the pane
+   *  worth seeing first. */
+  loadExample(source: string, tab: OutputTab) {
+    this.entry = "file";
+    writeStorage(ENTRY_KEY, "file");
+    this.replaceEditorText(source);
+    this.setTab(tab);
   }
 }
 

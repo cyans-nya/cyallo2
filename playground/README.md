@@ -1,6 +1,6 @@
 # Cyallo playground
 
-A web page for looking at what the lexer and the parser make of a piece of source, in the style of the oxc playground. Type on the left. On the right are the tokens, the AST, the diagnostics, and the raw report.
+A web page for looking at what the compiler makes of a piece of source, in the style of the oxc playground. Type on the left. On the right are the tokens, the AST, the HIR, AIR (names resolved), the diagnostics, and the raw report.
 
 ## Running it
 
@@ -19,35 +19,49 @@ cd playground/web && vp install && vp dev
 - **`vp build`** writes a static site to `playground/web/dist`, which works from any directory.
 - **`vp run check`** runs `vp check` (format and lint) and then `svelte-check` and `tsc` for types. Vite+'s own type checker is off, because it can't see what `.svelte` files export.
 - **In the Claude desktop app,** the `playground` entry in `.claude/launch.json` starts the same dev server.
+- **`core`'s source** (`core/*.ya`) is compiled into the module, so editing it also rebuilds and reloads in dev.
 
 ## What it shows
 
 - **Parse as:** File (the default), Expression, Statements (the inside of a block), Type or Pattern. **Tokens only** lexes without parsing. Switching kind replaces an unedited sample with the sample for the new kind.
-- **Tokens:** every token's kind, byte range and text. Whitespace and comments are hidden unless you switch them on.
-- **AST:** the tree, with each node's fields and properties. *Text* is the parser's own S-expression dump, and *JSON* is the tree as data.
-- **HIR:** the lowered HIR, for File, Expression and Statements, pretty-printed from the HIR crate's S-expressions. `<lang X>` is a lang item and `<_n>` a generated binding. With markers on, each generated node shows which desugaring made it (`#for`, `#while`, `#while-let`, `#range`, `#question-mark`).
-- **Diagnostics:** lexer, parser and HIR problems, with line and column.
-- **JSON:** the whole report.
+- **Examples:** first, the sample for the current kind. Then longer programs, each parsed as a File and opened on the tab worth seeing first: a tour, generics and traits, components and worlds, desugaring, memory and views, closures, patterns, and error recovery. They are `.ya` files in `web/src/lib/examples/`, and a test in `wasm/` checks that each one except `recovery.ya` has no problem.
+- **Tokens:** every token's kind, byte range and text, a thousand rows at a time. Whitespace and comments are hidden unless you switch them on.
+- **AST:** the tree, with each node's fields and properties. A folded node shows how many children it has. *Text* is the parser's own S-expression dump, and *JSON* is the tree as data.
+- **HIR:** the lowered HIR, for File, Expression and Statements. *Tree* works like the AST tree; *Text* is the HIR crate's S-expression dump, coloured; *JSON* is the tree as data. `<lang X>` is a lang item and `<_n>` a generated binding. With markers on (the switch also shows how many nodes were generated), each generated node shows which desugaring made it (`#for`, `#while`, `#while-let`, `#range`, `#question-mark`). A generated node's range is that of the construct it came from.
+- **AIR:** for a File only. The source is loaded as `main.ya`, with `core` bound as `core`. It shows AIR's problems (names that don't resolve, a missing `main`), the declarations `main` reaches, every resolved name with what it refers to, and what `core` binds each lang item to. Each section folds. Names are coloured by kind (item, local, type, lang, module, deferred), and the kind buttons above them hide or show a kind. A name whose definition is in the source has a link to it: hovering the link highlights the definition, and clicking it selects it. AIR's problems are not counted in the problem badge: until there is a `std` and a prelude, most programs have some.
+- **Diagnostics:** lexer, parser and HIR problems, with line and column and the line's text.
+- **JSON:** the whole report, with its size and a Copy button.
 
-Hovering a token, node or diagnostic highlights its source. Clicking one selects it in the editor. Moving the cursor highlights the token and the deepest AST node under it. The editor colours tokens with the same classes as `cyallo-highlight` and underlines problems.
+Hovering a token, node, diagnostic or name highlights its source. Clicking one selects it in the editor. Moving the cursor highlights the token and the deepest AST node under it. The editor colours tokens with the same classes as `cyallo-highlight` and underlines problems; hovering an underline shows its message.
+
+Each pane's list is one tab stop. Inside it, the up and down arrows (and Home and End) move between rows, and Enter selects a row's source. In a tree, left and right fold and unfold, and left on a folded node moves to its parent. In AIR, right moves to a name's definition link.
+
+The header shows the token count, the problem count (click it to open Diagnostics) and the time the module took. On narrow screens the parse kind becomes a menu, and on a phone Share, the theme and the figures move into the "More" menu (`⋯`). The editor sits above the output below 768 pixels. On a touch screen, selecting from a pane does not focus the editor, so the keyboard does not open.
+
+The output pane shown, and each pane's own choices (Tree, Text or JSON, the markers, whitespace), are kept while switching panes. The output pane is also kept in session storage, so a reload opens the same one.
 
 **Share** copies a link that holds the source and the parse kind (`#as=<kind>&code=<base64url of the UTF-8 source>`). The source and the kind are also kept in local storage.
 
 ## How it is built
 
-- **`wasm/`** is a Rust crate, built for `wasm32-unknown-unknown` with SIMD128 enabled, so the lexer's `u8x16` scans use real vector instructions. It is not part of the root workspace (it has its own `[workspace]`). It depends on `cyallo-lexer`, `cyallo-highlight`, `cyallo-parser` and `cyallo-hir` by path and has no other dependencies. It contains no `unsafe` code: it owns both buffers it shares with the page and only hands out their addresses.
+- **`wasm/`** is a Rust crate, built for `wasm32-unknown-unknown` with SIMD128 enabled, so the lexer's `u8x16` scans use real vector instructions. It is not part of the root workspace (it has its own `[workspace]`). It depends on `cyallo-lexer`, `cyallo-highlight`, `cyallo-parser`, `cyallo-hir` and `cyallo-air` by path and has no other dependencies. It contains no `unsafe` code: it owns both buffers it shares with the page and only hands out their addresses.
   - `src/lib.rs`: the four exports. The page calls `input_buffer(len)` and writes the UTF-8 source there, calls `analyze(entry)`, then reads `output_len()` bytes of JSON at `output_ptr()`. `entry` is 0 for tokens only, 1 for an expression, 2 for a type, 3 for a pattern, 4 for statements (a block body) and 5 for a whole file.
   - `src/report.rs`: lexes, parses and lowers to HIR, and writes the report.
   - `src/tree.rs`: turns the parser's typed AST into the generic tree below, so the page needs no code per node kind. The parser crate isn't changed for this: it walks the public AST, as the parser's own printer does.
+  - `src/hir_tree.rs`: turns the lowered HIR into the same generic tree. Generated nodes get a `desugaring` prop, lang items a `lang` prop, and generated bindings a `gen` prop: the binding's number, since in HIR a generated binding is a number, not a name. Only the page writes it as `<_n>`.
+  - `src/air.rs`: the AIR part of the report.
   - `src/json.rs`: a small JSON writer, to avoid a serialization dependency.
 - **`web/`** is the page: Svelte 5, shadcn-svelte components, Tailwind CSS and CodeMirror 6, built with Vite+.
   - `wasm-plugin.ts`: builds the WebAssembly module for `vp dev` and `vp build`.
   - `src/lib/analysis.ts`: loads the module, and the report types.
   - `src/lib/offsets.ts`: converts the report's byte offsets to the editor's UTF-16 offsets, and to lines and columns.
-  - `src/lib/editor.ts`: the CodeMirror setup.
-  - `src/lib/state.svelte.ts`: the shared state, local storage and share links.
-  - `src/lib/sexpr.ts`: pretty-prints the one-line S-expression dumps (AST text and HIR).
-  - `src/lib/components/playground/`: the editor and the output panes. `src/lib/components/ui/` holds the shadcn-svelte components, as the shadcn-svelte CLI generated them.
+  - `src/lib/editor.ts`: the CodeMirror setup, with the tooltip for problems.
+  - `src/lib/state.svelte.ts`: the shared state, local and session storage, and share links.
+  - `src/lib/output.ts`: the output tabs, and helpers the panes share for counts.
+  - `src/lib/keyboard.ts`: the arrow keys for a pane's rows.
+  - `src/lib/examples.ts` and `src/lib/examples/`: the Examples menu.
+  - `src/lib/sexpr.ts`: pretty-prints and colours the one-line S-expression dumps (AST text and HIR).
+  - `src/lib/components/playground/`: the header, the editor and the output panes. `PaneToolbar` is the row at the top of every pane, `EmptyState` what a pane shows when it has nothing to show, and `TreePane` the Tree, Text and JSON views that the AST and HIR panes share. `src/lib/components/ui/` holds the shadcn-svelte components, as the shadcn-svelte CLI generated them.
 
 ## The report
 
@@ -63,7 +77,16 @@ All offsets are byte offsets into the UTF-8 source.
     root: Node,
     text: string,                                        // the parser's S-expression dump
   },
-  hir: null | { text: string, marked: string },          // S-expressions, plain and with desugaring markers
+  hir: null | {
+    root: Node,                                          // with desugaring, lang and gen props
+    text: string, marked: string,                        // S-expressions, plain and with desugaring markers
+  },
+  air: null | {                                          // for a whole file only
+    errors: { message, start, end }[],                   // start and end are null for a problem with no place
+    names: { start, end, kind, label, target }[],        // target: where the named thing is, if in this source
+    reachable: { name, where, start, end }[],            // in the order reached from main
+    lang: { item, target }[],                            // target: what core binds it to, or null
+  },
   error: string | null,                                  // the source could not be lexed at all
 }
 
@@ -77,4 +100,4 @@ Node = {
 
 ## When the AST changes
 
-Each new node kind needs a case in `wasm/src/tree.rs`. The `match` statements there have no wildcard arm, so the build fails until every new kind is handled.
+Each new node kind needs a case in `wasm/src/tree.rs`, and each new HIR node kind one in `wasm/src/hir_tree.rs`. The `match` statements there have no wildcard arm, so the build fails until every new kind is handled.

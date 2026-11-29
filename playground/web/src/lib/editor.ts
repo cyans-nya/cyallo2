@@ -1,9 +1,10 @@
 // The CodeMirror editor: token colours from the lexer, wavy underlines for
-// diagnostics, and a highlight for the range hovered in the output panes.
+// diagnostics with their messages on hover, and a highlight for the range
+// hovered in the output panes.
 
 import { basicSetup } from "codemirror";
 import { EditorState, StateEffect, StateField, type Range } from "@codemirror/state";
-import { Decoration, EditorView, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, hoverTooltip, type DecorationSet } from "@codemirror/view";
 
 /** A UTF-16 range with a CSS class. */
 export interface Mark {
@@ -12,7 +13,20 @@ export interface Mark {
   class: string;
 }
 
+/** A diagnostic in UTF-16 offsets, for the tooltip. */
+export interface Problem {
+  from: number;
+  to: number;
+  stage: string;
+  message: string;
+}
+
+/** On a touch screen, focusing the editor opens the on-screen keyboard, so
+ *  selecting from an output pane does not focus it there. */
+const TOUCH_QUERY = "(pointer: coarse)";
+
 const setMarks = StateEffect.define<Mark[]>();
+const setProblems = StateEffect.define<Problem[]>();
 const setHover = StateEffect.define<{ from: number; to: number } | null>();
 
 function build(marks: Mark[], docLen: number): DecorationSet {
@@ -58,9 +72,43 @@ const hoverField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+// Replaced with each report, which follows every edit, so the offsets are
+// not mapped through changes.
+const problemsField = StateField.define<Problem[]>({
+  create: () => [],
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setProblems)) return e.value;
+    return value;
+  },
+});
+
+const problemTooltip = hoverTooltip((view, pos) => {
+  const hits = view.state.field(problemsField).filter((p) => p.from <= pos && pos <= p.to);
+  if (hits.length === 0) return null;
+  return {
+    pos: Math.min(...hits.map((h) => h.from)),
+    end: Math.max(...hits.map((h) => h.to)),
+    above: true,
+    create() {
+      const dom = document.createElement("div");
+      dom.className = "cy-tooltip";
+      for (const h of hits) {
+        const row = dom.appendChild(document.createElement("div"));
+        row.className = "cy-tooltip-row";
+        const stage = row.appendChild(document.createElement("span"));
+        stage.className = "cy-tooltip-stage";
+        stage.textContent = h.stage;
+        row.append(h.message);
+      }
+      return { dom };
+    },
+  };
+});
+
 export interface EditorHandle {
   view: EditorView;
   setMarks(marks: Mark[]): void;
+  setProblems(problems: Problem[]): void;
   setHover(range: { from: number; to: number } | null): void;
   select(from: number, to: number): void;
   replace(text: string): void;
@@ -81,6 +129,8 @@ export function createEditor(
         basicSetup,
         marksField,
         hoverField,
+        problemsField,
+        problemTooltip,
         EditorView.updateListener.of((u) => {
           if (u.docChanged) onChange(u.state.doc.toString());
           if (u.selectionSet || u.docChanged) onCursor(u.state.selection.main.head);
@@ -95,10 +145,11 @@ export function createEditor(
   return {
     view,
     setMarks: (marks) => view.dispatch({ effects: setMarks.of(marks) }),
+    setProblems: (problems) => view.dispatch({ effects: setProblems.of(problems) }),
     setHover: (range) => view.dispatch({ effects: setHover.of(range) }),
     select(from, to) {
       view.dispatch({ selection: { anchor: from, head: to }, scrollIntoView: true });
-      view.focus();
+      if (!matchMedia(TOUCH_QUERY).matches) view.focus();
     },
     replace(text) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text } });

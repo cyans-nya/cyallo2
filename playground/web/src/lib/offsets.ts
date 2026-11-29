@@ -42,6 +42,14 @@ export class SourceMap {
     return { line: lo + 1, col: pos - this.lineStarts[lo] + 1 };
   }
 
+  /** The text of a 1-based line, without its line break. */
+  lineText(line: number): string {
+    const start = this.lineStarts[line - 1] ?? this.text.length;
+    const next = this.lineStarts[line];
+    const end = next === undefined ? this.text.length : next - 1;
+    return this.text.slice(start, end).replace(/\r$/, "");
+  }
+
   /** The text of a byte range. */
   slice(start: number, end: number): string {
     return this.text.slice(this.utf16(start), this.utf16(end));

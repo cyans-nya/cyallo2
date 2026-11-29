@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { createEditor, type EditorHandle, type Mark } from '$lib/editor'
+  import { createEditor, type EditorHandle, type Mark, type Problem } from '$lib/editor'
   import { playground } from '$lib/state.svelte'
 
   let host: HTMLDivElement
@@ -30,6 +30,7 @@
     const map = playground.map
     if (!editor || !report) return
     const marks: Mark[] = []
+    const problems: Problem[] = []
     for (const t of report.tokens) {
       if (t.class) marks.push({ from: map.utf16(t.start), to: map.utf16(t.end), class: `tok-${t.class}` })
     }
@@ -38,8 +39,10 @@
       // An empty span (such as at the end of input) still gets one character.
       const to = Math.max(map.utf16(d.end), from + 1)
       marks.push({ from, to, class: 'cy-diagnostic' })
+      problems.push({ from, to, stage: d.stage, message: d.message })
     }
     editor.setMarks(marks)
+    editor.setProblems(problems)
   })
 
   $effect(() => {

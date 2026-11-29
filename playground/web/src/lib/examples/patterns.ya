@@ -1,0 +1,22 @@
+// Patterns follow Rust's, with `.{ .. }` for anonymous records.
+
+fn describe(shape: &Shape, value: i64) -> string {
+    let kind = match shape {
+        Shape::Rect { w, h: 0.0..=1.0, .. } => "thin rectangle",
+        Shape::Circle(r @ 1.0..) | Shape::Dot => "round",
+        .{ x, y: ref y2 } => "anonymous",
+        _ => "other",
+    };
+    match value {
+        i64::MIN..=-1 => "negative",
+        0 => "zero",
+        n if n % 2 == 0 => "even",
+        _ => "odd",
+    }
+}
+
+fn first_two(pair: (i64, (i64, i64))) -> i64 {
+    let (a, (b, _)) = pair;
+    let (head, ..) = (a, b);
+    head
+}

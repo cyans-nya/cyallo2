@@ -198,6 +198,55 @@
   color: var(--tok-string);
 }
 
+/* HIR: lang items, generated bindings and desugaring markers, in the tree
+   and in the S-expression text. */
+:root {
+  --hir-lang: oklch(0.5 0.15 25);
+  --hir-gen: oklch(0.5 0.13 180);
+  --hir-mark: oklch(0.55 0.13 80);
+}
+.dark {
+  --hir-lang: oklch(0.78 0.12 25);
+  --hir-gen: oklch(0.8 0.1 180);
+  --hir-mark: oklch(0.82 0.12 85);
+}
+.sx-head {
+  color: var(--tok-keyword);
+}
+.sx-paren {
+  color: var(--tok-punctuation);
+}
+.sx-string {
+  color: var(--tok-string);
+}
+.sx-number {
+  color: var(--tok-number);
+}
+.sx-label {
+  color: var(--tok-lifetime);
+}
+.sx-lang,
+.hir-lang {
+  color: var(--hir-lang);
+}
+.sx-gen,
+.hir-gen {
+  color: var(--hir-gen);
+}
+.sx-mark {
+  color: var(--hir-mark);
+}
+.hir-mark {
+  color: var(--hir-mark);
+  border: 1px solid color-mix(in oklch, var(--hir-mark) 45%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+  line-height: 1rem;
+}
+.hir-generated {
+  box-shadow: inset 2px 0 0 color-mix(in oklch, var(--hir-mark) 70%, transparent);
+}
+
 /* CodeMirror follows the page theme. */
 .cm-editor {
   background: var(--background);
@@ -219,4 +268,78 @@
 .cm-editor .cm-selectionBackground,
 .cm-content ::selection {
   background: color-mix(in oklch, var(--primary) 25%, transparent) !important;
+}
+
+/* Output panes: a row that maps to a range of the source, the pane that
+   holds such rows (one tab stop; the arrow keys move between rows), and a
+   position that selects in the editor. */
+.cy-row {
+  cursor: pointer;
+}
+.cy-row:hover {
+  background: var(--accent);
+}
+.cy-row[aria-selected="true"],
+.cy-row[aria-current="true"] {
+  background: color-mix(in oklch, var(--accent) 60%, transparent);
+}
+.cy-row,
+.cy-pane {
+  outline: none;
+}
+.cy-row:focus-visible,
+.cy-pane:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+.cy-link {
+  color: var(--tok-operator);
+  text-underline-offset: 2px;
+}
+.cy-row:hover .cy-link,
+.cy-link:hover {
+  text-decoration: underline;
+}
+
+/* AIR: resolved names, coloured by what they refer to. */
+.air-item {
+  color: var(--tok-keyword);
+}
+.air-local {
+  color: var(--tok-lifetime);
+}
+.air-type {
+  color: var(--tok-number);
+}
+.air-lang {
+  color: var(--hir-lang);
+}
+.air-module {
+  color: var(--tok-string);
+}
+.air-deferred {
+  color: var(--muted-foreground);
+  font-style: italic;
+}
+
+/* The editor's tooltip for a diagnostic under the mouse. */
+.cm-editor .cm-tooltip {
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border: 1px solid var(--border);
+  border-radius: calc(var(--radius) * 0.8);
+  box-shadow: 0 4px 12px oklch(0 0 0 / 0.12);
+}
+.cy-tooltip {
+  max-width: 28rem;
+  padding: 4px 8px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+.cy-tooltip-row + .cy-tooltip-row {
+  margin-top: 2px;
+}
+.cy-tooltip-stage {
+  color: var(--muted-foreground);
+  margin-right: 6px;
 }

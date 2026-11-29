@@ -48,14 +48,55 @@ export interface AstReport {
   text: string | null;
 }
 
+/** The lowered HIR: a tree in the same shape as the AST's, and S-expressions. */
+export interface HirReport {
+  /** Generated nodes have a `desugaring` prop, lang items a `lang` prop, and
+   *  generated bindings a `gen` prop holding the binding's number `n` (shown
+   *  as `<_n>`). */
+  root: AstNode;
+  /** Without desugaring markers. */
+  text: string;
+  /** With a `#marker` on each generated node. */
+  marked: string;
+}
+
+/** What a resolved name refers to, in short, for colouring. */
+export type AirNameKind = "item" | "local" | "type" | "lang" | "module" | "deferred";
+
+/** A resolved name in the source. */
+export interface AirName {
+  start: number;
+  end: number;
+  kind: AirNameKind;
+  /** What it names, in words. */
+  label: string;
+  /** Where the named thing is written, if in this source. */
+  target: { start: number; end: number } | null;
+}
+
+/** Name resolution, reachability and lang items, for a whole file. */
+export interface AirReport {
+  /** Problems in this source, or with no place (such as a missing `main`). */
+  errors: { message: string; start: number | null; end: number | null }[];
+  names: AirName[];
+  /** Declarations `main` reaches, in the order reached. `start` is null
+   *  for those outside this source (in `core`). */
+  reachable: { name: string; where: string; start: number | null; end: number | null }[];
+  /** What `core` binds each lang item to, or null. */
+  lang: { item: string; target: string | null }[];
+}
+
 export interface Report {
   sourceLen: number;
   tokens: Token[];
   diagnostics: Diagnostic[];
   /** Null when the build has no parser yet. */
   ast: AstReport | null;
-  /** The lowered HIR as S-expressions, for files, expressions and statements. */
-  hir: { text: string; marked: string } | null;
+  /** The lowered HIR, for files, expressions and statements. */
+  hir: HirReport | null;
+  /** AIR, for a whole file only: the source is loaded as `main.ya` with
+   *  `core`. */
+  air: AirReport | null;
   /** Set when the source could not be lexed at all (for example too large). */
   error: string | null;
 }

@@ -8,6 +8,7 @@ description = "WebAssembly entry points for the playground: lexes and parses a s
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+cyallo-air = { path = "../../crates/cyallo-air" }
 cyallo-highlight = { path = "../../crates/cyallo-highlight" }
 cyallo-hir = { path = "../../crates/cyallo-hir" }
 cyallo-lexer = { path = "../../crates/cyallo-lexer" }

@@ -7,9 +7,9 @@
 use cyallo_lexer::{Interner, Span, Symbol};
 use cyallo_parser::ast::{
     Ast, Attribute, Capture, CaptureTarget, Closure, ConstArg, ExprId, ExprKind, FieldInit,
-    FieldPat, File, ItemId, ItemKind, Label, LiteralRest, MatchArm, Param, ParamKind, PatId,
-    PatKind, Path, SegmentName, ShapeField, StmtId, StmtKind, TypeId, TypeKind, UseTree,
-    UseTreeKind, Variant, Visibility,
+    FieldPat, File, GenericParam, ItemId, ItemKind, Label, List, LiteralRest, MatchArm, Param,
+    ParamKind, PatId, PatKind, Path, SegmentName, ShapeField, StmtId, StmtKind, TypeId, TypeKind,
+    UseTree, UseTreeKind, Variant, Visibility, WorldEntry, WorldEntryKind,
 };
 
 use crate::json::Json;
@@ -30,7 +30,7 @@ pub struct Node {
 }
 
 impl Node {
-    fn new(ty: &'static str, span: Span) -> Self {
+    pub(crate) fn new(ty: &'static str, span: Span) -> Self {
         Self {
             ty,
             span,
@@ -39,26 +39,26 @@ impl Node {
         }
     }
 
-    fn prop(mut self, key: &'static str, value: Prop) -> Self {
+    pub(crate) fn prop(mut self, key: &'static str, value: Prop) -> Self {
         self.props.push((key, value));
         self
     }
 
-    fn str(self, key: &'static str, value: impl Into<String>) -> Self {
+    pub(crate) fn str(self, key: &'static str, value: impl Into<String>) -> Self {
         self.prop(key, Prop::Str(value.into()))
     }
 
     /// A property whose value is a variant name, from its `Debug` output.
-    fn debug(self, key: &'static str, value: impl std::fmt::Debug) -> Self {
+    pub(crate) fn debug(self, key: &'static str, value: impl std::fmt::Debug) -> Self {
         self.str(key, format!("{value:?}"))
     }
 
-    fn child(mut self, field: impl Into<String>, node: Node) -> Self {
+    pub(crate) fn child(mut self, field: impl Into<String>, node: Node) -> Self {
         self.children.push((field.into(), node));
         self
     }
 
-    fn opt_child(self, field: &str, node: Option<Node>) -> Self {
+    pub(crate) fn opt_child(self, field: &str, node: Option<Node>) -> Self {
         match node {
             Some(node) => self.child(field, node),
             None => self,
@@ -66,7 +66,7 @@ impl Node {
     }
 
     /// Adds each node as `field[0]`, `field[1]`, ...
-    fn children(mut self, field: &str, nodes: impl IntoIterator<Item = Node>) -> Self {
+    pub(crate) fn children(mut self, field: &str, nodes: impl IntoIterator<Item = Node>) -> Self {
         for (i, node) in nodes.into_iter().enumerate() {
             self.children.push((format!("{field}[{i}]"), node));
         }
@@ -230,11 +230,22 @@ impl<'a> Converter<'a> {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                generics,
                 args,
             } => n("MethodCall")
                 .str("method", self.name(method.name))
                 .child("receiver", self.expr(receiver))
+                .children(
+                    "generics",
+                    generics.map_or_else(Vec::new, |g| self.const_args(g)),
+                )
                 .children("args", self.exprs(self.ast.list(args))),
+            ExprKind::Instantiate { target, args } => n("Instantiate")
+                .child("target", self.expr(target))
+                .children("args", self.const_args(args)),
+            ExprKind::Specialize { base, args } => n("Specialize")
+                .child("base", self.expr(base))
+                .children("args", self.const_args(args)),
             ExprKind::Field { base, name } => n("Field")
                 .str("name", self.name(name.name))
                 .child("base", self.expr(base)),
@@ -325,11 +336,63 @@ impl<'a> Converter<'a> {
 
     /// Converts a whole file.
     pub fn file(&self, file: &File) -> Node {
-        Node::new("File", file.span).children("items", self.items(self.ast.list(file.items)))
+        Node::new("File", file.span)
+            .children(
+                "attrs",
+                self.ast.list(file.attrs).iter().map(|a| self.attribute(a)),
+            )
+            .children("items", self.items(self.ast.list(file.items)))
     }
 
     fn items(&self, ids: &[ItemId]) -> Vec<Node> {
         ids.iter().map(|&id| self.item(id)).collect()
+    }
+
+    fn const_args(&self, list: List<ConstArg>) -> Vec<Node> {
+        self.ast
+            .list(list)
+            .iter()
+            .map(|a| match *a {
+                ConstArg::Type(ty) => self.ty(ty),
+                ConstArg::Expr(e) => self.expr(e),
+            })
+            .collect()
+    }
+
+    fn generics(&self, list: List<GenericParam>) -> Vec<Node> {
+        self.ast
+            .list(list)
+            .iter()
+            .map(|g| {
+                Node::new("GenericParam", g.span)
+                    .str("name", self.name(g.name.name))
+                    .opt_child("bound", g.bound.map(|b| self.ty(b)))
+            })
+            .collect()
+    }
+
+    fn world_entry(&self, e: &WorldEntry) -> Node {
+        let n = |ty| Node::new(ty, e.span);
+        match e.kind {
+            WorldEntryKind::Error => n("Error"),
+            WorldEntryKind::Import {
+                path,
+                alias,
+                members,
+            } => {
+                let node = n("Import").str("path", self.path(&path));
+                let node = match alias {
+                    Some(a) => node.str("alias", self.name(a.name)),
+                    None => node,
+                };
+                match members {
+                    Some(list) => node.children("members", self.items(self.ast.list(list))),
+                    None => node,
+                }
+            }
+            WorldEntryKind::Export(item) => n("Export").child("item", self.item(item)),
+            WorldEntryKind::Include(path) => n("Include").str("path", self.path(&path)),
+        }
     }
 
     fn variant(&self, v: &Variant) -> Node {
@@ -340,8 +403,12 @@ impl<'a> Converter<'a> {
 
     fn attribute(&self, a: &Attribute) -> Node {
         let node = Node::new("Attribute", a.span).str("path", self.path(&a.path));
-        match a.args {
+        let node = match a.args {
             Some(span) => node.str("args", self.text(span)),
+            None => node,
+        };
+        match a.value {
+            Some(span) => node.str("value", self.text(span)),
             None => node,
         }
     }
@@ -365,10 +432,11 @@ impl<'a> Converter<'a> {
             ItemKind::Const { name, ty, value } => n("ConstItem")
                 .str("name", self.name(name.name))
                 .opt_child("ty", ty.map(|t| self.ty(t)))
-                .child("value", self.expr(value)),
+                .opt_child("value", value.map(|v| self.expr(v))),
             ItemKind::Routine(r) => n("RoutineItem")
                 .debug("kind", r.kind)
                 .str("name", self.name(r.name.name))
+                .children("generics", self.generics(r.generics))
                 .children(
                     "params",
                     self.ast.list(r.params).iter().map(|p| self.param(p)),
@@ -376,10 +444,12 @@ impl<'a> Converter<'a> {
                 .opt_child("ret", r.ret.map(|t| self.ty(t)))
                 .opt_child("body", r.body.map(|b| self.expr(b))),
             ItemKind::Impl {
+                generics,
                 trait_ref,
                 self_ty,
                 items,
             } => n("ImplItem")
+                .children("generics", self.generics(generics))
                 .opt_child("trait", trait_ref.map(|t| self.ty(t)))
                 .child("self_ty", self.ty(self_ty))
                 .children("items", self.items(self.ast.list(items))),
@@ -496,13 +566,7 @@ impl<'a> Converter<'a> {
             TypeKind::Path { path, args } => {
                 let node = n("PathType").str("path", self.path(&path));
                 match args {
-                    Some(list) => node.children(
-                        "args",
-                        self.ast.list(list).iter().map(|a| match *a {
-                            ConstArg::Type(ty) => self.ty(ty),
-                            ConstArg::Expr(e) => self.expr(e),
-                        }),
-                    ),
+                    Some(list) => node.children("args", self.const_args(list)),
                     None => node,
                 }
             }
@@ -521,6 +585,13 @@ impl<'a> Converter<'a> {
                 .debug("kind", kind)
                 .child("inner", self.ty(inner)),
             TypeKind::Dyn(inner) => n("DynType").child("trait", self.ty(inner)),
+            TypeKind::Bounds(bounds) => {
+                n("Bounds").children("bounds", self.types(self.ast.list(bounds)))
+            }
+            TypeKind::World(entries) => n("WorldType").children(
+                "entries",
+                self.ast.list(entries).iter().map(|e| self.world_entry(e)),
+            ),
             TypeKind::Shape { kind, fields, open } => n("ShapeType")
                 .debug("kind", kind)
                 .prop("open", Prop::Bool(open))

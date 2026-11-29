@@ -1,4 +1,7 @@
-// The sources shown on first visit, one per entry kind.
+// The sources shown on first visit, one per entry kind. Longer programs are
+// in the Examples menu (`examples.ts`).
+
+import tour from "./examples/tour.ya?raw";
 
 export type Entry = "file" | "expression" | "statements" | "type" | "pattern" | "lex";
 
@@ -11,6 +14,10 @@ export const ENTRIES: { value: Entry; label: string }[] = [
   { value: "lex", label: "Tokens only" },
 ];
 
+export function entryLabel(entry: Entry): string {
+  return ENTRIES.find((e) => e.value === entry)?.label ?? entry;
+}
+
 /** The number `analyze` takes for each entry kind. */
 export const ENTRY_CODE: Record<Entry, number> = {
   lex: 0,
@@ -21,25 +28,7 @@ export const ENTRY_CODE: Record<Entry, number> = {
   file: 5,
 };
 
-const FILE_SAMPLE = `// A whole file: items. Hover a node or token to see its source.
-mod geometry;
-use std::io::{print, Write as _W};
-
-const Point = record { x: f64, y: f64 };
-
-fn length_squared(p: &Point) -> f64 {
-    p.x * p.x + p.y * p.y
-}
-
-proc main() {
-    let p = Point{ x: 3.0, y: 4.0 };
-    let o: gc object { name: string } = gc .{ name: "Ada" };
-    let v: gc dynamic { name: string, score?: i64 } = o;
-    let score = v.score as? i64;
-    let log = proc [&p] |msg| { std::io::print(msg) };
-    std::io::print(length_squared(&p)); /* nested /* comment */ ok */
-}
-`;
+const FILE_SAMPLE = tour;
 
 export const SAMPLES: Record<Entry, string> = {
   statements: `// The inside of a block: statements, then an optional tail value.
@@ -53,7 +42,7 @@ for i in 0..score {
 'outer: while let Some(x) = it.next() {
     if x > 3 { break 'outer; }
 }
-unsafe { std::unsafe::write(ptr, p.x) };
+unsafe { raw::write(ptr, p.x) };
 p.x * p.x + p.y * p.y
 `,
   expression: `// One expression. Hover a node or token to see its source.

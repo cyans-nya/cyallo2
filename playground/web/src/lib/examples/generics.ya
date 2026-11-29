@@ -1,0 +1,53 @@
+// Generics are `const` parameters. `[T: Bound]` marks inferred ones,
+// `::[..]` instantiates explicitly, and `e[..]` is always indexing.
+
+/// A type built by a pure function, as in Zig.
+fn List(const T: type) -> type {
+    record { len: usize, items: [T; 16] }
+}
+const IntList = List(i32);
+
+/// A trait with an associated `const` and a default method.
+const Iterator = trait {
+    const Item: type;
+    proc next(&mut self) -> Option(Self::Item);
+    proc count(&mut self) -> usize {
+        let mut n = 0;
+        while let Some(_) = self.next() { n += 1; }
+        n
+    }
+};
+
+const Counter = record { n: u32 };
+
+impl Iterator for Counter {
+    const Item = u32;
+    proc next(&mut self) -> Option(u32) {
+        self.n += 1;
+        if self.n <= 3 { Some(self.n) } else { None }
+    }
+}
+
+/// A bound is written where the parameter's type goes.
+fn max[T: Ord](a: T, b: T) -> T {
+    if a > b { a } else { b }
+}
+
+fn contains[T: Eq + Hash](xs: &[T], x: &T) -> bool {
+    xs.iter().any(fn |y| y == x)
+}
+
+/// A generic `impl`. `impl [u8] { .. }` would be an `impl` for a slice.
+impl[T: Display] Display for List(T) {
+    proc fmt(&self, out: &mut Formatter) {
+        for i in 0..self.len { out.write(self.items[i]); }
+    }
+}
+
+proc main() {
+    let big = max(1, 2);                    // T inferred
+    let wide = max::[i64](1, 2);            // T given explicitly
+    let n = "42".parse::[u32]();            // on a method
+    let shown: &dyn Display + Debug = &big;
+    let widget = registry.[Widget];         // dynamic specialization (Specialize)
+}

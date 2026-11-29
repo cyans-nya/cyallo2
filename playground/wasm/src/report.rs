@@ -8,11 +8,11 @@ use cyallo_parser::{
 
 use cyallo_hir::{LowerError, lower_expr, lower_file};
 
+use crate::hir_tree::HirConverter;
 use crate::json::Json;
 use crate::tree::{Converter, Node};
 
-/// What to parse the source as. The parser builds expressions, types and
-/// patterns so far (step 1); whole files come with items in step 3.
+/// What to parse the source as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
     /// Lex only.
@@ -62,8 +62,9 @@ struct ParseOutput {
     hir: Option<HirOutput>,
 }
 
-/// The HIR as text: plain, and with desugaring markers.
+/// The HIR as a tree, and as text: plain, and with desugaring markers.
 struct HirOutput {
+    root: Node,
     text: String,
     marked: String,
     diagnostics: Vec<LowerError>,
@@ -78,6 +79,7 @@ fn hir_expr(
 ) -> HirOutput {
     let l = lower_expr(ast, root);
     HirOutput {
+        root: HirConverter::new(&l.hir, interner, buffer.bytes()).expr(l.root),
         text: cyallo_hir::print::print_expr(&l.hir, l.root, interner, buffer),
         marked: cyallo_hir::print::print_expr_marked(&l.hir, l.root, interner, buffer),
         diagnostics: l.diagnostics,
@@ -122,6 +124,7 @@ fn parse(
                 hir: {
                     let l = lower_file(&p.ast, p.root);
                     Some(HirOutput {
+                        root: HirConverter::new(&l.hir, interner, buffer.bytes()).file(&l.root),
                         text: cyallo_hir::print::print_file(&l.hir, l.root, interner, buffer),
                         marked: cyallo_hir::print::print_file_marked(
                             &l.hir, l.root, interner, buffer,
@@ -192,11 +195,19 @@ pub fn analyze(source: &[u8], entry: Entry) -> String {
             match parsed.as_ref().and_then(|p| p.hir.as_ref()) {
                 Some(h) => {
                     j.begin_object();
+                    j.key("root");
+                    h.root.write(&mut j);
                     j.field_str("text", &h.text);
                     j.field_str("marked", &h.marked);
                     j.end_object();
                 }
                 None => j.null(),
+            }
+            j.key("air");
+            if entry == Entry::File {
+                crate::air::write_air(&mut j, source);
+            } else {
+                j.null();
             }
             j.key("error");
             j.null();
@@ -211,6 +222,8 @@ pub fn analyze(source: &[u8], entry: Entry) -> String {
             j.key("ast");
             j.null();
             j.key("hir");
+            j.null();
+            j.key("air");
             j.null();
             j.field_str("error", &error.to_string());
         }
@@ -367,6 +380,9 @@ mod tests {
         assert!(hir.contains("<lang IntoIterator::into_iter>"), "{hir}");
         assert!(hir.contains("<lang Try::branch>"), "{hir}");
         assert!(hir.contains(r#""marked":"#), "{hir}");
+        assert!(hir.contains(r#""desugaring":"for""#), "{hir}");
+        assert!(hir.contains(r#""lang":"Try::branch""#), "{hir}");
+        assert!(hir.contains(r#""gen":1"#), "{hir}");
         let none = analyze(b"i32", Entry::Type);
         assert!(none.contains(r#""hir":null"#), "{none}");
     }
@@ -375,5 +391,71 @@ mod tests {
     fn parser_diagnostics_are_reported() {
         let out = analyze(b"1 +", Entry::Expression);
         assert!(out.contains(r#""stage":"parser""#), "{out}");
+    }
+
+    /// A whole file gets an AIR report: resolved names, what `main`
+    /// reaches, and the lang items `core` binds.
+    #[test]
+    fn whole_files_get_an_air_report() {
+        let report = analyze(
+            b"fn f() {} proc main() { let x = 1; f(); x; y; }",
+            Entry::File,
+        );
+        assert!(report.contains(r#""label":"fn f""#), "{report}");
+        assert!(report.contains(r#""label":"local variable""#), "{report}");
+        assert!(
+            report.contains(r#""message":"cannot find this name""#),
+            "{report}"
+        );
+        assert!(report.contains(r#""name":"proc main""#), "{report}");
+        assert!(report.contains(r#""item":"Iterator::next""#), "{report}");
+        assert!(
+            !report.contains(r#""target":null}]"#),
+            "every lang item is bound: {report}"
+        );
+        let none = analyze(b"1 + 2", Entry::Expression);
+        assert!(none.contains(r#""air":null"#), "{none}");
+    }
+
+    /// The playground's examples (`web/src/lib/examples`) parse and lower
+    /// without a problem, except `recovery.ya`, which is broken on purpose.
+    #[test]
+    fn examples_parse_cleanly() {
+        let examples: [(&str, &str); 7] = [
+            ("tour", include_str!("../../web/src/lib/examples/tour.ya")),
+            (
+                "generics",
+                include_str!("../../web/src/lib/examples/generics.ya"),
+            ),
+            (
+                "worlds",
+                include_str!("../../web/src/lib/examples/worlds.ya"),
+            ),
+            (
+                "desugar",
+                include_str!("../../web/src/lib/examples/desugar.ya"),
+            ),
+            (
+                "memory",
+                include_str!("../../web/src/lib/examples/memory.ya"),
+            ),
+            (
+                "closures",
+                include_str!("../../web/src/lib/examples/closures.ya"),
+            ),
+            (
+                "patterns",
+                include_str!("../../web/src/lib/examples/patterns.ya"),
+            ),
+        ];
+        for (name, source) in examples {
+            let report = analyze(source.as_bytes(), Entry::File);
+            assert!(report.contains(r#""diagnostics":[]"#), "{name}: {report}");
+        }
+        let broken = analyze(
+            include_str!("../../web/src/lib/examples/recovery.ya").as_bytes(),
+            Entry::File,
+        );
+        assert!(!broken.contains(r#""diagnostics":[]"#));
     }
 }

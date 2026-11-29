@@ -1,0 +1,15 @@
+// Broken on purpose: the parser reports each problem and keeps going.
+// Open the Diagnostics tab.
+
+fn missing_type(x) -> i32 { x }
+
+const Point = record { x: f64, y?: f64 };
+
+proc unclosed() {
+    let a = (1 + 2;
+    let b = a < b < c;
+}
+
+pub(crate) fn restricted() {}
+
+fn after() -> i32 { 42 }

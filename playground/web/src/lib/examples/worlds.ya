@@ -1,0 +1,26 @@
+#![world(host_sdk::Extension)]
+// A component names its world in a file attribute. A world says what a
+// component may import and what it must export. `world`, `import`,
+// `export` and `include` are contextual words, not keywords.
+
+const Base = world {
+    import std::io;
+};
+
+const Extension = world {
+    include Base;
+    import std::fs {
+        fn read_to_string(path: string) -> Result(string, fs::Error);
+    }
+    import host_sdk::api as api;
+    export proc activate(ctx: api::Context) -> Result(gc dyn api::Instance, api::Error);
+    export const VERSION: u32;
+};
+
+pub const VERSION: u32 = 1;
+
+pub proc activate(ctx: api::Context) -> Result(gc dyn api::Instance, api::Error) {
+    let config = std::fs::read_to_string("data/config")?;
+    ctx.log("started");
+    Ok(gc Watcher{ ctx, config })
+}

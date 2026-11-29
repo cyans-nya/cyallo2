@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "cyallo-air"
+version = "0.1.0"
+dependencies = [
+ "cyallo-hir",
+ "cyallo-lexer",
+ "cyallo-parser",
+]
+
+[[package]]
 name = "cyallo-highlight"
 version = "0.1.0"
 dependencies = [
@@ -35,6 +44,7 @@ dependencies = [
 name = "cyallo-playground"
 version = "0.1.0"
 dependencies = [
+ "cyallo-air",
  "cyallo-highlight",
  "cyallo-hir",
  "cyallo-lexer",

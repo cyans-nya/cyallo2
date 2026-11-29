@@ -1,27 +1,37 @@
 <script lang="ts">
   import { Switch } from '$lib/components/ui/switch'
-  import { prettySexpr } from '$lib/sexpr'
+  import { generatedCount } from '$lib/output'
+  import { entryLabel } from '$lib/sample'
   import { playground } from '$lib/state.svelte'
+  import EmptyState from './EmptyState.svelte'
+  import TreePane from './TreePane.svelte'
 
-  let marked = $state(true)
   const hir = $derived(playground.report?.hir ?? null)
-  const text = $derived(hir ? prettySexpr(marked ? hir.marked : hir.text) : '')
+  const generated = $derived(hir ? generatedCount(hir.root) : 0)
+  const kindLabel = $derived(entryLabel(playground.entry))
 </script>
 
 {#if !hir}
-  <div class="text-muted-foreground p-4 text-sm">
-    <p>HIR is shown for File, Expression and Statements.</p>
-    <p class="mt-2">Types and patterns are lowered only as parts of those.</p>
-  </div>
+  <EmptyState title="No HIR for {kindLabel}">
+    <p>HIR is shown for File, Expression and Statements. Types and patterns are lowered only as parts of those.</p>
+  </EmptyState>
 {:else}
-  <div class="flex h-full flex-col">
-    <div class="text-muted-foreground flex items-center gap-2 border-b px-3 py-2 text-xs">
-      <Switch id="hir-marked" bind:checked={marked} />
-      <label for="hir-marked">Show desugaring markers</label>
-      <span class="ml-auto hidden sm:inline">
-        <code>&lt;lang X&gt;</code> is a lang item, <code>&lt;_n&gt;</code> a generated binding
+  <TreePane
+    root={hir.root}
+    text={playground.hirMarked ? hir.marked : hir.text}
+    bind:view={playground.hirView}
+    label="HIR"
+    marks={playground.hirMarked}
+  >
+    {#snippet toolbar()}
+      <Switch id="hir-marked" bind:checked={playground.hirMarked} />
+      <label for="hir-marked" class="shrink-0 whitespace-nowrap">
+        Markers <span class="hir-mark tabular-nums" title="Nodes made by a desugaring">{generated}</span>
+      </label>
+      <span class="hidden shrink-0 whitespace-nowrap xl:inline">
+        · <span class="hir-lang">&lt;lang X&gt;</span> lang item ·
+        <span class="hir-gen">&lt;_n&gt;</span> generated binding
       </span>
-    </div>
-    <pre class="min-h-0 flex-1 overflow-auto p-3 font-mono text-xs">{text}</pre>
-  </div>
+    {/snippet}
+  </TreePane>
 {/if}

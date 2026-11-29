@@ -1,0 +1,23 @@
+// Values are owned by default. `gc` and `rc` are explicit pointers;
+// `object` and `dynamic` are views checked at runtime.
+
+const Node = record { value: i64, next: Option(rc Node) };
+const Player = object { name: string, score: i64 };
+
+proc demo() {
+    let a: gc Player = gc .{ name: "Ada", score: 10 };
+    let w: weak gc Player = a;                 // gc -> weak gc is implicit
+    let list: rc Node = rc Node{ value: 1, next: None };
+    let fixed: pinned gc Player = std::gc::pin(a);
+    let rooted: indirect gc Player = std::gc::indirect(a);
+
+    // A structural view: `level` may be missing.
+    let view: gc dynamic { name: string, level?: i64, .. } = a;
+    let level = view.level as? i64;
+    let removed = delete view.level;
+
+    if let Some(strong) = w.upgrade() {
+        std::io::print(strong.name);
+    }
+    unsafe { raw::write(ptr, 0) };
+}

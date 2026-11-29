@@ -1,0 +1,26 @@
+// A tour of the basics. Hover a node or token to see its source;
+// the AST and HIR tabs show what the parser and lowering make of it.
+mod geometry;
+use std::io::{print, Write as _W};
+
+/// Every named type is a `const` item; there is no `struct`.
+const Point = record { x: f64, y: f64 };
+const Shape = enum {
+    Dot,
+    Circle: f64,
+    Rect: record { w: f64, h: f64 },
+};
+
+/// `fn` is pure: it reads no `gc`, `rc`, `dynamic` or `object`.
+fn length_squared(p: &Point) -> f64 {
+    p.x * p.x + p.y * p.y
+}
+
+/// `proc` may do anything.
+proc main() {
+    let p = Point{ x: 3.0, y: 4.0 };
+    let q: Point = .{ x: 1.0, y: -2.5 };     // the type comes from context
+    let mut total = 0;
+    total += length_squared(&p) as i64;
+    print(length_squared(&q)); /* nested /* comments */ are fine */
+}

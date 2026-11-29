@@ -1,0 +1,17 @@
+// A closure says whether it is a `fn` or a `proc`. A `fn` closure
+// captures by copy; a `proc` closure lists every capture and its mode.
+
+proc demo(xs: &[i64], log: &mut Log, button: gc Button) {
+    let factor = 3;
+    let scaled = xs.iter().map(fn |x| x * factor);
+
+    let buf = Buffer{ len: 0 };
+    let write = proc [&mut log, buf] |msg: string| { log.write(buf, msg); };
+
+    button.on_click(proc [weak button] |ev| {
+        if let Some(b) = button.upgrade() { b.handle(ev); }
+    });
+
+    let typed = fn |a: i64, b: i64| -> i64 { a + b };
+    let nothing = proc [] || {};
+}

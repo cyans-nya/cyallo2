@@ -12,6 +12,8 @@
 //! The JSON shape is described in `playground/README.md`. Offsets are byte
 //! offsets into the UTF-8 source.
 
+mod air;
+mod hir_tree;
 mod json;
 mod report;
 mod tree;

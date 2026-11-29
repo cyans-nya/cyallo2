@@ -1,0 +1,25 @@
+// Open the HIR tab and switch on the markers: `for`, `while`,
+// `while let`, range literals and `?` are desugared. `if let` is not.
+
+proc sum_lines(path: string) -> Result(u64, Error) {
+    let text = std::fs::read_to_string(path)?;
+    let mut total = 0;
+    for line in text.lines() {
+        total += line.trim().parse::[u64]()?;
+    }
+
+    let mut i = 0;
+    while i < 10 { i += 1; }
+
+    'scan: while let Some(c) = chars.next() {
+        if c == '#' { break 'scan; }
+    }
+
+    let inclusive = 1..=10;
+    let from = 5..;
+    let upto = ..5;
+    if let Some(first) = text.lines().next() && first.len() > 0 {
+        total += 1;
+    }
+    Ok(total)
+}
