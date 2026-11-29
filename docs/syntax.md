@@ -1,6 +1,6 @@
 # Syntax
 
-The surface syntax the parser needs. The base is Rust's syntax; where Cyallo differs, the reason is given. Questions S1–S27 were settled by taking every suggestion of the first draft. Their numbers are kept, so other documents can refer to them, and a new syntax question gets the next unused number (S28). The few points still open are listed at the end.
+The surface syntax the parser needs. The base is Rust's syntax; where Cyallo differs, the reason is given. Questions S1–S27 were settled by taking every suggestion of the first draft, and S4, S28 and S29 later with the [traits and generics](./design_note.md#traits-and-generics) and [components](./design_note.md#components-and-core) design. Their numbers are kept, so other documents can refer to them, and a new syntax question gets the next unused number (S31). The few points still open are listed at the end.
 
 ## From the rest of the design
 
@@ -31,6 +31,8 @@ fn area(w: u32, h: u32) -> u32 { w * h }
 - **Every named type is a `const` item** (S3): records, enums, traits and aliases alike. A type-building `fn` returns the same kind of value, so there is one way to name a type. There is no `struct`: `record` replaces it.
 - **An enum variant is `Name: Type` or a bare `Name`** (S5), so a payload is exactly one type, of any kind.
 - **Traits are `const` items too, and implementations are `impl` blocks** (S7), as in Rust. Methods go in `impl Point { .. }`.
+- **A trait can declare associated `const` items**, such as `const Item: type;`, and each `impl` gives them a value (`const Item = u32;`).
+- **A record is nominal when it is named** by a `const` item or built by a type-building `fn`, and structural when written inline. `impl` blocks go on nominal types only.
 
 ```rust
 const Point = record { x: f64, y: f64 };
@@ -56,17 +58,25 @@ impl Logger for Console {
 
 ## Generics
 
-**There is one mechanism: `const` parameters** (S4). A routine that is generic over a type takes it as a `const T: type` parameter, and a parameter can be marked as inferred from the other arguments, so call sites stay as short as in Rust. There is no `<..>` in expressions, so no turbofish (`f::<T>()`), and the parser never splits `>>`.
+**There is one mechanism: `const` parameters** (S4). A routine that is generic over a type takes it as a `const` parameter. There is no `<..>`, so no `>>` to split.
+
+- **A bound is written as the parameter's type:** `const T: Ord`, or `const T: Eq + Hash` for several. `type` is the bound with no requirements. No `where` clause.
+- **Inferred parameters go in brackets** after the name, explicit ones in the parentheses. `[T: Ord]` is shorthand for an inferred `const T: Ord`.
+- **Explicit instantiation is `::[..]`**, Rust's turbofish with brackets, on a path or a method name. `::` means "resolved statically", and instantiation is.
+- **A plain `e[..]` is always indexing.** The parser and the checker never have to guess whether brackets instantiate.
+- **Generic `impl` blocks** take their parameters the same way: `impl[T: Display] Display for List(T)`. *Assumed:* brackets after `impl` are a slice type instead when `{` or `for` directly follows the closing `]`, so `impl [u8] { .. }` is an `impl` for `[u8]`.
 
 ```rust
 fn List(const T: type) -> type { record { len: usize, items: [T; 16] } }
 const IntList = List(i32);
 
-fn max(const T: type = infer, a: T, b: T) -> T { .. }   // marker syntax still open
-max(1, 2);                                             // T inferred as i32
+fn max[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
+max(1, 2);                     // T inferred as i32
+max::[i64](1, 2);              // T given explicitly
+let n = text.parse::[u32]();   // on a method
 ```
 
-The syntax for marking an inferred parameter, and for trait bounds on `const T: type`, is still open (see the end).
+**`e.[..]` is dynamic specialization** (S28): it calls the `Specialize` trait, as `e[..]` calls the indexing trait. It is the runtime counterpart of `::[..]`. Its details are open ([Q21](./open_questions.md#q21-specialize)).
 
 ## Tokens
 
@@ -110,23 +120,25 @@ Why: a `proc` closure is a capability. Whatever it captures, it can use (a file 
 
 - **Paths and imports** (S17): Rust's `mod foo;`, `use a::b;`, `use a::{b, c};`, `a::b::c`, and the path roots `crate::`, `super::` and `self::`.
 - **Visibility** (S18): `pub` only. No `pub(crate)` or `pub(super)`.
-- **Attributes** (S19): Rust's `#[name(..)]` on items, for example for tests, native declarations, and whether a native function may block.
+- **Attributes** (S19): Rust's `#[name(..)]` and `#[name = literal]` on items, for example for tests, native declarations, whether a native function may block, and lang items in `core` (`#[lang = "Range"]`).
 - **Entry point** (S20): the entry file declares `proc main()`. The top level allows only declarations (`const`, `fn`, `proc`, `mod`, `use`, `impl`), not statements.
 - **No `async` or `await`** (S24). Tasks are M:N, and a blocking call parks the task, as in Go, so code needs no `async` colouring.
-- **`unsafe { .. }` blocks** (S25) are needed to call `std::unsafe`, so the dangerous places are easy to find, and a host can refuse untrusted code containing any.
+- **`unsafe { .. }` blocks** (S25) are needed to call the `unsafe` component, so the dangerous places are easy to find, and a host can refuse untrusted code containing any.
+
+- **Worlds** (S29) are `const` items: `const Extension = world { import std::io; export proc activate(..) -> ..; };`. `world`, `import`, `export` and `include` are contextual words, meaningful only inside `world { .. }`. A component names its world with an attribute in its entry file, `#![world(host_sdk::Extension)]`. *Assumed:* this is an inner attribute, Rust's `#![..]`, allowed only at the start of a file. *Assumed (from old cyallo):* `import path as name;` renames an import, and `import path { fn f(..) -> T; }` lists the members the component may use.
 
 ## Keywords
 
 **The keyword set** (S26, S27), as the lexer has it:
 
-- **from Rust:** `as break const continue crate dyn else enum extern false fn for if impl in let loop match mod mut pub ref return self Self super trait true unsafe use where while`;
+- **from Rust:** `as break const continue crate dyn else enum extern false fn for if impl in let loop match mod mut pub ref return self Self super trait true unsafe use while`;
 - **Cyallo's own:** `gc rc weak pinned indirect dynamic object record delete proc`;
-- **dropped from Rust's set:** `struct` (`record` replaces it), `static` (`const` covers constants, and a `fn` reads no mutable globals), `async` and `await` (S24), `move` (capture lists replace it, S15), and `type` (a built-in type name).
+- **dropped from Rust's set:** `struct` (`record` replaces it), `where` (bounds go on the parameter, S4), `static` (`const` covers constants, and a `fn` reads no mutable globals), `async` and `await` (S24), `move` (capture lists replace it, S15), and `type` (a built-in type name).
 
-`extern`, `where`, `crate` and `super` stay for now. Each goes if the decision that would need it doesn't: native declarations (`extern`), trait bounds (`where`), and name resolution (`crate`, `super`).
+`extern`, `crate` and `super` stay for now. Each goes if the decision that would need it doesn't: native declarations (`extern`) and name resolution (`crate`, `super`). **`where` is no longer a keyword**: bounds are written as the parameter's type (S4).
 
 ## Still open
 
-- **S4, inferred parameters and bounds.** How a `const T: type` parameter is marked as inferred (`= infer` above is illustrative), and how a trait bound is written on it (for example `const T: type impl Ord`, or a `where` clause).
 - **S16, lifetimes.** Whether Cyallo has lifetimes (`'a`) at all depends on the borrow rules, which aren't designed yet. Labels use the same token either way.
+- **S30, supertraits.** How a trait requires another (`Ord` requires `Eq`). For example `trait: Eq { .. }`, or `Eq + trait { .. }`.
 - **Nested block comments.** The lexer nests `/* */` comments as Rust does, and this is still marked provisional in `trivia.rs`.

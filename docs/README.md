@@ -7,6 +7,8 @@
 | [Open questions](./open_questions.md) | Design decisions not made yet, and the list of settled ones |
 | [Lexer reference](./lexer_reference.md) | Research notes: SIMD scanning and keyword lookup in pierre's highlighter, and what carries over to Cyallo's lexer |
 | [Collector comparison](./gc_comparison.md) | Research notes: how Go, V8 and the JVM collect garbage, and what Cyallo takes from each |
+| [Type checking reference](./type_checking_reference.md) | Research notes: how Rust, Zig, Lean, Idris, C++ and Swift check types and evaluate type-level code, and the options this leaves for Cyallo's AIR checker |
 | [Code quality enforcements](./code_quality_enforcements.md) | Rules for writing code in this project |
-| [Playground](../playground/README.md) | The web page that shows the lexer's tokens and the parser's AST, and how it is built |
+| [Playground](../playground/README.md) | The web page that shows the tokens, AST, HIR and AIR of a source, and how it is built |
+| [`core`](../core/lib.ya) | The source of `core`, the library every component gets, with its lang items |
 | [Ingredients](./ingredients.md) | Third-party libraries and what each is for |

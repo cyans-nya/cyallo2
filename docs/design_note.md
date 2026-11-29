@@ -24,6 +24,8 @@ Cyallo is a *semi-dynamic* language. The syntax is like Rust's, but the language
 - Type reflection
 - Dynamic types (`dynamic { .. }`, `object { .. }`, traits), sped up with feedback vectors and inline caches
 - Pure functions (`fn`) beside general procedures (`proc`), and types built by `fn`s, as in Zig (see [Functions and procedures](#functions-and-procedures))
+- Traits and generics through `const` parameters, checked once against their bounds (see [Traits and generics](#traits-and-generics))
+- Components with no ambient authority: `core` everywhere, everything else through worlds and bindings (see [Components and `core`](#components-and-core))
 - Isolation of untrusted code, with resource limits per group (see [Resource groups](#resource-groups))
 
 ## When errors are reported
@@ -342,6 +344,109 @@ Purity also helps the JIT: two identical calls can be merged, a call whose resul
 
 **Changes from old cyallo.** Few: old `fn` was also pure, and could also panic and allocate. Old `proc` is the same as now.
 
+## Traits and generics
+
+Generics have one mechanism, `const` parameters ([Types built by functions](#types-built-by-functions)). This section says how they are bounded, inferred and checked, and how traits and `impl`s work with them. The syntax is in [Syntax](./syntax.md#generics).
+
+### Checking
+
+**A generic body is checked once, against its bounds**, as in Rust, not once per instantiation as in Zig. Inside the body, a `T` can only be used as its bounds allow. The reason is components: when one component calls a generic routine another exports, a type error must be reported in the component that wrote the body, not in a caller who never saw it. Zig can check each instantiation because it has no component boundary.
+
+A type-building `fn` is checked once like any other `fn`. Its calls are cached by their arguments ([Types built by functions](#types-built-by-functions)), so `const` arguments must be comparable and hashable.
+
+### Bounds and inferred parameters
+
+**A bound is written where the parameter's type goes**: `const T: Ord` is a type that implements `Ord`, and `const T: Eq + Hash` one that implements both. `type` is the bound with no requirements, so `const T: type` keeps its meaning. A bare trait name can't mean anything else there, because a value whose type is a trait is written `dyn Ord`. No `where` clause is needed.
+
+**Inferred parameters go in brackets** after the routine's name; explicit ones stay in the parentheses. Brackets are shorthand for "inferred `const` parameter", so there is still one mechanism:
+
+```rust
+fn max[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
+max(1, 2);                      // T inferred as i32
+max::[i64](1, 2);               // T given explicitly
+x.parse::[i32]();               // on a method
+impl[T: Display] Display for List(T) { .. }
+```
+
+**Explicit instantiation is `::[..]`.** `::` already means "resolved statically" (in old cyallo, `::` resolves at link time and `.` is a value or runtime lookup), and instantiation is static. A plain `e[..]` is always indexing, whatever `e` is, so a callable or indexable value never makes `e[..]` ambiguous.
+
+**`e.[..]` is dynamic specialization**, through a `Specialize` trait, as `e[..]` is indexing through an indexing trait. It is the runtime counterpart of `::[..]`, for values whose specialization is only known at runtime. Its signature and details are open ([Q21](./open_questions.md#q21-specialize)).
+
+### Associated constants and traits built by functions
+
+Traits use two tools, with Rust's split between them:
+
+- **An associated `const` item** is a type (or value) the implementing type decides: an iterator's `Item`, an operator's `Output`, the `Residual` behind `?`.
+- **A trait built by a `fn`** takes types the user of the trait decides: `fn From(const T: type) -> trait { .. }`, or an `Add(Rhs)`. Traits are values, so this needs no extra feature.
+
+```rust
+const Iterator = trait {
+    const Item: type;
+    proc next(&mut self) -> Option(Self::Item);
+};
+impl Iterator for Counter {
+    const Item = u32;
+    proc next(&mut self) -> Option(u32) { .. }
+}
+```
+
+If `Item` were a parameter, a type could implement `Iterator(u32)` and `Iterator(i64)` at once, and `for x in it` couldn't tell which item type it gets.
+
+### Type identity
+
+**A record is nominal when it is named**: a record that is the value of a `const` item, or the result of a type-building `fn`, is a new type. Its identity is the instance that declared it, the declaration, and the `const` arguments of the call that built it, so `List(i32)` is the same type every time. **A record written inline**, for example in a signature (`fn f(p: record { x: f64 })`), **is structural**: field names and field types. A nominal record converts to a structural one with the same fields.
+
+This keeps old cyallo's useful split: plain data crosses isolated instances as a structural record, while a named record stays with the instance that declared it and can keep its invariants.
+
+**`impl`s go on nominal types only.** A structural record belongs to no component, so under the orphan rule below no component could own an `impl` for it, and `impl Trait for record { .. }` is rejected.
+
+### `impl`s and coherence
+
+**Rust's orphan rule, applied per component:** an `impl` must be in the component that declares the trait or the one that declares the type. Otherwise two components could each implement a foreign trait for a foreign type, and loading both would conflict.
+
+- **Default method bodies** in traits are allowed, as in Rust.
+- **Calling through `dyn`** follows Rust's rules: a method with `const` parameters, or one that returns `Self`, isn't in the vtable. A trait method declares whether it is a `fn` or a `proc` ([Functions and procedures](#functions-and-procedures)).
+- **Supertraits** (`Ord` requires `Eq`) are wanted, but their syntax is open ([Syntax](./syntax.md#still-open)).
+- *Suggestion, not decided:* **`dynamic { .. }` names no traits.** It is structural and traits are nominal. Several traits together are `dyn A + B`, and whether a `dynamic` value implements a trait is checked at runtime with `as? dyn Logger`, which the value's type descriptor can answer.
+
+### How generic code runs
+
+**Each instantiation gets its own code** (monomorphization): its own AIR, MIR and bytecode. Trace maps already belong to each instantiation ([Finding every `gc` pointer](#finding-every-gc-pointer)), and AIR runs only for reachable declarations, so the extra code stays small. **Later, possibly:** Swift-style witness tables (size, alignment, copy, trace map, methods) passed at runtime, so one body serves every instantiation, with the JIT specializing hot ones.
+
+**Changes from old cyallo.** Old cyallo wrote generics Rust's way (`Result<T, E>`, `view<T>`); now they are `const` parameters, `[T: Ord]` and `::[..]`. Old anonymous records were structural even when bound to a name; now a named record is nominal.
+
+## Components and `core`
+
+A **component** is one module tree, found from an entry file by following explicit `mod` declarations ([Finding the files](#pipeline-overview)). It is the unit that is loaded, isolated and limited: a [resource group](#resource-groups) is typically a loaded component and every task it starts. Old cyallo made the file tree the module tree, found by probing for files; Cyallo keeps explicit `mod`.
+
+### `core`, `std` and `unsafe`
+
+- **`core` is given to every component**, as Rust's `core` is. It is what old cyallo called the pure std modules: option, result, string, char, num, array, collections, cell, any, object, reflect, generator, gc, rc, mem, channel, and so on. A pure module affects only values passed to it or created by it, so it grants no authority.
+- **`std` holds the authority:** fs, net, io, time, random, task, runtime and module. A component gets these only through what its host binds or its world imports. A module that would mix pure and authority-bearing operations is split between the two.
+- **Unmanaged memory and other unchecked operations are a dedicated `unsafe` component**, given only to the init guest (the root component that `cyallo run` or an embedder starts). It replaces old cyallo's `mem::manual`. The init guest can pass it on, but a component never has it unless it was handed over. `unsafe { .. }` blocks ([Syntax](./syntax.md#modules-and-items)) still mark where it is called.
+
+**Lang items are bound by attributes in `core`'s source**, as in rustc: `#[lang = "Range"]` on the item that implements `<lang Range>`. The compiler finds lang items by the attribute, never by name, so a user's own `Range` can't replace one ([HIR](#hir)).
+
+### Worlds
+
+A **world** is the contract between a component and whoever loads it: what the component may import (other components' exports, and `std` modules) and what it exports. It is a `const` item, as every named type is, usually in an SDK that both sides share:
+
+```rust
+const Extension = world {
+    import std::io;
+    import api;
+    export proc activate(ctx: api::Context) -> Result(dyn api::Instance, api::Error);
+};
+```
+
+- `world`, `import`, `export` and `include` are **contextual words**, meaningful only inside `world { .. }`. None of them is a keyword.
+- **A component names its world with an attribute**: `#![world(host_sdk::Extension)]` at the top of its entry file. *Assumed:* an inner attribute (Rust's `#![..]`), since it applies to the whole module tree rather than to one item.
+- The rest of old cyallo's world design is the starting point but isn't reviewed yet: SDK packages, generated `W::Env` and `W::Exports`, opaque types, versioning and the load handshake ([Q22](./open_questions.md#q22-components-and-worlds)).
+
+### Loading
+
+Loading a component at runtime is needed, but not immediately. The place it goes is old cyallo's last revision: `std::module::load(loader.entry("lib.ya"), bindings)`, where a loader supplies the files and the bindings are the only names the child gets beyond `core` and its own files. A child can only receive bindings its parent holds, so authority only shrinks. See [Q22](./open_questions.md#q22-components-and-worlds).
+
 ## Concurrency
 
 **Tasks are M:N**, like Go's goroutines and the JVM's virtual threads: many lightweight tasks share memory and run on a few OS threads, called *carriers*. A task can move to another carrier when it is resumed.
@@ -392,7 +497,7 @@ Native code runs on the carrier's own stack. Two facts shape the rules: while na
 
 **Foreign (C) code gets raw pointers only to memory that never moves**:
 
-- **Unmanaged memory** from `std::unsafe`, which is allocated and freed explicitly; or
+- **Unmanaged memory** from the [`unsafe` component](#core-std-and-unsafe), which is allocated and freed explicitly; or
 - **A pinned `gc` value** (`pinned gc T`).
 
 So a foreign function that keeps a pointer after it returns, or calls back into Cyallo, never holds a pointer into a task stack. *Suggestion, not decided:* a pointer into the task's stack could still be allowed for foreign functions declared to do neither, such as `read` and `write`. During such a call the stack can't move, because the task is pinned and no Cyallo code runs on it. Undeclared foreign functions would be assumed to do both, matching how undeclared functions are assumed to block.
@@ -410,11 +515,11 @@ So a foreign function that keeps a pointer after it returns, or calls back into 
 
 ### Isolation and channels
 
-**The host can isolate untrusted code.** It loads a component and gives it only the capabilities it chooses. In old cyallo, component worlds, the module loading environment (`std::module::load` with explicit bindings) and scopes served this purpose: a loaded component had no ambient authority. How much of that carries over is [Q19](./open_questions.md#q19-isolation-and-channels).
+**The host can isolate untrusted code.** It loads a component and gives it only the capabilities it chooses. In old cyallo, component worlds, the module loading environment (`std::module::load` with explicit bindings) and scopes served this purpose: a loaded component had no ambient authority. What carries over is in [Components and `core`](#components-and-core); the parts still open are [Q22](./open_questions.md#q22-components-and-worlds).
 
 `fn` and `proc` fit this: a `fn` has no authority at all, so it is safe to run from untrusted code apart from the resources it uses, which its group limits.
 
-**Isolation inside a process has limits.** It is only as strong as the interpreter and the JIT tiers, so untrusted code must never get `std::unsafe` or foreign functions. It also doesn't stop side channels: Spectre-style attacks let hostile JIT code read other memory in the same process, which is why V8 isolates hostile sites in separate processes. So code that is *untrusted but not hostile* can share a process, and *hostile* code needs a process of its own.
+**Isolation inside a process has limits.** It is only as strong as the interpreter and the JIT tiers, so untrusted code must never get the [`unsafe` component](#core-std-and-unsafe) or foreign functions. It also doesn't stop side channels: Spectre-style attacks let hostile JIT code read other memory in the same process, which is why V8 isolates hostile sites in separate processes. So code that is *untrusted but not hostile* can share a process, and *hostile* code needs a process of its own.
 
 **So tasks and processes talk through channels**, with the same channel working within a process and across processes. What a message may carry is not decided. *Suggestion, not decided:*
 
@@ -490,7 +595,7 @@ bytecode       register-based, + feedback vector
   └─▶ 4. performance JIT tier  Cranelift, opt_level = speed
 ```
 
-**Finding the files.** Modules are declared explicitly. *Assumed (from old cyallo):* `mod math;` means `math.ya` or `math/mod.ya`. So the whole module tree is known by following `mod` declarations from the entry file, without running anything. That is why every file can be lexed, parsed and lowered to HIR up front and in parallel. The later stages can then rely on the whole tree being there, and run only for declarations reachable from the entry point. Unreachable declarations never get past HIR. MIR and bytecode could additionally be built lazily, on a function's first call; that is not decided.
+**Finding the files.** Modules are declared explicitly. *Assumed (from old cyallo):* `mod math;` means `math.ya` or `math/mod.ya`, in the directory of the module that declares it, and `math`'s own modules are in `math/`; both files present is an error. So the whole module tree is known by following `mod` declarations from the entry file, without running anything. That is why every file can be lexed, parsed and lowered to HIR up front and in parallel. The later stages can then rely on the whole tree being there, and run only for declarations reachable from the entry point. Unreachable declarations never get past HIR. MIR and bytecode could additionally be built lazily, on a function's first call; that is not decided.
 
 ### Bytecode
 
@@ -619,7 +724,7 @@ Below, a lang item is written `<lang Range>`. Tools that display HIR (pretty pri
 
 - `<_n>` stands for a compiler-generated binding. It is hygienic: user code cannot name it or collide with it.
 - Every generated node keeps the span of the source construct it came from, plus a marker of which desugaring produced it (for example `Desugaring::ForLoop`). Diagnostics then point at, and talk about, the code the user actually wrote.
-- Names of lang items below follow Rust's until Cyallo's `core` is designed.
+- Names of lang items below follow Rust's until Cyallo's `core` is designed. Each is bound by a `#[lang = ".."]` attribute on its item in `core` ([Components and `core`](#core-std-and-unsafe)).
 
 #### `for` loops
 
@@ -712,6 +817,17 @@ or **AIR**
 HIR together with type information. AIR keeps HIR's tree shape. Building the control-flow graph (MIR) comes after it, because MIR's decisions need types: whether an operand is `copy` or `move`, and whether `.foo` is a fixed-offset field or a dynamic property lookup.
 
 AIR is built before running, for every declaration reachable from the entry point. This is where type errors are found.
+
+**What is built so far** (`crates/cyallo-air`), everything before type checking:
+
+1. **Loading.** A component's module tree is read through a loader (in memory, or a directory), following `mod` items from the entry file, one level of the tree at a time. The files of one level are lexed, parsed and lowered to HIR in parallel, one thread per core, and then added in declaration order, so ids don't depend on timing. All files share one interner. `core` is embedded and loaded first, and bound under the name `core`.
+2. **Module scopes.** *Assumed (follows from S3):* one namespace per module, since every named type is a `const` item. `use` items are resolved together, repeating until no more resolve, so their order doesn't matter. An explicit item or import shadows a glob import. A path starts at `crate`, `self`, `super`, `Self`, a name in the module, another component bound by name (`core`), or a built-in type.
+3. **Names in items.** *Assumed (follows Rust):* a `let` binding is visible after its statement, a match arm's bindings in its guard and body, an `if let`'s bindings in its `then` block. A bare name in a pattern that names a `const` is a path pattern. Generic and `const` parameters are locals. `Shape::Rect` resolves to the variant when `Shape` is a `const` item whose value is an `enum`. A path that goes on into something only types can show (`T::Item`, `Self::Some`, `i64::MIN`) is kept for type checking. Method and field names, and labels, are not resolved.
+4. **Lang items.** Items in `core` marked `#[lang = "Name"]` are bound to the lang items HIR generates. *Assumed:* a lang item that is a member (`Iterator::next`, `Option`'s `Some`) is found by name inside the marked item, since variants and trait members can't carry attributes.
+5. **Reachability.** The declarations referenced from `proc main()`, transitively, including lang items that desugared code names. An `impl` is reached when the item its self type names is reached (and its trait, for a trait `impl`); until types resolve method calls, all of its methods are kept.
+6. **Jumps.** Each `break` and `continue` is matched to the loop or labeled block it leaves, with Rust's rules checked (see [Q24](./open_questions.md#q24-provisional-choices-in-the-front-end)). Loops are recognised in HIR's desugared form by their markers.
+
+The built-in types are, *assumed*, Rust's primitive types plus `string` and `type`. Visibility is not checked yet, and the inside of `world { .. }` is not resolved. The open points are in [Q23](./open_questions.md#q23-core-and-name-resolution).
 
 ### MIR
 
@@ -819,9 +935,12 @@ These are named in the features above or in [Ingredients](./ingredients.md), but
 - The concurrent collector's implementation: span allocator, mark loop, sweeper
 - Borrow rules for `&` / `&mut`. The rules above about *where* a reference may be stored (frame-local interior references, stack references kept in their own stack) are checked in AIR. Whether Rust-like aliasing and lifetime rules exist as well is not decided
 - Type reflection: what is reflectable and how it is represented at runtime
-- Name resolution across modules
+- Name resolution: the prelude, what a private item is visible to, and how the variants of a type built by a `fn` are named ([Q23](./open_questions.md#q23-core-and-name-resolution))
+- Type checking (AIR's second half)
 - Error handling: `Result`, which types implement the `Try` lang items behind `?`, and how panics are caught. Panics are catchable, including a panic that starts in a `fn`
 - The channel API, and the message format between processes
 - Diagnostics conventions with `oxc_diagnostics`
-- The few syntax points still open, listed at the end of [Syntax](./syntax.md): marking inferred `const` parameters and their trait bounds, and lifetimes
-- The `std::unsafe` API for unmanaged memory
+- The few syntax points still open, listed at the end of [Syntax](./syntax.md): supertraits, lifetimes and nested comments
+- The `unsafe` component's API for unmanaged memory
+- The `Specialize` trait behind `e.[..]` ([Q21](./open_questions.md#q21-specialize))
+- Worlds in detail, and runtime loading ([Q22](./open_questions.md#q22-components-and-worlds))
