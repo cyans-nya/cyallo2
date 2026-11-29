@@ -597,6 +597,11 @@ The lexer produces a token stream. Token recognition is sped up with Rust nightl
 - Use spans to refer to source code. Don't allocate new strings.
 - **Identifiers are interned.** Each distinct name is stored once and given a small integer symbol, so comparing two names is one integer comparison. Tokens and AST nodes still keep spans for diagnostics. Files are processed in parallel, so the interner must be safe to share between threads (for example sharded, or lock-free).
 - Nodes are arena-allocated and refer to each other by index, for example a typed index such as `ExprId(u32)` rather than a bare `usize`.
+- **The parser is written by hand**: recursive descent for items and statements, and Pratt parsing (precedence climbing) for expressions, as rustc, rust-analyzer and Zig do. It follows [Syntax](./syntax.md).
+- **It builds a typed AST**, not a lossless syntax tree. The lexer keeps whitespace and comments as tokens, so a lossless tree for editors or a formatter can be added later without changing the lexer.
+- **It recovers from errors.** Syntax errors are reported for every file up front, and the language server needs a tree for broken code. On an error the parser records a typed diagnostic, skips to a safe token (`;`, `}`, or the start of the next item), and leaves an `Error` node in the tree.
+- **It is built in three steps**, each reviewed on its own: expressions, types and patterns; then statements and blocks; then items (`const`, `fn` and `proc`, `impl`, `mod`, `use`, attributes).
+- **Tests compare a printed tree with expected text**, and `proptest` checks that on any input the parser never panics and always finishes.
 
 ### HIR
 
@@ -666,7 +671,7 @@ becomes
 loop { if let Some(item) = iter.next() { … } else { break } }
 ```
 
-If `if let` is later lowered to `match`, this becomes `loop { match <expr> { <pat> => <body>, _ => break } }`.
+`if let` itself is **not** desugared: it stays an `if` whose condition is a `let`, as in rustc's HIR. That form also covers `let` chains (`if let A = a && let B = b`).
 
 #### Range literals
 
@@ -680,6 +685,25 @@ If `if let` is later lowered to `match`, this becomes `loop { match <expr> { <pa
 | `..` | `<lang RangeFull>` |
 
 The set and the field names follow Rust's new `core::range` types, which use `last` for an inclusive end.
+
+#### The `?` operator
+
+```rust
+<expr>?
+```
+
+becomes
+
+```rust
+match <lang Try::branch>(<expr>) {
+    <lang ControlFlow::Continue>(<_1>) => <_1>,
+    <lang ControlFlow::Break>(<_2>) => return <lang FromResidual::from_residual>(<_2>),
+}
+```
+
+- The `return` leaves the innermost routine or closure, as in Rust.
+- *Assumed (follows Rust):* the lang items are Rust's `Try`, `ControlFlow` and `FromResidual`, so `?` works on any type that implements them, not only `Result` and `Option`. Which types implement them belongs to the error-handling design, which isn't done yet (see [Not yet designed](#not-yet-designed)).
+- The generated nodes carry the `QuestionMark` marker, so a type error can talk about `?` rather than the hidden `match`.
 
 ### Analyzed IR
 
@@ -796,7 +820,7 @@ These are named in the features above or in [Ingredients](./ingredients.md), but
 - Borrow rules for `&` / `&mut`. The rules above about *where* a reference may be stored (frame-local interior references, stack references kept in their own stack) are checked in AIR. Whether Rust-like aliasing and lifetime rules exist as well is not decided
 - Type reflection: what is reflectable and how it is represented at runtime
 - Name resolution across modules
-- Error handling: `Result`, and how panics are caught. Panics are catchable, including a panic that starts in a `fn`
+- Error handling: `Result`, which types implement the `Try` lang items behind `?`, and how panics are caught. Panics are catchable, including a panic that starts in a `fn`
 - The channel API, and the message format between processes
 - Diagnostics conventions with `oxc_diagnostics`
 - The few syntax points still open, listed at the end of [Syntax](./syntax.md): marking inferred `const` parameters and their trait bounds, and lifetimes

@@ -1,0 +1,116 @@
+//! Types, lowered one to one. An expression inside a type (an array length,
+//! a `const` argument) is lowered behind a jump barrier: whether a `break`
+//! there could leave a loop outside the type is not HIR's question.
+
+use cyallo_parser::ast::{self, TypeKind as A};
+
+use super::{JumpScope, Lowerer};
+use crate::hir::{ConstArg, ExprId, List, ShapeField, Type, TypeId, TypeKind, Variant};
+
+impl Lowerer<'_> {
+    /// Lowers the type `id`.
+    pub(crate) fn ty(&mut self, id: ast::TypeId) -> TypeId {
+        let ty = *self.ast.ty(id);
+        let kind = match ty.kind {
+            A::Error => TypeKind::Error,
+            A::Path { path, args } => TypeKind::Path {
+                path: self.path(path),
+                args: args.map(|args| self.const_args(args)),
+            },
+            A::Paren(inner) => TypeKind::Paren(self.ty(inner)),
+            A::Tuple(elems) => TypeKind::Tuple(self.types(elems)),
+            A::Array { elem, len } => TypeKind::Array {
+                elem: self.ty(elem),
+                len: self.type_expr(len),
+            },
+            A::Slice(elem) => TypeKind::Slice(self.ty(elem)),
+            A::Ref { mutable, inner } => TypeKind::Ref {
+                mutable,
+                inner: self.ty(inner),
+            },
+            A::Pointer { kind, inner } => TypeKind::Pointer {
+                kind,
+                inner: self.ty(inner),
+            },
+            A::Dyn(inner) => TypeKind::Dyn(self.ty(inner)),
+            A::Shape { kind, fields, open } => TypeKind::Shape {
+                kind,
+                fields: self.shape_fields(fields),
+                open,
+            },
+            A::Enum(variants) => TypeKind::Enum(self.variants(variants)),
+            A::Trait(items) => TypeKind::Trait(self.items(items)),
+            A::Routine { kind, params, ret } => TypeKind::Routine {
+                kind,
+                params: self.types(params),
+                ret: self.opt_ty(ret),
+            },
+        };
+        self.hir.alloc_type(Type {
+            kind,
+            span: ty.span,
+        })
+    }
+
+    /// Lowers an optional type.
+    pub(crate) fn opt_ty(&mut self, id: Option<ast::TypeId>) -> Option<TypeId> {
+        id.map(|id| self.ty(id))
+    }
+
+    /// Lowers a list of types, in order.
+    fn types(&mut self, list: ast::List<ast::TypeId>) -> List<TypeId> {
+        let ast = self.ast;
+        let ids = ast.list(list).iter().map(|&id| self.ty(id)).collect();
+        self.list(ids)
+    }
+
+    /// Lowers an expression that is part of a type.
+    fn type_expr(&mut self, id: ast::ExprId) -> ExprId {
+        self.with_scope(JumpScope::Barrier, |l| l.expr(id))
+    }
+
+    /// Lowers the arguments of a type-building call.
+    fn const_args(&mut self, list: ast::List<ast::ConstArg>) -> List<ConstArg> {
+        let ast = self.ast;
+        let args = ast
+            .list(list)
+            .iter()
+            .map(|&arg| match arg {
+                ast::ConstArg::Type(ty) => ConstArg::Type(self.ty(ty)),
+                ast::ConstArg::Expr(expr) => ConstArg::Expr(self.type_expr(expr)),
+            })
+            .collect();
+        self.list(args)
+    }
+
+    /// Lowers the fields of a shape type.
+    fn shape_fields(&mut self, list: ast::List<ast::ShapeField>) -> List<ShapeField> {
+        let ast = self.ast;
+        let fields = ast
+            .list(list)
+            .iter()
+            .map(|field| ShapeField {
+                name: field.name,
+                optional: field.optional,
+                ty: self.ty(field.ty),
+                span: field.span,
+            })
+            .collect();
+        self.list(fields)
+    }
+
+    /// Lowers the variants of an enum type.
+    fn variants(&mut self, list: ast::List<ast::Variant>) -> List<Variant> {
+        let ast = self.ast;
+        let variants = ast
+            .list(list)
+            .iter()
+            .map(|variant| Variant {
+                name: variant.name,
+                payload: self.opt_ty(variant.payload),
+                span: variant.span,
+            })
+            .collect();
+        self.list(variants)
+    }
+}

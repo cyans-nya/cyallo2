@@ -1,0 +1,189 @@
+//! Operators, literals, paths, postfix forms and precedence.
+
+use crate::common::{check_all, expr};
+
+#[test]
+fn literals_and_paths() {
+    check_all(
+        expr,
+        &[
+            ("1", "1"),
+            ("1.5e3", "1.5e3"),
+            ("\"s\\n\"", "\"s\\n\""),
+            ("b'x'", "b'x'"),
+            ("true", "true"),
+            ("a", "a"),
+            ("a::b::c", "a::b::c"),
+            ("crate::a", "crate::a"),
+            ("self::a", "self::a"),
+            ("super::super::a", "super::super::a"),
+            ("Self::new", "Self::new"),
+            ("std::gc::pin", "std::gc::pin"),
+            ("std::unsafe::f", "std::unsafe::f"),
+            ("self", "self"),
+            ("_", "_"),
+        ],
+    );
+}
+
+#[test]
+fn precedence_follows_rust() {
+    check_all(
+        expr,
+        &[
+            ("1 + 2 * 3", "(+ 1 (* 2 3))"),
+            ("1 * 2 + 3", "(+ (* 1 2) 3)"),
+            ("a - b - c", "(- (- a b) c)"),
+            ("a << b + c", "(<< a (+ b c))"),
+            ("a & b ^ c | d", "(| (^ (& a b) c) d)"),
+            ("a == b && c != d || e", "(|| (&& (== a b) (!= c d)) e)"),
+            ("a || b && c", "(|| a (&& b c))"),
+            ("a < b + 1", "(< a (+ b 1))"),
+            ("-a * b", "(* (neg a) b)"),
+            ("!a.b", "(! (. a b))"),
+            ("*a?", "(deref (? a))"),
+            ("&a", "(& a)"),
+            ("&mut a", "(&mut a)"),
+            ("&&a", "(& (& a))"),
+            ("&&mut a", "(& (&mut a))"),
+            ("-x as u32", "(as (neg x) u32)"),
+            ("a as u8 + 1", "(+ (as a u8) 1)"),
+            ("a * b as f64", "(* a (as b f64))"),
+        ],
+    );
+}
+
+#[test]
+fn assignment_is_right_to_left() {
+    check_all(
+        expr,
+        &[
+            ("a = b = c", "(= a (= b c))"),
+            ("a += 1", "(+= a 1)"),
+            ("a <<= b | c", "(<<= a (| b c))"),
+            ("a = b..c", "(= a (.. b c))"),
+            ("a.b = c + 1", "(= (. a b) (+ c 1))"),
+        ],
+    );
+}
+
+#[test]
+fn casts() {
+    check_all(
+        expr,
+        &[
+            ("x as i32", "(as x i32)"),
+            ("v as? gc Point", "(as? v (gc Point))"),
+            (
+                "o as? gc dynamic { name: string }",
+                "(as? o (gc (dynamic (name string))))",
+            ),
+            ("v.foobar as? i32", "(as? (. v foobar) i32)"),
+            ("a as? T as U", "(as (as? a T) U)"),
+            ("x as i32 < y", "(< (as x i32) y)"),
+        ],
+    );
+}
+
+#[test]
+fn postfix_forms() {
+    check_all(
+        expr,
+        &[
+            ("f()", "(call f)"),
+            ("f(a, b,)", "(call f a b)"),
+            ("a.b.c", "(. (. a b) c)"),
+            ("a.m(1)", "(method a m 1)"),
+            ("a.0", "(. a 0)"),
+            ("a.0.1", "(. (. a 0) 1)"),
+            ("a[i][j]", "(index (index a i) j)"),
+            ("f(x)?.y", "(. (? (call f x)) y)"),
+            ("std::gc::pin(x)", "(call std::gc::pin x)"),
+            ("List(i32)", "(call List i32)"),
+        ],
+    );
+}
+
+#[test]
+fn ranges() {
+    check_all(
+        expr,
+        &[
+            ("a..b", "(.. a b)"),
+            ("a..=b", "(..= a b)"),
+            ("a..", "(.. a ~)"),
+            ("..b", "(.. ~ b)"),
+            ("..=b", "(..= ~ b)"),
+            ("..", "(.. ~ ~)"),
+            ("a + 1..b * 2", "(.. (+ a 1) (* b 2))"),
+            ("a..b || c", "(.. a (|| b c))"),
+            ("(a..)", "(paren (.. a ~))"),
+            ("f(..)", "(call f (.. ~ ~))"),
+        ],
+    );
+}
+
+#[test]
+fn aggregates() {
+    check_all(
+        expr,
+        &[
+            ("()", "(tuple)"),
+            ("(a)", "(paren a)"),
+            ("(a,)", "(tuple a)"),
+            ("(a, b)", "(tuple a b)"),
+            ("[]", "(array)"),
+            ("[1, 2, 3]", "(array 1 2 3)"),
+            ("[0; 16]", "(repeat 0 16)"),
+        ],
+    );
+}
+
+#[test]
+fn zig_style_literals() {
+    check_all(
+        expr,
+        &[
+            (".{}", "(.{})"),
+            (".{ hello: 42 }", "(.{} (hello 42))"),
+            (".{ a: 1, b, }", "(.{} (a 1) (b))"),
+            (".{ a: 1, .. }", "(.{} (a 1) ..)"),
+            (".{ a: 1, ..base }", "(.{} (a 1) (.. base))"),
+            ("Point{ x: 1.0, y: 2.0 }", "(lit Point (x 1.0) (y 2.0))"),
+            ("a::Point{ x }", "(lit a::Point (x))"),
+            ("gc .{ name: \"Ada\" }", "(gc (.{} (name \"Ada\")))"),
+            ("rc .{ a: 1 }", "(rc (.{} (a 1)))"),
+            ("gc Point{ x: 1 }", "(gc (lit Point (x 1)))"),
+        ],
+    );
+}
+
+#[test]
+fn allocation_and_delete_bind_like_prefix_operators() {
+    check_all(
+        expr,
+        &[
+            ("gc a + b", "(+ (gc a) b)"),
+            ("delete o.score", "(delete (. o score))"),
+            ("delete o.score?", "(delete (? (. o score)))"),
+            ("delete a.b + 1", "(+ (delete (. a b)) 1)"),
+        ],
+    );
+}
+
+#[test]
+fn types_in_expression_position() {
+    check_all(
+        expr,
+        &[
+            (
+                "record { len: usize, items: [T; 16] }",
+                "(type (record (len usize) (items (array T 16))))",
+            ),
+            ("dynamic { a?: T, .. }", "(type (dynamic (a? T) ..))"),
+            ("weak gc T", "(type (weak-gc T))"),
+            ("fn(i32) -> i32", "(type (fn (params i32) -> i32))"),
+            ("dyn Logger", "(type (dyn Logger))"),
+        ],
+    );
+}

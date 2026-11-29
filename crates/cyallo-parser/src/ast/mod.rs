@@ -1,0 +1,430 @@
+//! The typed AST: nodes in arenas, linked by typed indices.
+//!
+//! Expressions, types, patterns, statements and items each live in their
+//! own arena and are named by [`ExprId`], [`TypeId`], [`PatId`],
+//! [`StmtId`] and [`ItemId`]. A node's children that come in a sequence
+//! (call arguments, tuple elements, match arms) are a [`List`]: a range in
+//! a per-kind pool, so a node never owns a `Vec`.
+//!
+//! Every node keeps its [`Span`]. Names are [`Symbol`]s from the lexer's
+//! interner, and literal values are read from the source through the span,
+//! so the AST holds no strings.
+//!
+//! Accessors never panic. An id or list from another `Ast` gives a shared
+//! `Error` node or an empty slice instead.
+
+mod expr;
+mod item;
+mod pat;
+mod stmt;
+mod ty;
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use cyallo_lexer::{Span, Symbol};
+
+pub use expr::{
+    AllocKind, AssignOp, BinaryOp, Capture, CaptureMode, CaptureTarget, CastKind, Closure,
+    ClosureKind, ClosureParam, Expr, ExprKind, FieldInit, LiteralRest, MatchArm, Safety, UnaryOp,
+};
+pub use item::{
+    Attribute, File, Item, ItemKind, Param, ParamKind, Routine, SelfMode, UseTree, UseTreeKind,
+    Variant, Visibility,
+};
+pub use pat::{BindingMode, FieldPat, Pat, PatKind};
+pub use stmt::{Stmt, StmtKind};
+pub use ty::{ConstArg, PointerKind, RoutineKind, ShapeField, ShapeKind, Type, TypeKind};
+
+/// Converts an arena length to a `u32` index.
+///
+/// Nodes are bounded by a small multiple of the tokens, and a source is at
+/// most `u32::MAX` bytes, so this only saturates on inputs far larger than
+/// memory allows. It saturates instead of panicking, as `Span::new` does.
+fn to_index(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Index of an expression in an [`Ast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ExprId(u32);
+
+/// Index of a type in an [`Ast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TypeId(u32);
+
+/// Index of a pattern in an [`Ast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PatId(u32);
+
+/// Index of a statement in an [`Ast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StmtId(u32);
+
+/// Index of an item in an [`Ast`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ItemId(u32);
+
+impl ExprId {
+    /// The position in the expression arena.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+impl TypeId {
+    /// The position in the type arena.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+impl PatId {
+    /// The position in the pattern arena.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+impl StmtId {
+    /// The position in the statement arena.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+impl ItemId {
+    /// The position in the item arena.
+    pub fn index(self) -> u32 {
+        self.0
+    }
+}
+
+/// A sequence of `T` stored in the [`Ast`]: a start and a length in the
+/// pool for `T`. Read it with [`Ast::list`].
+pub struct List<T> {
+    start: u32,
+    len: u32,
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> List<T> {
+    /// The empty list.
+    pub const EMPTY: Self = Self {
+        start: 0,
+        len: 0,
+        marker: PhantomData,
+    };
+
+    /// Number of items.
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+
+    /// True if the list has no items.
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+// Written by hand: a derive would require `T: Clone` and so on, but a list
+// is only two numbers whatever `T` is.
+impl<T> Clone for List<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for List<T> {}
+
+impl<T> PartialEq for List<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start && self.len == other.len
+    }
+}
+
+impl<T> Eq for List<T> {}
+
+impl<T> fmt::Debug for List<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "List({}+{})", self.start, self.len)
+    }
+}
+
+/// A name and where it was written.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ident {
+    /// The interned name.
+    pub name: Symbol,
+    /// The identifier token.
+    pub span: Span,
+}
+
+/// A loop or block label, `'name`.
+///
+/// The lexer interns identifiers but not lifetimes, so a label is only its
+/// span; its text is the source at that span, quote included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Label {
+    /// The lifetime token, quote included.
+    pub span: Span,
+}
+
+/// What a path segment names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SegmentName {
+    /// An identifier.
+    Ident(Symbol),
+    /// `crate`, only as the first segment.
+    Crate,
+    /// `super`, at the start, possibly repeated.
+    Super,
+    /// `self`, only as the first segment.
+    SelfValue,
+    /// `Self`, only as the first segment.
+    SelfType,
+}
+
+/// One segment of a path such as `a::b::c`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PathSegment {
+    /// What the segment names.
+    pub name: SegmentName,
+    /// The segment's token.
+    pub span: Span,
+}
+
+/// A path, `a`, `a::b::c` or `crate::a`. Never empty after parsing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Path {
+    /// The segments, in order.
+    pub segments: List<PathSegment>,
+    /// From the first segment to the last.
+    pub span: Span,
+}
+
+/// The kind of a literal token. Its value is the source text at the span.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LitKind {
+    /// An integer, with an optional suffix.
+    Int,
+    /// A float, with an optional suffix.
+    Float,
+    /// A text string.
+    Str,
+    /// A byte string.
+    ByteStr,
+    /// A character.
+    Char,
+    /// A byte.
+    Byte,
+    /// `true` or `false`.
+    Bool(bool),
+}
+
+/// Whether a range includes its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RangeKind {
+    /// `a..b`: the end is excluded.
+    HalfOpen,
+    /// `a..=b`: the end is included.
+    Inclusive,
+}
+
+/// Item kinds that the AST stores in lists. Implemented for every type that
+/// can appear in a [`List`].
+pub trait ListItem: Sized {
+    /// Every item of this kind in `ast`, in the order they were added.
+    fn pool(ast: &Ast) -> &[Self];
+}
+
+/// The mutable side of [`ListItem`], for the parser only.
+pub(crate) trait ListStore: ListItem {
+    /// The pool to append to.
+    fn pool_mut(ast: &mut Ast) -> &mut Vec<Self>;
+}
+
+/// A shared node for ids that do not belong to the `Ast` they are read from.
+static FOREIGN_EXPR: Expr = Expr {
+    kind: ExprKind::Error,
+    span: Span { start: 0, end: 0 },
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_TYPE: Type = Type {
+    kind: TypeKind::Error,
+    span: Span { start: 0, end: 0 },
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_PAT: Pat = Pat {
+    kind: PatKind::Error,
+    span: Span { start: 0, end: 0 },
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_STMT: Stmt = Stmt {
+    kind: StmtKind::Error,
+    span: Span { start: 0, end: 0 },
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_ITEM: Item = Item {
+    kind: ItemKind::Error,
+    attrs: List::EMPTY,
+    visibility: Visibility::Private,
+    span: Span { start: 0, end: 0 },
+};
+
+/// All nodes of one parse.
+#[derive(Clone, Debug, Default)]
+pub struct Ast {
+    exprs: Vec<Expr>,
+    types: Vec<Type>,
+    pats: Vec<Pat>,
+    stmts: Vec<Stmt>,
+    stmt_ids: Vec<StmtId>,
+    items: Vec<Item>,
+    item_ids: Vec<ItemId>,
+    item_params: Vec<Param>,
+    attributes: Vec<Attribute>,
+    use_trees: Vec<UseTree>,
+    variants: Vec<Variant>,
+    expr_ids: Vec<ExprId>,
+    type_ids: Vec<TypeId>,
+    pat_ids: Vec<PatId>,
+    segments: Vec<PathSegment>,
+    field_inits: Vec<FieldInit>,
+    field_pats: Vec<FieldPat>,
+    shape_fields: Vec<ShapeField>,
+    const_args: Vec<ConstArg>,
+    arms: Vec<MatchArm>,
+    captures: Vec<Capture>,
+    params: Vec<ClosureParam>,
+}
+
+impl Ast {
+    /// The expression `id`.
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        self.exprs.get(id.0 as usize).unwrap_or(&FOREIGN_EXPR)
+    }
+
+    /// The type `id`.
+    pub fn ty(&self, id: TypeId) -> &Type {
+        self.types.get(id.0 as usize).unwrap_or(&FOREIGN_TYPE)
+    }
+
+    /// The pattern `id`.
+    pub fn pat(&self, id: PatId) -> &Pat {
+        self.pats.get(id.0 as usize).unwrap_or(&FOREIGN_PAT)
+    }
+
+    /// The statement `id`.
+    pub fn stmt(&self, id: StmtId) -> &Stmt {
+        self.stmts.get(id.0 as usize).unwrap_or(&FOREIGN_STMT)
+    }
+
+    /// The item `id`.
+    pub fn item(&self, id: ItemId) -> &Item {
+        self.items.get(id.0 as usize).unwrap_or(&FOREIGN_ITEM)
+    }
+
+    /// The items of `list`.
+    pub fn list<T: ListItem>(&self, list: List<T>) -> &[T] {
+        let start = list.start as usize;
+        T::pool(self)
+            .get(start..start + list.len())
+            .unwrap_or_default()
+    }
+
+    /// Number of expressions.
+    pub fn expr_count(&self) -> usize {
+        self.exprs.len()
+    }
+
+    /// Adds an expression.
+    pub(crate) fn alloc_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
+        let id = ExprId(to_index(self.exprs.len()));
+        self.exprs.push(Expr { kind, span });
+        id
+    }
+
+    /// Adds a type.
+    pub(crate) fn alloc_type(&mut self, kind: TypeKind, span: Span) -> TypeId {
+        let id = TypeId(to_index(self.types.len()));
+        self.types.push(Type { kind, span });
+        id
+    }
+
+    /// Adds a pattern.
+    pub(crate) fn alloc_pat(&mut self, kind: PatKind, span: Span) -> PatId {
+        let id = PatId(to_index(self.pats.len()));
+        self.pats.push(Pat { kind, span });
+        id
+    }
+
+    /// Adds a statement.
+    pub(crate) fn alloc_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
+        let id = StmtId(to_index(self.stmts.len()));
+        self.stmts.push(Stmt { kind, span });
+        id
+    }
+
+    /// Adds an item.
+    pub(crate) fn alloc_item(&mut self, item: Item) -> ItemId {
+        let id = ItemId(to_index(self.items.len()));
+        self.items.push(item);
+        id
+    }
+
+    /// Moves `items` into the pool for `T`, contiguously.
+    pub(crate) fn alloc_list<T: ListStore>(&mut self, items: Vec<T>) -> List<T> {
+        if items.is_empty() {
+            return List::EMPTY;
+        }
+        let pool = T::pool_mut(self);
+        let start = to_index(pool.len());
+        let len = to_index(items.len());
+        pool.extend(items);
+        List {
+            start,
+            len,
+            marker: PhantomData,
+        }
+    }
+}
+
+/// Implements [`ListItem`] and [`ListStore`] for a type and its pool field.
+macro_rules! list_item {
+    ($item:ty, $field:ident) => {
+        impl ListItem for $item {
+            fn pool(ast: &Ast) -> &[Self] {
+                &ast.$field
+            }
+        }
+
+        impl ListStore for $item {
+            fn pool_mut(ast: &mut Ast) -> &mut Vec<Self> {
+                &mut ast.$field
+            }
+        }
+    };
+}
+
+list_item!(ExprId, expr_ids);
+list_item!(TypeId, type_ids);
+list_item!(PatId, pat_ids);
+list_item!(StmtId, stmt_ids);
+list_item!(ItemId, item_ids);
+list_item!(Param, item_params);
+list_item!(Attribute, attributes);
+list_item!(UseTree, use_trees);
+list_item!(Variant, variants);
+list_item!(PathSegment, segments);
+list_item!(FieldInit, field_inits);
+list_item!(FieldPat, field_pats);
+list_item!(ShapeField, shape_fields);
+list_item!(ConstArg, const_args);
+list_item!(MatchArm, arms);
+list_item!(Capture, captures);
+list_item!(ClosureParam, params);

@@ -255,6 +255,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyallo-hir"
+version = "0.1.0"
+dependencies = [
+ "cyallo-lexer",
+ "cyallo-parser",
+ "proptest",
+]
+
+[[package]]
 name = "cyallo-lexer"
 version = "0.1.0"
 dependencies = [
@@ -272,6 +281,14 @@ dependencies = [
  "lsp-types",
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "cyallo-parser"
+version = "0.1.0"
+dependencies = [
+ "cyallo-lexer",
+ "proptest",
 ]
 
 [[package]]

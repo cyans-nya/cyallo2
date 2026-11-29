@@ -1,0 +1,423 @@
+//! The HIR tree: nodes in arenas, linked by typed indices, as in the AST.
+//!
+//! The shape follows the AST one to one, except for the desugared
+//! constructs: HIR has no `for`, `while`, range or `?` expression. Their
+//! replacements are built from ordinary nodes plus three things user code
+//! cannot write: a [`PathRef::Lang`] naming a [`LangItem`], a
+//! [`FieldName::Lang`] naming a [`LangField`](crate::lang::LangField), and a [`GenLocal`], the
+//! hygienic binding `<_n>`.
+//!
+//! Every expression, pattern, statement, match arm and literal field keeps
+//! a span and a `desugaring` marker, which is `None` for nodes the user
+//! wrote and names the desugaring for generated ones.
+//!
+//! Leaf types that hold no node ids (operators, identifiers, labels,
+//! literal kinds, path segments) are the parser's own, re-exported here.
+//!
+//! Accessors never panic. An id or list from another `Hir` gives a shared
+//! `Error` node or an empty slice instead.
+
+mod expr;
+mod item;
+mod pat;
+mod stmt;
+mod ty;
+
+use std::fmt;
+use std::marker::PhantomData;
+
+use cyallo_lexer::Span;
+
+pub use cyallo_parser::ast::{
+    AllocKind, AssignOp, BinaryOp, BindingMode, Capture, CaptureMode, CaptureTarget, CastKind,
+    ClosureKind, Ident, Label, LitKind, PathSegment, PointerKind, RangeKind, RoutineKind, Safety,
+    SegmentName, SelfMode, ShapeKind, UnaryOp, Visibility,
+};
+pub use expr::{
+    Closure, ClosureParam, Expr, ExprKind, FieldInit, FieldName, LiteralRest, MatchArm,
+};
+pub use item::{
+    Attribute, File, Item, ItemKind, Param, ParamKind, Routine, UseTree, UseTreeKind, Variant,
+};
+pub use pat::{BindingName, FieldPat, Pat, PatKind};
+pub use stmt::{Stmt, StmtKind};
+pub use ty::{ConstArg, ShapeField, Type, TypeKind};
+
+use crate::lang::LangItem;
+
+/// Converts an arena length to a `u32` index.
+///
+/// HIR nodes are bounded by a small multiple of the AST's, which are
+/// bounded by the tokens, so this only saturates on inputs far larger than
+/// memory allows. It saturates instead of panicking, as the AST does.
+fn to_index(len: usize) -> u32 {
+    u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+/// Declares a typed index into one of the [`Hir`] arenas.
+macro_rules! node_id {
+    ($(#[$doc:meta])* $name:ident, $what:literal) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub struct $name(u32);
+
+        impl $name {
+            #[doc = concat!("The position in the ", $what, " arena.")]
+            pub fn index(self) -> u32 {
+                self.0
+            }
+        }
+    };
+}
+
+node_id!(
+    /// Index of an expression in a [`Hir`].
+    ExprId,
+    "expression"
+);
+node_id!(
+    /// Index of a type in a [`Hir`].
+    TypeId,
+    "type"
+);
+node_id!(
+    /// Index of a pattern in a [`Hir`].
+    PatId,
+    "pattern"
+);
+node_id!(
+    /// Index of a statement in a [`Hir`].
+    StmtId,
+    "statement"
+);
+node_id!(
+    /// Index of an item in a [`Hir`].
+    ItemId,
+    "item"
+);
+
+/// A compiler-generated binding, written `<_n>`.
+///
+/// It is hygienic: it is not an interned symbol, so no identifier in user
+/// code can name it or collide with it. Numbers are unique within one
+/// lowered file and start at 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GenLocal(u32);
+
+impl GenLocal {
+    /// The first number given out.
+    pub const FIRST: Self = Self(1);
+
+    /// The number `n` of `<_n>`.
+    pub fn number(self) -> u32 {
+        self.0
+    }
+
+    /// The next binding after this one.
+    ///
+    /// Each `for` loop takes two, and a `for` needs at least eight bytes of
+    /// source, so numbers stay far below `u32::MAX`. Saturating keeps this
+    /// from panicking if that ever breaks.
+    pub(crate) fn next(self) -> Self {
+        Self(self.0.saturating_add(1))
+    }
+}
+
+/// A sequence of `T` stored in the [`Hir`]: a start and a length in the
+/// pool for `T`. Read it with [`Hir::list`].
+pub struct List<T> {
+    start: u32,
+    len: u32,
+    marker: PhantomData<fn() -> T>,
+}
+
+impl<T> List<T> {
+    /// The empty list.
+    pub const EMPTY: Self = Self {
+        start: 0,
+        len: 0,
+        marker: PhantomData,
+    };
+
+    /// Number of items.
+    pub fn len(self) -> usize {
+        self.len as usize
+    }
+
+    /// True if the list has no items.
+    pub fn is_empty(self) -> bool {
+        self.len == 0
+    }
+}
+
+// Written by hand: a derive would require `T: Clone` and so on, but a list
+// is only two numbers whatever `T` is.
+impl<T> Clone for List<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for List<T> {}
+
+impl<T> PartialEq for List<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.start == other.start && self.len == other.len
+    }
+}
+
+impl<T> Eq for List<T> {}
+
+impl<T> fmt::Debug for List<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "List({}+{})", self.start, self.len)
+    }
+}
+
+/// A path as written, `a` or `a::b::c`. Never resolved in HIR.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Path {
+    /// The segments, in order.
+    pub segments: List<PathSegment>,
+    /// From the first segment to the last.
+    pub span: Span,
+}
+
+/// What a path expression or pattern names: a path the user wrote, or a
+/// lang item that generated code refers to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PathRef {
+    /// A path from the source.
+    Written(Path),
+    /// A lang item, `<lang Range>`. Never looked up by name.
+    Lang(LangItem),
+}
+
+/// Item kinds that the HIR stores in lists. Implemented for every type
+/// that can appear in a [`List`].
+pub trait ListItem: Sized {
+    /// Every item of this kind in `hir`, in the order they were added.
+    fn pool(hir: &Hir) -> &[Self];
+}
+
+/// The mutable side of [`ListItem`], for lowering only.
+pub(crate) trait ListStore: ListItem {
+    /// The pool to append to.
+    fn pool_mut(hir: &mut Hir) -> &mut Vec<Self>;
+}
+
+/// No span, for the shared foreign nodes.
+const NO_SPAN: Span = Span { start: 0, end: 0 };
+
+/// A shared node for ids that do not belong to the `Hir` they are read from.
+static FOREIGN_EXPR: Expr = Expr {
+    kind: ExprKind::Error,
+    span: NO_SPAN,
+    desugaring: None,
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_TYPE: Type = Type {
+    kind: TypeKind::Error,
+    span: NO_SPAN,
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_PAT: Pat = Pat {
+    kind: PatKind::Error,
+    span: NO_SPAN,
+    desugaring: None,
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_STMT: Stmt = Stmt {
+    kind: StmtKind::Error,
+    span: NO_SPAN,
+    desugaring: None,
+};
+
+/// See [`FOREIGN_EXPR`].
+static FOREIGN_ITEM: Item = Item {
+    kind: ItemKind::Error,
+    attrs: List::EMPTY,
+    visibility: Visibility::Private,
+    span: NO_SPAN,
+};
+
+/// All nodes of one lowered file.
+#[derive(Clone, Debug, Default)]
+pub struct Hir {
+    exprs: Vec<Expr>,
+    types: Vec<Type>,
+    pats: Vec<Pat>,
+    stmts: Vec<Stmt>,
+    items: Vec<Item>,
+    expr_ids: Vec<ExprId>,
+    type_ids: Vec<TypeId>,
+    pat_ids: Vec<PatId>,
+    stmt_ids: Vec<StmtId>,
+    item_ids: Vec<ItemId>,
+    segments: Vec<PathSegment>,
+    field_inits: Vec<FieldInit>,
+    field_pats: Vec<FieldPat>,
+    arms: Vec<MatchArm>,
+    captures: Vec<Capture>,
+    closure_params: Vec<ClosureParam>,
+    item_params: Vec<Param>,
+    attributes: Vec<Attribute>,
+    use_trees: Vec<UseTree>,
+    variants: Vec<Variant>,
+    shape_fields: Vec<ShapeField>,
+    const_args: Vec<ConstArg>,
+}
+
+impl Hir {
+    /// The expression `id`.
+    pub fn expr(&self, id: ExprId) -> &Expr {
+        self.exprs.get(id.0 as usize).unwrap_or(&FOREIGN_EXPR)
+    }
+
+    /// The type `id`.
+    pub fn ty(&self, id: TypeId) -> &Type {
+        self.types.get(id.0 as usize).unwrap_or(&FOREIGN_TYPE)
+    }
+
+    /// The pattern `id`.
+    pub fn pat(&self, id: PatId) -> &Pat {
+        self.pats.get(id.0 as usize).unwrap_or(&FOREIGN_PAT)
+    }
+
+    /// The statement `id`.
+    pub fn stmt(&self, id: StmtId) -> &Stmt {
+        self.stmts.get(id.0 as usize).unwrap_or(&FOREIGN_STMT)
+    }
+
+    /// The item `id`.
+    pub fn item(&self, id: ItemId) -> &Item {
+        self.items.get(id.0 as usize).unwrap_or(&FOREIGN_ITEM)
+    }
+
+    /// The items of `list`.
+    pub fn list<T: ListItem>(&self, list: List<T>) -> &[T] {
+        let start = list.start as usize;
+        T::pool(self)
+            .get(start..start + list.len())
+            .unwrap_or_default()
+    }
+
+    /// Every expression, in the order they were added.
+    pub fn exprs(&self) -> &[Expr] {
+        &self.exprs
+    }
+
+    /// Every pattern, in the order they were added.
+    pub fn pats(&self) -> &[Pat] {
+        &self.pats
+    }
+
+    /// Every statement, in the order they were added.
+    pub fn stmts(&self) -> &[Stmt] {
+        &self.stmts
+    }
+
+    /// Every type, in the order they were added.
+    pub fn types(&self) -> &[Type] {
+        &self.types
+    }
+
+    /// Every match arm, in the order they were added.
+    pub fn arms(&self) -> &[MatchArm] {
+        &self.arms
+    }
+
+    /// Every literal field, in the order they were added.
+    pub fn field_inits(&self) -> &[FieldInit] {
+        &self.field_inits
+    }
+
+    /// Adds an expression.
+    pub(crate) fn alloc_expr(&mut self, expr: Expr) -> ExprId {
+        let id = ExprId(to_index(self.exprs.len()));
+        self.exprs.push(expr);
+        id
+    }
+
+    /// Adds a type.
+    pub(crate) fn alloc_type(&mut self, ty: Type) -> TypeId {
+        let id = TypeId(to_index(self.types.len()));
+        self.types.push(ty);
+        id
+    }
+
+    /// Adds a pattern.
+    pub(crate) fn alloc_pat(&mut self, pat: Pat) -> PatId {
+        let id = PatId(to_index(self.pats.len()));
+        self.pats.push(pat);
+        id
+    }
+
+    /// Adds a statement.
+    pub(crate) fn alloc_stmt(&mut self, stmt: Stmt) -> StmtId {
+        let id = StmtId(to_index(self.stmts.len()));
+        self.stmts.push(stmt);
+        id
+    }
+
+    /// Adds an item.
+    pub(crate) fn alloc_item(&mut self, item: Item) -> ItemId {
+        let id = ItemId(to_index(self.items.len()));
+        self.items.push(item);
+        id
+    }
+
+    /// Moves `items` into the pool for `T`, contiguously.
+    pub(crate) fn alloc_list<T: ListStore>(&mut self, items: Vec<T>) -> List<T> {
+        if items.is_empty() {
+            return List::EMPTY;
+        }
+        let pool = T::pool_mut(self);
+        let start = to_index(pool.len());
+        let len = to_index(items.len());
+        pool.extend(items);
+        List {
+            start,
+            len,
+            marker: PhantomData,
+        }
+    }
+}
+
+/// Implements [`ListItem`] and [`ListStore`] for a type and its pool field.
+macro_rules! list_item {
+    ($item:ty, $field:ident) => {
+        impl ListItem for $item {
+            fn pool(hir: &Hir) -> &[Self] {
+                &hir.$field
+            }
+        }
+
+        impl ListStore for $item {
+            fn pool_mut(hir: &mut Hir) -> &mut Vec<Self> {
+                &mut hir.$field
+            }
+        }
+    };
+}
+
+list_item!(ExprId, expr_ids);
+list_item!(TypeId, type_ids);
+list_item!(PatId, pat_ids);
+list_item!(StmtId, stmt_ids);
+list_item!(ItemId, item_ids);
+list_item!(PathSegment, segments);
+list_item!(FieldInit, field_inits);
+list_item!(FieldPat, field_pats);
+list_item!(MatchArm, arms);
+list_item!(Capture, captures);
+list_item!(ClosureParam, closure_params);
+list_item!(Param, item_params);
+list_item!(Attribute, attributes);
+list_item!(UseTree, use_trees);
+list_item!(Variant, variants);
+list_item!(ShapeField, shape_fields);
+list_item!(ConstArg, const_args);

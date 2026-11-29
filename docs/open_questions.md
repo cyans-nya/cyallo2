@@ -13,6 +13,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 - **Front end (was Q2).** The module tree comes from explicit `mod` declarations. Lexing, parsing and HIR run up front, per file, in parallel. AIR and later stages run only for reachable declarations.
 - **Identifiers are interned (was Q8).**
 - **Lang items (was Q9).** Desugared code refers to fixed lang items, never to identifiers that are looked up. Tools may display them by name (`Range`).
+- **HIR desugarings.** `for`, `while`, `while let`, range literals and `?` are desugared in HIR. `?` lowers through Rust's `Try::branch` and `FromResidual`. `if let` is not desugared: it stays an `if` with a `let` condition, as in rustc.
 - **Range literals (was Q11)** follow Rust's new `core::range` types.
 - **Literals are Zig-style.** `.{ .. }` takes its type from context, and `Type{ .. }` names it.
 - **Nightly toolchain (was Q12)**, pinned by date.
