@@ -1,9 +1,11 @@
-//! The protocol side: start up, keep the open documents, and answer
-//! requests for semantic tokens. Everything else is declined.
+//! The protocol side: start up, keep the open documents, publish their
+//! problems, and answer requests for semantic tokens, definitions and
+//! hovers. Everything else is declined.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::io;
+use std::path::{Path, PathBuf};
 
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Interner, SourceBuffer, lex};
@@ -12,16 +14,21 @@ use lsp_server::{
 };
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
+    PublishDiagnostics,
 };
-use lsp_types::request::{Request as _, SemanticTokensFullRequest};
+use lsp_types::request::{GotoDefinition, HoverRequest, Request as _, SemanticTokensFullRequest};
 use lsp_types::{
-    DidChangeTextDocumentParams, DidCloseTextDocumentParams, DidOpenTextDocumentParams,
-    InitializeResult, SemanticToken, SemanticTokenType, SemanticTokens, SemanticTokensFullOptions,
-    SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams,
+    Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
+    DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverContents,
+    HoverParams, HoverProviderCapability, InitializeResult, Location, MarkupContent, MarkupKind,
+    OneOf, PublishDiagnosticsParams, SemanticToken, SemanticTokenType, SemanticTokens,
+    SemanticTokensFullOptions, SemanticTokensLegend, SemanticTokensOptions, SemanticTokensParams,
     SemanticTokensServerCapabilities, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
-    TextDocumentSyncKind,
+    TextDocumentSyncKind, Uri,
 };
 
+use crate::analysis::DocumentAnalysis;
+use crate::lines::LineIndex;
 use crate::tokens::{self, TokenType};
 
 /// Why the server stopped with an error.
@@ -94,7 +101,9 @@ pub fn run(connection: &Connection) -> Result<(), ServerError> {
     main_loop(connection)
 }
 
-/// What the server offers: full-text sync and full-file semantic tokens.
+/// What the server offers: full-text sync, full-file semantic tokens, go
+/// to definition and hover. Diagnostics are pushed, so they need no
+/// capability.
 fn capabilities() -> ServerCapabilities {
     let legend = SemanticTokensLegend {
         token_types: TokenType::ALL
@@ -113,14 +122,44 @@ fn capabilities() -> ServerCapabilities {
                 full: Some(SemanticTokensFullOptions::Bool(true)),
             },
         )),
+        definition_provider: Some(OneOf::Left(true)),
+        hover_provider: Some(HoverProviderCapability::Simple(true)),
         ..ServerCapabilities::default()
     }
 }
 
-/// The text of every open document, by URI.
+/// Every open document: its text by URI, the same texts by file path for
+/// loading modules, and the analysis of each `file:` document.
 #[derive(Default)]
 struct Documents {
     texts: HashMap<String, String>,
+    by_path: HashMap<PathBuf, String>,
+    analyses: HashMap<String, DocumentAnalysis>,
+}
+
+impl Documents {
+    /// Stores the text of `uri` and analyses it again.
+    fn set(&mut self, uri: &Uri, text: String) {
+        let key = uri.as_str().to_owned();
+        let path = path_of(uri);
+        if let Some(path) = &path {
+            self.by_path.insert(path.clone(), text.clone());
+        }
+        self.texts.insert(key.clone(), text);
+        match path.and_then(|path| DocumentAnalysis::new(&path, &self.by_path)) {
+            Some(analysis) => self.analyses.insert(key, analysis),
+            None => self.analyses.remove(&key),
+        };
+    }
+
+    /// Forgets `uri`.
+    fn remove(&mut self, uri: &Uri) {
+        if let Some(path) = path_of(uri) {
+            self.by_path.remove(&path);
+        }
+        self.texts.remove(uri.as_str());
+        self.analyses.remove(uri.as_str());
+    }
 }
 
 fn main_loop(connection: &Connection) -> Result<(), ServerError> {
@@ -132,38 +171,59 @@ fn main_loop(connection: &Connection) -> Result<(), ServerError> {
                     return Ok(());
                 }
                 let response = answer(&documents, request);
-                connection
-                    .sender
-                    .send(Message::Response(response))
-                    .map_err(|_| ServerError::ClientGone)?;
+                send(connection, Message::Response(response))?;
             }
-            Message::Notification(notification) => update(&mut documents, notification),
+            Message::Notification(notification) => {
+                if let Some(published) = update(&mut documents, notification) {
+                    let notification =
+                        Notification::new(PublishDiagnostics::METHOD.to_owned(), published);
+                    send(connection, Message::Notification(notification))?;
+                }
+            }
             Message::Response(_) => {}
         }
     }
     Ok(())
 }
 
+fn send(connection: &Connection, message: Message) -> Result<(), ServerError> {
+    connection
+        .sender
+        .send(message)
+        .map_err(|_| ServerError::ClientGone)
+}
+
 /// The response to one request. A request the server cannot serve gets an
 /// error response, and never stops the server.
 fn answer(documents: &Documents, request: Request) -> Response {
     let id = request.id.clone();
-    if request.method != SemanticTokensFullRequest::METHOD {
-        return Response::new_err(
-            id,
-            ErrorCode::MethodNotFound as i32,
-            format!("unsupported request `{}`", request.method),
-        );
-    }
-    match request.extract::<SemanticTokensParams>(SemanticTokensFullRequest::METHOD) {
-        Ok((id, params)) => {
-            let text = documents
-                .texts
-                .get(params.text_document.uri.as_str())
-                .map_or("", String::as_str);
-            let tokens = semantic_tokens(text);
-            Response::new_ok(id, lsp_types::SemanticTokensResult::Tokens(tokens))
+    let result = match request.method.as_str() {
+        SemanticTokensFullRequest::METHOD => request
+            .extract::<SemanticTokensParams>(SemanticTokensFullRequest::METHOD)
+            .map(|(id, params)| {
+                let text = documents
+                    .texts
+                    .get(params.text_document.uri.as_str())
+                    .map_or("", String::as_str);
+                let tokens = semantic_tokens(text);
+                Response::new_ok(id, lsp_types::SemanticTokensResult::Tokens(tokens))
+            }),
+        GotoDefinition::METHOD => request
+            .extract::<GotoDefinitionParams>(GotoDefinition::METHOD)
+            .map(|(id, params)| Response::new_ok(id, definition(documents, &params))),
+        HoverRequest::METHOD => request
+            .extract::<HoverParams>(HoverRequest::METHOD)
+            .map(|(id, params)| Response::new_ok(id, hover(documents, &params))),
+        method => {
+            return Response::new_err(
+                id,
+                ErrorCode::MethodNotFound as i32,
+                format!("unsupported request `{method}`"),
+            );
         }
+    };
+    match result {
+        Ok(response) => response,
         Err(ExtractError::JsonError { error, .. }) => {
             Response::new_err(id, ErrorCode::InvalidParams as i32, error.to_string())
         }
@@ -175,47 +235,140 @@ fn answer(documents: &Documents, request: Request) -> Response {
     }
 }
 
-/// Applies a document notification. Notifications the server does not use,
-/// and ones with unreadable parameters, are ignored: there is nobody to
-/// answer.
-fn update(documents: &mut Documents, notification: Notification) {
+/// `textDocument/definition`: where the name under the cursor is defined,
+/// or nothing.
+fn definition(
+    documents: &Documents,
+    params: &GotoDefinitionParams,
+) -> Option<GotoDefinitionResponse> {
+    let at = &params.text_document_position_params;
+    let uri = at.text_document.uri.as_str();
+    let text = documents.texts.get(uri)?;
+    let offset = LineIndex::new(text.as_bytes()).offset(at.position);
+    let place = documents.analyses.get(uri)?.definition(offset)?;
+    let range = LineIndex::new(&place.text).range(place.span);
+    Some(GotoDefinitionResponse::Scalar(Location {
+        uri: uri_of(&place.path)?,
+        range,
+    }))
+}
+
+/// `textDocument/hover`: what the name under the cursor refers to.
+fn hover(documents: &Documents, params: &HoverParams) -> Option<Hover> {
+    let at = &params.text_document_position_params;
+    let uri = at.text_document.uri.as_str();
+    let lines = LineIndex::new(documents.texts.get(uri)?.as_bytes());
+    let (span, text) = documents
+        .analyses
+        .get(uri)?
+        .hover(lines.offset(at.position))?;
+    Some(Hover {
+        contents: HoverContents::Markup(MarkupContent {
+            kind: MarkupKind::PlainText,
+            value: text,
+        }),
+        range: Some(lines.range(span)),
+    })
+}
+
+/// Applies a document notification, and returns the diagnostics to
+/// publish, if it changed a document. Notifications the server does not
+/// use, and ones with unreadable parameters, are ignored: there is nobody
+/// to answer.
+fn update(documents: &mut Documents, notification: Notification) -> Option<serde_json::Value> {
     let Notification { method, params } = notification;
-    if method == DidOpenTextDocument::METHOD {
-        open(documents, params);
+    let uri = if method == DidOpenTextDocument::METHOD {
+        let params = serde_json::from_value::<DidOpenTextDocumentParams>(params).ok()?;
+        documents.set(&params.text_document.uri, params.text_document.text);
+        params.text_document.uri
     } else if method == DidChangeTextDocument::METHOD {
-        change(documents, params);
+        // The server asks for full-text sync, so the last change is the
+        // whole new text.
+        let params = serde_json::from_value::<DidChangeTextDocumentParams>(params).ok()?;
+        let change = params.content_changes.into_iter().last()?;
+        documents.set(&params.text_document.uri, change.text);
+        params.text_document.uri
     } else if method == DidCloseTextDocument::METHOD {
-        close(documents, params);
+        let params = serde_json::from_value::<DidCloseTextDocumentParams>(params).ok()?;
+        documents.remove(&params.text_document.uri);
+        params.text_document.uri
+    } else {
+        return None;
+    };
+    serde_json::to_value(diagnostics(documents, uri)).ok()
+}
+
+/// The diagnostics of `uri`: none if it is closed or not a file.
+fn diagnostics(documents: &Documents, uri: Uri) -> PublishDiagnosticsParams {
+    let key = uri.as_str().to_owned();
+    let diagnostics = match (documents.texts.get(&key), documents.analyses.get(&key)) {
+        (Some(text), Some(analysis)) => {
+            let lines = LineIndex::new(text.as_bytes());
+            analysis
+                .problems()
+                .into_iter()
+                .map(|problem| Diagnostic {
+                    range: lines.range(problem.span),
+                    severity: Some(DiagnosticSeverity::ERROR),
+                    source: Some(problem.stage.name().to_owned()),
+                    message: problem.message,
+                    ..Diagnostic::default()
+                })
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    PublishDiagnosticsParams {
+        uri,
+        diagnostics,
+        version: None,
     }
 }
 
-/// `textDocument/didOpen`: remember the text.
-fn open(documents: &mut Documents, params: serde_json::Value) {
-    if let Ok(params) = serde_json::from_value::<DidOpenTextDocumentParams>(params) {
-        documents.texts.insert(
-            params.text_document.uri.as_str().to_owned(),
-            params.text_document.text,
-        );
+/// The path of a `file:` URI, percent-decoded.
+fn path_of(uri: &Uri) -> Option<PathBuf> {
+    let rest = uri.as_str().strip_prefix("file://")?;
+    let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+    let bytes = rest.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let escaped = (bytes[i] == b'%')
+            .then(|| bytes.get(i + 1..i + ESCAPE_LEN))
+            .flatten()
+            .and_then(|hex| std::str::from_utf8(hex).ok())
+            .and_then(|hex| u8::from_str_radix(hex, HEX_RADIX).ok());
+        match escaped {
+            Some(byte) => {
+                out.push(byte);
+                i += ESCAPE_LEN;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
     }
+    String::from_utf8(out).ok().map(PathBuf::from)
 }
 
-/// `textDocument/didChange`: the server asks for full-text sync, so the last
-/// change is the whole new text.
-fn change(documents: &mut Documents, params: serde_json::Value) {
-    if let Ok(params) = serde_json::from_value::<DidChangeTextDocumentParams>(params)
-        && let Some(change) = params.content_changes.into_iter().last()
-    {
-        documents
-            .texts
-            .insert(params.text_document.uri.as_str().to_owned(), change.text);
-    }
-}
+/// The length of a percent escape, `%2F`.
+const ESCAPE_LEN: usize = 3;
 
-/// `textDocument/didClose`: forget the text.
-fn close(documents: &mut Documents, params: serde_json::Value) {
-    if let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(params) {
-        documents.texts.remove(params.text_document.uri.as_str());
+/// Percent escapes are hexadecimal.
+const HEX_RADIX: u32 = 16;
+
+/// The `file:` URI of an absolute path, percent-encoded.
+fn uri_of(path: &Path) -> Option<Uri> {
+    let mut text = String::from("file://");
+    for &byte in path.to_str()?.as_bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/".contains(&byte) {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("%{byte:02X}"));
+        }
     }
+    serde_json::from_value(serde_json::Value::String(text)).ok()
 }
 
 /// The semantic tokens of a whole document. A fresh interner per request

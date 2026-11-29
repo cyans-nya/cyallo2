@@ -1,0 +1,25 @@
+//! Results of operations that can fail.
+//!
+//! OPEN: error handling is not designed yet (`docs/design_note.md`, "Not
+//! yet designed"): in particular which types implement `Try`, so `?`
+//! works on them. `Result` is shaped as in Rust until then.
+
+/// `Ok(value)` or `Err(error)`.
+pub fn Result(const T: type, const E: type) -> type {
+    enum { Ok: T, Err: E }
+}
+
+impl[T, E] Result(T, E) {
+    /// True for `Ok`.
+    pub fn is_ok(&self) -> bool {
+        match self {
+            Self::Ok(_) => true,
+            Self::Err(_) => false,
+        }
+    }
+
+    /// True for `Err`.
+    pub fn is_err(&self) -> bool {
+        !self.is_ok()
+    }
+}

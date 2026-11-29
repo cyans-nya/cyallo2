@@ -106,8 +106,10 @@ proptest! {
     /// Every token lies inside its line, and has a legend type.
     #[test]
     fn tokens_stay_inside_their_line(text in DENSE_TEXT) {
+        // Lines end at `\n`, `\r\n` or a lone `\r`, as the protocol says.
         let line_lengths: Vec<u32> = text
-            .split('\n')
+            .replace("\r\n", "\n")
+            .split(['\n', '\r'])
             .map(|line| u32::try_from(line.encode_utf16().count()).expect("short line"))
             .collect();
         let (mut line, mut column) = (0_u32, 0_u32);

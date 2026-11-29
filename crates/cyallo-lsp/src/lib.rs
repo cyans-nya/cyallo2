@@ -1,9 +1,12 @@
-//! The Cyallo language server. It serves semantic tokens, which editors use
-//! for syntax highlighting, from the lexer and highlighter.
+//! The Cyallo language server. It serves semantic tokens for syntax
+//! highlighting, publishes every stage's problems as diagnostics, and
+//! answers go to definition and hover from name resolution.
 //!
-//! [`tokens`] turns highlighter spans into LSP's token format and knows
-//! nothing about the protocol. [`server`] speaks the protocol.
+//! [`tokens`], [`analysis`] and [`lines`] know nothing about the protocol.
+//! [`server`] speaks it.
 
+pub mod analysis;
+pub mod lines;
 pub mod server;
 pub mod tokens;
 

@@ -10,8 +10,8 @@ use std::fmt;
 use std::ops::Range;
 
 use cyallo_highlight::HighlightSpan;
-use cyallo_lexer::LexError;
 use cyallo_lexer::error::to_offset;
+use cyallo_lexer::{LexError, Span};
 use oxc_diagnostics::{
     GraphicalReportHandler, GraphicalTheme, LabeledSpan, OxcDiagnostic, SourceCode,
 };
@@ -242,10 +242,19 @@ pub fn render_problem(
     problem: &LexError,
     color: bool,
 ) -> Result<String, fmt::Error> {
-    let span = problem.span();
+    render_report(source, problem.span(), &problem.to_string(), color)
+}
+
+/// Renders a report of `message` at `span`, from any stage.
+pub fn render_report(
+    source: &ShownSource<'_>,
+    span: Span,
+    message: &str,
+    color: bool,
+) -> Result<String, fmt::Error> {
     let start = source.shown_offset(span.start);
     let end = source.shown_end(span.start, span.end);
-    let diagnostic = OxcDiagnostic::error(problem.to_string())
+    let diagnostic = OxcDiagnostic::error(message.to_owned())
         .with_label(LabeledSpan::new(None, start, end - start))
         .with_source_code(SourceRef(source));
     let theme = if color {

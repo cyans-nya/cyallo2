@@ -1,0 +1,16 @@
+//! `core`: the part of the standard library every component gets.
+//!
+//! It holds no authority: nothing here reaches the file system, the
+//! network, the clock or the runtime (`docs/design_note.md`, "Components
+//! and `core`"). Items that desugared code needs are marked with
+//! `#[lang = ".."]`, and the compiler finds them by that attribute, never
+//! by name.
+//!
+//! Only what the design settles is here. Open points are marked `OPEN:`.
+
+pub mod cmp;
+pub mod option;
+pub mod result;
+pub mod ops;
+pub mod range;
+pub mod iter;

@@ -1,5 +1,6 @@
 //! The `cyallo` command line.
 
+mod check;
 mod diagnostics;
 mod pretty;
 #[cfg(test)]
@@ -23,7 +24,7 @@ use crate::pretty::{Style, Underline};
 #[global_allocator]
 static ALLOCATOR: MiMalloc = MiMalloc;
 
-/// Exit status when the source has lexing problems.
+/// Exit status when the source has problems.
 const EXIT_PROBLEMS: u8 = 1;
 
 /// Exit status when a file could not be read or the output not written.
@@ -41,6 +42,16 @@ enum Command {
     /// Print a source file with syntax highlighting, and list its lexing problems.
     Pretty {
         /// The source file, for example `foo.ya` or `foo.yas`.
+        file: PathBuf,
+        /// When to use colors.
+        #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+        color: ColorChoice,
+    },
+    /// Check a program: load its module tree from its entry file, with `core`,
+    /// resolve its names, and report every problem.
+    Check {
+        /// The entry file, for example `main.ya`. Its `mod` items are found
+        /// next to it.
         file: PathBuf,
         /// When to use colors.
         #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
@@ -86,6 +97,15 @@ enum CliError {
     Server(ServerError),
 }
 
+impl From<check::CheckError> for CliError {
+    fn from(error: check::CheckError) -> Self {
+        match error {
+            check::CheckError::Write(source) => Self::Write(source),
+            check::CheckError::Render(source) => Self::Render(source),
+        }
+    }
+}
+
 impl fmt::Display for CliError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -108,7 +128,7 @@ impl From<io::Error> for CliError {
 enum Outcome {
     /// Nothing to report.
     Clean,
-    /// The source has lexing problems, which were listed on stderr.
+    /// The source has problems, which were listed on stderr.
     HasProblems,
 }
 
@@ -116,6 +136,7 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Pretty { file, color } => pretty(&file, color),
+        Command::Check { file, color } => check(&file, color),
         Command::Lsp => lsp(),
     };
     match result {
@@ -126,6 +147,25 @@ fn main() -> ExitCode {
             ExitCode::from(EXIT_IO_FAILURE)
         }
     }
+}
+
+/// `cyallo check`: reports every problem of the program whose entry file is
+/// `file` on stderr, and a summary on stdout.
+fn check(file: &Path, color: ColorChoice) -> Result<Outcome, CliError> {
+    // Read once here so a missing entry file is an I/O failure, not a problem.
+    std::fs::metadata(file).map_err(|source| CliError::Read {
+        path: file.to_path_buf(),
+        source,
+    })?;
+    let stderr_color = color.enabled(io::stderr().is_terminal());
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    let checked = check::check(file, stderr_color, &mut stdout, &mut stderr)?;
+    Ok(if checked.problems == 0 {
+        Outcome::Clean
+    } else {
+        Outcome::HasProblems
+    })
 }
 
 /// `cyallo lsp`: serves an editor over standard input and output. Standard

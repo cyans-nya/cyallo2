@@ -1,8 +1,15 @@
 # Cyallo for Zed
 
-Syntax highlighting for `.ya` and `.yas` files. The highlighting comes from
-the `cyallo lsp` language server, as semantic tokens, so it always matches the
-lexer.
+Syntax highlighting for `.ya` and `.yas` files, problems as you type, go to
+definition and hover. Everything comes from the `cyallo lsp` language server:
+the highlighting as semantic tokens, so it always matches the lexer; the
+problems from the lexer, parser, HIR lowering and name resolution; and go to
+definition and hover from name resolution.
+
+The server checks each open file within its module tree, with `core`: the
+tree's entry file is the nearest `main.ya` or `lib.ya` in an enclosing folder
+whose tree includes the file. A file outside any such tree is checked as an
+entry file itself.
 
 ## Try it
 

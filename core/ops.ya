@@ -1,0 +1,44 @@
+//! The traits behind operators: `?` for now.
+//!
+//! `expr?` lowers to
+//! `match <lang Try::branch>(expr) { <lang ControlFlow::Continue>(v) => v,
+//! <lang ControlFlow::Break>(r) => return <lang FromResidual::from_residual>(r) }`
+//! (`docs/design_note.md`, "The `?` operator").
+//!
+//! The methods are `fn`s, not `proc`s: a `fn` can't call a `proc`, so `?`
+//! inside a `fn` needs them pure.
+
+use crate::option::Option;
+
+/// Whether to go on with a value or stop with a residual.
+#[lang = "ControlFlow"]
+pub fn ControlFlow(const B: type, const C: type) -> type {
+    enum { Continue: C, Break: B }
+}
+
+/// A type that `?` works on.
+#[lang = "Try"]
+pub const Try = trait {
+    /// The value `?` gives when it goes on.
+    const Output: type;
+    /// What `?` returns from the routine when it stops.
+    const Residual: type;
+    /// Wraps a value that goes on.
+    fn from_output(output: Self::Output) -> Self;
+    /// Decides whether to go on or stop.
+    fn branch(self) -> ControlFlow(Self::Residual, Self::Output);
+};
+
+/// A type that a residual of type `R` converts to, so `?` can return it.
+///
+/// A trait built by a `fn`: the residual type is chosen by the user of the
+/// trait, as `From(T)` would be.
+///
+/// OPEN: the type of a trait value. `type` is used here until that is
+/// decided.
+#[lang = "FromResidual"]
+pub fn FromResidual(const R: type) -> type {
+    trait {
+        fn from_residual(residual: R) -> Self;
+    }
+}

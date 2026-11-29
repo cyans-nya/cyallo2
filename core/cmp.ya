@@ -1,0 +1,27 @@
+//! Comparison.
+//!
+//! OPEN: whether `==` and `<` are written through these traits, as in
+//! Rust, is not decided.
+
+/// The result of comparing two values.
+pub const Ordering = enum { Less, Equal, Greater };
+
+/// Values that can be compared for equality.
+pub const Eq = trait {
+    /// True if `self` and `other` are equal.
+    fn eq(&self, other: &Self) -> bool;
+
+    /// True if they differ.
+    fn ne(&self, other: &Self) -> bool {
+        !self.eq(other)
+    }
+};
+
+/// Values with a total order.
+///
+/// OPEN: saying that every `Ord` type is also `Eq` needs supertraits
+/// (S30).
+pub const Ord = trait {
+    /// How `self` compares with `other`.
+    fn cmp(&self, other: &Self) -> Ordering;
+};

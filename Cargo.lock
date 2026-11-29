@@ -247,6 +247,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
+name = "cyallo-air"
+version = "0.1.0"
+dependencies = [
+ "cyallo-hir",
+ "cyallo-lexer",
+ "cyallo-parser",
+ "proptest",
+]
+
+[[package]]
 name = "cyallo-highlight"
 version = "0.1.0"
 dependencies = [
@@ -275,7 +285,9 @@ dependencies = [
 name = "cyallo-lsp"
 version = "0.1.0"
 dependencies = [
+ "cyallo-air",
  "cyallo-highlight",
+ "cyallo-hir",
  "cyallo-lexer",
  "lsp-server",
  "lsp-types",
@@ -296,7 +308,9 @@ name = "cyallo2"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "cyallo-air",
  "cyallo-highlight",
+ "cyallo-hir",
  "cyallo-lexer",
  "cyallo-lsp",
  "mimalloc",

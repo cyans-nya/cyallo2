@@ -1,0 +1,37 @@
+//! Optional values.
+
+/// A value that may be missing: `Some(value)` or `None`.
+///
+/// `for` loops use its `Some` and `None` variants (the lang items
+/// `<lang Some>` and `<lang None>`).
+///
+/// OPEN: how code outside an `impl` names the variants of a type built by
+/// a `fn` (`Option(T)::Some`?), and whether a prelude brings `Some` and
+/// `None` into scope.
+#[lang = "Option"]
+pub fn Option(const T: type) -> type {
+    enum { Some: T, None }
+}
+
+impl[T] Option(T) {
+    /// True for `Some`.
+    pub fn is_some(&self) -> bool {
+        match self {
+            Self::Some(_) => true,
+            Self::None => false,
+        }
+    }
+
+    /// True for `None`.
+    pub fn is_none(&self) -> bool {
+        !self.is_some()
+    }
+
+    /// The value, or `default` if there is none.
+    pub fn unwrap_or(self, default: T) -> T {
+        match self {
+            Self::Some(value) => value,
+            Self::None => default,
+        }
+    }
+}

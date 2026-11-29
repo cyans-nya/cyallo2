@@ -12,7 +12,9 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.6.9", features = ["derive"] }
+cyallo-air = { path = "crates/cyallo-air" }
 cyallo-highlight = { path = "crates/cyallo-highlight" }
+cyallo-hir = { path = "crates/cyallo-hir" }
 cyallo-lexer = { path = "crates/cyallo-lexer" }
 cyallo-lsp = { path = "crates/cyallo-lsp" }
 mimalloc = "0.1.52"

@@ -101,8 +101,12 @@ impl Cursor {
         let Some(passed) = text.get(self.byte..to) else {
             return false;
         };
-        for c in passed.chars() {
-            if c == '\n' {
+        let mut chars = passed.chars().peekable();
+        while let Some(c) = chars.next() {
+            // `\n`, and a `\r` not followed by `\n`, end a line, as the
+            // protocol says. In `\r\n` the `\n` ends it.
+            let lone_cr = c == '\r' && chars.peek() != Some(&'\n') && !text[to..].starts_with('\n');
+            if c == '\n' || lone_cr {
                 self.line += 1;
                 self.column = 0;
             } else {
@@ -122,6 +126,31 @@ fn utf16_len_of_char(c: char) -> u32 {
 /// Length of `text` in UTF-16 code units.
 fn utf16_len(text: &str) -> u32 {
     text.chars().map(utf16_len_of_char).sum()
+}
+
+/// The lines of `text`, each with its offset, without the `\n`, `\r\n` or
+/// lone `\r` that ends it.
+fn lines(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    let mut i = 0;
+    std::iter::from_fn(move || {
+        if start > bytes.len() {
+            return None;
+        }
+        while i < bytes.len() && bytes[i] != b'\n' && bytes[i] != b'\r' {
+            i += 1;
+        }
+        let line = (start, &text[start..i]);
+        let break_len = match (bytes.get(i), bytes.get(i + 1)) {
+            (Some(b'\r'), Some(b'\n')) => 2,
+            (Some(_), _) => 1,
+            (None, _) => 1,
+        };
+        i += break_len;
+        start = i;
+        Some(line)
+    })
 }
 
 /// Encodes the highlighter's spans of `text` as semantic tokens.
@@ -146,11 +175,8 @@ pub fn encode(text: &str, spans: &[HighlightSpan]) -> Vec<EncodedToken> {
             continue;
         };
         // One token per line of the span.
-        let mut piece_start = start;
-        for piece in span_text.split('\n') {
-            let next_piece_start = piece_start + piece.len() + 1;
-            // A carriage return before a line break is not part of the token.
-            let piece = piece.strip_suffix('\r').unwrap_or(piece);
+        for (offset, piece) in lines(span_text) {
+            let piece_start = start + offset;
             if !piece.is_empty() && cursor.advance_to(text, piece_start) {
                 let delta_line = cursor.line - previous_line;
                 let delta_start = if delta_line == 0 {
@@ -166,7 +192,6 @@ pub fn encode(text: &str, spans: &[HighlightSpan]) -> Vec<EncodedToken> {
                 });
                 (previous_line, previous_column) = (cursor.line, cursor.column);
             }
-            piece_start = next_piece_start;
         }
     }
     tokens

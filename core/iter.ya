@@ -1,0 +1,42 @@
+//! Iteration. `for pat in expr body` lowers to a loop over
+//! `<lang IntoIterator::into_iter>(expr)` that calls `<lang Iterator::next>`
+//! (`docs/design_note.md`, "`for` loops").
+//!
+//! OPEN: `next` takes `&mut self`, so it is a `proc`, and a `fn` can't
+//! call a `proc`: as written, a `fn` can't contain a `for` loop. How a
+//! pure function iterates is not decided.
+
+use crate::option::Option;
+
+/// Something that gives values one at a time.
+#[lang = "Iterator"]
+pub const Iterator = trait {
+    /// The type of the values.
+    const Item: type;
+
+    /// The next value, or `None` when there are no more.
+    proc next(&mut self) -> Option(Self::Item);
+
+    /// Counts the remaining values.
+    proc count(&mut self) -> usize {
+        let mut n = 0;
+        while self.next().is_some() {
+            n += 1;
+        }
+        n
+    }
+};
+
+/// Something a `for` loop can go over.
+///
+/// OPEN: saying that `IntoIter`'s `Item` is this trait's `Item` needs a
+/// way to constrain an associated `const` in a bound, which isn't designed.
+#[lang = "IntoIterator"]
+pub const IntoIterator = trait {
+    /// The type of the values.
+    const Item: type;
+    /// The iterator it turns into.
+    const IntoIter: Iterator;
+    /// Turns it into an iterator.
+    proc into_iter(self) -> Self::IntoIter;
+};

@@ -1,0 +1,52 @@
+//! Ranges, as Rust's new `core::range` types: an inclusive end is `last`.
+//!
+//! Range literals lower to these (`docs/design_note.md`, "Range literals"):
+//! `a..b` is `<lang Range>{ start: a, end: b }`, and so on.
+
+use crate::cmp::Ord;
+
+/// `start..end`: from `start`, up to but not including `end`.
+#[lang = "Range"]
+pub fn Range(const Idx: type) -> type {
+    record { start: Idx, end: Idx }
+}
+
+/// `start..=last`: from `start` up to and including `last`.
+#[lang = "RangeInclusive"]
+pub fn RangeInclusive(const Idx: type) -> type {
+    record { start: Idx, last: Idx }
+}
+
+/// `start..`: from `start`, with no end.
+#[lang = "RangeFrom"]
+pub fn RangeFrom(const Idx: type) -> type {
+    record { start: Idx }
+}
+
+/// `..end`: up to but not including `end`.
+#[lang = "RangeTo"]
+pub fn RangeTo(const Idx: type) -> type {
+    record { end: Idx }
+}
+
+/// `..=last`: up to and including `last`.
+#[lang = "RangeToInclusive"]
+pub fn RangeToInclusive(const Idx: type) -> type {
+    record { last: Idx }
+}
+
+/// `..`: everything.
+#[lang = "RangeFull"]
+pub const RangeFull = record {};
+
+impl[Idx: Ord] Range(Idx) {
+    /// True if `item` is in the range.
+    pub fn contains(&self, item: &Idx) -> bool {
+        self.start <= *item && *item < self.end
+    }
+
+    /// True if the range holds nothing.
+    pub fn is_empty(&self) -> bool {
+        !(self.start < self.end)
+    }
+}
