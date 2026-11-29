@@ -8,6 +8,8 @@ use super::{ExprId, Ident, ItemId, List, PatId, Path, RoutineKind, SelfMode, Typ
 /// A whole lowered file: its items, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct File {
+    /// `#![..]` attributes at the start of the file.
+    pub attrs: List<Attribute>,
     /// The top-level items.
     pub items: List<ItemId>,
     /// The whole input.
@@ -38,13 +40,15 @@ pub enum ItemKind {
         name: Ident,
         /// `: T`, if written.
         ty: Option<TypeId>,
-        /// The value.
-        value: ExprId,
+        /// The value; `None` for a declaration in a trait or a world.
+        value: Option<ExprId>,
     },
     /// A `fn` or `proc`.
     Routine(Routine),
     /// `impl Type { .. }` or `impl Trait for Type { .. }`.
     Impl {
+        /// `[T: Bound, ..]` after `impl`.
+        generics: List<GenericParam>,
         /// The trait, for `impl Trait for Type`.
         trait_ref: Option<TypeId>,
         /// The type the items belong to.
@@ -70,12 +74,54 @@ pub struct Routine {
     pub kind: RoutineKind,
     /// The name.
     pub name: Ident,
+    /// `[T: Bound, ..]`: inferred `const` parameters.
+    pub generics: List<GenericParam>,
     /// The parameters.
     pub params: List<Param>,
     /// `-> T`, if written.
     pub ret: Option<TypeId>,
     /// The body block. `None` only for a trait member without a default.
     pub body: Option<ExprId>,
+}
+
+/// One inferred `const` parameter, `T` or `T: Bound`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenericParam {
+    /// The name.
+    pub name: Ident,
+    /// The bound; `None` for a bare `T`, which means `T: type`.
+    pub bound: Option<TypeId>,
+    /// The whole parameter.
+    pub span: Span,
+}
+
+/// One entry of a `world { .. }`, carried over unresolved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldEntry {
+    /// What the entry is.
+    pub kind: WorldEntryKind,
+    /// The whole entry.
+    pub span: Span,
+}
+
+/// The kinds of world entry, the same as the AST's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldEntryKind {
+    /// An entry that could not be parsed. The parser reported it.
+    Error,
+    /// `import path [as name] [{ members }]`.
+    Import {
+        /// What is imported.
+        path: Path,
+        /// `as name`, if written.
+        alias: Option<Ident>,
+        /// The member signatures, if written.
+        members: Option<List<ItemId>>,
+    },
+    /// `export item`.
+    Export(ItemId),
+    /// `include path`.
+    Include(Path),
 }
 
 /// One routine parameter.
@@ -117,6 +163,8 @@ pub struct Attribute {
     pub path: Path,
     /// The tokens inside the parentheses, if any.
     pub args: Option<Span>,
+    /// The literal after `=`, as in `#[lang = "Range"]`.
+    pub value: Option<Span>,
     /// From `#` to `]`.
     pub span: Span,
 }

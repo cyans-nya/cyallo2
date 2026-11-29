@@ -149,3 +149,19 @@ fn errors_stay_errors() {
 fn block_bodies_print_like_the_parser() {
     check_all(body, &[("a; b", "(block (; a) b)")]);
 }
+
+#[test]
+fn generics_specialization_and_worlds() {
+    check_same(&[
+        "fn max[T: Ord](a: T, b: T) -> T { a }",
+        "fn f[T, N: usize](const U: Eq + Hash) {}",
+        "impl[T: Display] Display for List(T) {}",
+        "max::[i64](1, 2)",
+        "text.parse::[u32]()",
+        "f.[List(i32), 2](x)",
+        "let d: &dyn A + B = x;",
+        "const Iterator = trait { const Item: type; proc next(&mut self) -> Option(Self::Item); };",
+        "#![world(host_sdk::Extension)] proc main() {}",
+        "const W = world { import std::io; import a::b as c; import std::fs { fn read(p: string) -> string; } include Base; export proc activate(); };",
+    ]);
+}

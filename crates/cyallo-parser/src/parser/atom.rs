@@ -147,8 +147,8 @@ impl Parser<'_> {
                 TokenKind::KwSelfType if first => Some(SegmentName::SelfType),
                 TokenKind::KwCrate if first => Some(SegmentName::Crate),
                 // PROVISIONAL: after `::`, a keyword is a plain name, so the
-                // paths the docs use, `std::gc::pin` (S14) and `std::unsafe`
-                // (S25), parse. Rust would need a raw identifier, `r#gc`.
+                // paths the docs use, such as `std::gc::pin` (S14), parse.
+                // Rust would need a raw identifier, `r#gc`.
                 kind if !first && kind.is_keyword() => keyword_symbol(kind).map(SegmentName::Ident),
                 _ => None,
             };
@@ -166,6 +166,10 @@ impl Parser<'_> {
             if stop_before_use_suffix && self.at(TokenKind::PathSep) && use_suffix {
                 break;
             }
+            // `::[` starts explicit `const` arguments (S4), not a segment.
+            if self.at(TokenKind::PathSep) && self.nth(1) == TokenKind::LBracket {
+                break;
+            }
             if !self.eat(TokenKind::PathSep) {
                 break;
             }
@@ -177,9 +181,18 @@ impl Parser<'_> {
         }
     }
 
-    /// A path, or `Path{ .. }` where a literal is allowed.
+    /// A path, `Path{ .. }` where a literal is allowed, `path::[args]`
+    /// (S4), or `world { .. }` (S29).
     fn path_expr(&mut self, r: Restrictions) -> ExprId {
         let start = self.start();
+        // `world` is a contextual word: `world {` starts a world, and
+        // `world` is an ordinary name everywhere else.
+        if self.at_word(b"world") && self.nth(1) == TokenKind::LBrace {
+            let kind = self.world_type();
+            let span = self.span_from(start);
+            let ty = self.ast.alloc_type(kind, span);
+            return self.ast.alloc_expr(ExprKind::Type(ty), span);
+        }
         let path = self.path();
         // PROVISIONAL: `Path {` is a typed literal except in the head of
         // `if`, `while`, `match` and `for`, as in Rust; so `if x == T{..} {`
@@ -192,7 +205,16 @@ impl Parser<'_> {
                 .ast
                 .alloc_expr(ExprKind::TypedLiteral { path, fields, rest }, span);
         }
-        self.ast.alloc_expr(ExprKind::Path(path), path.span)
+        let target = self.ast.alloc_expr(ExprKind::Path(path), path.span);
+        if self.at(TokenKind::PathSep) && self.nth(1) == TokenKind::LBracket {
+            self.bump();
+            let args = self.bracket_args();
+            let span = self.span_from(start);
+            return self
+                .ast
+                .alloc_expr(ExprKind::Instantiate { target, args }, span);
+        }
+        target
     }
 
     /// The fields of a literal and its closer, after `{` or `.{`:

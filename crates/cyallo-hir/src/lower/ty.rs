@@ -5,7 +5,9 @@
 use cyallo_parser::ast::{self, TypeKind as A};
 
 use super::{JumpScope, Lowerer};
-use crate::hir::{ConstArg, ExprId, List, ShapeField, Type, TypeId, TypeKind, Variant};
+use crate::hir::{
+    ConstArg, ExprId, List, ShapeField, Type, TypeId, TypeKind, Variant, WorldEntry, WorldEntryKind,
+};
 
 impl Lowerer<'_> {
     /// Lowers the type `id`.
@@ -33,6 +35,8 @@ impl Lowerer<'_> {
                 inner: self.ty(inner),
             },
             A::Dyn(inner) => TypeKind::Dyn(self.ty(inner)),
+            A::Bounds(bounds) => TypeKind::Bounds(self.types(bounds)),
+            A::World(entries) => TypeKind::World(self.world_entries(entries)),
             A::Shape { kind, fields, open } => TypeKind::Shape {
                 kind,
                 fields: self.shape_fields(fields),
@@ -69,8 +73,36 @@ impl Lowerer<'_> {
         self.with_scope(JumpScope::Barrier, |l| l.expr(id))
     }
 
-    /// Lowers the arguments of a type-building call.
-    fn const_args(&mut self, list: ast::List<ast::ConstArg>) -> List<ConstArg> {
+    /// Lowers the entries of a world, unresolved.
+    fn world_entries(&mut self, list: ast::List<ast::WorldEntry>) -> List<WorldEntry> {
+        let ast = self.ast;
+        let entries = ast
+            .list(list)
+            .iter()
+            .map(|entry| WorldEntry {
+                kind: match entry.kind {
+                    ast::WorldEntryKind::Error => WorldEntryKind::Error,
+                    ast::WorldEntryKind::Import {
+                        path,
+                        alias,
+                        members,
+                    } => WorldEntryKind::Import {
+                        path: self.path(path),
+                        alias,
+                        members: members.map(|members| self.items(members)),
+                    },
+                    ast::WorldEntryKind::Export(item) => WorldEntryKind::Export(self.item(item)),
+                    ast::WorldEntryKind::Include(path) => WorldEntryKind::Include(self.path(path)),
+                },
+                span: entry.span,
+            })
+            .collect();
+        self.list(entries)
+    }
+
+    /// Lowers `const` arguments: of a type-building call, `::[..]` or
+    /// `.[..]`. Each is lowered behind a jump barrier.
+    pub(crate) fn const_args(&mut self, list: ast::List<ast::ConstArg>) -> List<ConstArg> {
         let ast = self.ast;
         let args = ast
             .list(list)

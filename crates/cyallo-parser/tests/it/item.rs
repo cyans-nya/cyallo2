@@ -215,15 +215,20 @@ fn item_diagnostics() {
             ),
             (
                 "fn max(const T: type = infer, a: T) -> T { a }",
-                "(file (fn max (params (const T type) (: a T)) -> T (block a)))\nerror 21..28: marking a `const` parameter as inferred is not designed yet",
+                "(file (fn max (params (const T type) (: a T)) -> T (block a)))\nerror 21..28: a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`",
             ),
             (
-                "fn max(const T: type impl Ord, a: T) {}",
-                "(file (fn max (params (const T type) (: a T)) (block)))\nerror 21..29: bounds on `const` parameters are not designed yet",
-            ),
-            (
+                // `where` is not a keyword: bounds go on the parameter (S4).
                 "fn f(x: T) where T: Ord {}",
-                "(file (fn f (params (: x T)) (block)))\nerror 11..23: `where` clauses are not designed yet",
+                "(file (fn f (params (: x T))))\nerror 11..16: expected a block, found identifier",
+            ),
+            (
+                "const N: i32;",
+                "(file (const N : i32))\nerror 12..13: a `const` needs a value, except in a trait or a world",
+            ),
+            (
+                "fn f() {} #![world(w)]",
+                "(file (fn f (params) (block)) (error))\nerror 10..22: `#![..]` is only allowed at the start of a file\nerror 22..22: expected an item, found end of input",
             ),
             (
                 "extern fn f(); fn g() {}",
@@ -235,11 +240,11 @@ fn item_diagnostics() {
             ),
             (
                 "const T = trait { const N = 1; pub fn f(&self); };",
-                "(file (const T (type (trait (const N 1) (pub fn f (params &self))))))\nerror 18..30: only `fn` and `proc` members are allowed in a trait\nerror 31..34: `pub` is not allowed on trait members or trait implementations",
+                "(file (const T (type (trait (const N 1) (pub fn f (params &self))))))\nerror 31..34: `pub` is not allowed on trait members, trait implementations or world entries",
             ),
             (
                 "impl Tr for T { pub fn f() {} }",
-                "(file (impl Tr for T (pub fn f (params) (block))))\nerror 16..19: `pub` is not allowed on trait members or trait implementations",
+                "(file (impl Tr for T (pub fn f (params) (block))))\nerror 16..19: `pub` is not allowed on trait members, trait implementations or world entries",
             ),
             (
                 "fn f(x) {}",

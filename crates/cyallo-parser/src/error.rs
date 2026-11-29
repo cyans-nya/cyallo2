@@ -39,6 +39,8 @@ pub enum Expected {
     Param,
     /// A use tree: a path, `*` or `{ .. }`.
     UseTree,
+    /// A world entry: `import`, `export` or `include` (S29).
+    WorldEntry,
 }
 
 impl fmt::Display for Expected {
@@ -58,6 +60,7 @@ impl fmt::Display for Expected {
             Self::Item => f.write_str("an item"),
             Self::Param => f.write_str("a parameter"),
             Self::UseTree => f.write_str("a path, `*` or `{`"),
+            Self::WorldEntry => f.write_str("`import`, `export` or `include`"),
         }
     }
 }
@@ -136,6 +139,8 @@ pub enum ItemContext {
     TraitImpl,
     /// `trait { .. }`.
     Trait,
+    /// `world { .. }`: an `export`, or the members of an `import` (S29).
+    World,
 }
 
 /// A problem found while parsing. Each variant carries the span to report.
@@ -260,21 +265,20 @@ pub enum ParseError {
         /// The parameter.
         span: Span,
     },
-    /// `const T: type = ..`: how an inferred `const` parameter is marked
-    /// is not designed yet (S4).
+    /// `const T: type = ..`: a `const` parameter takes no default.
+    /// Inferred parameters go in brackets, `[T: Ord]` (S4).
     ConstParamDefault {
         /// From `=` to the end of the value.
         span: Span,
     },
-    /// `const T: type impl Trait`: how bounds are written is not designed
-    /// yet (S4).
-    TraitBound {
-        /// The bound.
+    /// `const Name: T;` without a value outside a trait or a world.
+    MissingConstValue {
+        /// The `;`.
         span: Span,
     },
-    /// A `where` clause: not designed yet (S4).
-    WhereClause {
-        /// The clause.
+    /// `#![..]` anywhere but the start of a file (S29).
+    InnerAttributeNotAtStart {
+        /// The attribute.
         span: Span,
     },
     /// An `extern` item: native declarations are not designed yet (S26).
@@ -336,8 +340,8 @@ impl ParseError {
             | Self::MissingBody { span }
             | Self::SelfNotFirst { span }
             | Self::ConstParamDefault { span }
-            | Self::TraitBound { span }
-            | Self::WhereClause { span }
+            | Self::MissingConstValue { span }
+            | Self::InnerAttributeNotAtStart { span }
             | Self::ExternNotDesigned { span }
             | Self::LetElseAfterBrace { span }
             | Self::LetElseAfterLazyBoolean { span }
@@ -415,23 +419,30 @@ impl fmt::Display for ParseError {
                 ItemContext::Impl | ItemContext::TraitImpl => {
                     "only `fn`, `proc` and `const` items are allowed in an `impl`"
                 }
-                ItemContext::Trait => "only `fn` and `proc` members are allowed in a trait",
+                ItemContext::Trait => {
+                    "only `fn`, `proc` and `const` members are allowed in a trait"
+                }
+                ItemContext::World => {
+                    "only `fn`, `proc` and `const` declarations are allowed in a world"
+                }
             }),
-            Self::VisibilityNotAllowed { .. } => {
-                f.write_str("`pub` is not allowed on trait members or trait implementations")
-            }
+            Self::VisibilityNotAllowed { .. } => f.write_str(
+                "`pub` is not allowed on trait members, trait implementations or world entries",
+            ),
             Self::RestrictedVisibility { .. } => {
                 f.write_str("`pub` takes no restriction: `pub` is the only visibility")
             }
             Self::MissingBody { .. } => f.write_str("a `fn` or `proc` needs a body here"),
             Self::SelfNotFirst { .. } => f.write_str("`self` must be the first parameter"),
-            Self::ConstParamDefault { .. } => {
-                f.write_str("marking a `const` parameter as inferred is not designed yet")
+            Self::ConstParamDefault { .. } => f.write_str(
+                "a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`",
+            ),
+            Self::MissingConstValue { .. } => {
+                f.write_str("a `const` needs a value, except in a trait or a world")
             }
-            Self::TraitBound { .. } => {
-                f.write_str("bounds on `const` parameters are not designed yet")
+            Self::InnerAttributeNotAtStart { .. } => {
+                f.write_str("`#![..]` is only allowed at the start of a file")
             }
-            Self::WhereClause { .. } => f.write_str("`where` clauses are not designed yet"),
             Self::ExternNotDesigned { .. } => {
                 f.write_str("`extern` declarations are not designed yet")
             }

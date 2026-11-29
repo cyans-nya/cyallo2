@@ -346,16 +346,39 @@ impl Parser<'_> {
         self.ast.alloc_list(args)
     }
 
-    /// What follows a `.`: a field, a method call or a tuple index.
+    /// What follows a `.`: a field, a method call (with `::[..]` after its
+    /// name, S4), a tuple index, or `[..]` for dynamic specialization (S28).
     fn dot_suffix(&mut self, base: ExprId, start: u32) -> Option<ExprId> {
+        if self.at(TokenKind::LBracket) {
+            let args = self.bracket_args();
+            let span = self.span_from(start);
+            return Some(
+                self.ast
+                    .alloc_expr(ExprKind::Specialize { base, args }, span),
+            );
+        }
         if let Some(name) = self.ident() {
-            if self.at(TokenKind::LParen) {
-                let args = self.call_args();
+            let generics = if self.at(TokenKind::PathSep) && self.nth(1) == TokenKind::LBracket {
+                self.bump();
+                Some(self.bracket_args())
+            } else {
+                None
+            };
+            if self.at(TokenKind::LParen) || generics.is_some() {
+                let args = if self.at(TokenKind::LParen) {
+                    self.call_args()
+                } else {
+                    // `x.m::[T]` must be called: report it, and keep the
+                    // node as a call without arguments.
+                    self.expected(Expected::Token(TokenKind::LParen));
+                    crate::ast::List::EMPTY
+                };
                 let span = self.span_from(start);
                 return Some(self.ast.alloc_expr(
                     ExprKind::MethodCall {
                         receiver: base,
                         method: name,
+                        generics,
                         args,
                     },
                     span,

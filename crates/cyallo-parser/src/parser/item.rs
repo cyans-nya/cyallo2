@@ -1,5 +1,6 @@
 //! Items (step 3; S3, S7, S8, S17–S20): `const`, `fn` and `proc`, `impl`,
-//! `mod`, `use`, with attributes and `pub`; item lists and whole files.
+//! `mod`, `use`, with attributes and `pub`; item lists and whole files;
+//! generic parameters `[T: Bound]` (S4) and `#![..]` file attributes (S29).
 //!
 //! After a broken item the parser resynchronizes to the next item start,
 //! past a `;`, or up to the `}` that closes the list.
@@ -8,12 +9,12 @@ use cyallo_lexer::{Span, TokenKind};
 
 use super::{Parser, Restrictions};
 use crate::ast::{
-    Attribute, File, Item, ItemId, ItemKind, List, Param, ParamKind, Routine, RoutineKind, Safety,
-    SelfMode, TypeKind, Visibility,
+    Attribute, File, GenericParam, Item, ItemId, ItemKind, List, Param, ParamKind, Routine,
+    RoutineKind, Safety, SelfMode, TypeKind, Visibility,
 };
 use crate::error::{Delimiter, Expected, ItemContext, ParseError};
 
-use super::atom::starts_path;
+use super::atom::{lit_kind, starts_path};
 
 impl Parser<'_> {
     /// True at a token that starts an item (S20): `fn` or `proc` before a
@@ -34,11 +35,21 @@ impl Parser<'_> {
         }
     }
 
-    /// A whole file: items up to the end of input.
+    /// A whole file: `#![..]` attributes, then items up to the end of
+    /// input.
     pub(crate) fn file(&mut self) -> File {
+        let mut attrs = Vec::new();
+        while self.at(TokenKind::Pound) && self.nth(1) == TokenKind::Bang {
+            match self.attribute() {
+                Some(attr) => attrs.push(attr),
+                None => break,
+            }
+        }
+        let attrs = self.ast.alloc_list(attrs);
         let items = self.item_list(ItemContext::File);
         let end = self.span().end;
         File {
+            attrs,
             items,
             span: Span { start: 0, end },
         }
@@ -130,7 +141,7 @@ impl Parser<'_> {
 
     /// Item-level recovery: skips, keeping brackets balanced, past the next
     /// `;`, or up to an item start, an unmatched closer, or the end.
-    fn item_resync(&mut self) {
+    pub(crate) fn item_resync(&mut self) {
         let mut depth = 0_usize;
         loop {
             match self.kind() {
@@ -193,7 +204,7 @@ impl Parser<'_> {
     /// The item after its attributes and `pub`.
     fn item_kind(&mut self, context: ItemContext) -> ItemKind {
         match self.kind() {
-            TokenKind::KwConst => self.const_item(),
+            TokenKind::KwConst => self.const_item(context),
             TokenKind::KwFn | TokenKind::KwProc => self.routine_item(context),
             TokenKind::KwImpl => self.impl_item(),
             TokenKind::KwMod => self.mod_item(),
@@ -229,62 +240,104 @@ impl Parser<'_> {
                 kind,
                 ItemKind::Const { .. } | ItemKind::Routine(_) | ItemKind::Error
             ),
-            // PROVISIONAL: a trait holds only routine signatures, each with
-            // an optional default body (S7). Rust also has associated
-            // constants and types; neither is in the docs.
-            ItemContext::Trait => matches!(kind, ItemKind::Routine(_) | ItemKind::Error),
+            // A trait holds routine signatures, each with an optional default
+            // body (S7), and associated `const` items. A world's exports and
+            // import members are signatures of the same kinds (S29).
+            ItemContext::Trait | ItemContext::World => matches!(
+                kind,
+                ItemKind::Const { .. } | ItemKind::Routine(_) | ItemKind::Error
+            ),
         };
         if !allowed {
             self.diagnostics
                 .push(ParseError::ItemNotAllowed { context, span });
         }
         if let Some(span) = pub_span
-            && matches!(context, ItemContext::Trait | ItemContext::TraitImpl)
+            && matches!(
+                context,
+                ItemContext::Trait | ItemContext::TraitImpl | ItemContext::World
+            )
         {
             self.diagnostics
                 .push(ParseError::VisibilityNotAllowed { span });
         }
     }
 
-    /// `#[path]` and `#[path(args)]`, any number (S19). The arguments are
-    /// kept as a span and not interpreted.
+    /// `#[path]` and `#[path(args)]`, any number (S19). A `#![..]` here
+    /// is reported, since file attributes go only at the start of a file,
+    /// and dropped.
     fn attributes(&mut self) -> List<Attribute> {
         let mut attrs = Vec::new();
         while self.at(TokenKind::Pound) {
             let start = self.start();
-            self.bump();
-            if !self.at(TokenKind::LBracket) {
-                self.expected(Expected::Token(TokenKind::LBracket));
+            let inner = self.nth(1) == TokenKind::Bang;
+            let Some(attr) = self.attribute() else {
+                // `attribute` always consumes the `#`, so this ends.
+                if self.at(TokenKind::Pound) {
+                    continue;
+                }
                 break;
-            }
-            let open = self.bump().span;
-            if !starts_path(self.kind()) {
-                self.expected(Expected::Identifier);
-                self.skip_until(&[]);
-                self.eat(TokenKind::RBracket);
-                continue;
-            }
-            let path = self.path();
-            let args = if self.at(TokenKind::LParen) {
-                let open_paren = self.bump().span;
-                self.skip_until(&[]);
-                let args = Span {
-                    start: open_paren.end,
-                    end: self.start(),
-                };
-                self.close(Delimiter::Paren, open_paren);
-                Some(args)
-            } else {
-                None
             };
-            self.close(Delimiter::Bracket, open);
-            attrs.push(Attribute {
-                path,
-                args,
-                span: self.span_from(start),
-            });
+            if inner {
+                let span = self.span_from(start);
+                self.diagnostics
+                    .push(ParseError::InnerAttributeNotAtStart { span });
+            } else {
+                attrs.push(attr);
+            }
         }
         self.ast.alloc_list(attrs)
+    }
+
+    /// One attribute, `#[path(args)]` or `#![path(args)]`, at the `#`. The
+    /// arguments are kept as a span and not interpreted. `None` if it is
+    /// broken past recovery.
+    fn attribute(&mut self) -> Option<Attribute> {
+        let start = self.start();
+        self.bump();
+        self.eat(TokenKind::Bang);
+        if !self.at(TokenKind::LBracket) {
+            self.expected(Expected::Token(TokenKind::LBracket));
+            return None;
+        }
+        let open = self.bump().span;
+        if !starts_path(self.kind()) {
+            self.expected(Expected::Identifier);
+            self.skip_until(&[]);
+            self.eat(TokenKind::RBracket);
+            return None;
+        }
+        let path = self.path();
+        let args = if self.at(TokenKind::LParen) {
+            let open_paren = self.bump().span;
+            self.skip_until(&[]);
+            let args = Span {
+                start: open_paren.end,
+                end: self.start(),
+            };
+            self.close(Delimiter::Paren, open_paren);
+            Some(args)
+        } else {
+            None
+        };
+        // `#[lang = "Range"]`: one literal after `=`.
+        let value = if args.is_none() && self.eat(TokenKind::Eq) {
+            if lit_kind(self.kind()).is_some() {
+                Some(self.bump().span)
+            } else {
+                self.expected(Expected::Expression);
+                None
+            }
+        } else {
+            None
+        };
+        self.close(Delimiter::Bracket, open);
+        Some(Attribute {
+            path,
+            args,
+            value,
+            span: self.span_from(start),
+        })
     }
 
     /// `pub`, if present, and its span. `pub(..)` is reported (S18) and
@@ -305,28 +358,56 @@ impl Parser<'_> {
     }
 
     /// Consumes the `;` that ends an item, or reports it and resyncs.
-    fn expect_item_semi(&mut self) {
+    pub(crate) fn expect_item_semi(&mut self) {
         if !self.eat(TokenKind::Semi) {
             self.expected(Expected::Token(TokenKind::Semi));
             self.item_resync();
         }
     }
 
-    /// `const Name: T = value;` (S3).
-    fn const_item(&mut self) -> ItemKind {
+    /// `const Name: T = value;` (S3), or `const Name: T;` without a value
+    /// in a trait or a world.
+    fn const_item(&mut self, context: ItemContext) -> ItemKind {
         self.bump();
         let Some(name) = self.expect_ident() else {
             self.item_resync();
             return ItemKind::Error;
         };
         let ty = self.eat(TokenKind::Colon).then(|| self.ty());
-        let value = if self.expect(TokenKind::Eq) {
-            self.expr()
+        let value = if ty.is_some() && self.at(TokenKind::Semi) {
+            if !matches!(context, ItemContext::Trait | ItemContext::World) {
+                let span = self.span();
+                self.diagnostics
+                    .push(ParseError::MissingConstValue { span });
+            }
+            None
+        } else if self.expect(TokenKind::Eq) {
+            Some(self.expr())
         } else {
-            self.error_expr(self.start())
+            Some(self.error_expr(self.start()))
         };
         self.expect_item_semi();
         ItemKind::Const { name, ty, value }
+    }
+
+    /// `[T, U: Bound, ..]`, at the `[`: inferred `const` parameters (S4).
+    fn generic_params(&mut self) -> List<GenericParam> {
+        let open = self.bump().span;
+        let params = self.comma_list(TokenKind::RBracket, |p| {
+            let start = p.start();
+            let Some(name) = p.expect_ident() else {
+                p.skip_until(&[TokenKind::Comma]);
+                return None;
+            };
+            let bound = p.eat(TokenKind::Colon).then(|| p.bound_type());
+            Some(GenericParam {
+                name,
+                bound,
+                span: p.span_from(start),
+            })
+        });
+        self.close(Delimiter::Bracket, open);
+        self.ast.alloc_list(params)
     }
 
     /// `fn name(params) -> T { .. }` or the same with `proc`. In a trait
@@ -341,6 +422,11 @@ impl Parser<'_> {
             self.item_resync();
             return ItemKind::Error;
         };
+        let generics = if self.at(TokenKind::LBracket) {
+            self.generic_params()
+        } else {
+            List::EMPTY
+        };
         let params = if self.at(TokenKind::LParen) {
             self.params()
         } else {
@@ -348,9 +434,6 @@ impl Parser<'_> {
             List::EMPTY
         };
         let ret = self.eat(TokenKind::Arrow).then(|| self.ty());
-        if self.at(TokenKind::KwWhere) {
-            self.skip_where();
-        }
         let body = match self.kind() {
             TokenKind::LBrace => {
                 let start = self.start();
@@ -358,7 +441,7 @@ impl Parser<'_> {
             }
             TokenKind::Semi => {
                 let span = self.bump().span;
-                if context != ItemContext::Trait {
+                if !matches!(context, ItemContext::Trait | ItemContext::World) {
                     self.diagnostics.push(ParseError::MissingBody { span });
                 }
                 None
@@ -372,32 +455,11 @@ impl Parser<'_> {
         ItemKind::Routine(Routine {
             kind,
             name,
+            generics,
             params,
             ret,
             body,
         })
-    }
-
-    /// Reports and skips a `where` clause, up to the body or `;`.
-    fn skip_where(&mut self) {
-        let start = self.start();
-        self.bump();
-        loop {
-            match self.kind() {
-                TokenKind::Eof
-                | TokenKind::LBrace
-                | TokenKind::Semi
-                | TokenKind::RParen
-                | TokenKind::RBracket
-                | TokenKind::RBrace => break,
-                TokenKind::LParen | TokenKind::LBracket | TokenKind::DotBrace => self.skip_group(),
-                _ => {
-                    self.bump();
-                }
-            }
-        }
-        let span = self.span_from(start);
-        self.diagnostics.push(ParseError::WhereClause { span });
     }
 
     /// `(params)`, at the `(`. A `{` ends the list too, so that an
@@ -443,8 +505,13 @@ impl Parser<'_> {
                 self.skip_until(&[TokenKind::Comma]);
                 return None;
             };
-            let ty = self.param_type();
-            self.const_param_extras();
+            let ty = if self.expect(TokenKind::Colon) {
+                self.bound_type()
+            } else {
+                let span = self.span_from(self.start());
+                self.ast.alloc_type(TypeKind::Error, span)
+            };
+            self.const_param_default();
             ParamKind::Const { name, ty }
         } else {
             let pat = self.pat_no_alt();
@@ -494,9 +561,9 @@ impl Parser<'_> {
         Some(kind)
     }
 
-    /// After `const N: T`: an `= ..` marker or an `impl ..` bound, both
-    /// still undesigned (S4), are reported and skipped.
-    fn const_param_extras(&mut self) {
+    /// After `const N: T`: a default `= ..` is reported and skipped. A
+    /// `const` parameter takes no default; inferred ones go in brackets.
+    fn const_param_default(&mut self) {
         if self.at(TokenKind::Eq) {
             let start = self.start();
             self.bump();
@@ -505,17 +572,17 @@ impl Parser<'_> {
             self.diagnostics
                 .push(ParseError::ConstParamDefault { span });
         }
-        if self.at(TokenKind::KwImpl) {
-            let start = self.start();
-            self.skip_until(&[TokenKind::Comma]);
-            let span = self.span_from(start);
-            self.diagnostics.push(ParseError::TraitBound { span });
-        }
     }
 
-    /// `impl Type { .. }` or `impl Trait for Type { .. }` (S7).
+    /// `impl Type { .. }` or `impl Trait for Type { .. }` (S7), with
+    /// optional generic parameters: `impl[T: Display] Display for List(T)`.
     fn impl_item(&mut self) -> ItemKind {
         self.bump();
+        let generics = if self.impl_has_generics() {
+            self.generic_params()
+        } else {
+            List::EMPTY
+        };
         let first = self.ty();
         let (trait_ref, self_ty, context) = if self.eat(TokenKind::KwFor) {
             (Some(first), self.ty(), ItemContext::TraitImpl)
@@ -524,9 +591,38 @@ impl Parser<'_> {
         };
         let items = self.braced_items(context);
         ItemKind::Impl {
+            generics,
             trait_ref,
             self_ty,
             items,
+        }
+    }
+
+    /// True if the `[` after `impl` opens generic parameters rather than a
+    /// slice type, as in `impl [u8] { .. }`: the brackets are generics
+    /// unless a `{` or `for` directly follows the matching `]`.
+    fn impl_has_generics(&self) -> bool {
+        if !self.at(TokenKind::LBracket) {
+            return false;
+        }
+        let mut depth = 0_usize;
+        let mut n = 0;
+        loop {
+            match self.nth(n) {
+                TokenKind::Eof => return false,
+                TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::DotBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return !matches!(self.nth(n + 1), TokenKind::LBrace | TokenKind::KwFor);
+                    }
+                }
+                _ => {}
+            }
+            n += 1;
         }
     }
 

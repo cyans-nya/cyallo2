@@ -37,7 +37,8 @@ pub use expr::{
     Closure, ClosureParam, Expr, ExprKind, FieldInit, FieldName, LiteralRest, MatchArm,
 };
 pub use item::{
-    Attribute, File, Item, ItemKind, Param, ParamKind, Routine, UseTree, UseTreeKind, Variant,
+    Attribute, File, GenericParam, Item, ItemKind, Param, ParamKind, Routine, UseTree, UseTreeKind,
+    Variant, WorldEntry, WorldEntryKind,
 };
 pub use pat::{BindingName, FieldPat, Pat, PatKind};
 pub use stmt::{Stmt, StmtKind};
@@ -269,6 +270,8 @@ pub struct Hir {
     variants: Vec<Variant>,
     shape_fields: Vec<ShapeField>,
     const_args: Vec<ConstArg>,
+    generic_params: Vec<GenericParam>,
+    world_entries: Vec<WorldEntry>,
 }
 
 impl Hir {
@@ -421,3 +424,5 @@ list_item!(UseTree, use_trees);
 list_item!(Variant, variants);
 list_item!(ShapeField, shape_fields);
 list_item!(ConstArg, const_args);
+list_item!(GenericParam, generic_params);
+list_item!(WorldEntry, world_entries);

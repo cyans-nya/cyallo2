@@ -1,12 +1,14 @@
 //! Types: paths and type-building calls, tuples, arrays and slices,
-//! references, pointer prefixes, `dyn`, shape types and routine types.
+//! references, pointer prefixes, `dyn`, shape types, routine types, bounds
+//! (`A + B`, S4) and `world { .. }` (S29).
 
 use cyallo_lexer::TokenKind;
 
 use super::atom::{lit_kind, starts_path};
 use super::{AMPERSAND_LEN, Parser};
 use crate::ast::{
-    ConstArg, PointerKind, RoutineKind, ShapeField, ShapeKind, TypeId, TypeKind, Variant,
+    ConstArg, List, PointerKind, RoutineKind, ShapeField, ShapeKind, TypeId, TypeKind, Variant,
+    WorldEntry, WorldEntryKind,
 };
 use crate::error::{Delimiter, Expected, ItemContext, ParseError, Qualifier};
 
@@ -22,6 +24,23 @@ impl Parser<'_> {
         self.leave();
         let span = self.span_from(start);
         self.ast.alloc_type(kind, span)
+    }
+
+    /// A type where a bound goes: the type of a `const` or generic
+    /// parameter (S4). `A + B` is several bounds at once.
+    pub(crate) fn bound_type(&mut self) -> TypeId {
+        let start = self.start();
+        let first = self.ty();
+        if !self.at(TokenKind::Plus) {
+            return first;
+        }
+        let mut bounds = vec![first];
+        while self.eat(TokenKind::Plus) {
+            bounds.push(self.ty());
+        }
+        let span = self.span_from(start);
+        let bounds = self.ast.alloc_list(bounds);
+        self.ast.alloc_type(TypeKind::Bounds(bounds), span)
     }
 
     /// See [`Self::ty`].
@@ -77,12 +96,27 @@ impl Parser<'_> {
                     self.expected(Expected::Identifier);
                     return TypeKind::Error;
                 }
-                // PROVISIONAL: `dyn` takes one trait path, with no `+` bounds;
-                // how bounds are written is still open (S4).
+                // `dyn A + B` takes several trait paths (S4).
                 let trait_start = self.start();
-                let kind = self.path_type();
-                let span = self.span_from(trait_start);
-                TypeKind::Dyn(self.ast.alloc_type(kind, span))
+                let mut bounds = Vec::new();
+                loop {
+                    let path_start = self.start();
+                    let kind = self.path_type();
+                    let span = self.span_from(path_start);
+                    bounds.push(self.ast.alloc_type(kind, span));
+                    if !(self.at(TokenKind::Plus) && starts_path(self.nth(1))) {
+                        break;
+                    }
+                    self.bump();
+                }
+                let inner = if bounds.len() == 1 {
+                    bounds[0]
+                } else {
+                    let span = self.span_from(trait_start);
+                    let bounds = self.ast.alloc_list(bounds);
+                    self.ast.alloc_type(TypeKind::Bounds(bounds), span)
+                };
+                TypeKind::Dyn(inner)
             }
             TokenKind::KwRecord => self.shape(ShapeKind::Record),
             TokenKind::KwObject => self.shape(ShapeKind::Object),
@@ -128,12 +162,128 @@ impl Parser<'_> {
     /// only start a value. So `Buf(16)` and `Buf({ N + 1 })` are values,
     /// while `Buf(N)` is a path type that a later stage may resolve to a
     /// constant.
-    fn const_arg(&mut self) -> ConstArg {
+    pub(crate) fn const_arg(&mut self) -> ConstArg {
         let kind = self.kind();
         if lit_kind(kind).is_some() || matches!(kind, TokenKind::Minus | TokenKind::LBrace) {
             ConstArg::Expr(self.expr())
         } else {
             ConstArg::Type(self.ty())
+        }
+    }
+
+    /// `[args]`, at the `[`: the `const` arguments of `::[..]` (S4) or
+    /// `.[..]` (S28), read as in a type-building call.
+    pub(crate) fn bracket_args(&mut self) -> List<ConstArg> {
+        let open = self.bump().span;
+        let args = self.comma_list(TokenKind::RBracket, |p| Some(p.const_arg()));
+        self.close(Delimiter::Bracket, open);
+        self.ast.alloc_list(args)
+    }
+
+    /// `world { entries }`, at the contextual word `world` (S29).
+    pub(crate) fn world_type(&mut self) -> TypeKind {
+        self.bump();
+        if !self.at(TokenKind::LBrace) {
+            self.expected(Expected::Token(TokenKind::LBrace));
+            return TypeKind::Error;
+        }
+        let open = self.bump().span;
+        let mut entries = Vec::new();
+        while !matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
+            let before = self.pos;
+            entries.push(self.world_entry());
+            if self.pos == before {
+                self.bump();
+            }
+        }
+        self.close(Delimiter::Brace, open);
+        TypeKind::World(self.ast.alloc_list(entries))
+    }
+
+    /// One world entry: `import path [as name] (; | { members })`,
+    /// `export item`, or `include path;`.
+    fn world_entry(&mut self) -> WorldEntry {
+        let start = self.start();
+        let kind = if self.at_word(b"import") {
+            self.bump();
+            self.world_import()
+        } else if self.at_word(b"include") {
+            self.bump();
+            if starts_path(self.kind()) {
+                let path = self.path();
+                self.expect_item_semi();
+                WorldEntryKind::Include(path)
+            } else {
+                self.expected(Expected::Identifier);
+                self.item_resync();
+                WorldEntryKind::Error
+            }
+        } else if self.at_word(b"export") {
+            self.bump();
+            WorldEntryKind::Export(self.item(ItemContext::World))
+        } else {
+            self.expected(Expected::WorldEntry);
+            self.world_resync();
+            WorldEntryKind::Error
+        };
+        WorldEntry {
+            kind,
+            span: self.span_from(start),
+        }
+    }
+
+    /// Skips a broken world entry, keeping brackets balanced: past the
+    /// next `;`, or up to the `}` that closes the world. Unlike item
+    /// recovery it does not stop at item words such as `use`, since only
+    /// contextual words start an entry.
+    fn world_resync(&mut self) {
+        let mut depth = 0_usize;
+        loop {
+            match self.kind() {
+                TokenKind::Eof => return,
+                TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::DotBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    if depth == 0 {
+                        return;
+                    }
+                    depth -= 1;
+                }
+                TokenKind::Semi if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// The rest of `import path [as name] (; | { members })`.
+    fn world_import(&mut self) -> WorldEntryKind {
+        if !starts_path(self.kind()) {
+            self.expected(Expected::Identifier);
+            self.item_resync();
+            return WorldEntryKind::Error;
+        }
+        let path = self.path();
+        let alias = if self.eat(TokenKind::KwAs) {
+            self.expect_ident()
+        } else {
+            None
+        };
+        let members = if self.at(TokenKind::LBrace) {
+            Some(self.braced_items(ItemContext::World))
+        } else {
+            self.expect_item_semi();
+            None
+        };
+        WorldEntryKind::Import {
+            path,
+            alias,
+            members,
         }
     }
 

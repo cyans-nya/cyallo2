@@ -107,6 +107,10 @@ impl<'a> Printer<'a> {
     /// `(file item..)`.
     fn file(mut self, file: File) -> String {
         self.open("file", None);
+        for &attr in self.hir.list(file.attrs) {
+            self.sep();
+            self.attribute(attr, true);
+        }
         self.items(self.hir.list(file.items));
         self.close();
         self.out
@@ -290,13 +294,32 @@ impl<'a> Printer<'a> {
             ExprKind::MethodCall {
                 receiver,
                 method,
+                generics,
                 args,
             } => {
                 self.open("method", mark);
                 self.exprs(&[receiver]);
                 self.sep();
                 self.symbol(method.name);
+                if let Some(generics) = generics {
+                    self.sep();
+                    self.open("::[]", None);
+                    self.const_args(generics);
+                    self.close();
+                }
                 self.exprs(hir.list(args));
+                self.close();
+            }
+            ExprKind::Instantiate { target, args } => {
+                self.open("::[]", mark);
+                self.exprs(&[target]);
+                self.const_args(args);
+                self.close();
+            }
+            ExprKind::Specialize { base, args } => {
+                self.open(".[]", mark);
+                self.exprs(&[base]);
+                self.const_args(args);
                 self.close();
             }
             ExprKind::Field { base, name } => {

@@ -29,8 +29,8 @@ pub use expr::{
     ClosureKind, ClosureParam, Expr, ExprKind, FieldInit, LiteralRest, MatchArm, Safety, UnaryOp,
 };
 pub use item::{
-    Attribute, File, Item, ItemKind, Param, ParamKind, Routine, SelfMode, UseTree, UseTreeKind,
-    Variant, Visibility,
+    Attribute, File, GenericParam, Item, ItemKind, Param, ParamKind, Routine, SelfMode, UseTree,
+    UseTreeKind, Variant, Visibility, WorldEntry, WorldEntryKind,
 };
 pub use pat::{BindingMode, FieldPat, Pat, PatKind};
 pub use stmt::{Stmt, StmtKind};
@@ -298,6 +298,8 @@ pub struct Ast {
     field_pats: Vec<FieldPat>,
     shape_fields: Vec<ShapeField>,
     const_args: Vec<ConstArg>,
+    generic_params: Vec<GenericParam>,
+    world_entries: Vec<WorldEntry>,
     arms: Vec<MatchArm>,
     captures: Vec<Capture>,
     params: Vec<ClosureParam>,
@@ -425,6 +427,8 @@ list_item!(FieldInit, field_inits);
 list_item!(FieldPat, field_pats);
 list_item!(ShapeField, shape_fields);
 list_item!(ConstArg, const_args);
+list_item!(GenericParam, generic_params);
+list_item!(WorldEntry, world_entries);
 list_item!(MatchArm, arms);
 list_item!(Capture, captures);
 list_item!(ClosureParam, params);

@@ -1,5 +1,6 @@
 //! Item nodes (step 3): `const`, `fn` and `proc`, `impl`, `mod`, `use`,
-//! with attributes and `pub`; and the whole file.
+//! with attributes and `pub`; the whole file; generic parameters (S4) and
+//! the entries of a `world { .. }` (S29).
 
 use cyallo_lexer::Span;
 
@@ -8,6 +9,9 @@ use super::{ExprId, Ident, ItemId, List, PatId, Path, RoutineKind, TypeId};
 /// A whole source file: its items, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct File {
+    /// `#![..]` attributes at the start of the file, such as
+    /// `#![world(sdk::Extension)]` (S29). They apply to the whole file.
+    pub attrs: List<Attribute>,
     /// The top-level items.
     pub items: List<ItemId>,
     /// The whole input.
@@ -32,20 +36,25 @@ pub struct Item {
 pub enum ItemKind {
     /// An item that could not be parsed. A diagnostic explains it.
     Error,
-    /// `const Name: T = value;`. Every named type is one (S3).
+    /// `const Name: T = value;`. Every named type is one (S3). In a trait
+    /// or a world, `const Name: T;` declares an associated `const` without
+    /// a value, which each `impl` gives.
     Const {
         /// The name.
         name: Ident,
         /// `: T`, if written.
         ty: Option<TypeId>,
         /// The value; for a type, a type expression such as
-        /// `record { .. }`.
-        value: ExprId,
+        /// `record { .. }`. `None` only for a declaration without a value.
+        value: Option<ExprId>,
     },
     /// A `fn` or `proc`.
     Routine(Routine),
-    /// `impl Type { .. }` or `impl Trait for Type { .. }` (S7).
+    /// `impl Type { .. }` or `impl Trait for Type { .. }` (S7), with
+    /// optional generic parameters: `impl[T: Display] Display for List(T)`.
     Impl {
+        /// `[T: Bound, ..]` after `impl`.
+        generics: List<GenericParam>,
         /// The trait, for `impl Trait for Type`.
         trait_ref: Option<TypeId>,
         /// The type the items belong to.
@@ -71,12 +80,27 @@ pub struct Routine {
     pub kind: RoutineKind,
     /// The name.
     pub name: Ident,
+    /// `[T: Bound, ..]` after the name: inferred `const` parameters (S4).
+    pub generics: List<GenericParam>,
     /// The parameters.
     pub params: List<Param>,
     /// `-> T`, if written.
     pub ret: Option<TypeId>,
     /// The body block. `None` only for a trait member without a default.
     pub body: Option<ExprId>,
+}
+
+/// One inferred `const` parameter in brackets (S4): `T`, or `T: Bound`.
+/// `[T: Ord]` is shorthand for an inferred `const T: Ord`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GenericParam {
+    /// The name.
+    pub name: Ident,
+    /// The bound, written as the parameter's type: `Ord`, `Eq + Hash`, or
+    /// `type`. `None` for a bare `T`, which means `T: type`.
+    pub bound: Option<TypeId>,
+    /// The whole parameter.
+    pub span: Span,
 }
 
 /// One routine parameter.
@@ -122,14 +146,16 @@ pub enum SelfMode {
     RefMut,
 }
 
-/// `#[path(args)]`, stored without interpretation.
+/// `#[path(args)]` or `#[path = value]`, stored without interpretation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Attribute {
-    /// The name, such as `test` or `native`.
+    /// The name, such as `test`, `native` or `lang`.
     pub path: Path,
     /// The tokens inside the parentheses, if any: from after `(` to
     /// before `)`.
     pub args: Option<Span>,
+    /// The literal after `=`, as in `#[lang = "Range"]`.
+    pub value: Option<Span>,
     /// From `#` to `]`.
     pub span: Span,
 }
@@ -176,6 +202,38 @@ pub enum UseTreeKind {
         /// The trees in the braces.
         trees: List<UseTree>,
     },
+}
+
+/// One entry of a `world { .. }` (S29). `import`, `export` and `include`
+/// are contextual words, meaningful only there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorldEntry {
+    /// What the entry is.
+    pub kind: WorldEntryKind,
+    /// From the word to the `;` or the closing `}`.
+    pub span: Span,
+}
+
+/// The kinds of world entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorldEntryKind {
+    /// An entry that could not be parsed. A diagnostic explains it.
+    Error,
+    /// `import path;`, `import path as name;`, or `import path { members }`
+    /// naming the members the component may use.
+    Import {
+        /// What is imported.
+        path: Path,
+        /// `as name`, if written.
+        alias: Option<Ident>,
+        /// The member signatures in braces, if written.
+        members: Option<List<ItemId>>,
+    },
+    /// `export item`: a routine signature or a `const` the component must
+    /// provide.
+    Export(ItemId),
+    /// `include path;`: every entry of another world.
+    Include(Path),
 }
 
 /// One variant of an `enum { .. }` type: `Name` or `Name: Type` (S5).

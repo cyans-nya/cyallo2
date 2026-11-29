@@ -3,8 +3,8 @@
 use cyallo_lexer::Span;
 
 use super::{
-    AllocKind, AssignOp, BinaryOp, Capture, CastKind, ClosureKind, ExprId, GenLocal, Ident, Label,
-    List, LitKind, PatId, PathRef, Safety, StmtId, TypeId, UnaryOp,
+    AllocKind, AssignOp, BinaryOp, Capture, CastKind, ClosureKind, ConstArg, ExprId, GenLocal,
+    Ident, Label, List, LitKind, PatId, PathRef, Safety, StmtId, TypeId, UnaryOp,
 };
 use crate::lang::{Desugaring, LangField};
 
@@ -123,8 +123,26 @@ pub enum ExprKind {
         receiver: ExprId,
         /// The method name.
         method: Ident,
+        /// `::[..]` after the name: explicit `const` arguments.
+        generics: Option<List<ConstArg>>,
         /// The arguments.
         args: List<ExprId>,
+    },
+    /// `target::[args]`: explicit instantiation of a generic routine. Not
+    /// resolved: AIR decides what `target` is.
+    Instantiate {
+        /// What is instantiated, a path expression.
+        target: ExprId,
+        /// The `const` arguments.
+        args: List<ConstArg>,
+    },
+    /// `base.[args]`: dynamic specialization through `Specialize`. Not
+    /// desugared yet: its signature is open (Q21).
+    Specialize {
+        /// The specialized value.
+        base: ExprId,
+        /// The arguments.
+        args: List<ConstArg>,
     },
     /// `base.name`.
     Field {

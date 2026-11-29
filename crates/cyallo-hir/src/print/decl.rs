@@ -2,9 +2,9 @@
 
 use super::{Printer, range_head};
 use crate::hir::{
-    BindingMode, BindingName, ConstArg, FieldPat, ItemId, ItemKind, Param, ParamKind, PatId,
-    PatKind, PointerKind, RoutineKind, SelfMode, ShapeKind, TypeId, TypeKind, UseTree, UseTreeKind,
-    Visibility,
+    Attribute, BindingMode, BindingName, ConstArg, FieldPat, GenericParam, ItemId, ItemKind, List,
+    Param, ParamKind, PatId, PatKind, PointerKind, RoutineKind, SelfMode, ShapeKind, TypeId,
+    TypeKind, UseTree, UseTreeKind, Visibility, WorldEntryKind,
 };
 use crate::lang::Desugaring;
 
@@ -16,15 +16,9 @@ impl Printer<'_> {
         let hir = self.hir;
         let item = hir.item(id);
         self.out.push('(');
-        for attr in hir.list(item.attrs) {
-            self.out.push_str("#[");
-            self.path(attr.path);
-            if let Some(args) = attr.args {
-                self.out.push('(');
-                self.text(args);
-                self.out.push(')');
-            }
-            self.out.push_str("] ");
+        for &attr in hir.list(item.attrs) {
+            self.attribute(attr, false);
+            self.sep();
         }
         if item.visibility == Visibility::Pub {
             self.out.push_str("pub ");
@@ -38,12 +32,15 @@ impl Printer<'_> {
                     self.out.push_str(" : ");
                     self.ty(ty);
                 }
-                self.exprs(&[value]);
+                if let Some(value) = value {
+                    self.exprs(&[value]);
+                }
             }
             ItemKind::Routine(routine) => {
                 self.out.push_str(routine_word(routine.kind));
                 self.sep();
                 self.symbol(routine.name.name);
+                self.generics(routine.generics);
                 self.out.push_str(" (params");
                 for &param in hir.list(routine.params) {
                     self.sep();
@@ -59,11 +56,14 @@ impl Printer<'_> {
                 }
             }
             ItemKind::Impl {
+                generics,
                 trait_ref,
                 self_ty,
                 items,
             } => {
-                self.out.push_str("impl ");
+                self.out.push_str("impl");
+                self.generics(generics);
+                self.sep();
                 if let Some(trait_ref) = trait_ref {
                     self.ty(trait_ref);
                     self.out.push_str(" for ");
@@ -85,6 +85,57 @@ impl Printer<'_> {
             }
         }
         self.close();
+    }
+
+    /// `#[path(args)]`, or `#![..]` for a file attribute.
+    pub(super) fn attribute(&mut self, attr: Attribute, inner: bool) {
+        self.out.push_str(if inner { "#![" } else { "#[" });
+        self.path(attr.path);
+        if let Some(args) = attr.args {
+            self.out.push('(');
+            self.text(args);
+            self.out.push(')');
+        }
+        if let Some(value) = attr.value {
+            self.out.push_str(" = ");
+            self.text(value);
+        }
+        self.out.push(']');
+    }
+
+    /// ` (generics T (: U Bound))`, or nothing for an empty list.
+    fn generics(&mut self, generics: List<GenericParam>) {
+        let hir = self.hir;
+        if generics.is_empty() {
+            return;
+        }
+        self.out.push_str(" (generics");
+        for param in hir.list(generics) {
+            self.sep();
+            match param.bound {
+                Some(bound) => {
+                    self.out.push_str("(: ");
+                    self.symbol(param.name.name);
+                    self.sep();
+                    self.ty(bound);
+                    self.close();
+                }
+                None => self.symbol(param.name.name),
+            }
+        }
+        self.close();
+    }
+
+    /// ` a b ..`: `const` arguments, each a type or a value.
+    pub(super) fn const_args(&mut self, args: List<ConstArg>) {
+        let hir = self.hir;
+        for &arg in hir.list(args) {
+            self.sep();
+            match arg {
+                ConstArg::Type(ty) => self.ty(ty),
+                ConstArg::Expr(expr) => self.expr(expr),
+            }
+        }
     }
 
     /// ` item item ..`.
@@ -182,13 +233,7 @@ impl Printer<'_> {
                 self.open("app", None);
                 self.sep();
                 self.path(path);
-                for &arg in hir.list(args) {
-                    self.sep();
-                    match arg {
-                        ConstArg::Type(ty) => self.ty(ty),
-                        ConstArg::Expr(expr) => self.expr(expr),
-                    }
-                }
+                self.const_args(args);
                 self.close();
             }
             TypeKind::Paren(inner) => self.node_type("paren", &[inner]),
@@ -204,6 +249,48 @@ impl Printer<'_> {
             }
             TypeKind::Pointer { kind, inner } => self.node_type(pointer_head(kind), &[inner]),
             TypeKind::Dyn(inner) => self.node_type("dyn", &[inner]),
+            TypeKind::Bounds(bounds) => self.node_type("+", hir.list(bounds)),
+            TypeKind::World(entries) => {
+                self.open("world", None);
+                for entry in hir.list(entries) {
+                    self.sep();
+                    match entry.kind {
+                        WorldEntryKind::Error => self.out.push_str("(error)"),
+                        WorldEntryKind::Import {
+                            path,
+                            alias,
+                            members,
+                        } => {
+                            self.out.push_str("(import ");
+                            match alias {
+                                Some(alias) => {
+                                    self.out.push_str("(as ");
+                                    self.path(path);
+                                    self.sep();
+                                    self.symbol(alias.name);
+                                    self.close();
+                                }
+                                None => self.path(path),
+                            }
+                            if let Some(members) = members {
+                                self.items(hir.list(members));
+                            }
+                            self.close();
+                        }
+                        WorldEntryKind::Export(item) => {
+                            self.out.push_str("(export ");
+                            self.item(item);
+                            self.close();
+                        }
+                        WorldEntryKind::Include(path) => {
+                            self.out.push_str("(include ");
+                            self.path(path);
+                            self.close();
+                        }
+                    }
+                }
+                self.close();
+            }
             TypeKind::Shape { kind, fields, open } => {
                 let head = match kind {
                     ShapeKind::Record => "record",

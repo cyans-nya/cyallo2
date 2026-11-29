@@ -199,6 +199,17 @@ impl<'a> Parser<'a> {
         self.nth_tok(0).span
     }
 
+    /// True at the identifier `word`: a contextual word such as `world`
+    /// or `import`, which is a keyword only in one place (S29).
+    fn at_word(&self, word: &[u8]) -> bool {
+        let tok = self.nth_tok(0);
+        tok.kind == TokenKind::Ident
+            && self
+                .source
+                .get(tok.span.start as usize..tok.span.end as usize)
+                .is_some_and(|text| text == word)
+    }
+
     /// True if the current token is `kind`.
     fn at(&self, kind: TokenKind) -> bool {
         self.kind() == kind

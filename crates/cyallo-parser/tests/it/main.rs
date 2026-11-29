@@ -3,6 +3,7 @@
 mod common;
 mod control;
 mod expr;
+mod generics;
 mod item;
 mod pat;
 mod props;

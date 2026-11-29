@@ -68,11 +68,21 @@ impl Lowerer<'_> {
             A::MethodCall {
                 receiver,
                 method,
+                generics,
                 args,
             } => ExprKind::MethodCall {
                 receiver: self.expr(receiver),
                 method,
+                generics: generics.map(|generics| self.const_args(generics)),
                 args: self.exprs(args),
+            },
+            A::Instantiate { target, args } => ExprKind::Instantiate {
+                target: self.expr(target),
+                args: self.const_args(args),
+            },
+            A::Specialize { base, args } => ExprKind::Specialize {
+                base: self.expr(base),
+                args: self.const_args(args),
             },
             A::Field { base, name } => ExprKind::Field {
                 base: self.expr(base),

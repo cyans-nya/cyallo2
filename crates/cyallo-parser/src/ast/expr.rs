@@ -2,7 +2,9 @@
 
 use cyallo_lexer::{Span, Symbol};
 
-use super::{ExprId, Ident, Label, List, LitKind, PatId, Path, RangeKind, StmtId, TypeId};
+use super::{
+    ConstArg, ExprId, Ident, Label, List, LitKind, PatId, Path, RangeKind, StmtId, TypeId,
+};
 
 /// An expression and its source range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -111,8 +113,26 @@ pub enum ExprKind {
         receiver: ExprId,
         /// The method name.
         method: Ident,
+        /// `::[..]` after the name: explicit `const` arguments (S4).
+        generics: Option<List<ConstArg>>,
         /// The arguments.
         args: List<ExprId>,
+    },
+    /// `target::[args]`: a generic routine instantiated explicitly (S4).
+    /// `target` is a path expression.
+    Instantiate {
+        /// What is instantiated.
+        target: ExprId,
+        /// The `const` arguments in the brackets.
+        args: List<ConstArg>,
+    },
+    /// `base.[args]`: dynamic specialization through the `Specialize`
+    /// trait (S28), the runtime counterpart of `::[..]`.
+    Specialize {
+        /// The specialized value.
+        base: ExprId,
+        /// The arguments in the brackets.
+        args: List<ConstArg>,
     },
     /// `base.name`.
     Field {
@@ -234,7 +254,7 @@ pub enum ExprKind {
 pub enum Safety {
     /// A plain block.
     Safe,
-    /// `unsafe { .. }`: the only place `std::unsafe` may be called (S25).
+    /// `unsafe { .. }`: the only place the `unsafe` component may be called (S25).
     Unsafe,
 }
 

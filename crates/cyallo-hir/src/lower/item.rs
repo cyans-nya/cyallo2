@@ -5,13 +5,15 @@ use cyallo_parser::ast::{self, ItemKind as A};
 
 use super::{JumpScope, Lowerer};
 use crate::hir::{
-    Attribute, File, Item, ItemId, ItemKind, List, Param, ParamKind, Routine, UseTree, UseTreeKind,
+    Attribute, File, GenericParam, Item, ItemId, ItemKind, List, Param, ParamKind, Routine,
+    UseTree, UseTreeKind,
 };
 
 impl Lowerer<'_> {
     /// Lowers a whole file.
     pub(crate) fn file(&mut self, file: ast::File) -> File {
         File {
+            attrs: self.attributes(file.attrs),
             items: self.items(file.items),
             span: file.span,
         }
@@ -38,14 +40,16 @@ impl Lowerer<'_> {
             A::Const { name, ty, value } => ItemKind::Const {
                 name,
                 ty: self.opt_ty(ty),
-                value: self.expr(value),
+                value: self.opt_expr(value),
             },
             A::Routine(routine) => ItemKind::Routine(self.routine(routine)),
             A::Impl {
+                generics,
                 trait_ref,
                 self_ty,
                 items,
             } => ItemKind::Impl {
+                generics: self.generics(generics),
                 trait_ref: self.opt_ty(trait_ref),
                 self_ty: self.ty(self_ty),
                 items: self.items(items),
@@ -90,10 +94,26 @@ impl Lowerer<'_> {
         Routine {
             kind: routine.kind,
             name: routine.name,
+            generics: self.generics(routine.generics),
             params,
             ret: self.opt_ty(routine.ret),
             body: self.opt_expr(routine.body),
         }
+    }
+
+    /// Lowers generic parameters, unresolved.
+    fn generics(&mut self, list: ast::List<ast::GenericParam>) -> List<GenericParam> {
+        let ast = self.ast;
+        let params = ast
+            .list(list)
+            .iter()
+            .map(|param| GenericParam {
+                name: param.name,
+                bound: self.opt_ty(param.bound),
+                span: param.span,
+            })
+            .collect();
+        self.list(params)
     }
 
     /// Lowers attributes, uninterpreted.
@@ -105,6 +125,7 @@ impl Lowerer<'_> {
             .map(|attr| Attribute {
                 path: self.path(attr.path),
                 args: attr.args,
+                value: attr.value,
                 span: attr.span,
             })
             .collect();

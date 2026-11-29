@@ -5,6 +5,7 @@ use cyallo_lexer::Span;
 
 use super::{
     ExprId, Ident, ItemId, List, Path, PointerKind, RoutineKind, ShapeKind, TypeId, Variant,
+    WorldEntry,
 };
 
 /// A type and its source range.
@@ -55,8 +56,12 @@ pub enum TypeKind {
         /// The pointed-to type.
         inner: TypeId,
     },
-    /// `dyn Trait`.
+    /// `dyn Trait`, or `dyn A + B` with a `Bounds` inside.
     Dyn(TypeId),
+    /// `A + B`: several bounds, where a bound goes.
+    Bounds(List<TypeId>),
+    /// `world { .. }`.
+    World(List<WorldEntry>),
     /// `record { .. }`, `object { .. }` or `dynamic { .. }`.
     Shape {
         /// Which kind of shape.

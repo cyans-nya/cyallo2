@@ -2,7 +2,7 @@
 
 use cyallo_lexer::Span;
 
-use super::{ExprId, Ident, ItemId, List, Path, TypeId, Variant};
+use super::{ExprId, Ident, ItemId, List, Path, TypeId, Variant, WorldEntry};
 
 /// A type and its source range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,8 +52,12 @@ pub enum TypeKind {
         /// The pointed-to type.
         inner: TypeId,
     },
-    /// `dyn Trait`: a trait used as a type. The trait is a `Path` type.
+    /// `dyn Trait`: a trait used as a type. The trait is a `Path` type, or
+    /// `Bounds` for `dyn A + B`.
     Dyn(TypeId),
+    /// `A + B`: several bounds at once. Only where a bound goes: the type
+    /// of a `const` or generic parameter, and after `dyn` (S4).
+    Bounds(List<TypeId>),
     /// `record { .. }`, `object { .. }` or `dynamic { .. }`.
     Shape {
         /// Which kind of shape.
@@ -68,6 +72,8 @@ pub enum TypeKind {
     /// `trait { .. }` (S7): routine signatures, each with an optional
     /// default body.
     Trait(List<ItemId>),
+    /// `world { .. }` (S29): what a component may import and must export.
+    World(List<WorldEntry>),
     /// `fn(A, B) -> R` or `proc(A) -> R`.
     Routine {
         /// `fn` or `proc`.

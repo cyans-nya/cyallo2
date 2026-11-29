@@ -56,8 +56,8 @@ fn name(kind: TokenKind) -> Name {
         KwAs | KwBreak | KwConst | KwContinue | KwCrate | KwElse | KwEnum | KwExtern | KwFalse
         | KwFn | KwFor | KwIf | KwImpl | KwIn | KwLet | KwLoop | KwMatch | KwMod | KwMut
         | KwPub | KwRef | KwReturn | KwSelfValue | KwSelfType | KwSuper | KwTrait | KwTrue
-        | KwUnsafe | KwUse | KwWhere | KwWhile | KwDyn | KwGc | KwRc | KwWeak | KwPinned
-        | KwIndirect | KwDynamic | KwObject | KwRecord | KwDelete | KwProc => keyword(kind),
+        | KwUnsafe | KwUse | KwWhile | KwDyn | KwGc | KwRc | KwWeak | KwPinned | KwIndirect
+        | KwDynamic | KwObject | KwRecord | KwDelete | KwProc => keyword(kind),
         Plus => Spelled("+"),
         Minus => Spelled("-"),
         Star => Spelled("*"),
