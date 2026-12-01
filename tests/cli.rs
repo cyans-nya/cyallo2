@@ -67,6 +67,30 @@ fn a_missing_file_is_an_error_with_status_two() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read"));
 }
 
+fn check(path: &str) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_cyallo"))
+        .args(["check", "--color", "never", &format!("{FIXTURES}/{path}")])
+        .output()
+        .expect("the cyallo binary runs")
+}
+
+#[test]
+fn check_exits_with_zero_or_one_for_what_it_finds() {
+    assert_eq!(check("clean.ya").status.code(), Some(0));
+    assert_eq!(check("broken.yas").status.code(), Some(1));
+}
+
+#[test]
+fn an_entry_file_check_cannot_read_is_an_error_with_status_two() {
+    // Nothing there, and a folder: the path exists, but is no file.
+    for path in ["no_such_file.ya", ""] {
+        let output = check(path);
+        assert_eq!(output.status.code(), Some(2), "{path:?}");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("cannot read"));
+        assert!(output.stdout.is_empty(), "{path:?}");
+    }
+}
+
 /// One LSP message with its header.
 fn framed(body: &str) -> String {
     format!("Content-Length: {}\r\n\r\n{body}", body.len())

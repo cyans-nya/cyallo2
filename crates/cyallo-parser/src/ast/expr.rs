@@ -71,14 +71,14 @@ pub enum ExprKind {
     },
     /// `delete place`.
     Delete(ExprId),
-    /// A binary operator other than assignment.
+    /// A run of binary operators of one precedence level, other than
+    /// assignment, applied left to right: `a + b - c` is `(a + b) - c`. It
+    /// is one node however long it is, so chains do not deepen the tree.
     Binary {
-        /// The operator.
-        op: BinaryOp,
-        /// The left operand.
-        lhs: ExprId,
-        /// The right operand.
-        rhs: ExprId,
+        /// The leftmost operand.
+        first: ExprId,
+        /// The operators and their right operands, never empty.
+        rest: List<BinaryTerm>,
     },
     /// `place = value` or a compound assignment such as `place += value`.
     Assign {
@@ -118,13 +118,35 @@ pub enum ExprKind {
         /// The arguments.
         args: List<ExprId>,
     },
-    /// `target::[args]`: a generic routine instantiated explicitly (S4).
-    /// `target` is a path expression.
+    /// `target::[args](..)`: a generic routine instantiated explicitly (S4).
+    /// `target` is a path expression. It is always the callee of a call:
+    /// without a `(` after the `]`, `::[..]` is a list initializer.
     Instantiate {
         /// What is instantiated.
         target: ExprId,
         /// The `const` arguments in the brackets.
         args: List<ConstArg>,
+    },
+    /// `target::[a, b]`, with no `(` after it, or `target::[x; n]`: a list
+    /// initializer, which what `target` names defines (Q27). `target` is a
+    /// path, or a type-building call such as `Vec(i32)`.
+    ListInit {
+        /// A path or call expression.
+        target: ExprId,
+        /// The elements, in order: one for the repeat form.
+        elements: List<ExprId>,
+        /// `n` in the repeat form `target::[x; n]`.
+        count: Option<ExprId>,
+    },
+    /// `target::{ a: 1, b }`: an initializer that what `target` names
+    /// defines, a call in another form. `Type{ .. }` is the language's own.
+    ObjectInit {
+        /// A path or call expression.
+        target: ExprId,
+        /// The fields, written as in a literal.
+        fields: List<FieldInit>,
+        /// A trailing `..` or `..base`.
+        rest: Option<LiteralRest>,
     },
     /// `base.[args]`: dynamic specialization through the `Specialize`
     /// trait (S28), the runtime counterpart of `::[..]`.
@@ -168,16 +190,15 @@ pub enum ExprKind {
     },
     /// `fn |x| e` or `proc [captures] |x| e`.
     Closure(Closure),
-    /// `if cond { .. } else ..`.
+    /// `if cond { .. } else if cond { .. } else { .. }`.
     If {
-        /// The condition, possibly with `let`.
-        cond: ExprId,
-        /// The block run when the condition holds.
-        then: ExprId,
-        /// A block or another `if`.
+        /// The `if` and every `else if`, in order, never empty.
+        arms: List<IfArm>,
+        /// The final `else` block.
         otherwise: Option<ExprId>,
     },
-    /// `let pat = scrutinee`, only inside an `if` or `while` condition.
+    /// `let pat = scrutinee`, only inside an `if` or `while` condition or a
+    /// `match` guard.
     Let {
         /// The pattern to match.
         pat: PatId,
@@ -254,7 +275,7 @@ pub enum ExprKind {
 pub enum Safety {
     /// A plain block.
     Safe,
-    /// `unsafe { .. }`: the only place the `unsafe` component may be called (S25).
+    /// `unsafe { .. }`: the only place the `raw` component may be called (S25).
     Unsafe,
 }
 
@@ -280,6 +301,8 @@ pub enum AllocKind {
     Gc,
     /// `rc e`: reference counted.
     Rc,
+    /// `frozen gc e`: the traced heap, frozen from the start (Q34).
+    FrozenGc,
 }
 
 /// A binary operator other than assignment.
@@ -412,6 +435,9 @@ pub enum ClosureKind {
     Fn,
     /// `proc [..] |x| ..`: general, captures only what it lists.
     Proc,
+    /// `unsafe proc [..] |x| ..`: a `proc` closure marked `unsafe`, as an
+    /// `unsafe proc` routine is (Q17.7).
+    UnsafeProc,
 }
 
 /// One entry of a `proc` closure's capture list.
@@ -458,12 +484,34 @@ pub struct ClosureParam {
     pub span: Span,
 }
 
+/// One step of a [`ExprKind::Binary`] run: `+ b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinaryTerm {
+    /// The operator.
+    pub op: BinaryOp,
+    /// The right operand.
+    pub operand: ExprId,
+    /// From the operator to the operand.
+    pub span: Span,
+}
+
+/// One condition of an `if` and the block it guards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IfArm {
+    /// The condition, possibly with `let`.
+    pub cond: ExprId,
+    /// The block run when the condition holds.
+    pub then: ExprId,
+    /// From the `if` to the end of the block.
+    pub span: Span,
+}
+
 /// One arm of a `match`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatchArm {
     /// The pattern, possibly an or-pattern.
     pub pat: PatId,
-    /// `if guard`, if written.
+    /// `if guard`, if written, possibly with `let`.
     pub guard: Option<ExprId>,
     /// The value of the arm.
     pub body: ExprId,

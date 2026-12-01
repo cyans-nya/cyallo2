@@ -1,0 +1,9 @@
+//! What properties of objects and views need from `core`
+//! (`docs/design_note.md`, "Deleting").
+
+/// The error `delete o.f` gives when `f` is a declared field, which can't
+/// be deleted: `delete` gives `Result(Option(T), Fixed)`.
+///
+/// OPEN: the name is not decided.
+#[lang = "Fixed"]
+pub const Fixed = record {};

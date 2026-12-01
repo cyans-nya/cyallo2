@@ -1,0 +1,45 @@
+//! Methods of slices, `[]T`, and the iterator over one.
+//!
+//! An array `[N]T` gets them through `&[N]T` → `&[]T`, and a `Vec(T)`
+//! through `Deref` (Q35.6).
+
+use crate::iter::Iterator;
+use crate::option::Option;
+
+impl[T] []T {
+    /// How many items it holds.
+    #[native]
+    pub fn len(&self) -> usize;
+
+    /// True if it holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The item at `index`, if there is one.
+    pub fn get(&self, index: usize) -> Option(&T) {
+        if index < self.len() { Option::Some(&self[index]) } else { Option::None }
+    }
+
+    /// An iterator over references to its items, in order.
+    pub fn iter(&self) -> Iter('_, T) {
+        .{ items: self, at: 0 }
+    }
+}
+
+/// The iterator `[]T::iter` gives.
+pub fn Iter('a, const T: type) -> type {
+    record { priv items: &'a []T, priv at: usize }
+}
+
+impl['a, T] Iterator for Iter('a, T) {
+    const Item = &'a T;
+
+    fn next(&mut self) -> Option(&'a T) {
+        let item = self.items.get(self.at);
+        if item.is_some() {
+            self.at += 1;
+        }
+        item
+    }
+}

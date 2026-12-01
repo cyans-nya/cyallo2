@@ -28,7 +28,7 @@ cd playground/web && vp install && vp dev
 - **Tokens:** every token's kind, byte range and text, a thousand rows at a time. Whitespace and comments are hidden unless you switch them on.
 - **AST:** the tree, with each node's fields and properties. A folded node shows how many children it has. *Text* is the parser's own S-expression dump, and *JSON* is the tree as data.
 - **HIR:** the lowered HIR, for File, Expression and Statements. *Tree* works like the AST tree; *Text* is the HIR crate's S-expression dump, coloured; *JSON* is the tree as data. `<lang X>` is a lang item and `<_n>` a generated binding. With markers on (the switch also shows how many nodes were generated), each generated node shows which desugaring made it (`#for`, `#while`, `#while-let`, `#range`, `#question-mark`). A generated node's range is that of the construct it came from.
-- **AIR:** for a File only. The source is loaded as `main.ya`, with `core` bound as `core`. It shows AIR's problems (names that don't resolve, a missing `main`), the declarations `main` reaches, every resolved name with what it refers to, and what `core` binds each lang item to. Each section folds. Names are coloured by kind (item, local, type, lang, module, deferred), and the kind buttons above them hide or show a kind. A name whose definition is in the source has a link to it: hovering the link highlights the definition, and clicking it selects it. AIR's problems are not counted in the problem badge: until there is a `std` and a prelude, most programs have some.
+- **AIR:** for a File only. The source is loaded as `main.ya`, with `core` bound as `core`. Every declaration is checked; no `main` is needed. It shows AIR's problems (such as names that don't resolve), every resolved name with what it refers to, and what `core` binds each lang item to. Each section folds. Names are coloured by kind (item, local, type, lang, module, deferred), and the kind buttons above them hide or show a kind. A name whose definition is in the source has a link to it: hovering the link highlights the definition, and clicking it selects it. AIR's problems are not counted in the problem badge: until there is a `std` and a prelude, most programs have some.
 - **Diagnostics:** lexer, parser and HIR problems, with line and column and the line's text.
 - **JSON:** the whole report, with its size and a Copy button.
 
@@ -40,11 +40,13 @@ The header shows the token count, the problem count (click it to open Diagnostic
 
 The output pane shown, and each pane's own choices (Tree, Text or JSON, the markers, whitespace), are kept while switching panes. The output pane is also kept in session storage, so a reload opens the same one.
 
+A syntax tree may be at most 48 levels deep here, far below the language's default of 1,024: the tree views draw one nested component per level, and a much taller tree overflows the browser's stack. Deeper code is reported as a problem.
+
 **Share** copies a link that holds the source and the parse kind (`#as=<kind>&code=<base64url of the UTF-8 source>`). The source and the kind are also kept in local storage.
 
 ## How it is built
 
-- **`wasm/`** is a Rust crate, built for `wasm32-unknown-unknown` with SIMD128 enabled, so the lexer's `u8x16` scans use real vector instructions. It is not part of the root workspace (it has its own `[workspace]`). It depends on `cyallo-lexer`, `cyallo-highlight`, `cyallo-parser`, `cyallo-hir` and `cyallo-air` by path and has no other dependencies. It contains no `unsafe` code: it owns both buffers it shares with the page and only hands out their addresses.
+- **`wasm/`** is a Rust crate, built for `wasm32-unknown-unknown` with SIMD128 enabled, so the lexer's `u8x16` scans use real vector instructions, and with an 8 MiB stack, since the front end runs on it. Both are set in `wasm/.cargo/config.toml`, which Cargo reads only when run from that folder or below. It is not part of the root workspace (it has its own `[workspace]`). It depends on `cyallo-lexer`, `cyallo-highlight`, `cyallo-parser`, `cyallo-hir` and `cyallo-air` by path and has no other dependencies. It contains no `unsafe` code: it owns both buffers it shares with the page and only hands out their addresses.
   - `src/lib.rs`: the four exports. The page calls `input_buffer(len)` and writes the UTF-8 source there, calls `analyze(entry)`, then reads `output_len()` bytes of JSON at `output_ptr()`. `entry` is 0 for tokens only, 1 for an expression, 2 for a type, 3 for a pattern, 4 for statements (a block body) and 5 for a whole file.
   - `src/report.rs`: lexes, parses and lowers to HIR, and writes the report.
   - `src/tree.rs`: turns the parser's typed AST into the generic tree below, so the page needs no code per node kind. The parser crate isn't changed for this: it walks the public AST, as the parser's own printer does.
@@ -82,10 +84,11 @@ All offsets are byte offsets into the UTF-8 source.
     text: string, marked: string,                        // S-expressions, plain and with desugaring markers
   },
   air: null | {                                          // for a whole file only
-    errors: { message, start, end }[],                   // start and end are null for a problem with no place
+    errors: { message, start, end, warning }[],          // start and end are null for a problem with no place
     names: { start, end, kind, label, target }[],        // target: where the named thing is, if in this source
-    reachable: { name, where, start, end }[],            // in the order reached from main
     lang: { item, target }[],                            // target: what core binds it to, or null
+    signatures: { name, kind, text, start, end }[],      // each routine's signature, or what a const is (types, stage 1)
+    expansions: { call, result, start, end }[],          // what each type-building call expands to (stage 2)
   },
   error: string | null,                                  // the source could not be lexed at all
 }

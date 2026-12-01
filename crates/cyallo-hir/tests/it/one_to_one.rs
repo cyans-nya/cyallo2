@@ -128,7 +128,7 @@ fn items() {
         "const E = enum { A, B: i32, C: record { w: f64 } };",
         "const L = trait { proc info(&mut self, m: string); fn f(&self) -> i32 { 1 } };",
         "fn f(x: i32) -> i32 { x }",
-        "fn List(const T: type) -> type { record { items: [T; 16] } }",
+        "fn List(const T: type) -> type { record { items: [16]T } }",
         "proc m(self: gc Self, a: &mut [u8], b: weak gc T, c: pinned gc T) {}",
         "proc n(f: fn(i32) -> i32, g: proc(), h: (A, B), d: &dyn Logger) {}",
         "const I = List(i32); const B = Buf(16); const C = Buf({ 1 });",
@@ -154,14 +154,17 @@ fn block_bodies_print_like_the_parser() {
 fn generics_specialization_and_worlds() {
     check_same(&[
         "fn max[T: Ord](a: T, b: T) -> T { a }",
+        "fn sum[I: IntoIterator[Item = i64]](xs: I) -> i64 { 0 }",
         "fn f[T, N: usize](const U: Eq + Hash) {}",
         "impl[T: Display] Display for List(T) {}",
         "max::[i64](1, 2)",
         "text.parse::[u32]()",
+        "Vec::[a, b + 1]",
+        "Params::{ foo: true, baz, ..old }",
         "f.[List(i32), 2](x)",
         "let d: &dyn A + B = x;",
         "const Iterator = trait { const Item: type; proc next(&mut self) -> Option(Self::Item); };",
-        "#![world(host_sdk::Extension)] proc main() {}",
+        "#![tool(x)] proc main() {}",
         "const W = world { import std::io; import a::b as c; import std::fs { fn read(p: string) -> string; } include Base; export proc activate(); };",
     ]);
 }

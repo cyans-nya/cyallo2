@@ -2,9 +2,10 @@
 //! `<lang IntoIterator::into_iter>(expr)` that calls `<lang Iterator::next>`
 //! (`docs/design_note.md`, "`for` loops").
 //!
-//! OPEN: `next` takes `&mut self`, so it is a `proc`, and a `fn` can't
-//! call a `proc`: as written, a `fn` can't contain a `for` loop. How a
-//! pure function iterates is not decided.
+//! `next` is a `fn`: a `fn` may take `&mut` to plain data (Q17.2), so a
+//! `fn` can loop with `for`. An iterator that reads `gc` data can't
+//! implement it; a second trait for those, whose `next` is a `proc`, is a
+//! suggestion for later (Q23.5).
 
 use crate::option::Option;
 
@@ -15,10 +16,10 @@ pub const Iterator = trait {
     const Item: type;
 
     /// The next value, or `None` when there are no more.
-    proc next(&mut self) -> Option(Self::Item);
+    fn next(&mut self) -> Option(Self::Item);
 
     /// Counts the remaining values.
-    proc count(&mut self) -> usize {
+    fn count(&mut self) -> usize {
         let mut n = 0;
         while self.next().is_some() {
             n += 1;
@@ -28,15 +29,22 @@ pub const Iterator = trait {
 };
 
 /// Something a `for` loop can go over.
-///
-/// OPEN: saying that `IntoIter`'s `Item` is this trait's `Item` needs a
-/// way to constrain an associated `const` in a bound, which isn't designed.
 #[lang = "IntoIterator"]
 pub const IntoIterator = trait {
     /// The type of the values.
     const Item: type;
-    /// The iterator it turns into.
-    const IntoIter: Iterator;
+    /// The iterator it turns into, which gives the same values (S34).
+    const IntoIter: Iterator[Item = Self::Item];
     /// Turns it into an iterator.
-    proc into_iter(self) -> Self::IntoIter;
+    fn into_iter(self) -> Self::IntoIter;
 };
+
+/// Every iterator can go in a `for` loop as it is, as in Rust.
+impl[I: Iterator] IntoIterator for I {
+    const Item = I::Item;
+    const IntoIter = I;
+
+    fn into_iter(self) -> I {
+        self
+    }
+}

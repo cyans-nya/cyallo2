@@ -3,7 +3,7 @@
 use std::thread;
 use std::time::Duration;
 
-use cyallo_lsp::{ServerError, run};
+use cyallo_lsp::{Options, ServerError, run};
 use lsp_server::{Connection, Message, Notification, Request, RequestId, Response};
 use serde_json::{Value, json};
 
@@ -88,8 +88,10 @@ impl Client {
                         .iter()
                         .map(|d| {
                             let r = &d["range"];
+                            // Severity 2 is a warning; errors show no prefix.
+                            let warning = if d["severity"] == 2 { "warning " } else { "" };
                             format!(
-                                "{}:{}-{}:{} {}",
+                                "{}:{}-{}:{} {warning}{}",
                                 r["start"]["line"],
                                 r["start"]["character"],
                                 r["end"]["line"],
@@ -125,7 +127,7 @@ impl Client {
 /// Starts a server and finishes the start-up handshake.
 fn started() -> (Client, thread::JoinHandle<Result<(), ServerError>>, Value) {
     let (server_side, client_side) = Connection::memory();
-    let handle = thread::spawn(move || run(&server_side));
+    let handle = thread::spawn(move || run(&server_side, Options::default()));
     let mut client = Client {
         connection: client_side,
         next_id: 0,
@@ -282,7 +284,7 @@ fn definition_and_hover_follow_name_resolution() {
     );
 
     let hover = client.at("textDocument/hover", ISOLATED, 2, 13);
-    assert_eq!(hover["contents"]["value"], "fn twice");
+    assert_eq!(hover["contents"]["value"], "fn twice(i32) -> i32");
     let hover = client.at("textDocument/hover", ISOLATED, 0, 12);
     assert_eq!(hover["contents"]["value"], "built-in type i32");
 
@@ -316,11 +318,33 @@ fn modules_are_read_from_open_documents_and_definitions_cross_files() {
 }
 
 #[test]
+fn warnings_have_warning_severity() {
+    let (client, handle, _) = started();
+    open_at(
+        &client,
+        ISOLATED,
+        "const Helper = i32;\npub fn f() -> Helper { 1 }\n",
+    );
+    assert_eq!(
+        client.diagnostics(ISOLATED),
+        [
+            "1:14-1:20 warning this item isn't `pub`, but a `pub` item's interface names it: other components can't name it"
+        ]
+    );
+    finished(client, handle);
+}
+
+#[test]
 fn a_module_is_checked_within_its_tree() {
     let (mut client, handle, _) = started();
+    let manifest = "file:///nonexistent-cyallo-tree/cyallo.toml";
     let entry = "file:///nonexistent-cyallo-tree/main.ya";
     let module = "file:///nonexistent-cyallo-tree/shapes/circle.ya";
     let shapes = "file:///nonexistent-cyallo-tree/shapes/mod.ya";
+    // The manifest marks the component's folder (Q31); an open one is read
+    // as the editor has it.
+    open_at(&client, manifest, "[component]\nname = \"tree\"\n");
+    assert_eq!(client.diagnostics(manifest), Vec::<String>::new());
     open_at(
         &client,
         entry,
@@ -330,17 +354,43 @@ fn a_module_is_checked_within_its_tree() {
     open_at(&client, shapes, "pub mod circle;\n");
     client.diagnostics(shapes);
     // `super::super::Unit` only resolves when the module is checked in its tree.
-    open_at(
-        &client,
-        module,
-        "pub fn area() -> super::super::Unit { 1.0 }\n",
-    );
+    open_at(&client, module, "fn area() -> super::super::Unit { 1.0 }\n");
     assert_eq!(client.diagnostics(module), Vec::<String>::new());
-    let location = client.at("textDocument/definition", module, 0, 31);
+    let location = client.at("textDocument/definition", module, 0, 27);
     assert_eq!(location["uri"], entry);
     assert_eq!(
         location["range"]["start"],
         json!({ "line": 1, "character": 6 })
+    );
+    finished(client, handle);
+}
+
+#[test]
+fn a_fix_is_offered_as_a_quick_fix() {
+    let (mut client, handle, capabilities) = started();
+    assert_eq!(capabilities["codeActionProvider"], json!(true));
+    open_at(&client, ISOLATED, "fn f[I: Iterator(Item = i32)]() {}\n");
+    client.diagnostics(ISOLATED);
+    let actions = client
+        .request(
+            "textDocument/codeAction",
+            json!({
+                "textDocument": { "uri": ISOLATED },
+                "range": { "start": { "line": 0, "character": 20 }, "end": { "line": 0, "character": 20 } },
+                "context": { "diagnostics": [] },
+            }),
+        )
+        .response_result
+        .expect("a result");
+    assert_eq!(actions[0]["title"], "Write `[Item = i32]`");
+    assert_eq!(actions[0]["kind"], "quickfix");
+    let edits = &actions[0]["edit"]["changes"][ISOLATED];
+    assert_eq!(
+        edits,
+        &json!([{
+            "range": { "start": { "line": 0, "character": 16 }, "end": { "line": 0, "character": 28 } },
+            "newText": "[Item = i32]",
+        }])
     );
     finished(client, handle);
 }

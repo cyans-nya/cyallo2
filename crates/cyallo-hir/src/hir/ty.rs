@@ -1,11 +1,12 @@
 //! Type nodes. Types are never generated, so they carry no desugaring
 //! marker.
 
+use super::Lifetime;
 use cyallo_lexer::Span;
 
 use super::{
     ExprId, Ident, ItemId, List, Path, PointerKind, RoutineKind, ShapeKind, TypeId, Variant,
-    WorldEntry,
+    Visibility, WorldEntry,
 };
 
 /// A type and its source range.
@@ -28,6 +29,8 @@ pub enum TypeKind {
         path: Path,
         /// The `const` arguments in parentheses, if written.
         args: Option<List<ConstArg>>,
+        /// `[Item = T, ..]`: constraints on associated `const` items (S34).
+        constraints: List<AssocConstraint>,
     },
     /// `(T)`.
     Paren(TypeId),
@@ -44,6 +47,8 @@ pub enum TypeKind {
     Slice(TypeId),
     /// `&T` or `&mut T`.
     Ref {
+        /// `'a` in `&'a T`, if written.
+        lifetime: Option<Lifetime>,
         /// True for `&mut`.
         mutable: bool,
         /// The referenced type.
@@ -70,12 +75,25 @@ pub enum TypeKind {
         fields: List<ShapeField>,
         /// True if the list ends with `..` (only `dynamic`).
         open: bool,
+        /// True if the list ends with `_`: other components must allow for
+        /// fields added later (Q30.8).
+        non_exhaustive: bool,
     },
-    /// `enum { A, B: T }`.
-    Enum(List<Variant>),
-    /// `trait { .. }`: routine signatures, each with an optional default
-    /// body.
-    Trait(List<ItemId>),
+    /// `enum { A, B: T }`, or `enum { A, B, _ }`.
+    Enum {
+        /// The variants, in source order.
+        variants: List<Variant>,
+        /// True if the list ends with `_` (Q30.8).
+        non_exhaustive: bool,
+    },
+    /// `trait: Eq { .. }`: the required traits, then routine signatures,
+    /// each with an optional default body.
+    Trait {
+        /// The required traits, the supertraits (S30).
+        supertraits: List<TypeId>,
+        /// The members.
+        items: List<ItemId>,
+    },
     /// `fn(A, B) -> R` or `proc(A) -> R`.
     Routine {
         /// `fn` or `proc`.
@@ -92,6 +110,8 @@ pub enum TypeKind {
 pub struct ShapeField {
     /// The field name.
     pub name: Ident,
+    /// `pub`, or private by default.
+    pub visibility: Visibility,
     /// True for `name?: T`.
     pub optional: bool,
     /// The field type.
@@ -107,4 +127,17 @@ pub enum ConstArg {
     Type(TypeId),
     /// An argument that can only be a value.
     Expr(ExprId),
+    /// A lifetime, `'a` in `Parser('a, i32)` (Q33).
+    Lifetime(Lifetime),
+}
+
+/// `Item = T`: a trait's associated `const` `Item` is `T` (S34).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssocConstraint {
+    /// The associated `const`.
+    pub name: Ident,
+    /// Its value.
+    pub ty: TypeId,
+    /// From the name to the end of the type.
+    pub span: Span,
 }

@@ -1,50 +1,83 @@
-//! Which declarations are referenced: those reachable from the entry
-//! point. Only they get past HIR, so only their type errors are reported
-//! (`docs/design_note.md`, "When errors are reported").
+//! Which declarations are referenced: those reachable from the ones a host
+//! asks to run. A run needs no others past this stage
+//! (`docs/design_note.md`, "When errors are reported"). The work list is
+//! [`Analyzer`](crate::Analyzer)'s; these are its rules.
 //!
-//! An item is reached when a reached item names it. An `impl` is reached
-//! when the item its self type names is, and its trait too for
-//! `impl Trait for Type`: method calls can't be resolved without types, so
-//! every method of such an `impl` is kept.
+//! An item is reached when a reached item names it. A method call or an
+//! associated item (`x.m()`, `S::m`) also refers to every trait in scope
+//! there that declares the name, as in Rust, where a trait out of scope
+//! can't be called through.
+//!
+//! An `impl` is reached when the item its self type names is, or its self
+//! type is no declared item (`i32`, `&T`, a generic `T`), and for
+//! `impl Trait for Type` its trait is reached too. Which method a call
+//! means can't be known without types, so every method of such an `impl`
+//! is kept. An `impl` with no trait whose self type is no declared item,
+//! as `impl[T] []T`, is reached once a reached item calls a method or
+//! names an associated item that it declares.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
+
+use cyallo_hir::hir::ItemKind;
+use cyallo_lexer::Symbol;
 
 use crate::lang::LangItems;
+use crate::program::Program;
 use crate::res::DefId;
-use crate::resolve::{Reference, Resolution};
+use crate::resolve::{ImplInfo, Reference, Resolution};
 
-/// The items reachable from `entry`, in the order they were reached.
-pub fn reachable(entry: DefId, resolution: &Resolution, lang: &LangItems) -> Vec<DefId> {
-    let mut seen = HashSet::new();
-    let mut order = Vec::new();
-    let mut queue = VecDeque::from([entry]);
-    loop {
-        while let Some(def) = queue.pop_front() {
-            if !seen.insert(def) {
-                continue;
-            }
-            order.push(def);
-            for reference in resolution.references.get(&def).into_iter().flatten() {
-                let next = match *reference {
-                    Reference::Def(def) => Some(def),
-                    Reference::Lang(item) => lang.get(item).map(|target| target.def()),
-                };
-                if let Some(next) = next.filter(|d| !seen.contains(d)) {
-                    queue.push_back(next);
-                }
-            }
-        }
-        let impls: Vec<DefId> = resolution
-            .impls
-            .iter()
-            .filter(|info| !seen.contains(&info.def))
-            .filter(|info| info.self_def.is_some_and(|d| seen.contains(&d)))
-            .filter(|info| info.trait_def.is_none_or(|d| seen.contains(&d)))
-            .map(|info| info.def)
-            .collect();
-        if impls.is_empty() {
-            return order;
-        }
-        queue.extend(impls);
+/// What `def` refers to, once it has been resolved.
+pub(crate) fn referred<'a>(
+    def: DefId,
+    resolution: &'a Resolution,
+    lang: &'a LangItems,
+) -> impl Iterator<Item = DefId> + 'a {
+    let references = resolution.references.get(&def).into_iter().flatten();
+    references.filter_map(|reference| match *reference {
+        Reference::Def(def) => Some(def),
+        Reference::Lang(item) => lang.get(item).map(|target| target.def()),
+        Reference::Member(_) => None,
+    })
+}
+
+/// The method and associated item names `def` uses.
+pub(crate) fn members_used(
+    def: DefId,
+    resolution: &Resolution,
+) -> impl Iterator<Item = Symbol> + '_ {
+    let references = resolution.references.get(&def).into_iter().flatten();
+    references.filter_map(|reference| match *reference {
+        Reference::Member(name) => Some(name),
+        _ => None,
+    })
+}
+
+/// True if `reached` is enough for the `impl` to be reached.
+pub(crate) fn enabled(
+    program: &Program,
+    info: &ImplInfo,
+    reached: &HashSet<DefId>,
+    used: &HashSet<Symbol>,
+) -> bool {
+    if info.self_def.is_none() && info.trait_def.is_none() {
+        return declares_any(program, info.def, used);
     }
+    info.self_def.is_none_or(|d| reached.contains(&d))
+        && info.trait_def.is_none_or(|d| reached.contains(&d))
+}
+
+/// True if the `impl` `def` declares a member named in `used`.
+fn declares_any(program: &Program, def: DefId, used: &HashSet<Symbol>) -> bool {
+    let hir = &program.file(def.file).hir;
+    let ItemKind::Impl { items, .. } = hir.item(def.item).kind else {
+        return false;
+    };
+    hir.list(items).iter().any(|&item| {
+        let name = match hir.item(item).kind {
+            ItemKind::Routine(r) => r.name.name,
+            ItemKind::Const { name, .. } => name.name,
+            _ => return false,
+        };
+        used.contains(&name)
+    })
 }

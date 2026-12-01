@@ -114,7 +114,7 @@ fn range_literals() {
             ("a..", "(lit <lang RangeFrom> (start a))"),
             ("..b", "(lit <lang RangeTo> (end b))"),
             ("..=b", "(lit <lang RangeToInclusive> (last b))"),
-            ("..", "<lang RangeFull>"),
+            ("..", "(lit <lang RangeFull>)"),
             (
                 "xs[1..n + 1]",
                 "(index xs (lit <lang Range> (start 1) (end (+ n 1))))",
@@ -132,7 +132,7 @@ fn range_markers() {
                 "a..b",
                 "(lit#range <lang Range> (start#range a) (end#range b))",
             ),
-            ("..", "<lang RangeFull>#range"),
+            ("..", "(lit#range <lang RangeFull>)"),
         ],
     );
 }
@@ -192,7 +192,7 @@ fn desugarings_inside_items() {
             (
                 "const R = 0..10; impl T { proc g(&self) { let s = ..; } }",
                 "(file (const R (lit <lang Range> (start 0) (end 10))) \
-                 (impl T (proc g (params &self) (block (let s = <lang RangeFull>)))))",
+                 (impl T (proc g (params &self) (block (let s = (lit <lang RangeFull>))))))",
             ),
             (
                 "const L = trait { fn d(&self) { while a {} } };",
@@ -257,7 +257,7 @@ fn if_let_and_let_chains_stay_as_they_are() {
             ),
             (
                 "if let A(a) = p && let B(b) = a && b > 0 { b }",
-                "(if (&& (&& (let (variant A a) p) (let (variant B b) a)) (> b 0)) (block b))",
+                "(if (chain (let (variant A a) p) (&& (let (variant B b) a)) (&& (> b 0))) (block b))",
             ),
         ],
     );

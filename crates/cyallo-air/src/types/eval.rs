@@ -1,0 +1,464 @@
+//! Stage 2: expanding the types that calls build (Q26.1).
+//!
+//! `List(i32)` is a call of a type-building `fn`. Expanding it runs the
+//! `fn`'s body with its parameters bound to the arguments, which may be
+//! symbols such as a generic `T`. What a body can give:
+//!
+//! - **a named type**, the record, object, view or enum it ends with, with
+//!   the arguments put in: `Option(i32)` is `enum { Some: i32, None }`.
+//!   The type's identity is the call, its `fn` and arguments; the expanded
+//!   structure only describes it, so `A(i32)` and `B(i32)` differ even when
+//!   their bodies look alike;
+//! - **another type**, which the call is an alias of: `Id(i32)` is `i32`
+//!   when `Id`'s body is `{ T }`, and `Wrap(i32)` is `A(i32)` when its body
+//!   is `{ A(T) }`. Only a body that creates a type makes a new one;
+//! - **nothing yet**, for a `#[native]` type such as `Vec(T)`, which the
+//!   runtime provides;
+//! - **a stop**, where the body branches on a generic parameter, or runs
+//!   code the value evaluator can't: the call stays as written. Two such
+//!   calls are equal only if they call the same `fn` with equal arguments.
+//!
+//! Expansion is lazy inside a type: a field of type `Tree(T)` stays a call,
+//! so a recursive type doesn't loop. A call whose arguments keep growing,
+//! as `Grow(List(T))` in `Grow`'s own body, is stopped by a nesting limit,
+//! with fuel as a backstop.
+//!
+//! A body that runs statements or branches, such as an `if` on a known
+//! argument, is run by the value evaluator ([`super::value`]).
+
+use cyallo_hir::hir::{ExprKind, ItemKind, ParamKind, ShapeKind, TypeKind};
+use cyallo_lexer::{Span, Symbol};
+use rustc_hash::FxHashMap as HashMap;
+
+use super::{Builder, FieldTy, NominalKind, Region, TyArg, TyId, TyKind, Written};
+use crate::error::AirError;
+use crate::program::FileId;
+use crate::res::{DefId, Local, Res};
+
+/// Expansions allowed for one program before stopping, as a backstop to
+/// the nesting limit (Q17.5's default).
+pub const FUEL: u32 = 100_000;
+
+/// How deeply calls may nest in a type's arguments, as `List(List(..))`.
+pub const MAX_NESTING: u32 = 64;
+
+/// What a call of a type-building `fn` expands to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Expansion {
+    /// A named type the call builds: its structure, with the arguments in.
+    Nominal {
+        /// What kind of type.
+        kind: NominalKind,
+        /// Its structure: a [`TyKind::Shape`] or [`TyKind::Enum`], or the
+        /// trait or world as written.
+        body: TyId,
+    },
+    /// The call gives another type.
+    Alias(TyId),
+    /// A `#[native]` type, which the runtime provides.
+    Native,
+    /// The body branches on its parameters or runs code, so the call stays
+    /// as written (Q26.1).
+    Stuck,
+}
+
+impl Builder<'_> {
+    /// Expands every call in the table, and the calls those expansions
+    /// contain, until none is left or the fuel runs out.
+    pub(super) fn expand_all(&mut self) {
+        // Each type-building `fn`'s body once, with its parameters as they
+        // are, so a body that gives no type is reported even if nothing
+        // calls it. With no arguments, substitution leaves it unchanged.
+        let mut defs: Vec<DefId> = self
+            .table
+            .routines
+            .iter()
+            .filter(|(_, sig)| sig.builds_type)
+            .map(|(&def, _)| def)
+            .collect();
+        defs.sort_by_key(|def| (def.file, def.item.index()));
+        for def in defs {
+            self.expand(def, &[]);
+        }
+        let mut work: Vec<(TyId, FileId, Span)> = self
+            .table
+            .written
+            .iter()
+            .filter(|(_, ty)| matches!(self.table.kind(**ty), TyKind::Apply { .. }))
+            .map(|(&(file, ty), &id)| (id, file, self.hir(file).ty(ty).span))
+            .collect();
+        // The map's order is arbitrary; expand in source order.
+        work.sort_by_key(|&(id, file, span)| (std::cmp::Reverse((file, span.start)), id));
+        let mut fuel = FUEL;
+        let mut depth = HashMap::default();
+        while let Some((ty, file, span)) = work.pop() {
+            if self.table.expansions.contains_key(&ty) {
+                continue;
+            }
+            if self.nesting(ty, &mut depth) > MAX_NESTING {
+                self.errors.push(AirError::TypeTooDeep { file, span });
+                self.table.expansions.insert(ty, Expansion::Stuck);
+                continue;
+            }
+            if fuel == 0 {
+                self.errors.push(AirError::TypeFuel { file, span });
+                return;
+            }
+            fuel -= 1;
+            let TyKind::Apply { def, args } = self.table.kind(ty).clone() else {
+                continue;
+            };
+            let expansion = self.expand(def, &args);
+            let inside = match expansion {
+                Expansion::Nominal { body, .. } => Some(body),
+                Expansion::Alias(to) => Some(to),
+                Expansion::Native | Expansion::Stuck => None,
+            };
+            self.table.expansions.insert(ty, expansion);
+            // The calls inside, which have the same origin to report at.
+            if let Some(inside) = inside {
+                let mut found = Vec::new();
+                self.calls_in(inside, &mut found);
+                work.extend(found.into_iter().map(|call| (call, file, span)));
+            }
+        }
+    }
+
+    /// How deeply calls nest in `ty`'s arguments.
+    fn nesting(&self, ty: TyId, memo: &mut HashMap<TyId, u32>) -> u32 {
+        if let Some(&n) = memo.get(&ty) {
+            return n;
+        }
+        let n = match self.table.kind(ty) {
+            TyKind::Apply { args, .. } => {
+                1 + args
+                    .iter()
+                    .filter_map(|a| match a {
+                        TyArg::Ty(t) => Some(*t),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .map(|t| self.nesting(t, memo))
+                    .max()
+                    .unwrap_or(0)
+            }
+            kind => children(kind)
+                .into_iter()
+                .map(|t| self.nesting(t, memo))
+                .max()
+                .unwrap_or(0),
+        };
+        memo.insert(ty, n);
+        n
+    }
+
+    /// Every call inside `ty`, itself included.
+    fn calls_in(&self, ty: TyId, out: &mut Vec<TyId>) {
+        let kind = self.table.kind(ty);
+        if matches!(kind, TyKind::Apply { .. }) {
+            out.push(ty);
+        }
+        for child in children(kind) {
+            self.calls_in(child, out);
+        }
+    }
+
+    /// Expands one call of the type-building `fn` `def`.
+    pub(super) fn expand(&mut self, def: DefId, args: &[TyArg]) -> Expansion {
+        let file = def.file;
+        let ItemKind::Routine(routine) = self.hir(file).item(def.item).kind else {
+            return Expansion::Stuck;
+        };
+        let Some(body) = routine.body else {
+            return Expansion::Native;
+        };
+        let ExprKind::Block { stmts, tail, .. } = self.hir(file).expr(body).kind else {
+            return Expansion::Stuck;
+        };
+        // A body that runs statements first is run by the value evaluator.
+        if !stmts.is_empty() {
+            return self.expand_by_running(def, args);
+        }
+        let Some(tail) = tail else {
+            self.not_type(def, file, routine.name.span);
+            return Expansion::Stuck;
+        };
+        let subst = Subst::new(self, def, args);
+        let tail_node = *self.hir(file).expr(tail);
+        match tail_node.kind {
+            ExprKind::Type(ty) => {
+                let written = self.ty(file, ty);
+                let kind = match self.hir(file).ty(ty).kind {
+                    TypeKind::Shape { kind, .. } => Some(match kind {
+                        ShapeKind::Record => NominalKind::Record,
+                        ShapeKind::Object => NominalKind::Object,
+                        ShapeKind::Dynamic => NominalKind::Dynamic,
+                    }),
+                    TypeKind::Enum { .. } => Some(NominalKind::Enum),
+                    TypeKind::Trait { .. } => Some(NominalKind::Trait),
+                    TypeKind::World(_) => Some(NominalKind::World),
+                    _ => None,
+                };
+                match kind {
+                    // A trait or world keeps its members as written.
+                    Some(kind @ (NominalKind::Trait | NominalKind::World)) => Expansion::Nominal {
+                        kind,
+                        body: written,
+                    },
+                    Some(kind) => Expansion::Nominal {
+                        kind,
+                        body: self.subst(&subst, written),
+                    },
+                    None => Expansion::Alias(self.subst(&subst, written)),
+                }
+            }
+            ExprKind::Path(_) | ExprKind::Call { .. } | ExprKind::Tuple(_) => {
+                match self.expr_type(file, tail) {
+                    Some(ty) => Expansion::Alias(self.subst(&subst, ty)),
+                    None => {
+                        self.not_type(def, file, tail_node.span);
+                        Expansion::Stuck
+                    }
+                }
+            }
+            ExprKind::Lit(_) => {
+                self.not_type(def, file, tail_node.span);
+                Expansion::Stuck
+            }
+            // `if`, `match` and the rest branch or run code.
+            _ => self.expand_by_running(def, args),
+        }
+    }
+
+    /// Expands a call by running its body with the value evaluator. A body
+    /// that ends with a record, object, view or enum it writes makes a new
+    /// type; any other type it gives is an alias. Where the body needs a
+    /// generic argument's value, or runs what evaluation can't, the call
+    /// stays as written.
+    fn expand_by_running(&mut self, def: DefId, args: &[TyArg]) -> Expansion {
+        match self.run_type_fn(def, args) {
+            Some(super::Value::Type(ty)) => match self.table.kind(ty) {
+                TyKind::Shape { kind, .. } => Expansion::Nominal {
+                    kind: match kind {
+                        ShapeKind::Record => NominalKind::Record,
+                        ShapeKind::Object => NominalKind::Object,
+                        ShapeKind::Dynamic => NominalKind::Dynamic,
+                    },
+                    body: ty,
+                },
+                TyKind::Enum(_) => Expansion::Nominal {
+                    kind: NominalKind::Enum,
+                    body: ty,
+                },
+                _ => Expansion::Alias(ty),
+            },
+            Some(_) => {
+                let span = match self.hir(def.file).item(def.item).kind {
+                    ItemKind::Routine(r) => r.name.span,
+                    _ => Span { start: 0, end: 0 },
+                };
+                self.not_type(def, def.file, span);
+                Expansion::Stuck
+            }
+            None => Expansion::Stuck,
+        }
+    }
+
+    /// Reports that `def`'s body gives no type, once however often it is
+    /// expanded.
+    fn not_type(&mut self, def: DefId, file: FileId, span: Span) {
+        if self.bad_bodies.insert(def) {
+            self.errors.push(AirError::TypeFnNotType { file, span });
+        }
+    }
+
+    /// `ty` with the parameters of the call that `subst` describes
+    /// replaced by its arguments.
+    pub(super) fn subst(&mut self, subst: &Subst, ty: TyId) -> TyId {
+        let kind = self.table.kind(ty).clone();
+        let new = match kind {
+            TyKind::ConstParam { def, index } if def == subst.def => {
+                return match subst.args.get(index as usize) {
+                    Some(TyArg::Ty(arg)) => *arg,
+                    _ => ty,
+                };
+            }
+            TyKind::Tuple(items) => TyKind::Tuple(self.subst_all(subst, &items)),
+            TyKind::Array { elem, len } => TyKind::Array {
+                elem: self.subst(subst, elem),
+                len: self.subst_value(subst, len),
+            },
+            TyKind::Slice(elem) => TyKind::Slice(self.subst(subst, elem)),
+            TyKind::Ref {
+                region,
+                mutable,
+                inner,
+            } => TyKind::Ref {
+                region: subst.region(region),
+                mutable,
+                inner: self.subst(subst, inner),
+            },
+            TyKind::Pointer { kind, inner } => TyKind::Pointer {
+                kind,
+                inner: self.subst(subst, inner),
+            },
+            TyKind::Apply { def, args } => TyKind::Apply {
+                def,
+                args: args
+                    .into_iter()
+                    .map(|arg| match arg {
+                        TyArg::Ty(t) => TyArg::Ty(self.subst(subst, t)),
+                        TyArg::Value(w) => self.subst_arg_value(subst, w),
+                        TyArg::Region(r) => TyArg::Region(subst.region(r)),
+                    })
+                    .collect(),
+            },
+            TyKind::Constrained { base, constraints } => TyKind::Constrained {
+                base: self.subst(subst, base),
+                constraints: constraints
+                    .into_iter()
+                    .map(|(name, t)| (name, self.subst(subst, t)))
+                    .collect(),
+            },
+            TyKind::Shape { kind, fields, open } => TyKind::Shape {
+                kind,
+                fields: fields
+                    .into_iter()
+                    .map(|f| FieldTy {
+                        ty: self.subst(subst, f.ty),
+                        ..f
+                    })
+                    .collect(),
+                open,
+            },
+            TyKind::Enum(variants) => TyKind::Enum(
+                variants
+                    .into_iter()
+                    .map(|(name, payload)| (name, payload.map(|p| self.subst(subst, p))))
+                    .collect(),
+            ),
+            TyKind::Dyn(bounds) => TyKind::Dyn(self.subst_all(subst, &bounds)),
+            TyKind::Bounds(bounds) => TyKind::Bounds(self.subst_all(subst, &bounds)),
+            TyKind::Routine { kind, params, ret } => TyKind::Routine {
+                kind,
+                params: self.subst_all(subst, &params),
+                ret: self.subst(subst, ret),
+            },
+            _ => return ty,
+        };
+        self.table.intern(new)
+    }
+
+    fn subst_all(&mut self, subst: &Subst, items: &[TyId]) -> Vec<TyId> {
+        items.iter().map(|&t| self.subst(subst, t)).collect()
+    }
+
+    /// An array length: a value parameter of the call becomes its argument.
+    fn subst_value(&self, subst: &Subst, len: Written) -> Written {
+        match subst.value_param(self, len) {
+            Some(TyArg::Value(arg)) => *arg,
+            _ => len,
+        }
+    }
+
+    /// A value argument of a call inside the body, as `N` in `Buf(N)`.
+    fn subst_arg_value(&self, subst: &Subst, written: Written) -> TyArg {
+        match subst.value_param(self, written) {
+            Some(arg) => arg.clone(),
+            None => TyArg::Value(written),
+        }
+    }
+}
+
+/// The call being expanded: its `fn`, arguments, and lifetime parameters.
+pub(super) struct Subst {
+    def: DefId,
+    args: Vec<TyArg>,
+    /// Each lifetime parameter's name, and its position.
+    lifetimes: Vec<(Symbol, usize)>,
+}
+
+impl Subst {
+    pub(super) fn new(builder: &mut Builder<'_>, def: DefId, args: &[TyArg]) -> Self {
+        let mut lifetimes = Vec::new();
+        if let ItemKind::Routine(routine) = builder.hir(def.file).item(def.item).kind {
+            let params = builder.hir(def.file).list(routine.params).to_vec();
+            for (i, param) in params.iter().enumerate() {
+                if let ParamKind::Lifetime(l) = param.kind {
+                    lifetimes.push((builder.region_name(def.file, l.span), i));
+                }
+            }
+        }
+        Self {
+            def,
+            args: args.to_vec(),
+            lifetimes,
+        }
+    }
+
+    /// A lifetime: a lifetime parameter of the call becomes its argument.
+    fn region(&self, region: Region) -> Region {
+        if let Region::Named(name) = region
+            && let Some(&(_, at)) = self.lifetimes.iter().find(|(n, _)| *n == name)
+            && let Some(TyArg::Region(arg)) = self.args.get(at)
+        {
+            return arg.clone();
+        }
+        region
+    }
+
+    /// The argument for `written` if it names one of the call's value
+    /// parameters.
+    fn value_param<'a>(&'a self, builder: &Builder<'_>, written: Written) -> Option<&'a TyArg> {
+        let res = match written {
+            Written::Expr(file, expr) => builder.resolution.exprs.get(&(file, expr)),
+            Written::Path(file, ty) => builder.resolution.types.get(&(file, ty)),
+            Written::Count(_) => None,
+        };
+        match res {
+            Some(&Res::Local(Local::ConstParam { def, index })) if def == self.def => {
+                self.args.get(index as usize)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// The types directly inside a type, not through calls' arguments.
+pub(super) fn children(kind: &TyKind) -> Vec<TyId> {
+    match kind {
+        TyKind::Tuple(items) | TyKind::Dyn(items) | TyKind::Bounds(items) => items.clone(),
+        TyKind::Array { elem, .. } | TyKind::Slice(elem) => vec![*elem],
+        TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => vec![*inner],
+        TyKind::Apply { args, .. } => args
+            .iter()
+            .filter_map(|a| match a {
+                TyArg::Ty(t) => Some(*t),
+                _ => None,
+            })
+            .collect(),
+        TyKind::Constrained { base, constraints } => std::iter::once(*base)
+            .chain(constraints.iter().map(|(_, t)| *t))
+            .collect(),
+        TyKind::Shape { fields, .. } => fields.iter().map(|f| f.ty).collect(),
+        TyKind::Enum(variants) => variants.iter().filter_map(|(_, p)| *p).collect(),
+        TyKind::Routine { params, ret, .. } => params
+            .iter()
+            .copied()
+            .chain(std::iter::once(*ret))
+            .collect(),
+        TyKind::Error
+        | TyKind::Prim(_)
+        | TyKind::Named(_)
+        | TyKind::Const(_)
+        | TyKind::Param { .. }
+        | TyKind::ConstParam { .. }
+        | TyKind::SelfTy
+        | TyKind::Deferred(..)
+        | TyKind::Inline(..)
+        | TyKind::Var(_)
+        | TyKind::Literal(_)
+        | TyKind::Unknown => Vec::new(),
+    }
+}

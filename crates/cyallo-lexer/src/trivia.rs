@@ -8,8 +8,8 @@ use crate::unicode::check_utf8;
 /// Length of `//`, `/*` and `*/`.
 const DELIMITER_LEN: usize = 2;
 
-/// Whether `/* */` comments nest, as in Rust. PROVISIONAL: not decided, see
-/// report. Set to `false` for C-style comments that end at the first `*/`.
+/// Whether `/* */` comments nest, as in Rust (Q24, parser 13): commenting
+/// out code that has a comment in it still works.
 pub const NESTED_BLOCK_COMMENTS: bool = true;
 
 /// Scans `// ...` from `start` (at the first `/`). Returns the end: the

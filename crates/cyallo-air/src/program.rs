@@ -10,13 +10,16 @@
 //! All files share one interner, so a name is the same symbol in every
 //! file and component.
 
+use std::collections::HashSet;
+
 use cyallo_hir::hir::{self, ItemKind};
 use cyallo_hir::{Hir, ItemId, LowerError, lower_file};
 use cyallo_lexer::{Interner, LexError, SourceBuffer, Span, Symbol, lex};
-use cyallo_parser::{ParseError, parse_file};
+use cyallo_parser::{ParseError, ParseOptions, parse_file_with};
 
 use crate::error::AirError;
 use crate::loader::{Loader, dir_of, join};
+use crate::options::{Options, ThreadError};
 
 /// The file extension of Cyallo source.
 const EXTENSION: &str = ".ya";
@@ -94,24 +97,43 @@ pub struct Program {
     pub components: Vec<Component>,
     /// Problems found while loading.
     pub errors: Vec<AirError>,
+    /// How to load and analyse.
+    options: Options,
 }
 
 impl Default for Program {
     fn default() -> Self {
-        Self::new()
+        Self::new(Options::default())
     }
 }
 
 impl Program {
-    /// No components yet.
-    pub fn new() -> Self {
+    /// True if any file has a problem from the lexer, the parser or HIR
+    /// lowering. The parser recovers from syntax problems, so later stages
+    /// run and report more, but a program with any of them may not run.
+    pub fn has_syntax_errors(&self) -> bool {
+        self.files.iter().any(|file| {
+            !file.lex_errors.is_empty()
+                || !file.parse_errors.is_empty()
+                || !file.lower_errors.is_empty()
+        })
+    }
+
+    /// No components yet. Loading and analysis follow `options`.
+    pub fn new(options: Options) -> Self {
         Self {
+            options,
             interner: Interner::new(),
             files: Vec::new(),
             modules: Vec::new(),
             components: Vec::new(),
             errors: Vec::new(),
         }
+    }
+
+    /// The options the program was made with.
+    pub fn options(&self) -> Options {
+        self.options
     }
 
     /// The file `id`.
@@ -178,7 +200,8 @@ impl Program {
 
     /// Lexes, parses and lowers one file, and adds it.
     fn add_file(&mut self, path: &str, bytes: Vec<u8>) -> Option<FileId> {
-        let file = front_end(&self.interner, path.to_owned(), bytes);
+        let files = vec![(path.to_owned(), bytes)];
+        let file = parse_all(&self.interner, files, self.options).pop()?;
         self.push_file(file)
     }
 
@@ -212,7 +235,17 @@ impl Program {
             let mut slots = Vec::new();
             let mut reads = Vec::new();
             for (module, dir) in &level {
+                let mut declared = HashSet::new();
                 for (name, inline, span) in self.mod_items(*module) {
+                    // A second `mod` of one name is reported and not loaded.
+                    if !declared.insert(name.name) {
+                        self.errors.push(AirError::DuplicateName {
+                            file: self.module(*module).file,
+                            span: name.span,
+                        });
+                        continue;
+                    }
+                    let name = name.name;
                     let text = self.name(name);
                     let child_dir = join(dir, &text);
                     let slot = match inline {
@@ -228,7 +261,7 @@ impl Program {
                     slots.push((*module, name, child_dir, slot));
                 }
             }
-            let mut files: Vec<Option<FileId>> = parse_all(&self.interner, reads)
+            let mut files: Vec<Option<FileId>> = parse_all(&self.interner, reads, self.options)
                 .into_iter()
                 .map(|file| self.push_file(file))
                 .collect();
@@ -257,7 +290,7 @@ impl Program {
     }
 
     /// The `mod` items of `module`: name, inline items, and the item's range.
-    fn mod_items(&self, module: ModuleId) -> Vec<(Symbol, Option<hir::List<ItemId>>, Span)> {
+    fn mod_items(&self, module: ModuleId) -> Vec<(hir::Ident, Option<hir::List<ItemId>>, Span)> {
         let module = self.module(module);
         let file = self.file(module.file);
         file.hir
@@ -266,7 +299,7 @@ impl Program {
             .filter_map(|&id| {
                 let item = file.hir.item(id);
                 match item.kind {
-                    ItemKind::Mod { name, items } => Some((name.name, items, item.span)),
+                    ItemKind::Mod { name, items } => Some((name, items, item.span)),
                     _ => None,
                 }
             })
@@ -317,13 +350,18 @@ enum Slot {
 }
 
 /// Lexes, parses and lowers one file.
-fn front_end(interner: &Interner, path: String, bytes: Vec<u8>) -> Result<SourceFile, AirError> {
+fn front_end(
+    interner: &Interner,
+    path: String,
+    bytes: Vec<u8>,
+    options: ParseOptions,
+) -> Result<SourceFile, AirError> {
     let source = SourceBuffer::new(bytes).map_err(|error| AirError::Source {
         path: path.clone(),
         error,
     })?;
     let lexed = lex(&source, interner);
-    let parsed = parse_file(&source, &lexed);
+    let parsed = parse_file_with(&source, &lexed, options);
     let lowered = lower_file(&parsed.ast, parsed.root);
     Ok(SourceFile {
         path,
@@ -336,20 +374,23 @@ fn front_end(interner: &Interner, path: String, bytes: Vec<u8>) -> Result<Source
     })
 }
 
-/// Runs [`front_end`] on every file, on up to one thread per core, and
-/// returns the results in the order given. The interner is shared: it is
-/// sharded, so threads rarely wait for each other.
+/// Runs [`front_end`] on every file, on up to one thread per core with the
+/// stack `options` asks for, and returns the results in the order given.
+/// The interner is shared: it is sharded, so threads rarely wait for each
+/// other.
 fn parse_all(
     interner: &Interner,
     files: Vec<(String, Vec<u8>)>,
+    options: Options,
 ) -> Vec<Result<SourceFile, AirError>> {
-    let threads = std::thread::available_parallelism().map_or(1, usize::from);
-    if files.len() < 2 || threads < 2 {
+    let parse_options = options.parse_options();
+    if !Options::HAS_THREADS {
         return files
             .into_iter()
-            .map(|(path, bytes)| front_end(interner, path, bytes))
+            .map(|(path, bytes)| front_end(interner, path, bytes, parse_options))
             .collect();
     }
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
     let chunk = files.len().div_ceil(threads);
     let mut chunks: Vec<Vec<(String, Vec<u8>)>> = Vec::new();
     let mut files = files.into_iter().peekable();
@@ -360,20 +401,31 @@ fn parse_all(
         let handles: Vec<_> = chunks
             .into_iter()
             .map(|chunk| {
-                scope.spawn(move || {
+                let count = chunk.len();
+                let thread = options.thread().spawn_scoped(scope, move || {
                     chunk
                         .into_iter()
-                        .map(|(path, bytes)| front_end(interner, path, bytes))
+                        .map(|(path, bytes)| front_end(interner, path, bytes, parse_options))
                         .collect::<Vec<_>>()
-                })
+                });
+                (count, thread)
             })
             .collect();
         handles
             .into_iter()
-            .flat_map(|handle| match handle.join() {
-                Ok(results) => results,
-                // A panic in the front end is a bug in it; carry it on.
-                Err(payload) => std::panic::resume_unwind(payload),
+            .flat_map(|(count, thread)| match thread {
+                Ok(thread) => match thread.join() {
+                    Ok(results) => results,
+                    // A panic in the front end is a bug in it; carry it on.
+                    Err(payload) => std::panic::resume_unwind(payload),
+                },
+                // None of the chunk's files was parsed.
+                Err(error) => {
+                    let error = AirError::Thread(ThreadError::new(options, &error));
+                    std::iter::repeat_with(|| Err(error.clone()))
+                        .take(count)
+                        .collect()
+                }
             })
             .collect()
     })

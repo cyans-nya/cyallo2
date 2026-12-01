@@ -4,6 +4,7 @@ use std::fmt;
 
 use cyallo_lexer::{SourceError, Span};
 
+use crate::options::ThreadError;
 use crate::program::FileId;
 
 /// A problem found while loading a component or resolving its names.
@@ -14,6 +15,8 @@ pub enum AirError {
         /// The path asked for.
         path: String,
     },
+    /// A thread to parse a file on could not be started.
+    Thread(ThreadError),
     /// A file is too large to hold.
     Source {
         /// The file.
@@ -44,6 +47,365 @@ pub enum AirError {
         /// The file of the second one.
         file: FileId,
         /// The second one's name.
+        span: Span,
+    },
+    /// A capture list that names one variable, or `self`, twice.
+    DuplicateCapture {
+        /// The file.
+        file: FileId,
+        /// The second capture of it.
+        span: Span,
+    },
+    /// A variable, or `self`, used in a `proc` closure whose capture list
+    /// does not have it.
+    NotCaptured {
+        /// The file.
+        file: FileId,
+        /// The use.
+        span: Span,
+    },
+    /// `self` where no routine around it has a `self` parameter.
+    NoSelf {
+        /// The file.
+        file: FileId,
+        /// The `self`, or the capture of it.
+        span: Span,
+    },
+    /// A name bound twice by one pattern or parameter list.
+    DuplicateBinding {
+        /// The file.
+        file: FileId,
+        /// The second binding.
+        span: Span,
+    },
+    /// A name that only some alternatives of an or-pattern bind.
+    NotInEveryAlternative {
+        /// The file.
+        file: FileId,
+        /// The first binding of it.
+        span: Span,
+    },
+    /// A name that alternatives of an or-pattern bind in different ways,
+    /// such as `ref x` in one and `x` in another.
+    BoundDifferently {
+        /// The file.
+        file: FileId,
+        /// The binding that differs from the first.
+        span: Span,
+    },
+    /// `mod` inside a block.
+    ModuleInBlock {
+        /// The file.
+        file: FileId,
+        /// The module's name.
+        span: Span,
+    },
+    /// `#[lang = ".."]` on an item that is not `core`'s.
+    LangOutsideCore {
+        /// The file.
+        file: FileId,
+        /// The attribute.
+        span: Span,
+    },
+    /// `return` with no routine or closure to leave.
+    ReturnOutsideRoutine {
+        /// The file.
+        file: FileId,
+        /// The `return`.
+        span: Span,
+    },
+    /// `?` with no routine or closure to return from.
+    QuestionOutsideRoutine {
+        /// The file.
+        file: FileId,
+        /// The `?`.
+        span: Span,
+    },
+    /// `#[native]` in a component that is not built in.
+    NativeOutsideBuiltin {
+        /// The file.
+        file: FileId,
+        /// The attribute.
+        span: Span,
+    },
+    /// A `priv` item named from outside its module (S18).
+    Private {
+        /// The file.
+        file: FileId,
+        /// The name.
+        span: Span,
+    },
+    /// `priv` on a field of a record written inline, which is structural and
+    /// belongs to no module (S18).
+    InlineFieldVisibility {
+        /// The file.
+        file: FileId,
+        /// The field.
+        span: Span,
+    },
+    /// A path in type position that names no type: a value, a module, a
+    /// variant or a routine that doesn't build a type.
+    NotAType {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+    },
+    /// Arguments on a type that no call builds: `i32(u8)`.
+    ArgumentsOnType {
+        /// The file.
+        file: FileId,
+        /// The type.
+        span: Span,
+    },
+    /// A type-building call with the wrong number of arguments.
+    TypeArgumentCount {
+        /// The file.
+        file: FileId,
+        /// The call.
+        span: Span,
+        /// How many its parameters take.
+        expected: u32,
+        /// How many were given.
+        found: u32,
+    },
+    /// An argument of a type-building call of the wrong kind: a value
+    /// where a type goes, a type where a value goes, or a lifetime.
+    TypeArgumentKind {
+        /// The file.
+        file: FileId,
+        /// The argument.
+        span: Span,
+        /// What the parameter takes.
+        expected: ArgKind,
+    },
+    /// A value whose type isn't the one expected (stage 3).
+    TypeMismatch {
+        /// The file.
+        file: FileId,
+        /// The value.
+        span: Span,
+        /// The type expected, as written.
+        expected: String,
+        /// The type found.
+        found: String,
+    },
+    /// A call with the wrong number of arguments.
+    ArgumentCount {
+        /// The file.
+        file: FileId,
+        /// The call.
+        span: Span,
+        /// How many the routine takes.
+        expected: u32,
+        /// How many were given.
+        found: u32,
+    },
+    /// A call of something that isn't a routine.
+    NotCallable {
+        /// The file.
+        file: FileId,
+        /// What was called.
+        span: Span,
+        /// Its type.
+        ty: String,
+    },
+    /// A field that the type doesn't have.
+    NoField {
+        /// The file.
+        file: FileId,
+        /// The access, or the literal's field.
+        span: Span,
+        /// The type.
+        ty: String,
+        /// The field.
+        name: String,
+    },
+    /// A method or associated item the type doesn't have.
+    NoMethod {
+        /// The file.
+        file: FileId,
+        /// The call or path.
+        span: Span,
+        /// The type.
+        ty: String,
+        /// The method.
+        name: String,
+    },
+    /// `T::[..]` or `T::{ .. }` on a type without `FromList` or
+    /// `FromFields`.
+    NoInitializer {
+        /// The file.
+        file: FileId,
+        /// The initializer.
+        span: Span,
+        /// The type.
+        ty: String,
+        /// True for `::[..]`, false for `::{ .. }`.
+        list: bool,
+    },
+    /// `delete o.f` where `f` always exists: a record's field, an object's
+    /// declared field, or a view's field listed without `?`.
+    DeleteFixed {
+        /// The file.
+        file: FileId,
+        /// The `delete`.
+        span: Span,
+        /// The type `f` is a field of.
+        ty: String,
+        /// The field.
+        name: String,
+    },
+    /// A literal of a record that leaves out fields.
+    MissingFields {
+        /// The file.
+        file: FileId,
+        /// The literal.
+        span: Span,
+        /// The fields left out, as `` `a`, `b` ``.
+        names: String,
+    },
+    /// An integer literal too large, or negative, for its type.
+    LiteralTooLarge {
+        /// The file.
+        file: FileId,
+        /// The literal.
+        span: Span,
+        /// Its type.
+        ty: String,
+    },
+    /// A `let` whose literal type nothing fixed (Q26.3).
+    UnfixedLiteral {
+        /// The file.
+        file: FileId,
+        /// The binding.
+        span: Span,
+    },
+    /// An operator on a primitive type it doesn't apply to.
+    BadOperand {
+        /// The file.
+        file: FileId,
+        /// The operation.
+        span: Span,
+        /// The operator.
+        op: String,
+        /// The type.
+        ty: String,
+    },
+    /// An `as` cast between types it doesn't convert.
+    BadCast {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The value's type.
+        from: String,
+        /// The target type.
+        to: String,
+    },
+    /// A type-building `fn` whose body ends with something that isn't a
+    /// type, or with nothing.
+    TypeFnNotType {
+        /// The file.
+        file: FileId,
+        /// The value, or the `fn`'s name.
+        span: Span,
+    },
+    /// A type whose calls nest deeper than the limit while expanding, as
+    /// one that builds `Grow(List(T))` inside `Grow(T)` does.
+    TypeTooDeep {
+        /// The file.
+        file: FileId,
+        /// The type written where expanding started.
+        span: Span,
+    },
+    /// Expanding types used up the fuel for the program.
+    TypeFuel {
+        /// The file.
+        file: FileId,
+        /// The type being expanded when it ran out.
+        span: Span,
+    },
+    /// Code run while checking panicked.
+    EvalPanic {
+        /// The file.
+        file: FileId,
+        /// Where it panicked.
+        span: Span,
+        /// Why.
+        message: String,
+    },
+    /// Code run while checking used more than its fuel.
+    EvalFuel {
+        /// The file.
+        file: FileId,
+        /// What was being evaluated.
+        span: Span,
+    },
+    /// Code run while checking nested calls too deeply.
+    EvalTooDeep {
+        /// The file.
+        file: FileId,
+        /// What was being evaluated.
+        span: Span,
+    },
+    /// A `const` type alias whose value comes back to itself.
+    TypeAliasCycle {
+        /// The file.
+        file: FileId,
+        /// The alias's name.
+        span: Span,
+    },
+    /// `#[not]` with no markers in it (Q34.4).
+    EmptyMarkerList {
+        /// The file.
+        file: FileId,
+        /// The attribute.
+        span: Span,
+    },
+    /// A name in `#[not(..)]` that isn't a computed marker (Q34.4).
+    UnknownMarker {
+        /// The file.
+        file: FileId,
+        /// The name.
+        span: Span,
+    },
+    /// `_` on a record written inline, which is structural, so it can't
+    /// grow without becoming another type (Q30.8).
+    InlineNonExhaustive {
+        /// The file.
+        file: FileId,
+        /// The record.
+        span: Span,
+    },
+    /// A warning: a new binding whose name starts with an upper-case
+    /// letter, probably a `const` that isn't in scope (Q24, AIR 3).
+    CapitalBinding {
+        /// The file.
+        file: FileId,
+        /// The binding's name.
+        span: Span,
+    },
+    /// A warning: a `pub` item's interface names an item that isn't `pub`,
+    /// which other components can't name (Q30.7).
+    PrivateInPublic {
+        /// The file.
+        file: FileId,
+        /// The path in the interface.
+        span: Span,
+    },
+    /// An item of another component that is not `pub` (S18).
+    NotExported {
+        /// The file.
+        file: FileId,
+        /// The name.
+        span: Span,
+    },
+    /// A name that two `*` imports give different meanings.
+    Ambiguous {
+        /// The file.
+        file: FileId,
+        /// The name.
         span: Span,
     },
     /// A name or path that refers to nothing.
@@ -80,8 +442,6 @@ pub enum AirError {
         /// The name, as written in `#[lang = ".."]`, or `Name::member`.
         name: &'static str,
     },
-    /// The entry file has no `proc main()` (S20).
-    NoMain,
     /// `break` outside a loop or labeled block.
     BreakOutsideLoop {
         /// The file.
@@ -146,13 +506,86 @@ pub enum LoopKind {
     For,
 }
 
+/// What a parameter of a type-building `fn` takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArgKind {
+    /// A type, for `const T: type`.
+    Type,
+    /// A value, for `const N: usize`.
+    Value,
+    /// A lifetime, for `'a`.
+    Lifetime,
+}
+
+impl fmt::Display for ArgKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Type => "a type",
+            Self::Value => "a value",
+            Self::Lifetime => "a lifetime",
+        })
+    }
+}
+
 impl AirError {
+    /// Whether this is a warning: something worth fixing that doesn't stop
+    /// the program from running.
+    pub fn is_warning(&self) -> bool {
+        matches!(
+            self,
+            Self::PrivateInPublic { .. } | Self::CapitalBinding { .. }
+        )
+    }
+
     /// The file and range the problem is about, if it has one.
     pub fn place(&self) -> Option<(FileId, Span)> {
         match *self {
             Self::ModuleNotFound { file, span, .. }
             | Self::ModuleFileConflict { file, span, .. }
             | Self::DuplicateName { file, span }
+            | Self::DuplicateCapture { file, span }
+            | Self::NotCaptured { file, span }
+            | Self::NoSelf { file, span }
+            | Self::Ambiguous { file, span }
+            | Self::Private { file, span }
+            | Self::NotExported { file, span }
+            | Self::InlineFieldVisibility { file, span }
+            | Self::PrivateInPublic { file, span }
+            | Self::CapitalBinding { file, span }
+            | Self::InlineNonExhaustive { file, span }
+            | Self::EmptyMarkerList { file, span }
+            | Self::NotAType { file, span }
+            | Self::ArgumentsOnType { file, span }
+            | Self::TypeArgumentCount { file, span, .. }
+            | Self::TypeArgumentKind { file, span, .. }
+            | Self::TypeAliasCycle { file, span }
+            | Self::TypeFnNotType { file, span }
+            | Self::TypeTooDeep { file, span }
+            | Self::TypeFuel { file, span }
+            | Self::EvalPanic { file, span, .. }
+            | Self::EvalFuel { file, span }
+            | Self::EvalTooDeep { file, span }
+            | Self::TypeMismatch { file, span, .. }
+            | Self::ArgumentCount { file, span, .. }
+            | Self::NotCallable { file, span, .. }
+            | Self::NoField { file, span, .. }
+            | Self::NoMethod { file, span, .. }
+            | Self::NoInitializer { file, span, .. }
+            | Self::DeleteFixed { file, span, .. }
+            | Self::MissingFields { file, span, .. }
+            | Self::LiteralTooLarge { file, span, .. }
+            | Self::UnfixedLiteral { file, span }
+            | Self::BadOperand { file, span, .. }
+            | Self::BadCast { file, span, .. }
+            | Self::UnknownMarker { file, span }
+            | Self::NativeOutsideBuiltin { file, span }
+            | Self::ReturnOutsideRoutine { file, span }
+            | Self::QuestionOutsideRoutine { file, span }
+            | Self::ModuleInBlock { file, span }
+            | Self::LangOutsideCore { file, span }
+            | Self::DuplicateBinding { file, span }
+            | Self::NotInEveryAlternative { file, span }
+            | Self::BoundDifferently { file, span }
             | Self::Unresolved { file, span }
             | Self::SuperAtRoot { file, span }
             | Self::UnknownLangItem { file, span }
@@ -165,9 +598,9 @@ impl AirError {
             | Self::UnlabeledJumpInLabeledBlock { file, span }
             | Self::JumpInWhileCondition { file, span } => Some((file, span)),
             Self::EntryNotFound { .. }
+            | Self::Thread(_)
             | Self::Source { .. }
-            | Self::MissingLangItem { .. }
-            | Self::NoMain => None,
+            | Self::MissingLangItem { .. } => None,
         }
     }
 }
@@ -176,6 +609,7 @@ impl fmt::Display for AirError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::EntryNotFound { path } => write!(f, "cannot read the entry file `{path}`"),
+            Self::Thread(error) => write!(f, "{error}"),
             Self::Source { path, error } => write!(f, "`{path}`: {error}"),
             Self::ModuleNotFound { tried, .. } => write!(
                 f,
@@ -187,13 +621,139 @@ impl fmt::Display for AirError {
                 "module is in two files, `{}` and `{}`; remove one",
                 found[0], found[1]
             ),
-            Self::DuplicateName { .. } => f.write_str("this name is already defined in the module"),
+            Self::DuplicateName { .. } => {
+                f.write_str("this name is already defined in this module or block")
+            }
+            Self::DuplicateCapture { .. } => f.write_str("this is already captured"),
+            Self::NotCaptured { .. } => {
+                f.write_str("this is not in the capture list of the `proc` closure")
+            }
+            Self::NoSelf { .. } => {
+                f.write_str("there is no `self` here: this routine has no `self` parameter")
+            }
+            Self::DuplicateBinding { .. } => {
+                f.write_str("this name is already bound by this pattern or parameter list")
+            }
+            Self::NotInEveryAlternative { .. } => {
+                f.write_str("not every alternative of the or-pattern binds this name")
+            }
+            Self::BoundDifferently { .. } => f.write_str(
+                "the alternatives bind this name differently: use the same `ref` and `mut` in each",
+            ),
+            Self::ModuleInBlock { .. } => f.write_str("a module can't be declared in a block"),
+            Self::LangOutsideCore { .. } => f.write_str("only `core` can bind lang items"),
+            Self::ReturnOutsideRoutine { .. } => {
+                f.write_str("`return` outside a routine or closure")
+            }
+            Self::QuestionOutsideRoutine { .. } => f.write_str(
+                "`?` returns on failure, and there is no routine or closure to return from",
+            ),
+            Self::Ambiguous { .. } => f.write_str(
+                "this name comes from more than one `*` import; import the one you mean by name",
+            ),
             Self::Unresolved { .. } => f.write_str("cannot find this name"),
+            Self::NativeOutsideBuiltin { .. } => f.write_str(
+                "only the built-in components (`core`, `std` and `raw`) may declare `#[native]` routines",
+            ),
+            Self::Private { .. } => f.write_str(
+                "this item is `priv`: it is visible only in its module and the modules inside it",
+            ),
+            Self::InlineFieldVisibility { .. } => f.write_str(
+                "a record written inline belongs to no module, so its fields take no `priv`; name the record with a `const` to hide a field",
+            ),
+            Self::NotAType { .. } => f.write_str("this names no type"),
+            Self::ArgumentsOnType { .. } => {
+                f.write_str("this type takes no arguments: only a call of a type-building `fn` does")
+            }
+            Self::TypeArgumentCount {
+                expected, found, ..
+            } => write!(
+                f,
+                "this type takes {expected} {}, but {found} {} given",
+                if *expected == 1 { "argument" } else { "arguments" },
+                if *found == 1 { "was" } else { "were" }
+            ),
+            Self::TypeArgumentKind { expected, .. } => write!(f, "expected {expected} here"),
+            Self::TypeMismatch {
+                expected, found, ..
+            } => write!(f, "expected `{expected}`, found `{found}`"),
+            Self::ArgumentCount {
+                expected, found, ..
+            } => write!(
+                f,
+                "this takes {expected} {}, but {found} {} given",
+                if *expected == 1 { "argument" } else { "arguments" },
+                if *found == 1 { "was" } else { "were" }
+            ),
+            Self::NotCallable { ty, .. } => write!(f, "`{ty}` is not a routine, so it can't be called"),
+            Self::NoField { ty, name, .. } => write!(f, "`{ty}` has no field `{name}`"),
+            Self::NoMethod { ty, name, .. } => write!(f, "`{ty}` has no method `{name}`"),
+            Self::NoInitializer { ty, list: true, .. } => {
+                write!(f, "`{ty}` has no list initializer: it doesn't implement `FromList`")
+            }
+            Self::NoInitializer { ty, list: false, .. } => {
+                write!(f, "`{ty}` has no field initializer: it doesn't implement `FromFields`")
+            }
+            Self::DeleteFixed { ty, name, .. } => write!(
+                f,
+                "`{name}` can't be deleted: `{ty}` guarantees it, so it always exists"
+            ),
+            Self::MissingFields { names, .. } => write!(f, "missing fields: {names}"),
+            Self::LiteralTooLarge { ty, .. } => write!(f, "this literal doesn't fit in `{ty}`"),
+            Self::UnfixedLiteral { .. } => f.write_str(
+                "nothing fixes this number's type; write it, as in `let x: i32 = ..`",
+            ),
+            Self::BadOperand { op, ty, .. } => write!(f, "`{op}` doesn't apply to `{ty}`"),
+            Self::BadCast { from, to, .. } => write!(f, "`{from}` can't be cast to `{to}` with `as`"),
+            Self::TypeFnNotType { .. } => {
+                f.write_str("a type-building `fn` must end with a type")
+            }
+            Self::TypeTooDeep { .. } => write!(
+                f,
+                "expanding this type nests calls more than {} deep; does a type-building `fn` build an ever larger call of itself?",
+                crate::types::MAX_NESTING
+            ),
+            Self::TypeFuel { .. } => {
+                f.write_str("expanding types ran out of fuel here")
+            }
+            Self::EvalPanic { message, .. } => {
+                write!(f, "evaluating this while checking panicked: {message}")
+            }
+            Self::EvalFuel { .. } => write!(
+                f,
+                "evaluating this while checking took more than {} calls and loop iterations",
+                crate::types::FUEL
+            ),
+            Self::EvalTooDeep { .. } => write!(
+                f,
+                "evaluating this while checking nested calls more than {} deep",
+                crate::types::MAX_CALL_DEPTH
+            ),
+            Self::TypeAliasCycle { .. } => {
+                f.write_str("this type alias refers to itself")
+            }
+            Self::EmptyMarkerList { .. } => f.write_str(
+                "`#[not]` lists the markers the type gives up: `#[not(Send)]`",
+            ),
+            Self::UnknownMarker { .. } => f.write_str(
+                "not a computed marker: a type can give up `Plain`, `Owned`, `Send` or `Sync`",
+            ),
+            Self::InlineNonExhaustive { .. } => f.write_str(
+                "a record written inline is structural, so it can't be marked `_` to grow later; name the record with a `const`",
+            ),
+            Self::CapitalBinding { .. } => f.write_str(
+                "no `const` of this name is in scope, so this is a new binding, which matches anything; a binding is named in lower case",
+            ),
+            Self::PrivateInPublic { .. } => f.write_str(
+                "this item isn't `pub`, but a `pub` item's interface names it: other components can't name it",
+            ),
+            Self::NotExported { .. } => f.write_str(
+                "this item isn't `pub`: it is visible only in its own component",
+            ),
             Self::SuperAtRoot { .. } => f.write_str("`super` in the root module"),
             Self::UnknownLangItem { .. } => f.write_str("unknown lang item"),
             Self::DuplicateLangItem { .. } => f.write_str("this lang item is already defined"),
             Self::MissingLangItem { name } => write!(f, "`core` has no lang item `{name}`"),
-            Self::NoMain => f.write_str("the entry file has no `proc main()`"),
             Self::BreakOutsideLoop { .. } => f.write_str("`break` outside a loop"),
             Self::ContinueOutsideLoop { .. } => f.write_str("`continue` outside a loop"),
             Self::UndeclaredLabel { .. } => f.write_str("no enclosing loop or block has this label"),

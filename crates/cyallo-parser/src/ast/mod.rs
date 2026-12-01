@@ -14,6 +14,7 @@
 //! `Error` node or an empty slice instead.
 
 mod expr;
+mod height;
 mod item;
 mod pat;
 mod stmt;
@@ -25,16 +26,21 @@ use std::marker::PhantomData;
 use cyallo_lexer::{Span, Symbol};
 
 pub use expr::{
-    AllocKind, AssignOp, BinaryOp, Capture, CaptureMode, CaptureTarget, CastKind, Closure,
-    ClosureKind, ClosureParam, Expr, ExprKind, FieldInit, LiteralRest, MatchArm, Safety, UnaryOp,
+    AllocKind, AssignOp, BinaryOp, BinaryTerm, Capture, CaptureMode, CaptureTarget, CastKind,
+    Closure, ClosureKind, ClosureParam, Expr, ExprKind, FieldInit, IfArm, LiteralRest, MatchArm,
+    Safety, UnaryOp,
 };
+pub use height::DEFAULT_MAX_HEIGHT;
+use height::Heights;
 pub use item::{
-    Attribute, File, GenericParam, Item, ItemKind, Param, ParamKind, Routine, SelfMode, UseTree,
-    UseTreeKind, Variant, Visibility, WorldEntry, WorldEntryKind,
+    Attribute, File, GenericParam, GenericParamKind, Item, ItemKind, Param, ParamKind, Routine,
+    SelfMode, UseTree, UseTreeKind, Variant, Visibility, WorldEntry, WorldEntryKind,
 };
 pub use pat::{BindingMode, FieldPat, Pat, PatKind};
 pub use stmt::{Stmt, StmtKind};
-pub use ty::{ConstArg, PointerKind, RoutineKind, ShapeField, ShapeKind, Type, TypeKind};
+pub use ty::{
+    AssocConstraint, ConstArg, PointerKind, RoutineKind, ShapeField, ShapeKind, Type, TypeKind,
+};
 
 /// Converts an arena length to a `u32` index.
 ///
@@ -170,6 +176,14 @@ pub struct Label {
     pub span: Span,
 }
 
+/// A lifetime, `'a` or `'_` (Q33). Like a label, only its span: its text is
+/// the source there, quote included.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Lifetime {
+    /// The lifetime token, quote included.
+    pub span: Span,
+}
+
 /// What a path segment names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SegmentName {
@@ -272,7 +286,7 @@ static FOREIGN_STMT: Stmt = Stmt {
 static FOREIGN_ITEM: Item = Item {
     kind: ItemKind::Error,
     attrs: List::EMPTY,
-    visibility: Visibility::Private,
+    visibility: Visibility::Component,
     span: Span { start: 0, end: 0 },
 };
 
@@ -298,11 +312,16 @@ pub struct Ast {
     field_pats: Vec<FieldPat>,
     shape_fields: Vec<ShapeField>,
     const_args: Vec<ConstArg>,
+    assoc_constraints: Vec<AssocConstraint>,
     generic_params: Vec<GenericParam>,
+    lifetimes: Vec<Lifetime>,
     world_entries: Vec<WorldEntry>,
     arms: Vec<MatchArm>,
+    binary_terms: Vec<BinaryTerm>,
+    if_arms: Vec<IfArm>,
     captures: Vec<Capture>,
     params: Vec<ClosureParam>,
+    heights: Heights,
 }
 
 impl Ast {
@@ -346,6 +365,11 @@ impl Ast {
 
     /// Adds an expression.
     pub(crate) fn alloc_expr(&mut self, kind: ExprKind, span: Span) -> ExprId {
+        let kind = if self.heights.add(span) {
+            kind
+        } else {
+            ExprKind::Error
+        };
         let id = ExprId(to_index(self.exprs.len()));
         self.exprs.push(Expr { kind, span });
         id
@@ -353,6 +377,11 @@ impl Ast {
 
     /// Adds a type.
     pub(crate) fn alloc_type(&mut self, kind: TypeKind, span: Span) -> TypeId {
+        let kind = if self.heights.add(span) {
+            kind
+        } else {
+            TypeKind::Error
+        };
         let id = TypeId(to_index(self.types.len()));
         self.types.push(Type { kind, span });
         id
@@ -360,6 +389,11 @@ impl Ast {
 
     /// Adds a pattern.
     pub(crate) fn alloc_pat(&mut self, kind: PatKind, span: Span) -> PatId {
+        let kind = if self.heights.add(span) {
+            kind
+        } else {
+            PatKind::Error
+        };
         let id = PatId(to_index(self.pats.len()));
         self.pats.push(Pat { kind, span });
         id
@@ -367,16 +401,35 @@ impl Ast {
 
     /// Adds a statement.
     pub(crate) fn alloc_stmt(&mut self, kind: StmtKind, span: Span) -> StmtId {
+        let kind = if self.heights.add(span) {
+            kind
+        } else {
+            StmtKind::Error
+        };
         let id = StmtId(to_index(self.stmts.len()));
         self.stmts.push(Stmt { kind, span });
         id
     }
 
     /// Adds an item.
-    pub(crate) fn alloc_item(&mut self, item: Item) -> ItemId {
+    pub(crate) fn alloc_item(&mut self, mut item: Item) -> ItemId {
+        if !self.heights.add(item.span) {
+            item.kind = ItemKind::Error;
+        }
         let id = ItemId(to_index(self.items.len()));
         self.items.push(item);
         id
+    }
+
+    /// Sets the height limit, before any node is added.
+    pub(crate) fn limit_height(&mut self, max: u32) {
+        self.heights.limit(max);
+    }
+
+    /// Where the tree first grew past the height limit, at the end of a
+    /// parse.
+    pub(crate) fn finish_heights(&mut self) -> Option<Span> {
+        self.heights.finish()
     }
 
     /// Moves `items` into the pool for `T`, contiguously.
@@ -427,8 +480,12 @@ list_item!(FieldInit, field_inits);
 list_item!(FieldPat, field_pats);
 list_item!(ShapeField, shape_fields);
 list_item!(ConstArg, const_args);
+list_item!(AssocConstraint, assoc_constraints);
 list_item!(GenericParam, generic_params);
+list_item!(Lifetime, lifetimes);
 list_item!(WorldEntry, world_entries);
 list_item!(MatchArm, arms);
+list_item!(BinaryTerm, binary_terms);
+list_item!(IfArm, if_arms);
 list_item!(Capture, captures);
 list_item!(ClosureParam, params);

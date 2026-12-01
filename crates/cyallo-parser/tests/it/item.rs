@@ -1,6 +1,6 @@
 //! Items and whole files (step 3).
 
-use crate::common::{check_all, expr, file};
+use crate::common::{body, check_all, expr, file};
 
 #[test]
 fn const_items_name_types_and_values() {
@@ -59,7 +59,7 @@ fn routines() {
                 "(file (fn area (params (: w u32) (: h u32)) -> u32 (block (* w h))))",
             ),
             (
-                "fn List(const T: type) -> type { record { len: usize, items: [T; 16] } }",
+                "fn List(const T: type) -> type { record { len: usize, items: [16]T } }",
                 "(file (fn List (params (const T type)) -> type (block (type (record (len usize) (items (array T 16)))))))",
             ),
             (
@@ -142,8 +142,8 @@ fn attributes_and_visibility() {
                 "(file (#[test] proc t (params) (block)))",
             ),
             (
-                "#[native(blocking)] pub proc read() {}",
-                "(file (#[native(blocking)] pub proc read (params) (block)))",
+                "#[native(blocking)] pub proc read();",
+                "(file (#[native(blocking)] pub proc read (params)))",
             ),
             (
                 "#[a] #[b::c(x, (y))] const N = 1;",
@@ -153,6 +153,39 @@ fn attributes_and_visibility() {
             ("pub use a::b;", "(file (pub use a::b))"),
         ],
     );
+}
+
+#[test]
+fn struct_is_answered_with_record() {
+    const MESSAGE: &str = "there is no `struct`: write `const S = record { .. };`";
+    check_all(
+        file,
+        &[
+            (
+                "struct S { a: i32 } fn f() {}",
+                &format!("(file (fn f (params) (block)))\nerror 0..6: {MESSAGE}"),
+            ),
+            (
+                "struct S(i32); const N = 1;",
+                &format!("(file (const N 1))\nerror 0..6: {MESSAGE}"),
+            ),
+            (
+                "struct S fn f() {}",
+                &format!("(file (fn f (params) (block)))\nerror 0..6: {MESSAGE}"),
+            ),
+            (
+                "pub struct S {} fn f() {}",
+                &format!("(file (pub error) (fn f (params) (block)))\nerror 4..10: {MESSAGE}"),
+            ),
+        ],
+    );
+    // In a block, where the closing brace stays the block's own.
+    let inside = file("fn f() { struct S { a: i32 } g(); struct S }");
+    assert_eq!(inside.matches(MESSAGE).count(), 2, "{inside}");
+    assert_eq!(inside.matches("\nerror").count(), 2, "{inside}");
+    // `struct` is still a name.
+    let name = body("let struct = 1; struct");
+    assert!(!name.contains("error"), "{name}");
 }
 
 #[test]
@@ -178,7 +211,7 @@ fn file_level_recovery() {
             ),
             (
                 "fn f( { } fn g() {}",
-                "(file (fn f (params) (block)) (fn g (params) (block)))\nerror 6..7: `(` is not closed: expected `)`",
+                "(file (fn f (params) (block)) (fn g (params) (block)))\nerror 6..7: `(` is not closed: expected `)`\n  fix 5..5: \")\"",
             ),
             (
                 "const = 1; fn g() {}",
@@ -190,7 +223,7 @@ fn file_level_recovery() {
             ),
             (
                 "mod m { fn f() {}",
-                "(file (mod m {} (fn f (params) (block))))\nerror 17..17: `{` is not closed: expected `}`",
+                "(file (mod m {} (fn f (params) (block))))\nerror 17..17: `{` is not closed: expected `}`\n  fix 17..17: \"}\"",
             ),
         ],
     );
@@ -203,11 +236,11 @@ fn item_diagnostics() {
         &[
             (
                 "pub(crate) fn f() {}",
-                "(file (pub fn f (params) (block)))\nerror 3..10: `pub` takes no restriction: `pub` is the only visibility",
+                "(file (pub fn f (params) (block)))\nerror 3..10: `pub` takes no restriction: an item is `pub`, `priv`, or visible in its component\n  fix 3..10: \"\"",
             ),
             (
                 "fn f();",
-                "(file (fn f (params)))\nerror 6..7: a `fn` or `proc` needs a body here",
+                "(file (fn f (params)))\nerror 6..7: a `fn` or `proc` needs a body here, unless it is `#[native]`\n  fix 6..7: \" {}\"",
             ),
             (
                 "fn f(x: i32, &self) {}",
@@ -215,7 +248,7 @@ fn item_diagnostics() {
             ),
             (
                 "fn max(const T: type = infer, a: T) -> T { a }",
-                "(file (fn max (params (const T type) (: a T)) -> T (block a)))\nerror 21..28: a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`",
+                "(file (fn max (params (const T type) (: a T)) -> T (block a)))\nerror 21..28: a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`\n  fix 20..28: \"\"",
             ),
             (
                 // `where` is not a keyword: bounds go on the parameter (S4).
@@ -231,8 +264,20 @@ fn item_diagnostics() {
                 "(file (fn f (params) (block)) (error))\nerror 10..22: `#![..]` is only allowed at the start of a file\nerror 22..22: expected an item, found end of input",
             ),
             (
-                "extern fn f(); fn g() {}",
-                "(file (error) (fn g (params) (block)))\nerror 0..14: `extern` declarations are not designed yet",
+                "#[native] fn f() -> i32;",
+                "(file (#[native] fn f (params) -> i32))",
+            ),
+            (
+                "#[native(blocking)] pub proc read();",
+                "(file (#[native(blocking)] pub proc read (params)))",
+            ),
+            (
+                "#[native] fn f() {}",
+                "(file (#[native] fn f (params) (block)))\nerror 17..19: a `#[native]` routine has no body: the runtime implements it\n  fix 17..19: \";\"",
+            ),
+            (
+                "#[native] const C: i32;",
+                "(file (#[native] const C : i32))\nerror 22..23: a `const` needs a value, except in a trait or a world\nerror 0..9: only a `fn` or `proc` can be `#[native]`",
             ),
             (
                 "impl T { use a::b; }",
@@ -240,11 +285,11 @@ fn item_diagnostics() {
             ),
             (
                 "const T = trait { const N = 1; pub fn f(&self); };",
-                "(file (const T (type (trait (const N 1) (pub fn f (params &self))))))\nerror 31..34: `pub` is not allowed on trait members, trait implementations or world entries",
+                "(file (const T (type (trait (const N 1) (pub fn f (params &self))))))\nerror 31..34: `pub` and `priv` are not allowed on trait members, trait implementations or world entries\n  fix 31..35: \"\"",
             ),
             (
                 "impl Tr for T { pub fn f() {} }",
-                "(file (impl Tr for T (pub fn f (params) (block))))\nerror 16..19: `pub` is not allowed on trait members, trait implementations or world entries",
+                "(file (impl Tr for T (pub fn f (params) (block))))\nerror 16..19: `pub` and `priv` are not allowed on trait members, trait implementations or world entries\n  fix 16..20: \"\"",
             ),
             (
                 "fn f(x) {}",
@@ -256,7 +301,7 @@ fn item_diagnostics() {
             ),
             (
                 "#[a",
-                "(file (#[a] error))\nerror 3..3: `[` is not closed: expected `]`",
+                "(file (#[a] error))\nerror 3..3: `[` is not closed: expected `]`\n  fix 3..3: \"]\"",
             ),
         ],
     );
@@ -270,6 +315,65 @@ fn enum_and_trait_in_expression_position() {
             ("enum { A, B: i32 }", "(type (enum A (B i32)))"),
             ("enum {}", "(type (enum))"),
             ("trait {}", "(type (trait))"),
+        ],
+    );
+}
+
+#[test]
+fn priv_items() {
+    check_all(
+        file,
+        &[
+            ("priv fn f() {}", "(file (priv fn f (params) (block)))"),
+            ("priv use a::b;", "(file (priv use a::b))"),
+            (
+                "mod m { priv const C = 1; }",
+                "(file (mod m {} (priv const C 1)))",
+            ),
+        ],
+    );
+}
+
+/// A keyword is a name where only a name can stand (Q25.1): after `.`, as
+/// a field, and after `fn` or `proc`. Shorthand would make it a variable,
+/// and the path roots are never names.
+#[test]
+fn keywords_as_names() {
+    check_all(
+        file,
+        &[
+            (
+                "const R = record { weak: bool, delete: i32 };",
+                "(file (const R (type (record (weak bool) (delete i32)))))",
+            ),
+            (
+                "impl R { fn delete(&mut self) {} }",
+                "(file (impl R (fn delete (params &mut self) (block))))",
+            ),
+            (
+                "fn f() { r.delete(); r.weak = true; }",
+                "(file (fn f (params) (block (; (method r delete)) (; (= (. r weak) true)))))",
+            ),
+            (
+                "fn f() { let x = R::{ weak: true }; }",
+                "(file (fn f (params) (block (let x = (init R (weak true))))))",
+            ),
+            (
+                "fn f() { let R { weak: w, .. } = r; }",
+                "(file (fn f (params) (block (let (struct R (weak w) ..) = r))))",
+            ),
+            (
+                "fn f() { fn match() {} }",
+                "(file (fn f (params) (block (fn match (params) (block)))))",
+            ),
+            (
+                "fn f() { let x = .{ weak }; }",
+                "(file (fn f (params) (block (let x = (.{})))))\nerror 20..24: expected an identifier, found `weak`",
+            ),
+            (
+                "fn self() {}",
+                "(file (error))\nerror 3..7: expected an identifier, found `self`",
+            ),
         ],
     );
 }

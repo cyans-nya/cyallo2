@@ -9,11 +9,16 @@
 //! `super`, `Self`, a name in the current module, another component bound
 //! by name (`core`), or a built-in type. `use` items are resolved together,
 //! repeating until no more resolve, so their order doesn't matter. An
-//! explicit item or import shadows a glob import.
+//! explicit item or import shadows a glob import, and a name that two globs
+//! give different meanings is ambiguous: an error where it is used.
 //!
-//! OPEN: what a private item is visible to. Visibility is not checked yet.
+//! Visibility has three levels (S18, Q23.2): an unmarked item or import is
+//! visible in its whole component, a `pub` one in other components too,
+//! and a `priv` one only in its module and the modules inside it. A glob
+//! brings what the importing module can see, and re-exports it no further
+//! than both the name and the glob allow.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cyallo_hir::hir::{ExprKind, TypeKind};
 use cyallo_hir::hir::{ItemKind, PathSegment, SegmentName, UseTree, UseTreeKind};
@@ -24,19 +29,55 @@ use crate::error::AirError;
 use crate::program::{FileId, ModuleId, Program};
 use crate::res::{DefId, Res};
 
-/// Built-in type names. *Assumed:* Rust's primitive types, plus `string`
-/// (used throughout the docs) and `type`, the type of types (Q17.6).
-pub const PRIMITIVES: [&str; 18] = [
-    "bool", "char", "string", "str", "type", "i8", "i16", "i32", "i64", "i128", "isize", "u8",
-    "u16", "u32", "u64", "u128", "usize", "f64",
+/// Built-in type names: Rust's primitive types without `str`, the text
+/// types `utf8` and `utf16`, `string`, `type`, the type of types (Q17.6,
+/// Q23.8), and `never`, the type of expressions that don't finish (Q28).
+/// `Utf8` and `Utf16` are named types, not built in.
+pub const PRIMITIVES: [&str; 21] = [
+    "bool", "char", "string", "utf8", "utf16", "type", "never", "i8", "i16", "i32", "i64", "i128",
+    "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64",
 ];
 
+/// The name `core` is bound under.
+const CORE: &str = "core";
+
+/// The module of `core` that every module imports.
+const PRELUDE: &str = "prelude";
+
 /// The names of one module.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ModuleScope {
     names: HashMap<Symbol, Res>,
     /// Names that came from a glob import, which anything explicit shadows.
-    from_glob: std::collections::HashSet<Symbol>,
+    from_glob: HashSet<Symbol>,
+    /// Names that globs give different meanings. They are not in `names`.
+    ambiguous: HashSet<Symbol>,
+    /// How far each name is visible. A name missing here is visible in the
+    /// component.
+    levels: HashMap<Symbol, Level>,
+}
+
+/// How far a name is visible (S18): a `priv` item only in its module and
+/// the modules inside it, an unmarked one in its whole component, and a
+/// `pub` one everywhere. Ordered from the narrowest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    /// `priv`.
+    Priv,
+    /// No marker.
+    Component,
+    /// `pub`.
+    Pub,
+}
+
+impl From<cyallo_hir::hir::Visibility> for Level {
+    fn from(visibility: cyallo_hir::hir::Visibility) -> Self {
+        match visibility {
+            cyallo_hir::hir::Visibility::Priv => Self::Priv,
+            cyallo_hir::hir::Visibility::Component => Self::Component,
+            cyallo_hir::hir::Visibility::Pub => Self::Pub,
+        }
+    }
 }
 
 impl ModuleScope {
@@ -49,6 +90,55 @@ impl ModuleScope {
     pub fn names(&self) -> impl Iterator<Item = (Symbol, Res)> + '_ {
         self.names.iter().map(|(&name, &res)| (name, res))
     }
+
+    /// How far `name` is visible.
+    pub fn level(&self, name: Symbol) -> Level {
+        self.levels.get(&name).copied().unwrap_or(Level::Component)
+    }
+
+    /// True if globs give `name` different meanings.
+    pub fn is_ambiguous(&self, name: Symbol) -> bool {
+        self.ambiguous.contains(&name)
+    }
+
+    /// Every ambiguous name, in no particular order.
+    pub(crate) fn ambiguous(&self) -> impl Iterator<Item = Symbol> + '_ {
+        self.ambiguous.iter().copied()
+    }
+
+    /// Forgets everything that came from a glob.
+    fn drop_globs(&mut self) {
+        for name in self.from_glob.drain() {
+            self.names.remove(&name);
+            self.levels.remove(&name);
+        }
+        self.ambiguous.clear();
+    }
+
+    /// Takes `name` from a glob, where it means `res`, or is ambiguous
+    /// already, visible as far as `level`. Returns whether that changed
+    /// anything.
+    fn add_from_glob(&mut self, name: Symbol, res: Option<Res>, level: Level) -> bool {
+        let explicit = self.names.contains_key(&name) && !self.from_glob.contains(&name);
+        if explicit || self.ambiguous.contains(&name) {
+            return false;
+        }
+        match (self.names.get(&name).copied(), res) {
+            (None, Some(res)) => {
+                self.names.insert(name, res);
+                self.from_glob.insert(name);
+                self.levels.insert(name, level);
+            }
+            (Some(old), Some(res)) if old == res => return false,
+            _ => {
+                self.names.remove(&name);
+                self.from_glob.remove(&name);
+                self.levels.remove(&name);
+                self.ambiguous.insert(name);
+            }
+        }
+        true
+    }
 }
 
 /// Why a path did not resolve.
@@ -58,16 +148,27 @@ pub enum PathError {
     NotFound(Span),
     /// `super` in a root module.
     SuperAtRoot(Span),
+    /// The segment at `span` names something two globs disagree on.
+    Ambiguous(Span),
+    /// The segment at `span` names a `priv` item of a module the path is
+    /// not inside.
+    Private(Span),
+    /// The segment at `span` names an item of another component that is
+    /// not `pub`.
+    NotExported(Span),
 }
 
 /// One `use` tree, flattened: a path to import, and how.
 #[derive(Clone, Debug)]
-struct Import {
-    module: ModuleId,
-    file: FileId,
-    path: Vec<PathSegment>,
+pub(crate) struct Import {
+    pub(crate) module: ModuleId,
+    pub(crate) file: FileId,
+    pub(crate) path: Vec<PathSegment>,
     /// The name it binds; `None` for a glob.
-    binds: Option<(Symbol, Span)>,
+    pub(crate) binds: Option<(Symbol, Span)>,
+    /// How far what it imports is visible in `module`: the `use` item's
+    /// own visibility.
+    pub(crate) level: Level,
 }
 
 /// Every module's scope, and the built-in type names.
@@ -108,6 +209,7 @@ impl Scopes {
                     file: module.file,
                     item: item_id,
                 };
+                let level = Level::from(item.visibility);
                 let named = match item.kind {
                     ItemKind::Const { name, .. } => Some((name.name, name.span, Res::Def(def))),
                     ItemKind::Routine(routine) => {
@@ -119,18 +221,60 @@ impl Scopes {
                         .find(|(child, _)| *child == name.name)
                         .map(|&(_, child)| (name.name, name.span, Res::Module(child))),
                     ItemKind::Use(tree) => {
+                        let from = imports.len();
                         flatten(&file.hir, id, module.file, tree, &[], &mut imports);
+                        for import in &mut imports[from..] {
+                            import.level = level;
+                        }
                         None
                     }
                     ItemKind::Impl { .. } | ItemKind::Error => None,
                 };
                 if let Some((name, span, res)) = named {
                     scopes.define(id, name, res, module.file, span, errors);
+                    scopes.modules[index].levels.insert(name, level);
                 }
             }
         }
         scopes.resolve_imports(program, imports, errors);
+        scopes.add_prelude(program);
         scopes
+    }
+
+    /// Gives every module of a component that has `core` the names of
+    /// `core::prelude`, where the module has no name of its own: the
+    /// prelude ranks below the module's items, imports and glob imports,
+    /// as in Rust.
+    fn add_prelude(&mut self, program: &Program) {
+        let Some(core_name) = program.intern(CORE) else {
+            return;
+        };
+        let Some(prelude_name) = program.intern(PRELUDE) else {
+            return;
+        };
+        for (index, module) in program.modules.iter().enumerate() {
+            let externs = &program.component(module.component).externs;
+            let Some(&(_, core)) = externs.iter().find(|(name, _)| *name == core_name) else {
+                continue;
+            };
+            let core_root = program.module(program.component(core).root);
+            let Some(&(_, prelude)) = core_root
+                .children
+                .iter()
+                .find(|(name, _)| *name == prelude_name)
+            else {
+                continue;
+            };
+            let names: Vec<(Symbol, Res)> = self.module(prelude).names().collect();
+            let scope = &mut self.modules[index];
+            for (name, res) in names {
+                // The prelude's names are not re-exported from the module.
+                if !scope.ambiguous.contains(&name) && !scope.names.contains_key(&name) {
+                    scope.names.insert(name, res);
+                    scope.levels.insert(name, Level::Priv);
+                }
+            }
+        }
     }
 
     /// Adds an explicit name, reporting a clash with another explicit one.
@@ -145,6 +289,7 @@ impl Scopes {
     ) {
         let scope = &mut self.modules[module.0 as usize];
         let from_glob = scope.from_glob.remove(&name);
+        scope.ambiguous.remove(&name);
         match scope.names.insert(name, res) {
             Some(old) if old != res && !from_glob => {
                 errors.push(AirError::DuplicateName { file, span });
@@ -161,20 +306,27 @@ impl Scopes {
         errors: &mut Vec<AirError>,
     ) {
         let mut pending: Vec<Import> = imports;
-        let mut globs: Vec<(ModuleId, ModuleId)> = Vec::new();
+        let mut globs: Vec<Glob> = Vec::new();
         loop {
             let mut progress = false;
             let mut still = Vec::new();
             for import in pending {
-                match self.resolve_path(program, import.module, &import.path, &|_| None) {
+                match self.resolve_import(program, import.module, &import.path, &|_| None) {
                     Ok(res) => {
                         progress = true;
                         match import.binds {
                             Some((name, span)) => {
                                 self.define(import.module, name, res, import.file, span, errors);
+                                self.modules[import.module.0 as usize]
+                                    .levels
+                                    .insert(name, import.level);
                             }
                             None => match (glob_source(program, res), import.path.last()) {
-                                (Some(source), _) => globs.push((import.module, source)),
+                                (Some(source), _) => globs.push(Glob {
+                                    into: import.module,
+                                    from: source,
+                                    level: import.level,
+                                }),
                                 (None, Some(segment)) => errors.push(AirError::Unresolved {
                                     file: import.file,
                                     span: segment.span,
@@ -186,37 +338,83 @@ impl Scopes {
                     Err(_) => still.push(import),
                 }
             }
-            for &(into, from) in &globs {
-                let names: Vec<(Symbol, Res)> = self.module(from).names().collect();
-                let scope = &mut self.modules[into.0 as usize];
-                for (name, res) in names {
-                    if let std::collections::hash_map::Entry::Vacant(slot) = scope.names.entry(name)
-                    {
-                        slot.insert(res);
-                        scope.from_glob.insert(name);
-                        progress = true;
-                    }
-                }
-            }
+            progress |= self.apply_globs(program, &globs);
             pending = still;
             if !progress || pending.is_empty() {
                 break;
             }
         }
         for import in pending {
-            let span = match self.resolve_path(program, import.module, &import.path, &|_| None) {
-                Err(PathError::NotFound(span) | PathError::SuperAtRoot(span)) => span,
-                Ok(_) => continue,
-            };
-            errors.push(AirError::Unresolved {
-                file: import.file,
-                span,
-            });
+            let file = import.file;
+            errors.push(
+                match self.resolve_import(program, import.module, &import.path, &|_| None) {
+                    Err(PathError::Ambiguous(span)) => AirError::Ambiguous { file, span },
+                    Err(PathError::NotFound(span) | PathError::SuperAtRoot(span)) => {
+                        AirError::Unresolved { file, span }
+                    }
+                    Err(PathError::Private(span)) => AirError::Private { file, span },
+                    Err(PathError::NotExported(span)) => AirError::NotExported { file, span },
+                    Ok(_) => continue,
+                },
+            );
+        }
+    }
+
+    /// Gives each module the names its globs bring, starting over so that a
+    /// name an explicit import has since replaced doesn't linger. Returns
+    /// whether anything differs from before.
+    fn apply_globs(&mut self, program: &Program, globs: &[Glob]) -> bool {
+        let before = self.modules.clone();
+        for scope in &mut self.modules {
+            scope.drop_globs();
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for glob in globs {
+                // A glob brings only what the importing module can see, and
+                // re-exports it no further than both it and the glob allow.
+                let source = self.module(glob.from);
+                let names: Vec<(Symbol, Option<Res>, Level)> = source
+                    .names()
+                    .filter(|&(name, _)| sees(program, glob.into, glob.from, source.level(name)))
+                    .map(|(name, res)| (name, Some(res), source.level(name).min(glob.level)))
+                    .chain(source.ambiguous().map(|name| (name, None, Level::Priv)))
+                    .collect();
+                let scope = &mut self.modules[glob.into.0 as usize];
+                for (name, res, level) in names {
+                    changed |= scope.add_from_glob(name, res, level);
+                }
+            }
+        }
+        before != self.modules
+    }
+
+    /// [`Self::resolve_path`] for a `use`, which imports modules, items and
+    /// variants. A path that goes on into something only types can show,
+    /// such as a variant that isn't there or an associated item, is not
+    /// found.
+    pub(crate) fn resolve_import(
+        &self,
+        program: &Program,
+        module: ModuleId,
+        path: &[PathSegment],
+        local: &dyn Fn(Symbol) -> Option<Res>,
+    ) -> Result<Res, PathError> {
+        match (
+            self.resolve_path(program, module, path, local)?,
+            path.last(),
+        ) {
+            (Res::Deferred { .. } | Res::Primitive(_), Some(last)) if path.len() > 1 => {
+                Err(PathError::NotFound(last.span))
+            }
+            (res, _) => Ok(res),
         }
     }
 
     /// Resolves `path` as written in `module`. `local` answers for a first
-    /// segment that names a local, such as a generic parameter.
+    /// segment that names a local, such as a generic parameter, or an item
+    /// or import of a block.
     pub fn resolve_path(
         &self,
         program: &Program,
@@ -241,15 +439,20 @@ impl Scopes {
             SegmentName::SelfType if rest.is_empty() => return Ok(Res::SelfType),
             SegmentName::SelfType => return Ok(Res::Deferred { base: None }),
             SegmentName::Ident(name) => {
-                if let Some(res) = local(name) {
-                    if rest.is_empty() {
-                        return Ok(res);
-                    }
-                    return Ok(Res::Deferred { base: None });
-                }
-                match self.lookup_root(program, module, name) {
+                match local(name) {
+                    // What a local variable or parameter has behind `::`
+                    // only types can show.
+                    Some(res @ Res::Local(_)) if rest.is_empty() => return Ok(res),
+                    Some(Res::Local(_)) => return Ok(Res::Deferred { base: None }),
+                    // A block's item or import: the path goes on from it.
                     Some(res) => res,
-                    None => return Err(PathError::NotFound(first.span)),
+                    None if self.module(module).is_ambiguous(name) => {
+                        return Err(PathError::Ambiguous(first.span));
+                    }
+                    None => match self.lookup_root(program, module, name) {
+                        Some(res) => res,
+                        None => return Err(PathError::NotFound(first.span)),
+                    },
                 }
             }
         };
@@ -260,14 +463,16 @@ impl Scopes {
                     Some(parent) => Res::Module(parent),
                     None => return Err(PathError::SuperAtRoot(segment.span)),
                 },
-                (Res::Module(m), SegmentName::Ident(name)) => self
-                    .module(m)
-                    .get(name)
-                    .ok_or(PathError::NotFound(segment.span))?,
-                (Res::Component(c), SegmentName::Ident(name)) => self
-                    .module(program.component(c).root)
-                    .get(name)
-                    .ok_or(PathError::NotFound(segment.span))?,
+                (Res::Module(m), SegmentName::Ident(name)) => {
+                    self.member(program, module, m, name, segment.span)?
+                }
+                (Res::Component(c), SegmentName::Ident(name)) => self.member(
+                    program,
+                    module,
+                    program.component(c).root,
+                    name,
+                    segment.span,
+                )?,
                 (Res::Def(def), SegmentName::Ident(name)) if last => {
                     match variant_index(program, def, name) {
                         Some(index) => Res::Variant { def, index },
@@ -280,6 +485,30 @@ impl Scopes {
             };
         }
         Ok(current)
+    }
+
+    /// The name `name` of `module`, written at `span` in `from`, if `from`
+    /// can see it (S18).
+    fn member(
+        &self,
+        program: &Program,
+        from: ModuleId,
+        module: ModuleId,
+        name: Symbol,
+        span: Span,
+    ) -> Result<Res, PathError> {
+        let scope = self.module(module);
+        match scope.get(name) {
+            Some(_) if !sees(program, from, module, scope.level(name)) => {
+                Err(match scope.level(name) {
+                    Level::Priv => PathError::Private(span),
+                    _ => PathError::NotExported(span),
+                })
+            }
+            Some(res) => Ok(res),
+            None if scope.is_ambiguous(name) => Err(PathError::Ambiguous(span)),
+            None => Err(PathError::NotFound(span)),
+        }
     }
 
     /// A path's first name: the module's own, another component's, or a
@@ -301,8 +530,40 @@ impl Scopes {
     }
 }
 
+/// A glob import: `into` takes the names of `from` it can see, visible no
+/// further than `level`, the `use` item's own visibility.
+#[derive(Clone, Copy, Debug)]
+struct Glob {
+    into: ModuleId,
+    from: ModuleId,
+    level: Level,
+}
+
+/// True if code in `from` can see a name of `owner` visible as far as
+/// `level`.
+fn sees(program: &Program, from: ModuleId, owner: ModuleId, level: Level) -> bool {
+    match level {
+        Level::Pub => true,
+        Level::Component => program.module(from).component == program.module(owner).component,
+        Level::Priv => is_within(program, from, owner),
+    }
+}
+
+/// True if `module` is `outer` or inside it, so it sees `outer`'s private
+/// names.
+fn is_within(program: &Program, module: ModuleId, outer: ModuleId) -> bool {
+    let mut current = Some(module);
+    while let Some(m) = current {
+        if m == outer {
+            return true;
+        }
+        current = program.module(m).parent;
+    }
+    false
+}
+
 /// The module a glob import copies names from.
-fn glob_source(program: &Program, res: Res) -> Option<ModuleId> {
+pub(crate) fn glob_source(program: &Program, res: Res) -> Option<ModuleId> {
     match res {
         Res::Module(m) => Some(m),
         Res::Component(c) => Some(program.component(c).root),
@@ -311,7 +572,7 @@ fn glob_source(program: &Program, res: Res) -> Option<ModuleId> {
 }
 
 /// Flattens a use tree into imports, each with its whole path.
-fn flatten(
+pub(crate) fn flatten(
     hir: &Hir,
     module: ModuleId,
     file: FileId,
@@ -352,6 +613,7 @@ fn flatten(
                     file,
                     path: segments,
                     binds,
+                    level: Level::Component,
                 });
             }
         }
@@ -360,6 +622,7 @@ fn flatten(
             file,
             path: with(path),
             binds: None,
+            level: Level::Component,
         }),
         UseTreeKind::Group {
             prefix: path,
@@ -396,7 +659,7 @@ pub fn defined_type(program: &Program, def: DefId) -> Option<TypeId> {
 pub fn variant_index(program: &Program, def: DefId, name: Symbol) -> Option<u32> {
     let hir = &program.file(def.file).hir;
     match hir.ty(defined_type(program, def)?).kind {
-        TypeKind::Enum(variants) => hir
+        TypeKind::Enum { variants, .. } => hir
             .list(variants)
             .iter()
             .position(|v| v.name.name == name)
@@ -405,11 +668,32 @@ pub fn variant_index(program: &Program, def: DefId, name: Symbol) -> Option<u32>
     }
 }
 
+/// The names of the members of the trait that `def` defines, if it defines
+/// one.
+pub fn trait_members(program: &Program, def: DefId) -> Vec<Symbol> {
+    let hir = &program.file(def.file).hir;
+    let Some(ty) = defined_type(program, def) else {
+        return Vec::new();
+    };
+    match hir.ty(ty).kind {
+        TypeKind::Trait { items, .. } => hir
+            .list(items)
+            .iter()
+            .filter_map(|&id| match hir.item(id).kind {
+                ItemKind::Const { name, .. } => Some(name.name),
+                ItemKind::Routine(routine) => Some(routine.name.name),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The member routine `name` of the trait that `def` defines.
 pub fn trait_member(program: &Program, def: DefId, name: Symbol) -> Option<ItemId> {
     let hir = &program.file(def.file).hir;
     match hir.ty(defined_type(program, def)?).kind {
-        TypeKind::Trait(items) => {
+        TypeKind::Trait { items, .. } => {
             hir.list(items).iter().copied().find(
                 |&id| matches!(hir.item(id).kind, ItemKind::Routine(r) if r.name.name == name),
             )

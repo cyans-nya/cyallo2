@@ -1,0 +1,1403 @@
+//! Types, stage 1 of type checking: every type written in the program
+//! turned into one table, and every item's signature (Q26).
+//!
+//! What is here needs no evaluation. A type-building call such as
+//! `List(i32)` stays an application, [`TyKind::Apply`]; running it, with
+//! its parameters as symbols, is stage 2. An array's length stays the
+//! expression written. A path through a type, `T::Item`, stays as written
+//! too ([`TyKind::Deferred`]).
+//!
+//! Types are hash-consed, so two equal types have one [`TyId`].
+//!
+//! Reported here: a path in type position that names no type, a type
+//! built by a call with the wrong number or kind of arguments, arguments on
+//! something that takes none, and a `const` type alias that refers to
+//! itself.
+
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+
+use cyallo_hir::hir::{
+    ConstArg, ExprKind, GenericParamKind, ItemKind, List, ParamKind, PointerKind, RoutineKind,
+    SelfMode, ShapeKind, TypeKind,
+};
+use cyallo_hir::{ExprId, Hir, ItemId, TypeId};
+use cyallo_lexer::{Span, Symbol};
+
+use crate::error::{AirError, ArgKind};
+use crate::program::{FileId, Program, to_index};
+use crate::res::{DefId, Local, Res};
+use crate::resolve::Resolution;
+use crate::scope::PRIMITIVES;
+
+mod check;
+mod eval;
+mod value;
+
+use eval::children as eval_children;
+pub use eval::{Expansion, FUEL, MAX_NESTING};
+pub use value::{MAX_CALL_DEPTH, Value};
+
+/// A type in a [`TypeTable`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TyId(u32);
+
+impl TyId {
+    /// No type: a slot no body filled.
+    pub const NONE: Self = Self(u32::MAX);
+}
+
+/// The bit that marks a [`TyId`] as an inference variable.
+const VAR_FLAG: u32 = 1 << 31;
+
+/// A lifetime in a type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Region {
+    /// `'a`, by its name with the quote.
+    Named(Symbol),
+    /// `'_`.
+    Anonymous,
+    /// None written; elision decides (Q33).
+    Elided,
+}
+
+/// One argument of a type built by a call.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TyArg {
+    /// A type: `i32` in `List(i32)`.
+    Ty(TyId),
+    /// A value, still as written: `16` in `Buf(16)`, or a `const` named by
+    /// a path.
+    Value(Written),
+    /// A lifetime: `'a` in `Parser('a, i32)`.
+    Region(Region),
+}
+
+/// Something as written in a file, for stage 2 to evaluate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Written {
+    /// An expression.
+    Expr(FileId, ExprId),
+    /// A path written where a type could be, that names a value.
+    Path(FileId, TypeId),
+    /// A count known when checking: an array literal's number of elements.
+    Count(u32),
+}
+
+/// One field of a structural record type.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FieldTy {
+    /// The name.
+    pub name: Symbol,
+    /// The type.
+    pub ty: TyId,
+    /// `name?: T` in `dynamic`.
+    pub optional: bool,
+}
+
+/// What a type is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum TyKind {
+    /// A type that was already reported, or that no name resolves.
+    Error,
+    /// A built-in type, such as `i32`, `utf8` or `type`.
+    Prim(&'static str),
+    /// `()`, `(T,)` or `(A, B)`.
+    Tuple(Vec<TyId>),
+    /// `[N]T`.
+    Array {
+        /// The element type.
+        elem: TyId,
+        /// The length, as written.
+        len: Written,
+    },
+    /// `[]T`, unsized.
+    Slice(TyId),
+    /// `&'a T` or `&'a mut T`.
+    Ref {
+        /// Its lifetime.
+        region: Region,
+        /// True for `&mut`.
+        mutable: bool,
+        /// What it refers to.
+        inner: TyId,
+    },
+    /// `gc T`, `frozen gc T`, `rc T` and the other pointer forms.
+    Pointer {
+        /// Which pointer.
+        kind: PointerKind,
+        /// What it points to.
+        inner: TyId,
+    },
+    /// A named type: a `const` item whose value is a record, object,
+    /// enum, trait or world.
+    Named(DefId),
+    /// A type a call builds, not evaluated yet: `List(i32)`.
+    Apply {
+        /// The type-building routine.
+        def: DefId,
+        /// Its arguments.
+        args: Vec<TyArg>,
+    },
+    /// The type a `const` gives, which only evaluation can tell.
+    Const(DefId),
+    /// `T` from `[T]`, the `index`-th generic parameter of `def`.
+    Param {
+        /// The routine or `impl`.
+        def: DefId,
+        /// Its position in the brackets.
+        index: u32,
+    },
+    /// `T` from `const T: type`, the `index`-th parameter of `def`.
+    ConstParam {
+        /// The routine.
+        def: DefId,
+        /// Its position among the parameters.
+        index: u32,
+    },
+    /// `Self`.
+    SelfTy,
+    /// A path that goes on through a type, `T::Item`, as written.
+    Deferred(FileId, TypeId),
+    /// A bound with constraints on associated `const`s:
+    /// `Iterator[Item = T]` (S34).
+    Constrained {
+        /// The trait.
+        base: TyId,
+        /// Each associated `const` and its value.
+        constraints: Vec<(Symbol, TyId)>,
+    },
+    /// A record, object or view written inline: structural.
+    Shape {
+        /// Which kind.
+        kind: ShapeKind,
+        /// Its fields, in order.
+        fields: Vec<FieldTy>,
+        /// `..` at the end of a `dynamic` view.
+        open: bool,
+    },
+    /// An enum written inline.
+    Enum(Vec<(Symbol, Option<TyId>)>),
+    /// A trait or world written inline rather than as a `const`'s value.
+    Inline(FileId, TypeId),
+    /// `dyn A + B`.
+    Dyn(Vec<TyId>),
+    /// `A + B`, where a bound goes.
+    Bounds(Vec<TyId>),
+    /// An inference variable, while a body is checked (stage 3).
+    Var(u32),
+    /// A literal whose type nothing fixed: `{integer}` or `{float}`.
+    Literal(LitTy),
+    /// A type stage 3 doesn't know yet, as the result of a method call
+    /// before methods are checked. Never reported.
+    Unknown,
+    /// `fn(A) -> R`, `proc(A) -> R` or `unsafe proc(A) -> R`.
+    Routine {
+        /// Which kind.
+        kind: RoutineKind,
+        /// The parameter types.
+        params: Vec<TyId>,
+        /// The return type; `()` when none is written.
+        ret: TyId,
+    },
+}
+
+/// The type of a numeric literal nothing fixed (Q26.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LitTy {
+    /// An integer literal: it fits any numeric type its value fits.
+    Int,
+    /// A float literal: it fits any float type.
+    Float,
+}
+
+/// What kind of named type a `const` defines.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NominalKind {
+    /// `record { .. }`.
+    Record,
+    /// `object { .. }`.
+    Object,
+    /// `dynamic { .. }`.
+    Dynamic,
+    /// `enum { .. }`.
+    Enum,
+    /// `trait { .. }`.
+    Trait,
+    /// `world { .. }`.
+    World,
+}
+
+/// What a `const` item is, as far as types go.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ConstClass {
+    /// It defines a named type: `const Point = record { .. };`.
+    Nominal(NominalKind),
+    /// It names another type: `const Meters = f64;`.
+    Alias(TyId),
+    /// Its value is a type that only evaluation can tell.
+    Computed,
+    /// Its value is not a type.
+    Value,
+}
+
+/// One parameter in a routine's brackets.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GenericSig {
+    /// `T` or `T: Bound`. `is_type` is false for a value, as in `[N: usize]`.
+    Type {
+        /// The name.
+        name: Symbol,
+        /// The bound, if written.
+        bound: Option<TyId>,
+        /// True if it stands for a type.
+        is_type: bool,
+    },
+    /// `'a`, with the lifetimes it outlives.
+    Lifetime {
+        /// The lifetime.
+        name: Symbol,
+        /// What it outlives.
+        outlives: Vec<Symbol>,
+    },
+}
+
+/// One parameter in a routine's parentheses.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ParamSig {
+    /// `pat: T`.
+    Value(TyId),
+    /// `const N: T`. `is_type` is true when it stands for a type.
+    Const {
+        /// The name.
+        name: Symbol,
+        /// The type, such as `type` or `usize`.
+        ty: TyId,
+        /// True if it stands for a type.
+        is_type: bool,
+    },
+    /// `self`, `&self` or `&mut self`.
+    SelfShort(SelfMode),
+    /// `self: T`.
+    SelfTyped(TyId),
+    /// `'a`, in a type-building routine.
+    Lifetime(Symbol),
+}
+
+/// A routine's signature.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoutineSig {
+    /// `fn`, `proc` or `unsafe proc`.
+    pub kind: RoutineKind,
+    /// The parameters in brackets.
+    pub generics: Vec<GenericSig>,
+    /// The parameters in parentheses.
+    pub params: Vec<ParamSig>,
+    /// The return type; `()` when none is written.
+    pub ret: TyId,
+    /// True if it returns `type`: a call of it is a type.
+    pub builds_type: bool,
+}
+
+/// Every type in a program, and every item's signature.
+#[derive(Debug, Default)]
+pub struct TypeTable {
+    kinds: Vec<TyKind>,
+    ids: HashMap<TyKind, TyId>,
+    /// For each type, whether an inference variable is inside it, so
+    /// resolving a type without one costs nothing.
+    has_var: Vec<bool>,
+    /// `TyKind::Var(n)` at `n`. A variable's id is [`VAR_FLAG`] plus its
+    /// number, which counts from zero in each body: once a body is finished
+    /// its types hold no variables, so the next body can reuse the numbers,
+    /// and variables are never hashed.
+    var_kinds: Vec<TyKind>,
+    /// The type of each type written in a file.
+    pub written: HashMap<(FileId, TypeId), TyId>,
+    /// What each `const` item is.
+    pub consts: HashMap<DefId, ConstClass>,
+    /// Each routine's signature.
+    pub routines: HashMap<DefId, RoutineSig>,
+    /// What each call of a type-building `fn` expands to (stage 2).
+    pub expansions: HashMap<TyId, Expansion>,
+    /// The type of each expression in a checked body (stage 3): for each
+    /// file, by expression index; [`TyId::NONE`] where none was checked.
+    expr_types: Vec<Vec<TyId>>,
+    /// The type of each binding pattern in a checked body.
+    pub local_types: HashMap<(FileId, cyallo_hir::PatId), TyId>,
+    /// The type of each `const` that is a value, from its value when no
+    /// type is written.
+    pub const_types: HashMap<DefId, TyId>,
+    /// What each `const` whose value is a computed type evaluated to.
+    pub computed: HashMap<DefId, TyId>,
+}
+
+impl TypeTable {
+    /// What `ty` is.
+    pub fn kind(&self, ty: TyId) -> &TyKind {
+        if ty.0 & VAR_FLAG != 0 {
+            return &self.var_kinds[(ty.0 & !VAR_FLAG) as usize];
+        }
+        &self.kinds[ty.0 as usize]
+    }
+
+    /// The type of `expr` in `file`, if a body was checked there.
+    pub fn expr_type(&self, file: FileId, expr: ExprId) -> Option<TyId> {
+        let ty = *self
+            .expr_types
+            .get(file.0 as usize)?
+            .get(expr.index() as usize)?;
+        (ty != TyId::NONE).then_some(ty)
+    }
+
+    /// Records the type of `expr` in `file`, which has `exprs` expressions.
+    fn set_expr_type(&mut self, file: FileId, exprs: usize, expr: ExprId, ty: TyId) {
+        let index = file.0 as usize;
+        if self.expr_types.len() <= index {
+            self.expr_types.resize(index + 1, Vec::new());
+        }
+        let types = &mut self.expr_types[index];
+        if types.len() < exprs {
+            types.resize(exprs, TyId::NONE);
+        }
+        if let Some(slot) = types.get_mut(expr.index() as usize) {
+            *slot = ty;
+        }
+    }
+
+    /// The id of `kind`, added if new.
+    fn intern(&mut self, kind: TyKind) -> TyId {
+        if let TyKind::Var(n) = kind {
+            while self.var_kinds.len() <= n as usize {
+                let next = to_index(self.var_kinds.len());
+                self.var_kinds.push(TyKind::Var(next));
+            }
+            return TyId(VAR_FLAG | n);
+        }
+        if let Some(&id) = self.ids.get(&kind) {
+            return id;
+        }
+        let id = TyId(to_index(self.kinds.len()));
+        let has_var = match &kind {
+            TyKind::Var(_) => true,
+            other => eval_children(other).into_iter().any(|t| self.has_var(t)),
+        };
+        self.has_var.push(has_var);
+        self.kinds.push(kind.clone());
+        self.ids.insert(kind, id);
+        id
+    }
+
+    /// True if an inference variable is inside `ty`.
+    pub(crate) fn has_var(&self, ty: TyId) -> bool {
+        ty.0 & VAR_FLAG != 0 || self.has_var[ty.0 as usize]
+    }
+
+    /// What the call `ty` expands to, if it is a call stage 2 expanded.
+    pub fn expansion(&self, ty: TyId) -> Option<&Expansion> {
+        self.expansions.get(&ty)
+    }
+
+    /// The type written at `ty` in `file`, if stage 1 saw it.
+    pub fn of(&self, file: FileId, ty: TypeId) -> Option<TyId> {
+        self.written.get(&(file, ty)).copied()
+    }
+
+    /// `ty` as Cyallo would write it.
+    pub fn display(&self, program: &Program, ty: TyId) -> String {
+        let mut out = String::new();
+        Show {
+            table: self,
+            program,
+        }
+        .ty(&mut out, ty);
+        out
+    }
+
+    /// The signature of the routine `def` as Cyallo would write it, from
+    /// the brackets on: `['a, T: Ord](x: &'a T) -> T`.
+    pub fn display_routine(&self, program: &Program, sig: &RoutineSig) -> String {
+        let show = Show {
+            table: self,
+            program,
+        };
+        let mut out = String::new();
+        if !sig.generics.is_empty() {
+            out.push('[');
+            for (i, generic) in sig.generics.iter().enumerate() {
+                if i > 0 {
+                    out.push_str(", ");
+                }
+                match generic {
+                    GenericSig::Type { name, bound, .. } => {
+                        out.push_str(&program.name(*name));
+                        if let Some(bound) = bound {
+                            out.push_str(": ");
+                            show.ty(&mut out, *bound);
+                        }
+                    }
+                    GenericSig::Lifetime { name, outlives } => {
+                        out.push_str(&program.name(*name));
+                        for (j, other) in outlives.iter().enumerate() {
+                            out.push_str(if j == 0 { ": " } else { " + " });
+                            out.push_str(&program.name(*other));
+                        }
+                    }
+                }
+            }
+            out.push(']');
+        }
+        out.push('(');
+        for (i, param) in sig.params.iter().enumerate() {
+            if i > 0 {
+                out.push_str(", ");
+            }
+            match param {
+                ParamSig::Value(ty) | ParamSig::SelfTyped(ty) => show.ty(&mut out, *ty),
+                ParamSig::Const { name, ty, .. } => {
+                    out.push_str("const ");
+                    out.push_str(&program.name(*name));
+                    out.push_str(": ");
+                    show.ty(&mut out, *ty);
+                }
+                ParamSig::SelfShort(mode) => out.push_str(match mode {
+                    SelfMode::Value => "self",
+                    SelfMode::Ref => "&self",
+                    SelfMode::RefMut => "&mut self",
+                }),
+                ParamSig::Lifetime(name) => out.push_str(&program.name(*name)),
+            }
+        }
+        out.push_str(") -> ");
+        show.ty(&mut out, sig.ret);
+        out
+    }
+}
+
+/// Writes types as Cyallo would.
+struct Show<'a> {
+    table: &'a TypeTable,
+    program: &'a Program,
+}
+
+impl Show<'_> {
+    fn ty(&self, out: &mut String, ty: TyId) {
+        match self.table.kind(ty) {
+            TyKind::Error => out.push_str("{error}"),
+            TyKind::Prim(name) => out.push_str(name),
+            TyKind::Tuple(items) => {
+                out.push('(');
+                self.list(out, items, ", ");
+                if items.len() == 1 {
+                    out.push(',');
+                }
+                out.push(')');
+            }
+            TyKind::Array { elem, len } => {
+                out.push('[');
+                self.written(out, *len);
+                out.push(']');
+                self.ty(out, *elem);
+            }
+            TyKind::Slice(elem) => {
+                out.push_str("[]");
+                self.ty(out, *elem);
+            }
+            TyKind::Ref {
+                region,
+                mutable,
+                inner,
+            } => {
+                out.push('&');
+                match region {
+                    Region::Named(name) => {
+                        out.push_str(&self.program.name(*name));
+                        out.push(' ');
+                    }
+                    Region::Anonymous => out.push_str("'_ "),
+                    Region::Elided => {}
+                }
+                if *mutable {
+                    out.push_str("mut ");
+                }
+                self.ty(out, *inner);
+            }
+            TyKind::Pointer { kind, inner } => {
+                out.push_str(match kind {
+                    PointerKind::Gc => "gc ",
+                    PointerKind::Rc => "rc ",
+                    PointerKind::WeakGc => "weak gc ",
+                    PointerKind::WeakRc => "weak rc ",
+                    PointerKind::PinnedGc => "pinned gc ",
+                    PointerKind::IndirectGc => "indirect gc ",
+                    PointerKind::FrozenGc => "frozen gc ",
+                });
+                self.ty(out, *inner);
+            }
+            TyKind::Named(def) | TyKind::Const(def) => out.push_str(&self.def_name(*def)),
+            TyKind::Apply { def, args } => {
+                out.push_str(&self.def_name(*def));
+                out.push('(');
+                for (i, arg) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    match arg {
+                        TyArg::Ty(ty) => self.ty(out, *ty),
+                        TyArg::Value(written) => self.written(out, *written),
+                        TyArg::Region(region) => out.push_str(&match region {
+                            Region::Named(name) => self.program.name(*name),
+                            Region::Anonymous | Region::Elided => "'_".to_owned(),
+                        }),
+                    }
+                }
+                out.push(')');
+            }
+            TyKind::Param { def, index } => out.push_str(&self.generic_name(*def, *index)),
+            TyKind::ConstParam { def, index } => out.push_str(&self.param_name(*def, *index)),
+            TyKind::SelfTy => out.push_str("Self"),
+            TyKind::Deferred(file, ty) => out.push_str(&self.text(*file, *ty)),
+            TyKind::Inline(file, ty) => out.push_str(&self.text(*file, *ty)),
+            TyKind::Constrained { base, constraints } => {
+                self.ty(out, *base);
+                out.push('[');
+                for (i, (name, ty)) in constraints.iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    out.push_str(&self.program.name(*name));
+                    out.push_str(" = ");
+                    self.ty(out, *ty);
+                }
+                out.push(']');
+            }
+            TyKind::Shape { kind, fields, open } => {
+                out.push_str(match kind {
+                    ShapeKind::Record => "record {",
+                    ShapeKind::Object => "object {",
+                    ShapeKind::Dynamic => "dynamic {",
+                });
+                for (i, field) in fields.iter().enumerate() {
+                    out.push_str(if i == 0 { " " } else { ", " });
+                    out.push_str(&self.program.name(field.name));
+                    if field.optional {
+                        out.push('?');
+                    }
+                    out.push_str(": ");
+                    self.ty(out, field.ty);
+                }
+                if *open {
+                    out.push_str(if fields.is_empty() { " .." } else { ", .." });
+                }
+                out.push_str(" }");
+            }
+            TyKind::Enum(variants) => {
+                out.push_str("enum {");
+                for (i, (name, payload)) in variants.iter().enumerate() {
+                    out.push_str(if i == 0 { " " } else { ", " });
+                    out.push_str(&self.program.name(*name));
+                    if let Some(payload) = payload {
+                        out.push_str(": ");
+                        self.ty(out, *payload);
+                    }
+                }
+                out.push_str(" }");
+            }
+            TyKind::Dyn(bounds) => {
+                out.push_str("dyn ");
+                self.list(out, bounds, " + ");
+            }
+            TyKind::Bounds(bounds) => self.list(out, bounds, " + "),
+            TyKind::Var(_) | TyKind::Unknown => out.push('_'),
+            TyKind::Literal(LitTy::Int) => out.push_str("{integer}"),
+            TyKind::Literal(LitTy::Float) => out.push_str("{float}"),
+            TyKind::Routine { kind, params, ret } => {
+                out.push_str(match kind {
+                    RoutineKind::Fn => "fn(",
+                    RoutineKind::Proc => "proc(",
+                    RoutineKind::UnsafeProc => "unsafe proc(",
+                });
+                self.list(out, params, ", ");
+                out.push_str(") -> ");
+                self.ty(out, *ret);
+            }
+        }
+    }
+
+    fn list(&self, out: &mut String, items: &[TyId], sep: &str) {
+        for (i, &item) in items.iter().enumerate() {
+            if i > 0 {
+                out.push_str(sep);
+            }
+            self.ty(out, item);
+        }
+    }
+
+    fn written(&self, out: &mut String, written: Written) {
+        let (file, span) = match written {
+            Written::Expr(file, expr) => (file, self.program.file(file).hir.expr(expr).span),
+            Written::Path(file, ty) => (file, self.program.file(file).hir.ty(ty).span),
+            Written::Count(n) => {
+                out.push_str(&n.to_string());
+                return;
+            }
+        };
+        out.push_str(&span_text(self.program, file, span));
+    }
+
+    fn text(&self, file: FileId, ty: TypeId) -> String {
+        span_text(self.program, file, self.program.file(file).hir.ty(ty).span)
+    }
+
+    fn def_name(&self, def: DefId) -> String {
+        let hir = &self.program.file(def.file).hir;
+        crate::resolve::item_name(hir, def.item)
+            .map_or_else(|| "?".to_owned(), |(name, _)| self.program.name(name))
+    }
+
+    fn generic_name(&self, def: DefId, index: u32) -> String {
+        let hir = &self.program.file(def.file).hir;
+        let generics = generics_of(hir, def.item);
+        match hir.list(generics).get(index as usize).map(|g| g.kind) {
+            Some(GenericParamKind::Type { name, .. }) => self.program.name(name.name),
+            _ => "?".to_owned(),
+        }
+    }
+
+    fn param_name(&self, def: DefId, index: u32) -> String {
+        let hir = &self.program.file(def.file).hir;
+        match hir.item(def.item).kind {
+            ItemKind::Routine(routine) => match hir.list(routine.params).get(index as usize) {
+                Some(param) => match param.kind {
+                    ParamKind::Const { name, .. } => self.program.name(name.name),
+                    _ => "?".to_owned(),
+                },
+                None => "?".to_owned(),
+            },
+            _ => "?".to_owned(),
+        }
+    }
+}
+
+/// The text of `span` in `file`.
+fn span_text(program: &Program, file: FileId, span: Span) -> String {
+    let bytes = program.file(file).source.bytes();
+    String::from_utf8_lossy(
+        bytes
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_default(),
+    )
+    .into_owned()
+}
+
+/// The generic parameters of a routine or `impl`.
+fn generics_of(hir: &Hir, item: ItemId) -> List<cyallo_hir::hir::GenericParam> {
+    match hir.item(item).kind {
+        ItemKind::Routine(routine) => routine.generics,
+        ItemKind::Impl { generics, .. } => generics,
+        _ => List::EMPTY,
+    }
+}
+
+/// Builds the type table: every type written in every file, then every
+/// item's signature.
+pub fn build(
+    program: &Program,
+    resolution: &Resolution,
+    lang: &crate::lang::LangItems,
+    jumps: &crate::flow::Jumps,
+    errors: &mut Vec<AirError>,
+) -> TypeTable {
+    let mut found = Vec::new();
+    let mut builder = Builder {
+        program,
+        resolution,
+        table: TypeTable::default(),
+        errors: &mut found,
+        classifying: HashSet::default(),
+        values: HashSet::default(),
+        primitives: PRIMITIVES
+            .iter()
+            .filter_map(|&p| program.intern(p).map(|sym| (sym, p)))
+            .collect(),
+        bad_bodies: HashSet::default(),
+        prim_ids: HashMap::default(),
+        unit_id: TyId(0),
+        impls: check::Impls::default(),
+        trait_calls: HashMap::default(),
+        const_values: HashMap::default(),
+        written_values: HashMap::default(),
+        eval_reported: HashSet::default(),
+    };
+    builder.table.intern(TyKind::Error);
+    builder.unit_id = builder.table.intern(TyKind::Tuple(Vec::new()));
+    for (index, source) in program.files.iter().enumerate() {
+        let file = FileId(to_index(index));
+        // A type is built after the types inside it, so going backwards
+        // meets each call before its arguments, and a path the call took
+        // as a value (`N` in `Buf(N)`) is skipped rather than reported.
+        let ids: Vec<TypeId> = source.hir.type_ids().collect();
+        for ty in ids.into_iter().rev() {
+            if !builder.values.contains(&(file, ty)) {
+                builder.ty(file, ty);
+            }
+        }
+        for item in source.hir.item_ids() {
+            let def = DefId { file, item };
+            match source.hir.item(item).kind {
+                ItemKind::Const { .. } => {
+                    builder.const_class(def);
+                }
+                ItemKind::Routine(_) => builder.routine(def),
+                _ => {}
+            }
+        }
+    }
+    builder.expand_all();
+    builder.evaluate_consts();
+    builder.check_bodies(&check::Context { lang, jumps });
+    let table = builder.table;
+    // The sweep runs backwards; report in source order.
+    found.sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));
+    errors.extend(found);
+    table
+}
+
+/// What a name in type position can be given.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    Type,
+    Value,
+    Lifetime,
+}
+
+struct Builder<'a> {
+    program: &'a Program,
+    resolution: &'a Resolution,
+    table: TypeTable,
+    errors: &'a mut Vec<AirError>,
+    /// The `const`s being classified, to catch an alias of itself.
+    classifying: HashSet<DefId>,
+    /// Paths written where a type could be that a call took as values.
+    values: HashSet<(FileId, TypeId)>,
+    /// Each built-in type's name, by symbol, so no lookup builds a string.
+    primitives: HashMap<Symbol, &'static str>,
+    /// Type-building `fn`s whose body was reported as giving no type.
+    bad_bodies: HashSet<DefId>,
+    /// Each built-in type's id, looked up once.
+    prim_ids: HashMap<&'static str, TyId>,
+    /// The id of `()`.
+    unit_id: TyId,
+    /// Every `impl` (stage 3b).
+    impls: check::Impls,
+    /// What a trait member called with a known `Self` gives, by member,
+    /// `Self` and the trait as asked: `None` where no `impl` answers.
+    trait_calls: HashMap<(DefId, TyId, TyId), Option<TyId>>,
+    /// Each `const` item's value, once evaluated; `None` while it runs or
+    /// if it can't be evaluated.
+    const_values: HashMap<DefId, Option<value::Value>>,
+    /// Values written as types' arguments and arrays' lengths, where known.
+    written_values: HashMap<Written, Option<value::Value>>,
+    /// Where evaluation problems were reported, to report each once.
+    eval_reported: HashSet<(FileId, u32, u32)>,
+}
+
+impl Builder<'_> {
+    fn hir(&self, file: FileId) -> &Hir {
+        &self.program.file(file).hir
+    }
+
+    fn unit(&mut self) -> TyId {
+        self.table.intern(TyKind::Tuple(Vec::new()))
+    }
+
+    fn error(&mut self) -> TyId {
+        self.table.intern(TyKind::Error)
+    }
+
+    /// The type written at `ty` in `file`.
+    fn ty(&mut self, file: FileId, ty: TypeId) -> TyId {
+        if let Some(found) = self.table.of(file, ty) {
+            return found;
+        }
+        let kind = self.ty_kind(file, ty);
+        let id = match kind {
+            Some(kind) => self.table.intern(kind),
+            None => self.error(),
+        };
+        self.table.written.insert((file, ty), id);
+        id
+    }
+
+    fn types(&mut self, file: FileId, list: List<TypeId>) -> Vec<TyId> {
+        let ids = self.hir(file).list(list).to_vec();
+        ids.into_iter().map(|t| self.ty(file, t)).collect()
+    }
+
+    fn opt_ty(&mut self, file: FileId, ty: Option<TypeId>) -> TyId {
+        match ty {
+            Some(ty) => self.ty(file, ty),
+            None => self.unit(),
+        }
+    }
+
+    fn ty_kind(&mut self, file: FileId, id: TypeId) -> Option<TyKind> {
+        let ty = *self.hir(file).ty(id);
+        let kind = match ty.kind {
+            TypeKind::Error => return None,
+            TypeKind::Path {
+                args, constraints, ..
+            } => {
+                let base = self.path_type(file, id, args, ty.span)?;
+                let constraints = self.hir(file).list(constraints).to_vec();
+                if constraints.is_empty() {
+                    return Some(base);
+                }
+                let base = self.table.intern(base);
+                let constraints = constraints
+                    .into_iter()
+                    .map(|c| (c.name.name, self.ty(file, c.ty)))
+                    .collect();
+                TyKind::Constrained { base, constraints }
+            }
+            TypeKind::Paren(inner) => {
+                let inner = self.ty(file, inner);
+                return Some(self.table.kind(inner).clone());
+            }
+            TypeKind::Tuple(items) => TyKind::Tuple(self.types(file, items)),
+            TypeKind::Array { elem, len } => TyKind::Array {
+                elem: self.ty(file, elem),
+                len: Written::Expr(file, len),
+            },
+            TypeKind::Slice(elem) => TyKind::Slice(self.ty(file, elem)),
+            TypeKind::Ref {
+                lifetime,
+                mutable,
+                inner,
+            } => TyKind::Ref {
+                region: lifetime.map_or(Region::Elided, |l| self.region(file, l.span)),
+                mutable,
+                inner: self.ty(file, inner),
+            },
+            TypeKind::Pointer { kind, inner } => TyKind::Pointer {
+                kind,
+                inner: self.ty(file, inner),
+            },
+            TypeKind::Dyn(inner) => {
+                let inner = self.ty(file, inner);
+                match self.table.kind(inner).clone() {
+                    TyKind::Bounds(bounds) => TyKind::Dyn(bounds),
+                    _ => TyKind::Dyn(vec![inner]),
+                }
+            }
+            TypeKind::Bounds(list) => TyKind::Bounds(self.types(file, list)),
+            TypeKind::Shape {
+                kind, fields, open, ..
+            } => {
+                let fields = self.hir(file).list(fields).to_vec();
+                TyKind::Shape {
+                    kind,
+                    fields: fields
+                        .into_iter()
+                        .map(|f| FieldTy {
+                            name: f.name.name,
+                            ty: self.ty(file, f.ty),
+                            optional: f.optional,
+                        })
+                        .collect(),
+                    open,
+                }
+            }
+            TypeKind::Enum { variants, .. } => {
+                let variants = self.hir(file).list(variants).to_vec();
+                TyKind::Enum(
+                    variants
+                        .into_iter()
+                        .map(|v| (v.name.name, v.payload.map(|p| self.ty(file, p))))
+                        .collect(),
+                )
+            }
+            TypeKind::Trait { supertraits, .. } => {
+                self.types(file, supertraits);
+                TyKind::Inline(file, id)
+            }
+            TypeKind::World(_) => TyKind::Inline(file, id),
+            TypeKind::Routine { kind, params, ret } => TyKind::Routine {
+                kind,
+                params: self.types(file, params),
+                ret: self.opt_ty(file, ret),
+            },
+        };
+        Some(kind)
+    }
+
+    fn region(&mut self, file: FileId, span: Span) -> Region {
+        let text = span_text(self.program, file, span);
+        if text == "'_" {
+            return Region::Anonymous;
+        }
+        match self.program.intern(&text) {
+            Some(name) => Region::Named(name),
+            None => Region::Anonymous,
+        }
+    }
+
+    /// A path type, `a::B` or `List(i32)`, at `id`. `None` if it names no
+    /// type, which is reported.
+    fn path_type(
+        &mut self,
+        file: FileId,
+        id: TypeId,
+        args: Option<List<ConstArg>>,
+        span: Span,
+    ) -> Option<TyKind> {
+        // Unresolved names were reported by name resolution.
+        let res = *self.resolution.types.get(&(file, id))?;
+        let kind = match res {
+            Res::Primitive(name) => TyKind::Prim(self.primitives.get(&name).copied()?),
+            Res::Def(def) => match self.hir(def.file).item(def.item).kind {
+                ItemKind::Const { .. } => match self.const_class(def) {
+                    ConstClass::Nominal(_) => TyKind::Named(def),
+                    ConstClass::Alias(ty) => self.table.kind(ty).clone(),
+                    ConstClass::Computed => TyKind::Const(def),
+                    ConstClass::Value => return self.not_a_type(file, span),
+                },
+                ItemKind::Routine(_) if self.builds_type(def) => {
+                    let args = self.args(file, def, args, span);
+                    return Some(TyKind::Apply { def, args });
+                }
+                _ => return self.not_a_type(file, span),
+            },
+            Res::Local(Local::GenericParam { def, index }) => {
+                if !self.generic_is_type(def, index) {
+                    return self.not_a_type(file, span);
+                }
+                TyKind::Param { def, index }
+            }
+            Res::Local(Local::ConstParam { def, index }) => {
+                if !self.const_param_is_type(def, index) {
+                    return self.not_a_type(file, span);
+                }
+                TyKind::ConstParam { def, index }
+            }
+            Res::SelfType => TyKind::SelfTy,
+            Res::Deferred { .. } => TyKind::Deferred(file, id),
+            // Desugared code names lang items; no type does.
+            Res::Lang(_) => return None,
+            Res::Local(Local::Binding { .. })
+            | Res::SelfValue
+            | Res::Variant { .. }
+            | Res::Module(_)
+            | Res::Component(_) => return self.not_a_type(file, span),
+        };
+        if args.is_some() {
+            self.errors.push(AirError::ArgumentsOnType { file, span });
+        }
+        Some(kind)
+    }
+
+    fn not_a_type(&mut self, file: FileId, span: Span) -> Option<TyKind> {
+        self.errors.push(AirError::NotAType { file, span });
+        None
+    }
+
+    /// The arguments of a call of the type-building routine `def`,
+    /// checked against its parameters.
+    fn args(
+        &mut self,
+        file: FileId,
+        def: DefId,
+        args: Option<List<ConstArg>>,
+        span: Span,
+    ) -> Vec<TyArg> {
+        let wanted = self.wanted(def);
+        let args = args
+            .map(|a| self.hir(file).list(a).to_vec())
+            .unwrap_or_default();
+        if args.len() != wanted.len() {
+            self.errors.push(AirError::TypeArgumentCount {
+                file,
+                span,
+                expected: to_index(wanted.len()),
+                found: to_index(args.len()),
+            });
+        }
+        args.iter()
+            .enumerate()
+            .map(|(i, &arg)| {
+                let want = wanted.get(i).copied();
+                self.arg(file, arg, want)
+            })
+            .collect()
+    }
+
+    fn arg(&mut self, file: FileId, arg: ConstArg, want: Option<Wanted>) -> TyArg {
+        let found = match arg {
+            ConstArg::Lifetime(lifetime) => {
+                let region = self.region(file, lifetime.span);
+                (Wanted::Lifetime, TyArg::Region(region), lifetime.span)
+            }
+            ConstArg::Expr(expr) => (
+                Wanted::Value,
+                TyArg::Value(Written::Expr(file, expr)),
+                self.hir(file).expr(expr).span,
+            ),
+            ConstArg::Type(ty) => {
+                let span = self.hir(file).ty(ty).span;
+                // A path may name a value, as `N` in `Buf(N)` does.
+                if want == Some(Wanted::Value) && self.names_value(file, ty) {
+                    self.values.insert((file, ty));
+                    (Wanted::Value, TyArg::Value(Written::Path(file, ty)), span)
+                } else {
+                    (Wanted::Type, TyArg::Ty(self.ty(file, ty)), span)
+                }
+            }
+        };
+        let (kind, arg, span) = found;
+        if let Some(want) = want
+            && want != kind
+        {
+            self.errors.push(AirError::TypeArgumentKind {
+                file,
+                span,
+                expected: match want {
+                    Wanted::Type => ArgKind::Type,
+                    Wanted::Value => ArgKind::Value,
+                    Wanted::Lifetime => ArgKind::Lifetime,
+                },
+            });
+        }
+        arg
+    }
+
+    /// True if the path type `ty` names a value rather than a type: a
+    /// value `const`, or a parameter that stands for a value.
+    fn names_value(&mut self, file: FileId, ty: TypeId) -> bool {
+        match self.resolution.types.get(&(file, ty)).copied() {
+            Some(Res::Def(def)) => {
+                matches!(
+                    self.hir(def.file).item(def.item).kind,
+                    ItemKind::Const { .. }
+                ) && self.const_class(def) == ConstClass::Value
+            }
+            Some(Res::Local(Local::GenericParam { def, index })) => {
+                !self.generic_is_type(def, index)
+            }
+            Some(Res::Local(Local::ConstParam { def, index })) => {
+                !self.const_param_is_type(def, index)
+            }
+            Some(Res::Local(Local::Binding { .. })) => true,
+            _ => false,
+        }
+    }
+
+    /// What each parameter of the type-building routine `def` takes.
+    fn wanted(&mut self, def: DefId) -> Vec<Wanted> {
+        let ItemKind::Routine(routine) = self.hir(def.file).item(def.item).kind else {
+            return Vec::new();
+        };
+        let params = self.hir(def.file).list(routine.params).to_vec();
+        params
+            .iter()
+            .enumerate()
+            .filter_map(|(i, param)| match param.kind {
+                ParamKind::Lifetime(_) => Some(Wanted::Lifetime),
+                ParamKind::Const { .. } => Some(if self.const_param_is_type(def, to_index(i)) {
+                    Wanted::Type
+                } else {
+                    Wanted::Value
+                }),
+                ParamKind::Value { .. } => Some(Wanted::Value),
+                ParamKind::SelfShort(_) | ParamKind::SelfTyped(_) => None,
+            })
+            .collect()
+    }
+
+    /// True if the routine `def` returns `type`.
+    fn builds_type(&self, def: DefId) -> bool {
+        let hir = self.hir(def.file);
+        let ItemKind::Routine(routine) = hir.item(def.item).kind else {
+            return false;
+        };
+        routine
+            .ret
+            .is_some_and(|ret| self.is_type_type(def.file, ret))
+    }
+
+    /// True if `ty` is the path `type`.
+    fn is_type_type(&self, file: FileId, ty: TypeId) -> bool {
+        matches!(
+            self.resolution.types.get(&(file, ty)),
+            Some(&Res::Primitive(name)) if self.primitives.get(&name) == Some(&"type")
+        )
+    }
+
+    /// True if a parameter whose type or bound is `ty` stands for a type:
+    /// `type`, a trait, a type-building call that gives a trait, or several
+    /// bounds. Anything else, such as `usize`, makes it a value.
+    fn ranges_over_types(&mut self, file: FileId, ty: TypeId) -> bool {
+        match self.hir(file).ty(ty).kind {
+            TypeKind::Bounds(_) => true,
+            TypeKind::Paren(inner) => self.ranges_over_types(file, inner),
+            TypeKind::Path { .. } => match self.resolution.types.get(&(file, ty)).copied() {
+                Some(Res::Primitive(name)) => self.primitives.get(&name) == Some(&"type"),
+                Some(Res::Def(def)) => match self.hir(def.file).item(def.item).kind {
+                    ItemKind::Const { .. } => {
+                        self.const_class(def) == ConstClass::Nominal(NominalKind::Trait)
+                    }
+                    ItemKind::Routine(routine) => {
+                        self.builds_type(def) && self.tail_is_trait(def.file, routine.body)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// True if a type-building routine's body ends with a trait.
+    fn tail_is_trait(&self, file: FileId, body: Option<ExprId>) -> bool {
+        let hir = self.hir(file);
+        let Some(body) = body else { return false };
+        let ExprKind::Block {
+            tail: Some(tail), ..
+        } = hir.expr(body).kind
+        else {
+            return false;
+        };
+        matches!(hir.expr(tail).kind, ExprKind::Type(t)
+            if matches!(hir.ty(t).kind, TypeKind::Trait { .. }))
+    }
+
+    fn generic_is_type(&mut self, def: DefId, index: u32) -> bool {
+        let generics = generics_of(self.hir(def.file), def.item);
+        match self
+            .hir(def.file)
+            .list(generics)
+            .get(index as usize)
+            .map(|g| g.kind)
+        {
+            Some(GenericParamKind::Type { bound: None, .. }) => true,
+            Some(GenericParamKind::Type {
+                bound: Some(bound), ..
+            }) => self.ranges_over_types(def.file, bound),
+            _ => false,
+        }
+    }
+
+    fn const_param_is_type(&mut self, def: DefId, index: u32) -> bool {
+        let ItemKind::Routine(routine) = self.hir(def.file).item(def.item).kind else {
+            return false;
+        };
+        match self
+            .hir(def.file)
+            .list(routine.params)
+            .get(index as usize)
+            .map(|p| p.kind)
+        {
+            Some(ParamKind::Const { ty, .. }) => self.ranges_over_types(def.file, ty),
+            _ => false,
+        }
+    }
+
+    /// What the `const` item `def` is.
+    fn const_class(&mut self, def: DefId) -> ConstClass {
+        if let Some(class) = self.table.consts.get(&def) {
+            return class.clone();
+        }
+        let ItemKind::Const { name, ty, value } = self.hir(def.file).item(def.item).kind else {
+            return ConstClass::Value;
+        };
+        if !self.classifying.insert(def) {
+            self.errors.push(AirError::TypeAliasCycle {
+                file: def.file,
+                span: name.span,
+            });
+            let error = self.error();
+            self.table.consts.insert(def, ConstClass::Alias(error));
+            return ConstClass::Alias(error);
+        }
+        let declared_type = ty.is_some_and(|t| self.is_type_type(def.file, t));
+        let class = match value.and_then(|v| self.value_type(def.file, v)) {
+            Some(class) => class,
+            None if declared_type => ConstClass::Computed,
+            None => ConstClass::Value,
+        };
+        self.classifying.remove(&def);
+        // An alias of itself already stored its error.
+        self.table
+            .consts
+            .entry(def)
+            .or_insert_with(|| class.clone());
+        self.table.consts[&def].clone()
+    }
+
+    /// What a `const`'s value is as a type, if it is one stage 1 can see.
+    fn value_type(&mut self, file: FileId, value: ExprId) -> Option<ConstClass> {
+        let expr = *self.hir(file).expr(value);
+        match expr.kind {
+            ExprKind::Type(ty) => Some(match self.hir(file).ty(ty).kind {
+                TypeKind::Shape { kind, .. } => ConstClass::Nominal(match kind {
+                    ShapeKind::Record => NominalKind::Record,
+                    ShapeKind::Object => NominalKind::Object,
+                    ShapeKind::Dynamic => NominalKind::Dynamic,
+                }),
+                TypeKind::Enum { .. } => ConstClass::Nominal(NominalKind::Enum),
+                TypeKind::Trait { .. } => ConstClass::Nominal(NominalKind::Trait),
+                TypeKind::World(_) => ConstClass::Nominal(NominalKind::World),
+                _ => ConstClass::Alias(self.ty(file, ty)),
+            }),
+            ExprKind::Path(_)
+            | ExprKind::Call { .. }
+            | ExprKind::Tuple(_)
+            | ExprKind::Unary { .. } => self.expr_type(file, value).map(ConstClass::Alias),
+            _ => None,
+        }
+    }
+
+    /// An expression that is a type, `f64` or `List(i32)`, as a type.
+    fn expr_type(&mut self, file: FileId, expr: ExprId) -> Option<TyId> {
+        let node = *self.hir(file).expr(expr);
+        match node.kind {
+            ExprKind::Type(ty) => Some(self.ty(file, ty)),
+            // `&T` and `&mut T` of a type are reference types (S38).
+            ExprKind::Unary {
+                op: op @ (cyallo_hir::hir::UnaryOp::Ref | cyallo_hir::hir::UnaryOp::RefMut),
+                operand,
+            } => {
+                let inner = self.expr_type(file, operand)?;
+                Some(self.table.intern(TyKind::Ref {
+                    region: Region::Elided,
+                    mutable: op == cyallo_hir::hir::UnaryOp::RefMut,
+                    inner,
+                }))
+            }
+            ExprKind::Path(_) => {
+                let res = *self.resolution.exprs.get(&(file, expr))?;
+                let kind = match res {
+                    Res::Primitive(name) => TyKind::Prim(self.primitives.get(&name).copied()?),
+                    Res::Def(def) => match self.hir(def.file).item(def.item).kind {
+                        ItemKind::Const { .. } => match self.const_class(def) {
+                            ConstClass::Nominal(_) => TyKind::Named(def),
+                            ConstClass::Alias(ty) => return Some(ty),
+                            ConstClass::Computed => TyKind::Const(def),
+                            ConstClass::Value => return None,
+                        },
+                        _ => return None,
+                    },
+                    // A parameter that stands for a type, as `T` in a
+                    // type-building `fn`'s body `{ T }`.
+                    Res::Local(Local::ConstParam { def, index })
+                        if self.const_param_is_type(def, index) =>
+                    {
+                        TyKind::ConstParam { def, index }
+                    }
+                    Res::Local(Local::GenericParam { def, index })
+                        if self.generic_is_type(def, index) =>
+                    {
+                        TyKind::Param { def, index }
+                    }
+                    _ => return None,
+                };
+                Some(self.table.intern(kind))
+            }
+            // `(i32, i32)`: a tuple of types, or `()`.
+            ExprKind::Tuple(items) => {
+                let items = self.hir(file).list(items).to_vec();
+                let items = items
+                    .into_iter()
+                    .map(|item| self.expr_type(file, item))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(self.table.intern(TyKind::Tuple(items)))
+            }
+            ExprKind::Call { callee, args } => {
+                let Some(&Res::Def(def)) = self.resolution.exprs.get(&(file, callee)) else {
+                    return None;
+                };
+                if !self.builds_type(def) {
+                    return None;
+                }
+                let wanted = self.wanted(def);
+                let args = self.hir(file).list(args).to_vec();
+                let args = args
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &arg)| match wanted.get(i) {
+                        Some(Wanted::Type) => match self.expr_type(file, arg) {
+                            Some(ty) => TyArg::Ty(ty),
+                            None => TyArg::Value(Written::Expr(file, arg)),
+                        },
+                        _ => TyArg::Value(Written::Expr(file, arg)),
+                    })
+                    .collect();
+                Some(self.table.intern(TyKind::Apply { def, args }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Builds the signature of the routine `def`.
+    fn routine(&mut self, def: DefId) {
+        let ItemKind::Routine(routine) = self.hir(def.file).item(def.item).kind else {
+            return;
+        };
+        let file = def.file;
+        let generics = self.hir(file).list(routine.generics).to_vec();
+        let generics = generics
+            .iter()
+            .enumerate()
+            .map(|(i, g)| match g.kind {
+                GenericParamKind::Type { name, bound } => GenericSig::Type {
+                    name: name.name,
+                    bound: bound.map(|b| self.ty(file, b)),
+                    is_type: self.generic_is_type(def, to_index(i)),
+                },
+                GenericParamKind::Lifetime { lifetime, outlives } => {
+                    let outlives = self.hir(file).list(outlives).to_vec();
+                    GenericSig::Lifetime {
+                        name: self.region_name(file, lifetime.span),
+                        outlives: outlives
+                            .iter()
+                            .map(|l| self.region_name(file, l.span))
+                            .collect(),
+                    }
+                }
+            })
+            .collect();
+        let params = self.hir(file).list(routine.params).to_vec();
+        let params = params
+            .iter()
+            .enumerate()
+            .map(|(i, p)| match p.kind {
+                ParamKind::Value { ty, .. } => ParamSig::Value(self.ty(file, ty)),
+                ParamKind::Const { name, ty } => ParamSig::Const {
+                    name: name.name,
+                    ty: self.ty(file, ty),
+                    is_type: self.const_param_is_type(def, to_index(i)),
+                },
+                ParamKind::SelfShort(mode) => ParamSig::SelfShort(mode),
+                ParamKind::SelfTyped(ty) => ParamSig::SelfTyped(self.ty(file, ty)),
+                ParamKind::Lifetime(lifetime) => {
+                    ParamSig::Lifetime(self.region_name(file, lifetime.span))
+                }
+            })
+            .collect();
+        let ret = self.opt_ty(file, routine.ret);
+        let sig = RoutineSig {
+            kind: routine.kind,
+            generics,
+            params,
+            ret,
+            builds_type: self.builds_type(def),
+        };
+        self.table.routines.insert(def, sig);
+    }
+
+    /// A lifetime's name, quote included.
+    fn region_name(&mut self, file: FileId, span: Span) -> Symbol {
+        let text = span_text(self.program, file, span);
+        self.program
+            .intern(&text)
+            .unwrap_or_else(|| self.program.intern("'_").unwrap_or(Symbol(0)))
+    }
+}

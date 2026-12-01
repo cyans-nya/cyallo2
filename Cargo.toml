@@ -16,7 +16,9 @@ cyallo-air = { path = "crates/cyallo-air" }
 cyallo-highlight = { path = "crates/cyallo-highlight" }
 cyallo-hir = { path = "crates/cyallo-hir" }
 cyallo-lexer = { path = "crates/cyallo-lexer" }
+cyallo-parser = { path = "crates/cyallo-parser" }
 cyallo-lsp = { path = "crates/cyallo-lsp" }
+cyallo-manifest = { path = "crates/cyallo-manifest" }
 mimalloc = "0.1.52"
 oxc_diagnostics = "0.160.0"
 

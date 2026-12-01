@@ -1,27 +1,120 @@
-//! Comparison.
-//!
-//! OPEN: whether `==` and `<` are written through these traits, as in
-//! Rust, is not decided.
+//! Comparison, as in Rust (Q35.2): `==` and `!=` go through `PartialEq`,
+//! `<`, `<=`, `>` and `>=` through `PartialOrd`. `Eq` and `Ord` add that
+//! equality and order are total, which floats are not (`NaN != NaN`), so
+//! floats implement only the partial traits. The primitive types also have
+//! built-in rules for these operators (Q23.7).
+
+use crate::option::Option;
 
 /// The result of comparing two values.
 pub const Ordering = enum { Less, Equal, Greater };
 
-/// Values that can be compared for equality.
-pub const Eq = trait {
-    /// True if `self` and `other` are equal.
+impl Ordering {
+    /// The result of comparing the two the other way round.
+    pub fn reverse(self) -> Self {
+        match self {
+            Self::Less => Self::Greater,
+            Self::Equal => Self::Equal,
+            Self::Greater => Self::Less,
+        }
+    }
+
+    /// This, or `other` if this says the two are equal: for comparing by
+    /// one key and then another.
+    pub fn then(self, other: Self) -> Self {
+        match self {
+            Self::Less => Self::Less,
+            Self::Equal => other,
+            Self::Greater => Self::Greater,
+        }
+    }
+
+    /// True for `Equal`.
+    pub fn is_eq(&self) -> bool {
+        match self {
+            Self::Equal => true,
+            _ => false,
+        }
+    }
+
+    /// True for `Less`.
+    pub fn is_lt(&self) -> bool {
+        match self {
+            Self::Less => true,
+            _ => false,
+        }
+    }
+
+    /// True for `Greater`.
+    pub fn is_gt(&self) -> bool {
+        match self {
+            Self::Greater => true,
+            _ => false,
+        }
+    }
+}
+
+/// Values that can be compared for equality, with `==` and `!=`. The
+/// equality may be partial: a float is not equal to itself when it is
+/// `NaN`.
+#[lang = "PartialEq"]
+pub const PartialEq = trait {
+    /// True if `self` and `other` are equal: `self == other`.
     fn eq(&self, other: &Self) -> bool;
 
-    /// True if they differ.
+    /// True if they differ: `self != other`.
     fn ne(&self, other: &Self) -> bool {
         !self.eq(other)
     }
 };
 
-/// Values with a total order.
-///
-/// OPEN: saying that every `Ord` type is also `Eq` needs supertraits
-/// (S30).
-pub const Ord = trait {
+/// Equality that is total: every value equals itself.
+#[lang = "Eq"]
+pub const Eq = trait: PartialEq {};
+
+/// Values that can be ordered, with `<`, `<=`, `>` and `>=`. The order may
+/// be partial: two values may not compare at all, as with `NaN`.
+#[lang = "PartialOrd"]
+pub const PartialOrd = trait: PartialEq {
+    /// How `self` compares with `other`, or `None` if they don't.
+    fn partial_cmp(&self, other: &Self) -> Option(Ordering);
+
+    /// `self < other`.
+    fn lt(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option::Some(Ordering::Less) => true,
+            _ => false,
+        }
+    }
+
+    /// `self <= other`.
+    fn le(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option::Some(Ordering::Less) | Option::Some(Ordering::Equal) => true,
+            _ => false,
+        }
+    }
+
+    /// `self > other`.
+    fn gt(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option::Some(Ordering::Greater) => true,
+            _ => false,
+        }
+    }
+
+    /// `self >= other`.
+    fn ge(&self, other: &Self) -> bool {
+        match self.partial_cmp(other) {
+            Option::Some(Ordering::Greater) | Option::Some(Ordering::Equal) => true,
+            _ => false,
+        }
+    }
+};
+
+/// Values with a total order: any two compare.
+#[lang = "Ord"]
+pub const Ord = trait: Eq + PartialOrd {
     /// How `self` compares with `other`.
     fn cmp(&self, other: &Self) -> Ordering;
 };

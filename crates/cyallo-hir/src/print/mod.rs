@@ -264,13 +264,23 @@ impl<'a> Printer<'a> {
                 let head = match kind {
                     AllocKind::Gc => "gc",
                     AllocKind::Rc => "rc",
+                    AllocKind::FrozenGc => "frozen-gc",
                 };
                 self.node_expr(head, mark, &[value]);
             }
             ExprKind::Delete(place) => self.node_expr("delete", mark, &[place]),
-            ExprKind::Binary { op, lhs, rhs } => {
-                self.node_expr(binary_head(op), mark, &[lhs, rhs]);
-            }
+            ExprKind::Binary { first, rest } => match hir.list(rest) {
+                [term] => self.node_expr(binary_head(term.op), mark, &[first, term.operand]),
+                terms => {
+                    self.open("chain", mark);
+                    self.exprs(&[first]);
+                    for term in terms {
+                        self.sep();
+                        self.node_expr(binary_head(term.op), None, &[term.operand]);
+                    }
+                    self.close();
+                }
+            },
             ExprKind::Assign { op, place, value } => {
                 self.node_expr(assign_head(op), mark, &[place, value]);
             }
@@ -316,6 +326,30 @@ impl<'a> Printer<'a> {
                 self.const_args(args);
                 self.close();
             }
+            ExprKind::ListInit {
+                target,
+                elements,
+                count,
+            } => {
+                self.open("list", mark);
+                self.exprs(&[target]);
+                self.exprs(hir.list(elements));
+                if let Some(count) = count {
+                    self.out.push_str(" ;");
+                    self.exprs(&[count]);
+                }
+                self.close();
+            }
+            ExprKind::ObjectInit {
+                target,
+                fields,
+                rest,
+            } => {
+                self.open("init", mark);
+                self.exprs(&[target]);
+                self.field_inits(hir.list(fields), rest);
+                self.close();
+            }
             ExprKind::Specialize { base, args } => {
                 self.open(".[]", mark);
                 self.exprs(&[base]);
@@ -338,13 +372,16 @@ impl<'a> Printer<'a> {
             }
             ExprKind::Index { base, index } => self.node_expr("index", mark, &[base, index]),
             ExprKind::Closure(closure) => self.closure(closure, mark),
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            ExprKind::If { arms, otherwise } => {
                 self.open("if", mark);
-                self.exprs(&[cond, then]);
+                for (index, arm) in hir.list(arms).iter().enumerate() {
+                    if index == 0 {
+                        self.exprs(&[arm.cond, arm.then]);
+                    } else {
+                        self.sep();
+                        self.node_expr("else-if", None, &[arm.cond, arm.then]);
+                    }
+                }
                 if let Some(otherwise) = otherwise {
                     self.exprs(&[otherwise]);
                 }
@@ -451,6 +488,7 @@ impl<'a> Printer<'a> {
         let head = match closure.kind {
             ClosureKind::Fn => "fn",
             ClosureKind::Proc => "proc",
+            ClosureKind::UnsafeProc => "unsafe proc",
         };
         self.open(head, mark);
         if let Some(captures) = closure.captures {

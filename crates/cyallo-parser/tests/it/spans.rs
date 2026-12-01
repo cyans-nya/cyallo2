@@ -22,9 +22,14 @@ fn nodes_span_their_tokens_without_surrounding_trivia() {
 
     let root = parsed.ast.expr(parsed.root);
     assert_eq!(root.span, span(2, 21));
-    let ExprKind::Binary { lhs, rhs, .. } = root.kind else {
+    let ExprKind::Binary { first, rest } = root.kind else {
         panic!("not a binary expression: {root:?}");
     };
+    let [term] = parsed.ast.list(rest) else {
+        panic!("not one operator");
+    };
+    let (lhs, rhs) = (first, term.operand);
+    assert_eq!(term.span, span(4, 21));
     assert_eq!(parsed.ast.expr(lhs).span, span(2, 3));
     assert_eq!(parsed.ast.expr(rhs).span, span(14, 21));
 

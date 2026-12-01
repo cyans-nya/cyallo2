@@ -53,11 +53,11 @@ fn name(kind: TokenKind) -> Name {
         Char => Described("character literal"),
         Byte => Described("byte literal"),
         Lifetime => Described("label"),
-        KwAs | KwBreak | KwConst | KwContinue | KwCrate | KwElse | KwEnum | KwExtern | KwFalse
-        | KwFn | KwFor | KwIf | KwImpl | KwIn | KwLet | KwLoop | KwMatch | KwMod | KwMut
-        | KwPub | KwRef | KwReturn | KwSelfValue | KwSelfType | KwSuper | KwTrait | KwTrue
-        | KwUnsafe | KwUse | KwWhile | KwDyn | KwGc | KwRc | KwWeak | KwPinned | KwIndirect
-        | KwDynamic | KwObject | KwRecord | KwDelete | KwProc => keyword(kind),
+        KwAs | KwBreak | KwConst | KwContinue | KwCrate | KwElse | KwEnum | KwFalse | KwFn
+        | KwFor | KwIf | KwImpl | KwIn | KwLet | KwLoop | KwMatch | KwMod | KwMut | KwPub
+        | KwRef | KwReturn | KwSelfValue | KwSelfType | KwSuper | KwTrait | KwTrue | KwUnsafe
+        | KwUse | KwWhile | KwDyn | KwGc | KwRc | KwWeak | KwPinned | KwIndirect | KwFrozen
+        | KwDynamic | KwObject | KwRecord | KwDelete | KwPriv | KwProc => keyword(kind),
         Plus => Spelled("+"),
         Minus => Spelled("-"),
         Star => Spelled("*"),

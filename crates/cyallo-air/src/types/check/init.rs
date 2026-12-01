@@ -1,0 +1,262 @@
+//! Initializers and `delete` (Q27, "Deleting" in the design note).
+//!
+//! `T::[a, b]` is `FromList::from_list([a, b])` and `T::{ a: 1 }` is
+//! `FromFields::from_fields(..)` with the braces read as a literal of the
+//! type's `Fields`. `delete o.f` gives `Result(Option(F), Fixed)`.
+
+use cyallo_hir::ExprId;
+use cyallo_hir::hir::{ExprKind, FieldInit, ItemKind, List, LiteralRest, ShapeKind};
+
+use super::Checker;
+use crate::error::AirError;
+use crate::res::Res;
+use crate::types::{PointerKind, TyArg, TyId, TyKind};
+
+impl Checker<'_, '_, '_> {
+    /// `target::[elements]` or `target::[value; count]`.
+    pub(super) fn list_init(
+        &mut self,
+        expr: ExprId,
+        target: ExprId,
+        elements: List<ExprId>,
+        count: Option<ExprId>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        let elements = self.list(elements);
+        let ty = self.init_target(target, expected);
+        let item = match ty {
+            Some(ty) => self.init_member(expr, ty, "FromList", "Item", true),
+            None => None,
+        };
+        for &element in &elements {
+            match item {
+                Some(item) => {
+                    self.expect(element, item);
+                }
+                None => {
+                    self.expr(element, None);
+                }
+            }
+        }
+        if let Some(count) = count {
+            let usize_ty = self.prim("usize");
+            self.expect(count, usize_ty);
+        }
+        ty.unwrap_or_else(|| self.unknown())
+    }
+
+    /// `target::{ fields }`: the braces are a literal of the type's
+    /// `Fields` (Q27.2).
+    pub(super) fn fields_init(
+        &mut self,
+        expr: ExprId,
+        target: ExprId,
+        fields: List<FieldInit>,
+        rest: Option<LiteralRest>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        let ty = self.init_target(target, expected);
+        let record = match ty {
+            Some(ty) => self.init_member(expr, ty, "FromFields", "Fields", false),
+            None => None,
+        };
+        // Checked as a literal of `Fields`; without it, as one of nothing.
+        self.literal_fields(expr, record, fields, rest, None);
+        ty.unwrap_or_else(|| self.unknown())
+    }
+
+    /// The type before `::`: a type, a call that builds one, or a
+    /// type-building `fn` whose arguments are inferred, as `Vec` in
+    /// `Vec::[1, 2]` (Q27.3).
+    fn init_target(&mut self, target: ExprId, expected: Option<TyId>) -> Option<TyId> {
+        let found = self.b.expr_type(self.file, target);
+        let ty = match found {
+            Some(ty) => Some(ty),
+            None => match self.b.resolution.exprs.get(&(self.file, target)).copied() {
+                Some(Res::Def(def))
+                    if self
+                        .b
+                        .table
+                        .routines
+                        .get(&def)
+                        .is_some_and(|s| s.builds_type) =>
+                {
+                    self.inferred_call(def, expected)
+                }
+                _ => None,
+            },
+        };
+        let shown = ty.unwrap_or_else(|| self.unknown());
+        let type_ty = self.prim("type");
+        self.exprs.push((target, type_ty));
+        let _ = shown;
+        ty
+    }
+
+    /// `def(..)` with each argument a fresh variable, or the type expected
+    /// when it is a call of `def`. `None` if a parameter isn't a type.
+    fn inferred_call(&mut self, def: crate::res::DefId, expected: Option<TyId>) -> Option<TyId> {
+        if let Some(e) = expected {
+            let e = self.shallow(e);
+            if let TyKind::Apply { def: d, .. } = self.kind(e)
+                && d == def
+            {
+                return Some(e);
+            }
+        }
+        let ItemKind::Routine(r) = self.b.program.file(def.file).hir.item(def.item).kind else {
+            return None;
+        };
+        let count = self.b.program.file(def.file).hir.list(r.params).len();
+        let mut args = Vec::with_capacity(count);
+        for index in 0..count {
+            if !self
+                .b
+                .const_param_is_type(def, crate::program::to_index(index))
+            {
+                return None;
+            }
+            args.push(TyArg::Ty(self.fresh(super::VarKind::Any)));
+        }
+        Some(self.intern(TyKind::Apply { def, args }))
+    }
+
+    /// The associated `const` `member` of `ty`'s `impl` of the lang trait
+    /// `trait_name`, or a report that it has none.
+    fn init_member(
+        &mut self,
+        expr: ExprId,
+        ty: TyId,
+        trait_name: &str,
+        member: &str,
+        list: bool,
+    ) -> Option<TyId> {
+        let trait_def = self.operator_trait(trait_name)?;
+        let name = self.b.program.intern(member)?;
+        let shallow = self.shallow(ty);
+        if matches!(
+            self.kind(shallow),
+            TyKind::Var(_)
+                | TyKind::Unknown
+                | TyKind::Error
+                | TyKind::Deferred(..)
+                | TyKind::Const(_)
+        ) {
+            return None;
+        }
+        if let Some(found) = self.project(ty, name, Some(trait_def)) {
+            return Some(found);
+        }
+        let trait_ty = self.intern(TyKind::Named(trait_def));
+        if self.implements(ty, trait_ty, 0) {
+            // It has the `impl`, but its `const` couldn't be read.
+            return None;
+        }
+        let resolved = self.resolve(ty);
+        self.b.errors.push(AirError::NoInitializer {
+            file: self.file,
+            span: self.span(expr),
+            ty: self.b.table.display(self.b.program, resolved),
+            list,
+        });
+        None
+    }
+
+    /// `delete place`: `Result(Option(F), Fixed)` for the field's type `F`.
+    pub(super) fn delete(&mut self, expr: ExprId, place: ExprId) -> TyId {
+        let node = *self.b.program.file(self.file).hir.expr(place);
+        let ExprKind::Field { base, name } = node.kind else {
+            // The parser reported it.
+            self.expr(place, None);
+            return self.unknown();
+        };
+        let base_ty = self.expr(base, None);
+        let removed = self.deleted_field(expr, base_ty, name.name);
+        self.exprs.push((place, removed));
+        let removed_or_none = self.option_of(removed);
+        let (Some(&result), Some(&fixed)) = (
+            self.cx.lang.decls.get("Result"),
+            self.cx.lang.decls.get("Fixed"),
+        ) else {
+            return self.unknown();
+        };
+        let fixed = self.intern(TyKind::Named(fixed));
+        self.intern(TyKind::Apply {
+            def: result,
+            args: vec![TyArg::Ty(removed_or_none), TyArg::Ty(fixed)],
+        })
+    }
+
+    /// The type of the field `name` that `delete` removes from a value of
+    /// type `base`, reporting a field that can't be deleted.
+    fn deleted_field(&mut self, expr: ExprId, base: TyId, name: cyallo_lexer::Symbol) -> TyId {
+        // Through references and pointers, to the object or view.
+        let mut ty = self.shallow(base);
+        for _ in 0..crate::types::MAX_NESTING {
+            match self.kind(ty) {
+                TyKind::Ref { inner, .. }
+                | TyKind::Pointer {
+                    kind:
+                        PointerKind::Gc
+                        | PointerKind::Rc
+                        | PointerKind::PinnedGc
+                        | PointerKind::IndirectGc
+                        | PointerKind::FrozenGc,
+                    inner,
+                } => ty = self.shallow(inner),
+                _ => break,
+            }
+        }
+        let Some((kind, fields, open)) = self.shape_of(ty) else {
+            return self.unknown();
+        };
+        let field = fields.iter().find(|f| f.name == name).cloned();
+        let fixed = match (kind, &field) {
+            // A record's layout never changes.
+            (ShapeKind::Record, Some(_)) => true,
+            // An object's declared fields are fixed.
+            (ShapeKind::Object, Some(_)) => true,
+            // A view's field without `?` is guaranteed.
+            (ShapeKind::Dynamic, Some(f)) => !f.optional,
+            // A property added at runtime, of a type not known.
+            (ShapeKind::Object, None) => return self.unknown(),
+            (ShapeKind::Dynamic, None) if open => return self.unknown(),
+            (_, None) => {
+                let text = self.b.program.name(name);
+                return self.no_field(expr, ty, &text);
+            }
+        };
+        let field = match field {
+            Some(f) => f.ty,
+            None => self.unknown(),
+        };
+        if fixed {
+            let resolved = self.resolve(ty);
+            self.b.errors.push(AirError::DeleteFixed {
+                file: self.file,
+                span: self.span(expr),
+                ty: self.b.table.display(self.b.program, resolved),
+                name: self.b.program.name(name),
+            });
+        }
+        field
+    }
+
+    /// The record, object or view `ty` is: its kind, fields and whether it
+    /// is open.
+    fn shape_of(&mut self, ty: TyId) -> Option<(ShapeKind, Vec<crate::types::FieldTy>, bool)> {
+        let ty = self.shallow(ty);
+        let body = match self.kind(ty) {
+            TyKind::Named(def) => self.named_body(def)?,
+            TyKind::Apply { .. } => match self.expansion(ty)? {
+                crate::types::Expansion::Nominal { body, .. } => body,
+                _ => return None,
+            },
+            _ => ty,
+        };
+        match self.kind(body) {
+            TyKind::Shape { kind, fields, open } => Some((kind, fields, open)),
+            _ => None,
+        }
+    }
+}

@@ -10,4 +10,5 @@ pub mod lines;
 pub mod server;
 pub mod tokens;
 
+pub use cyallo_air::{Options, ThreadError};
 pub use server::{ServerError, run, run_stdio};

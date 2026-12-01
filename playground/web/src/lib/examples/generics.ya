@@ -3,7 +3,7 @@
 
 /// A type built by a pure function, as in Zig.
 fn List(const T: type) -> type {
-    record { len: usize, items: [T; 16] }
+    record { len: usize, items: [16]T }
 }
 const IntList = List(i32);
 
@@ -33,7 +33,7 @@ fn max[T: Ord](a: T, b: T) -> T {
     if a > b { a } else { b }
 }
 
-fn contains[T: Eq + Hash](xs: &[T], x: &T) -> bool {
+fn contains[T: Eq + Hash](xs: &[]T, x: &T) -> bool {
     xs.iter().any(fn |y| y == x)
 }
 

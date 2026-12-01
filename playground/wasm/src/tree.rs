@@ -6,10 +6,11 @@
 
 use cyallo_lexer::{Interner, Span, Symbol};
 use cyallo_parser::ast::{
-    Ast, Attribute, Capture, CaptureTarget, Closure, ConstArg, ExprId, ExprKind, FieldInit,
-    FieldPat, File, GenericParam, ItemId, ItemKind, Label, List, LiteralRest, MatchArm, Param,
-    ParamKind, PatId, PatKind, Path, SegmentName, ShapeField, StmtId, StmtKind, TypeId, TypeKind,
-    UseTree, UseTreeKind, Variant, Visibility, WorldEntry, WorldEntryKind,
+    Ast, Attribute, BinaryTerm, Capture, CaptureTarget, Closure, ConstArg, ExprId, ExprKind,
+    FieldInit, FieldPat, File, GenericParam, GenericParamKind, IfArm, ItemId, ItemKind, Label,
+    List, LiteralRest, MatchArm, Param, ParamKind, PatId, PatKind, Path, SegmentName, ShapeField,
+    StmtId, StmtKind, TypeId, TypeKind, UseTree, UseTreeKind, Variant, Visibility, WorldEntry,
+    WorldEntryKind,
 };
 
 use crate::json::Json;
@@ -211,10 +212,12 @@ impl<'a> Converter<'a> {
                 .debug("kind", kind)
                 .child("value", self.expr(value)),
             ExprKind::Delete(place) => n("Delete").child("place", self.expr(place)),
-            ExprKind::Binary { op, lhs, rhs } => n("Binary")
-                .debug("op", op)
-                .child("lhs", self.expr(lhs))
-                .child("rhs", self.expr(rhs)),
+            ExprKind::Binary { first, rest } => {
+                n("Binary").child("first", self.expr(first)).children(
+                    "rest",
+                    self.ast.list(rest).iter().map(|t| self.binary_term(t)),
+                )
+            }
             ExprKind::Assign { op, place, value } => n("Assign")
                 .debug("op", op)
                 .child("place", self.expr(place))
@@ -243,6 +246,22 @@ impl<'a> Converter<'a> {
             ExprKind::Instantiate { target, args } => n("Instantiate")
                 .child("target", self.expr(target))
                 .children("args", self.const_args(args)),
+            ExprKind::ListInit {
+                target,
+                elements,
+                count,
+            } => n("ListInit")
+                .child("target", self.expr(target))
+                .children("elements", self.exprs(self.ast.list(elements)))
+                .opt_child("count", count.map(|c| self.expr(c))),
+            ExprKind::ObjectInit {
+                target,
+                fields,
+                rest,
+            } => n("ObjectInit")
+                .child("target", self.expr(target))
+                .children("fields", self.field_inits(self.ast.list(fields)))
+                .opt_child("rest", self.rest(rest)),
             ExprKind::Specialize { base, args } => n("Specialize")
                 .child("base", self.expr(base))
                 .children("args", self.const_args(args)),
@@ -260,13 +279,8 @@ impl<'a> Converter<'a> {
                 .opt_child("start", start.map(|s| self.expr(s)))
                 .opt_child("end", end.map(|s| self.expr(s))),
             ExprKind::Closure(closure) => self.closure(n("Closure"), &closure),
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => n("If")
-                .child("cond", self.expr(cond))
-                .child("then", self.expr(then))
+            ExprKind::If { arms, otherwise } => n("If")
+                .children("arms", self.ast.list(arms).iter().map(|a| self.if_arm(a)))
                 .opt_child("else", otherwise.map(|o| self.expr(o))),
             ExprKind::Let { pat, scrutinee } => n("Let")
                 .child("pat", self.pat(pat))
@@ -355,6 +369,9 @@ impl<'a> Converter<'a> {
             .map(|a| match *a {
                 ConstArg::Type(ty) => self.ty(ty),
                 ConstArg::Expr(e) => self.expr(e),
+                ConstArg::Lifetime(l) => {
+                    Node::new("Lifetime", l.span).str("name", self.text(l.span))
+                }
             })
             .collect()
     }
@@ -363,10 +380,23 @@ impl<'a> Converter<'a> {
         self.ast
             .list(list)
             .iter()
-            .map(|g| {
-                Node::new("GenericParam", g.span)
-                    .str("name", self.name(g.name.name))
-                    .opt_child("bound", g.bound.map(|b| self.ty(b)))
+            .map(|g| match g.kind {
+                GenericParamKind::Type { name, bound } => Node::new("GenericParam", g.span)
+                    .str("name", self.name(name.name))
+                    .opt_child("bound", bound.map(|b| self.ty(b))),
+                GenericParamKind::Lifetime { lifetime, outlives } => {
+                    Node::new("LifetimeParam", g.span)
+                        .str("name", self.text(lifetime.span))
+                        .str(
+                            "outlives",
+                            self.ast
+                                .list(outlives)
+                                .iter()
+                                .map(|l| self.text(l.span))
+                                .collect::<Vec<_>>()
+                                .join(" + "),
+                        )
+                }
             })
             .collect()
     }
@@ -420,7 +450,8 @@ impl<'a> Converter<'a> {
             let node = Node::new(ty, it.span);
             let node = match it.visibility {
                 Visibility::Pub => node.prop("pub", Prop::Bool(true)),
-                Visibility::Private => node,
+                Visibility::Priv => node.prop("priv", Prop::Bool(true)),
+                Visibility::Component => node,
             };
             node.children(
                 "attrs",
@@ -477,6 +508,7 @@ impl<'a> Converter<'a> {
                 .child("ty", self.ty(ty)),
             ParamKind::SelfShort(mode) => n("SelfParam").debug("mode", mode),
             ParamKind::SelfTyped(ty) => n("SelfParam").child("ty", self.ty(ty)),
+            ParamKind::Lifetime(l) => n("LifetimeParam").str("name", self.text(l.span)),
         }
     }
 
@@ -539,6 +571,18 @@ impl<'a> Converter<'a> {
             .str("target", target)
     }
 
+    fn binary_term(&self, t: &BinaryTerm) -> Node {
+        Node::new("BinaryTerm", t.span)
+            .debug("op", t.op)
+            .child("operand", self.expr(t.operand))
+    }
+
+    fn if_arm(&self, a: &IfArm) -> Node {
+        Node::new("IfArm", a.span)
+            .child("cond", self.expr(a.cond))
+            .child("then", self.expr(a.then))
+    }
+
     fn arm(&self, a: &MatchArm) -> Node {
         Node::new("Arm", a.span)
             .child("pat", self.pat(a.pat))
@@ -553,6 +597,7 @@ impl<'a> Converter<'a> {
     fn shape_field(&self, f: &ShapeField) -> Node {
         Node::new("ShapeField", f.span)
             .str("name", self.name(f.name.name))
+            .prop("priv", Prop::Bool(f.visibility == Visibility::Priv))
             .prop("optional", Prop::Bool(f.optional))
             .child("ty", self.ty(f.ty))
     }
@@ -563,12 +608,24 @@ impl<'a> Converter<'a> {
         let n = |ty| Node::new(ty, t.span);
         match t.kind {
             TypeKind::Error => n("Error"),
-            TypeKind::Path { path, args } => {
+            TypeKind::Path {
+                path,
+                args,
+                constraints,
+            } => {
                 let node = n("PathType").str("path", self.path(&path));
-                match args {
+                let node = match args {
                     Some(list) => node.children("args", self.const_args(list)),
                     None => node,
-                }
+                };
+                node.children(
+                    "constraints",
+                    self.ast.list(constraints).iter().map(|c| {
+                        Node::new("AssocConstraint", c.span)
+                            .str("name", self.name(c.name.name))
+                            .child("ty", self.ty(c.ty))
+                    }),
+                )
             }
             TypeKind::Paren(inner) => n("ParenType").child("inner", self.ty(inner)),
             TypeKind::Tuple(elems) => {
@@ -578,9 +635,16 @@ impl<'a> Converter<'a> {
                 .child("elem", self.ty(elem))
                 .child("len", self.expr(len)),
             TypeKind::Slice(elem) => n("SliceType").child("elem", self.ty(elem)),
-            TypeKind::Ref { mutable, inner } => n("RefType")
-                .prop("mutable", Prop::Bool(mutable))
-                .child("inner", self.ty(inner)),
+            TypeKind::Ref {
+                lifetime,
+                mutable,
+                inner,
+            } => match lifetime {
+                Some(l) => n("RefType").str("lifetime", self.text(l.span)),
+                None => n("RefType"),
+            }
+            .prop("mutable", Prop::Bool(mutable))
+            .child("inner", self.ty(inner)),
             TypeKind::Pointer { kind, inner } => n("PointerType")
                 .debug("kind", kind)
                 .child("inner", self.ty(inner)),
@@ -592,20 +656,31 @@ impl<'a> Converter<'a> {
                 "entries",
                 self.ast.list(entries).iter().map(|e| self.world_entry(e)),
             ),
-            TypeKind::Shape { kind, fields, open } => n("ShapeType")
+            TypeKind::Shape {
+                kind,
+                fields,
+                open,
+                non_exhaustive,
+            } => n("ShapeType")
                 .debug("kind", kind)
                 .prop("open", Prop::Bool(open))
+                .prop("non_exhaustive", Prop::Bool(non_exhaustive))
                 .children(
                     "fields",
                     self.ast.list(fields).iter().map(|f| self.shape_field(f)),
                 ),
-            TypeKind::Enum(variants) => n("EnumType").children(
-                "variants",
-                self.ast.list(variants).iter().map(|v| self.variant(v)),
-            ),
-            TypeKind::Trait(items) => {
-                n("TraitType").children("items", self.items(self.ast.list(items)))
-            }
+            TypeKind::Enum {
+                variants,
+                non_exhaustive,
+            } => n("EnumType")
+                .prop("non_exhaustive", Prop::Bool(non_exhaustive))
+                .children(
+                    "variants",
+                    self.ast.list(variants).iter().map(|v| self.variant(v)),
+                ),
+            TypeKind::Trait { supertraits, items } => n("TraitType")
+                .children("supertraits", self.types(self.ast.list(supertraits)))
+                .children("items", self.items(self.ast.list(items))),
             TypeKind::Routine { kind, params, ret } => n("RoutineType")
                 .debug("kind", kind)
                 .children("params", self.types(self.ast.list(params)))

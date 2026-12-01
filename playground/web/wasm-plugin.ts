@@ -20,8 +20,10 @@ const OUT_DIR = path.join(WEB, "src/lib/wasm");
 function buildWasm() {
   execFileSync(
     "cargo",
-    ["build", "--release", "--target", TARGET, "--manifest-path", path.join(CRATE, "Cargo.toml")],
-    { stdio: "inherit" },
+    ["build", "--release", "--target", TARGET],
+    // Run from the crate: Cargo reads its `.cargo/config.toml` (the stack
+    // size, SIMD) from the current directory, not from the manifest's.
+    { cwd: CRATE, stdio: "inherit" },
   );
   mkdirSync(OUT_DIR, { recursive: true });
   copyFileSync(BUILT, path.join(OUT_DIR, "cyallo_playground.wasm"));

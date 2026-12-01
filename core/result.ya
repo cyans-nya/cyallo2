@@ -1,10 +1,18 @@
 //! Results of operations that can fail.
 //!
-//! OPEN: error handling is not designed yet (`docs/design_note.md`, "Not
-//! yet designed"): in particular which types implement `Try`, so `?`
-//! works on them. `Result` is shaped as in Rust until then.
+//! `?` works on a `Result` as in Rust: in a routine that gives a
+//! `Result(U, F)`, `?` on a `Result(T, E)` gives the value, or returns the
+//! error converted with `From(E)` (`docs/design_note.md`, "Error
+//! handling").
+
+use crate::convert::From;
+use crate::ops::{ControlFlow, FromResidual, Try};
+use crate::option::Option;
 
 /// `Ok(value)` or `Err(error)`.
+///
+/// `delete` gives one (the lang item `<lang Result>`).
+#[lang = "Result"]
 pub fn Result(const T: type, const E: type) -> type {
     enum { Ok: T, Err: E }
 }
@@ -21,5 +29,72 @@ impl[T, E] Result(T, E) {
     /// True for `Err`.
     pub fn is_err(&self) -> bool {
         !self.is_ok()
+    }
+
+    /// The value, if there is one. An error is dropped.
+    pub fn ok(self) -> Option(T) {
+        match self {
+            Self::Ok(value) => Option::Some(value),
+            Self::Err(_) => Option::None,
+        }
+    }
+
+    /// The error, if there is one. A value is dropped.
+    pub fn err(self) -> Option(E) {
+        match self {
+            Self::Ok(_) => Option::None,
+            Self::Err(error) => Option::Some(error),
+        }
+    }
+
+    /// `other` if this is `Ok`, else this error.
+    pub fn and[U](self, other: Result(U, E)) -> Result(U, E) {
+        match self {
+            Self::Ok(_) => other,
+            Self::Err(error) => Result::Err(error),
+        }
+    }
+
+    /// This value if there is one, else `other`.
+    pub fn or[F](self, other: Result(T, F)) -> Result(T, F) {
+        match self {
+            Self::Ok(value) => Result::Ok(value),
+            Self::Err(_) => other,
+        }
+    }
+
+    /// The value, or `default` for an error.
+    pub fn unwrap_or(self, default: T) -> T {
+        match self {
+            Self::Ok(value) => value,
+            Self::Err(_) => default,
+        }
+    }
+}
+
+/// `?` on a `Result` gives the value, or returns the error.
+impl[T, E] Try for Result(T, E) {
+    const Output = T;
+    const Residual = Result(never, E);
+
+    fn from_output(output: T) -> Self {
+        Self::Ok(output)
+    }
+
+    fn branch(self) -> ControlFlow(Result(never, E), T) {
+        match self {
+            Self::Ok(value) => ControlFlow::Continue(value),
+            Self::Err(error) => ControlFlow::Break(Result::Err(error)),
+        }
+    }
+}
+
+/// What `?` returns from a routine that gives a `Result(T, F)`: the error,
+/// converted with `From(E)`.
+impl[T, E, F: From(E)] FromResidual(Result(never, E)) for Result(T, F) {
+    fn from_residual(residual: Result(never, E)) -> Self {
+        match residual {
+            Result::Err(error) => Self::Err(F::from(error)),
+        }
     }
 }

@@ -1,5 +1,6 @@
 //! Labels, `break` and `continue`: which loop or block each one leaves,
-//! and the rules Rust checks for them.
+//! and the rules Rust checks for them. Also that a `return` has a routine
+//! or closure to leave.
 //!
 //! *Assumed (follows Rust):*
 //!
@@ -13,6 +14,8 @@
 //!   an error (E0695), and so is one in a `while` condition (E0590).
 //! - Labels don't reach into closures, items or the expressions inside
 //!   types.
+//! - `return`, and so `?`, must be in the body of a routine or closure
+//!   (E0572), not in a `const`'s value or an expression inside a type.
 //!
 //! The loops are found in HIR's desugared form: a `while` is a `loop` whose
 //! body is an `if` marked with the `while` desugaring, and a `for` is a
@@ -29,6 +32,7 @@ use cyallo_lexer::Span;
 
 use crate::error::{AirError, LoopKind};
 use crate::program::{FileId, Program, to_index};
+use crate::res::DefId;
 
 /// Where each `break` and `continue` goes.
 #[derive(Debug, Default)]
@@ -51,25 +55,36 @@ enum Frame {
     Block { id: ExprId, label: Span },
     /// The condition of a `while`: an unlabeled jump can't come from here.
     WhileCondition,
-    /// A closure, an item or a type: nothing outside is visible.
+    /// An item or a type: nothing outside is visible, and there is nothing
+    /// to `return` from.
     Barrier,
+    /// The body of a routine or closure: nothing outside is visible, and a
+    /// `return` leaves it.
+    Body,
 }
 
 /// Checks every jump in every file.
 pub fn check(program: &Program, errors: &mut Vec<AirError>) -> Jumps {
     let mut jumps = Jumps::default();
     for (index, file) in program.files.iter().enumerate() {
-        let mut walker = Walker {
-            hir: &file.hir,
-            source: file.source.bytes(),
-            file: FileId(to_index(index)),
-            frames: Vec::new(),
-            jumps: &mut jumps,
-            errors,
-        };
-        walker.items(file.root.items);
+        let id = FileId(to_index(index));
+        Walker::new(program, id, &mut jumps, errors).items(file.root.items);
     }
     jumps
+}
+
+/// Checks every jump and `return` in one item written in a module. A `mod`
+/// is left out: its items are the child module's.
+pub(crate) fn check_item(
+    program: &Program,
+    def: DefId,
+    jumps: &mut Jumps,
+    errors: &mut Vec<AirError>,
+) {
+    let kind = program.file(def.file).hir.item(def.item).kind;
+    if !matches!(kind, ItemKind::Mod { .. }) {
+        Walker::new(program, def.file, jumps, errors).item(def.item);
+    }
 }
 
 struct Walker<'a> {
@@ -81,7 +96,24 @@ struct Walker<'a> {
     errors: &'a mut Vec<AirError>,
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
+    fn new(
+        program: &'a Program,
+        file: FileId,
+        jumps: &'a mut Jumps,
+        errors: &'a mut Vec<AirError>,
+    ) -> Self {
+        let source = program.file(file);
+        Self {
+            hir: &source.hir,
+            source: source.source.bytes(),
+            file,
+            frames: Vec::new(),
+            jumps,
+            errors,
+        }
+    }
+
     /// Runs `f` with `frame` on top.
     fn with(&mut self, frame: Frame, f: impl FnOnce(&mut Self)) {
         self.frames.push(frame);
@@ -122,12 +154,13 @@ impl Walker<'_> {
                         cyallo_hir::hir::ParamKind::Value { ty, .. }
                         | cyallo_hir::hir::ParamKind::Const { ty, .. }
                         | cyallo_hir::hir::ParamKind::SelfTyped(ty) => w.ty(ty),
-                        cyallo_hir::hir::ParamKind::SelfShort(_) => {}
+                        cyallo_hir::hir::ParamKind::SelfShort(_)
+                        | cyallo_hir::hir::ParamKind::Lifetime(_) => {}
                     }
                 }
                 w.opt_ty(routine.ret);
                 if let Some(body) = routine.body {
-                    w.expr(body);
+                    w.with(Frame::Body, |w| w.expr(body));
                 }
             }
             ItemKind::Impl {
@@ -157,9 +190,14 @@ impl Walker<'_> {
         let kind = self.hir.ty(id).kind;
         self.with(Frame::Barrier, |w| match kind {
             TypeKind::Error => {}
-            TypeKind::Path { args, .. } => {
+            TypeKind::Path {
+                args, constraints, ..
+            } => {
                 if let Some(args) = args {
                     w.const_args(args);
+                }
+                for constraint in w.hir.list(constraints).to_vec() {
+                    w.ty(constraint.ty);
                 }
             }
             TypeKind::Paren(inner)
@@ -181,12 +219,12 @@ impl Walker<'_> {
                     w.ty(field.ty);
                 }
             }
-            TypeKind::Enum(variants) => {
+            TypeKind::Enum { variants, .. } => {
                 for variant in w.hir.list(variants).to_vec() {
                     w.opt_ty(variant.payload);
                 }
             }
-            TypeKind::Trait(items) => w.items(items),
+            TypeKind::Trait { items, .. } => w.items(items),
             TypeKind::World(entries) => {
                 for entry in w.hir.list(entries).to_vec() {
                     match entry.kind {
@@ -213,6 +251,7 @@ impl Walker<'_> {
             match arg {
                 ConstArg::Type(ty) => self.ty(ty),
                 ConstArg::Expr(expr) => self.with(Frame::Barrier, |w| w.expr(expr)),
+                ConstArg::Lifetime(_) => {}
             }
         }
     }
@@ -241,8 +280,10 @@ impl Walker<'_> {
                 self.expr(value);
                 self.expr(count);
             }
+            // An initializer's target is a path: no jumps in it.
             ExprKind::AnonLiteral { fields, rest }
-            | ExprKind::TypedLiteral { fields, rest, .. } => {
+            | ExprKind::TypedLiteral { fields, rest, .. }
+            | ExprKind::ObjectInit { fields, rest, .. } => {
                 for field in self.hir.list(fields).to_vec() {
                     if let Some(value) = field.value {
                         self.expr(value);
@@ -252,9 +293,11 @@ impl Walker<'_> {
                     self.expr(base);
                 }
             }
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.expr(lhs);
-                self.expr(rhs);
+            ExprKind::Binary { first, rest } => {
+                self.expr(first);
+                for term in self.hir.list(rest).to_vec() {
+                    self.expr(term.operand);
+                }
             }
             ExprKind::Assign { place, value, .. } => {
                 self.expr(place);
@@ -284,6 +327,17 @@ impl Walker<'_> {
                 self.expr(target);
                 self.const_args(args);
             }
+            ExprKind::ListInit {
+                target,
+                elements,
+                count,
+            } => {
+                self.expr(target);
+                self.exprs(elements);
+                if let Some(count) = count {
+                    self.expr(count);
+                }
+            }
             ExprKind::Specialize { base, args } => {
                 self.expr(base);
                 self.const_args(args);
@@ -293,28 +347,26 @@ impl Walker<'_> {
                 self.expr(base);
                 self.expr(index);
             }
-            ExprKind::Closure(closure) => self.with(Frame::Barrier, |w| {
+            ExprKind::Closure(closure) => self.with(Frame::Body, |w| {
                 for param in w.hir.list(closure.params).to_vec() {
                     w.opt_ty(param.ty);
                 }
                 w.opt_ty(closure.ret);
                 w.expr(closure.body);
             }),
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            ExprKind::If { arms, otherwise } => {
                 let while_condition = matches!(
                     expr.desugaring,
                     Some(Desugaring::WhileLoop | Desugaring::WhileLet)
                 );
-                if while_condition {
-                    self.with(Frame::WhileCondition, |w| w.expr(cond));
-                } else {
-                    self.expr(cond);
+                for arm in self.hir.list(arms).to_vec() {
+                    if while_condition {
+                        self.with(Frame::WhileCondition, |w| w.expr(arm.cond));
+                    } else {
+                        self.expr(arm.cond);
+                    }
+                    self.expr(arm.then);
                 }
-                self.expr(then);
                 if let Some(otherwise) = otherwise {
                     self.expr(otherwise);
                 }
@@ -400,9 +452,29 @@ impl Walker<'_> {
                 if let Some(value) = value {
                     self.expr(value);
                 }
+                if !self.in_body() {
+                    let (file, span) = (self.file, expr.span);
+                    // The `return` of a `?` is not in the source.
+                    self.error(match expr.desugaring {
+                        Some(Desugaring::QuestionMark) => {
+                            AirError::QuestionOutsideRoutine { file, span }
+                        }
+                        _ => AirError::ReturnOutsideRoutine { file, span },
+                    });
+                }
             }
             ExprKind::Type(ty) => self.ty(ty),
         }
+    }
+
+    /// True if a `return` here has a routine or closure to leave.
+    fn in_body(&self) -> bool {
+        let barrier = self
+            .frames
+            .iter()
+            .rev()
+            .find(|frame| matches!(frame, Frame::Barrier | Frame::Body));
+        matches!(barrier, Some(Frame::Body))
     }
 
     /// Finds where a jump goes, and checks it.
@@ -434,7 +506,7 @@ impl Walker<'_> {
         let name = self.label_text(label.span).to_vec();
         for frame in self.frames.iter().rev() {
             match *frame {
-                Frame::Barrier => break,
+                Frame::Barrier | Frame::Body => break,
                 Frame::Loop {
                     id,
                     label: Some(l),
@@ -466,7 +538,7 @@ impl Walker<'_> {
             Frame::Loop { id, kind, .. } => Ok((id, kind)),
             Frame::Block { .. } => Err(AirError::UnlabeledJumpInLabeledBlock { file, span }),
             Frame::WhileCondition => Err(AirError::JumpInWhileCondition { file, span }),
-            Frame::Barrier => Err(match jump {
+            Frame::Barrier | Frame::Body => Err(match jump {
                 Jump::Break { .. } => AirError::BreakOutsideLoop { file, span },
                 Jump::Continue => AirError::ContinueOutsideLoop { file, span },
             }),

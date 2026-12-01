@@ -24,7 +24,7 @@ use cyallo_parser::ast::{self, BinaryOp, ExprKind as A};
 
 use super::{JumpScope, Lowerer};
 use crate::hir::{
-    BindingMode, BindingName, ExprId, ExprKind, FieldInit, FieldName, GenLocal, Label, List,
+    BindingMode, BindingName, ExprId, ExprKind, FieldInit, FieldName, GenLocal, IfArm, Label, List,
     MatchArm, PatId, PatKind, PathRef, RangeKind, Safety, StmtId, StmtKind, UnaryOp,
 };
 use crate::lang::{Desugaring, LangField, LangItem};
@@ -197,10 +197,14 @@ impl Lowerer<'_> {
             mark,
         );
         let otherwise = self.gen_block(List::EMPTY, stop, span, mark);
+        let arms = self.list(vec![IfArm {
+            cond,
+            then: body,
+            span,
+        }]);
         let test = self.gen_expr(
             ExprKind::If {
-                cond,
-                then: body,
+                arms,
                 otherwise: Some(otherwise),
             },
             span,
@@ -226,7 +230,7 @@ impl Lowerer<'_> {
     /// | `a..` | `<lang RangeFrom>{ start: a }` |
     /// | `..b` | `<lang RangeTo>{ end: b }` |
     /// | `..=b` | `<lang RangeToInclusive>{ last: b }` |
-    /// | `..` | `<lang RangeFull>` |
+    /// | `..` | `<lang RangeFull>{}` |
     ///
     /// `a..=` and `..=` without an end are parse errors, already reported;
     /// they lower to an `Error` node.
@@ -240,10 +244,8 @@ impl Lowerer<'_> {
         const MARK: Desugaring = Desugaring::RangeLiteral;
         let (item, end_field) = match (kind, start, end) {
             (RangeKind::Inclusive, _, None) => return self.user_expr(ExprKind::Error, span),
-            (RangeKind::HalfOpen, None, None) => {
-                let path = ExprKind::Path(PathRef::Lang(LangItem::RangeFull));
-                return self.gen_expr(path, span, MARK);
-            }
+            // A literal like the others: the bare name would be the type.
+            (RangeKind::HalfOpen, None, None) => (LangItem::RangeFull, LangField::End),
             (RangeKind::HalfOpen, Some(_), Some(_)) => (LangItem::Range, LangField::End),
             (RangeKind::HalfOpen, Some(_), None) => (LangItem::RangeFrom, LangField::End),
             (RangeKind::HalfOpen, None, Some(_)) => (LangItem::RangeTo, LangField::End),
@@ -363,11 +365,12 @@ impl Lowerer<'_> {
     fn has_let(&self, id: ast::ExprId) -> bool {
         match self.ast.expr(id).kind {
             A::Let { .. } => true,
-            A::Binary {
-                op: BinaryOp::And,
-                lhs,
-                rhs,
-            } => self.has_let(lhs) || self.has_let(rhs),
+            A::Binary { first, rest } => {
+                let terms = self.ast.list(rest);
+                // A run's operators share a level, so the first one tells.
+                terms.first().is_some_and(|term| term.op == BinaryOp::And)
+                    && (self.has_let(first) || terms.iter().any(|term| self.has_let(term.operand)))
+            }
             _ => false,
         }
     }

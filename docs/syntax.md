@@ -1,26 +1,31 @@
 # Syntax
 
-The surface syntax the parser needs. The base is Rust's syntax; where Cyallo differs, the reason is given. Questions S1–S27 were settled by taking every suggestion of the first draft, and S4, S28 and S29 later with the [traits and generics](./design_note.md#traits-and-generics) and [components](./design_note.md#components-and-core) design. Their numbers are kept, so other documents can refer to them, and a new syntax question gets the next unused number (S31). The few points still open are listed at the end.
+The surface syntax the parser needs. The base is Rust's syntax; where Cyallo differs, the reason is given. Questions S1–S27 were settled by taking every suggestion of the first draft, and S4, S28 and S29 later with the [traits and generics](./design_note.md#traits-and-generics) and [components](./design_note.md#components-and-core) design, S31 and S32 with initializers, and S34 with associated-const bounds, S35 with visibility, S36 with keywords as names, S37 with Zig-style arrays, S38 with reference types as values, and S16 with lifetimes. Their numbers are kept, so other documents can refer to them, and a new syntax question gets the next unused number (S39). The few points still open are listed at the end.
 
 ## From the rest of the design
 
 Gathered from the [design note](./design_note.md) and the [open questions](./open_questions.md):
 
-- **Literals are Zig-style.** `.{ .. }` takes its type from context, and `Type{ .. }` names it.
+- **Literals are Zig-style.** `.{ .. }` takes its type from context, and `Type{ .. }` names it. Both are the language's own initializers, and a type can't change what they do ([Initializers](#initializers) are the forms it can).
 - **Allocation is a prefix:** `gc .{ .. }`, `rc .{ .. }`.
-- **Pointer types are prefix words:** `gc T`, `rc T`, `weak gc T`, `weak rc T`, `pinned gc T`, `indirect gc T`.
+- **Lifetimes are written as in Rust** (S16, Q33): `&'a T`, `&'a mut T`, with Rust's elision and `'_`. An ordinary routine or `impl` declares its lifetimes in the brackets with its inferred parameters: `fn first['a, T](xs: &'a List(T)) -> &'a T`, with outlives bounds as `['a, 'b: 'a]`. A type-building `fn` takes one as a bare parameter, `fn Parser('a, const T: type) -> type`, and a use passes one positionally, `Parser('a, i32)`. There is no `'static`. Labels use the same token.
+- **Pointer types are prefix words:** `gc T`, `rc T`, `weak gc T`, `weak rc T`, `pinned gc T`, `indirect gc T`, and `frozen gc T` (Q34), a `gc` object that never changes, which tasks may share. `frozen gc value` allocates one.
+- **Arrays and slices are written as Zig writes them** (S37): `[N]u8` is an array and `[]u8` a slice, read left to right like the pointer words, so `[3][4]f32` is three rows of four. A slice is unsized, like `utf8`, so it is written behind a reference: `&[]u8`, `&mut []u8`; a pointer is always marked with `&`. Rust's `[u8; N]` and `[u8]` are errors with a fix. An array literal is unchanged: `[1, 2]`, and `[0; 16]` repeats.
+- **Where an expression starts, `[` is an array type if a type follows the brackets** (S37), so `List([4]u8)` passes a type and `List([1, 2])` a value; `[a][b]` is indexing. `(` after the brackets is a call on an array literal, and `&` starts a type.
+- **A reference type can stand where a value goes** (S38), as other types can: `const Item = &'a T;`, `const Bytes = &[]u8;`. A lifetime after `&` makes it a type when parsed, since no value has one; without a lifetime, `&T` and `&mut T` parse as references, and checking reads them as types when `T` is a type.
+- **Brackets right after `impl` are generics** (S37), so an `impl` for an array or slice type puts it in parentheses: `impl ([]u8) { .. }`. Written without them, it is an error with a fix.
 - **Shape types:** `record { a: T }`, `object { a: T }`, `dynamic { a: T, b?: U }` (closed) and `dynamic { a?: T, .. }` (open).
 - **Two kinds of routine:** `fn` (pure) and `proc` (general).
 - **Parameters known during checking** are marked `const`: `fn List(const T: type) -> type`.
 - **Type aliases are `const` items:** `const Meters = f64;`. `type` is a built-in type name, not a keyword.
 - **Modules** come from explicit `mod` declarations.
 - **Range literals** follow Rust's `core::range` types.
-- **Lexical rules** (identifiers, numbers, strings, comments) are in the lexer.
+- **Lexical rules** (identifiers, numbers, strings, comments) are in the lexer. Block comments nest, as in Rust.
 
 ## Statements and blocks
 
 - **Statements end with `;`** (S1), as in Rust. Newlines carry no meaning.
-- **A block's last expression without `;` is its value** (S2). `return` leaves early.
+- **A block's last expression without `;` is its value** (S2). `return` leaves early. It belongs in the body of a routine or closure, and so does `?`: a `const`'s value and an expression inside a type have nothing to return from.
 
 ```rust
 fn area(w: u32, h: u32) -> u32 { w * h }
@@ -53,7 +58,7 @@ impl Logger for Console {
 }
 ```
 
-- **`self` parameters** (S8): Rust's shorthand `self`, `&self`, `&mut self`, and the explicit form `self: T` for other receivers, such as `self: gc Self`.
+- **`self` parameters** (S8): Rust's shorthand `self`, `&self`, `&mut self`, and the explicit form `self: T` for other receivers, such as `self: gc Self`. Using `self` in a routine without one of these is an error.
 - **A trait used as a type is `dyn Trait`** (S6): `&dyn Logger`, `gc dyn Logger`. It reads like `dynamic { .. }`, its structural counterpart, and shows that calls go through a vtable.
 
 ## Generics
@@ -62,12 +67,17 @@ impl Logger for Console {
 
 - **A bound is written as the parameter's type:** `const T: Ord`, or `const T: Eq + Hash` for several. `type` is the bound with no requirements. No `where` clause.
 - **Inferred parameters go in brackets** after the name, explicit ones in the parentheses. `[T: Ord]` is shorthand for an inferred `const T: Ord`.
-- **Explicit instantiation is `::[..]`**, Rust's turbofish with brackets, on a path or a method name. `::` means "resolved statically", and instantiation is.
+- **Explicit instantiation is `::[..]`**, Rust's turbofish with brackets, on a path or a method name. `::` means "resolved statically", and instantiation is. After a path in an expression it instantiates only when `(` follows the `]`; otherwise it is a [list initializer](#initializers) (S31).
+- **Rust's `::<..>` is an error** that says to write `::[..]`. After a type, `<..>`, `::<..>` and `::[..]` are errors that say its arguments go in parentheses: `List(i32)`.
 - **A plain `e[..]` is always indexing.** The parser and the checker never have to guess whether brackets instantiate.
-- **Generic `impl` blocks** take their parameters the same way: `impl[T: Display] Display for List(T)`. *Assumed:* brackets after `impl` are a slice type instead when `{` or `for` directly follows the closing `]`, so `impl [u8] { .. }` is an `impl` for `[u8]`.
+- **In a type, an argument of a type-building call is read as a type** unless it starts with a literal, `-` or `{`: `Buf(16)` passes a value, `Buf(N)` a path.
+- **Words that can only start a type** (`record`, `enum`, `trait`, `dyn` and so on) are also allowed in expression position, as the value of a type-building `fn`.
+- **A bound can constrain an associated `const`** (S34): `Iterator[Item = T]`, Rust's `Iterator<Item = T>` with brackets, the same swap as for generics. It is accepted after a path in a type, so `fn sum[I: IntoIterator[Item = i64]](xs: I)` and `const IntoIter: Iterator[Item = Self::Item];`. Brackets after a trait never mean a call, so it combines with a trait-building `fn`'s arguments: `From(T)[Item = X]`. Rejected: the call-style `Iterator(Item = T)`, which reads as a call though `Iterator` is not a `fn`, and the literal-style `Iterator .{ Item: T }`. The parser reports `Iterator(Item = T)` with an error that suggests the brackets, and reads it as the constraint it meant.
+- **A trait names the traits it requires after a colon** (S30), as Rust's `trait Ord: Eq`: `const Ord = trait: Eq { .. }`, and `trait: Eq + Hash { .. }` for several.
+- **Generic `impl` blocks** take their parameters the same way: `impl[T: Display] Display for List(T)`. Brackets right after `impl` are always generics (S37).
 
 ```rust
-fn List(const T: type) -> type { record { len: usize, items: [T; 16] } }
+fn List(const T: type) -> type { record { len: usize, items: [16]T } }
 const IntList = List(i32);
 
 fn max[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
@@ -78,6 +88,16 @@ let n = text.parse::[u32]();   // on a method
 
 **`e.[..]` is dynamic specialization** (S28): it calls the `Specialize` trait, as `e[..]` calls the indexing trait. It is the runtime counterpart of `::[..]`. Its details are open ([Q21](./open_questions.md#q21-specialize)).
 
+## Initializers
+
+Two forms let a type say how it is built from what is written. Which trait or lang item they call, and with what signature, is open ([Q27](./open_questions.md#q27-user-defined-initializers)).
+
+- **`Path::[a, b, c]` is a list initializer** (S31), such as `Vec::[1, 2, 3]` or `Vec::[]`.
+- **It is told apart from instantiation by syntax alone:** with `(` after the `]`, `::[..]` instantiates a generic routine and calls it (`max::[i64](1, 2)`). Anything else is a list. To call what a list gives, put the list in parentheses: `(Vec::[a, b])()`.
+- **`Path::{ .. }` is a user-defined initializer** (S32), such as `Params::{ foo: true, bar: 42u8 }`. The type handles what is in the braces and returns a value, like a function call written another way. `Path{ .. }` without `::` stays the language's own literal.
+- A `{` after `::` can't start a block, so `::{ .. }` needs no parentheses in the head of `if`, `while`, `match` or `for`.
+- *Assumed:* the braces of `::{ .. }` take what a literal takes, including the `foo` shorthand and `..base`. Neither form is a pattern.
+
 ## Tokens
 
 - **`.{` is one token** (S9), made only when the two bytes are adjacent. `. {` is `.` then `{`.
@@ -87,17 +107,19 @@ let n = text.parse::[u32]();   // on a method
 ## Operators
 
 - **Precedence is Rust's** (S12). `as?` binds like `as`. The postfix `?` propagates an error, as in Rust. Comparisons don't chain: `a < b < c` is an error.
-- **`delete` is a prefix keyword** (S13): `delete o.score` gives `Result<Option<T>, Fixed>`. The field is written as a field, so the compiler checks it against the view.
+- **A postfix after a cast needs parentheses**, as in Rust: `(v as? T)?`, since `v as? T?` is an error.
+- **`gc` and `rc` bind like the other prefix operators:** `gc a + b` is `(gc a) + b`.
+- **`delete` is a prefix keyword that takes a field path** (S13): `delete o.score` gives `Result<Option<T>, Fixed>`. Its operand is a path and then `.name`s, never a general expression, so what follows applies to the delete: `delete o.score?` is `(delete o.score)?`. The field is written as a field, so the compiler checks it against the view. Any other operand is an error.
 - **Pinning and indirect roots are `std` functions** (S14): `std::gc::pin(x)`, `std::gc::indirect(x)`. They need no keywords.
 
 ## Closures
 
-**A closure says whether it is a `fn` or a `proc`** (S15), with Rust's short body. Purity is part of a routine's type, so it stays visible.
+**A closure says whether it is a `fn` or a `proc`** (S15), with Rust's short body. Purity is part of a routine's type, so it stays visible. Rust's bare `|x| x` is an error that says so, also right after `return` or `break`.
 
 **Captures are explicit for `proc` closures, implicit for `fn` closures:**
 
 - **A `fn` closure captures implicitly, by copy.** It can't read `gc`, `rc`, `dynamic` or `object`, or take `&mut`, so it can only capture plain data, and there's no authority in it to audit.
-- **A `proc` closure lists every capture**, each with its mode: `x` (by value), `&x`, `&mut x`, or `weak x` (for a `gc` or `rc` pointer). A variable not in the list can't be used in the body. An empty list is written `[]`.
+- **A `proc` closure lists every capture**, each with its mode: `x` (by value), `&x`, `&mut x`, or `weak x` (for a `gc` or `rc` pointer). A variable not in the list can't be used in the body, and the list names each one once, whatever the mode. An empty list is written `[]`.
 
 ```rust
 let factor = 3;
@@ -113,32 +135,44 @@ Why: a `proc` closure is a capability. Whatever it captures, it can use (a file 
 
 - **Bindings** (S21): Rust's `let x = ..;`, `let mut x = ..;`, `let .. else`, `if let` and `while let`.
 - **Control flow** (S22): Rust's `if`, `match` (with guards and or-patterns), `loop`, `while` and `for x in ..`. All are expressions.
+- **`let` in conditions:** in the condition of `if` and `while` and in a `match` guard, as in Rust, joined only with `&&`: `Some(a) if let Some(b) = a && b > 0 => ..`.
+- **A `match` arm whose body starts with a block ends after it**, as a statement does, so the comma can be left out. Only `.` and `?` continue it.
+- **`Path{ .. }` is not a literal in the head** of `if`, `while`, `match` and `for`, where `{` starts the body, as in Rust. Parentheses allow it there. `.{` is never ambiguous.
 - **Loop labels** (S16): Rust's `'outer: loop { break 'outer; }`.
 - **Patterns** (S23): Rust's bindings, `_`, literals, ranges, tuples, `Variant(p)`, `Type{ field, .. }`, `.{ field, .. }` (following the literal syntax), or-patterns, `ref` / `ref mut`, and `@` bindings.
+- **What a pattern may not do**, as in Rust: bind a name twice (nor may a routine's or closure's parameters), or have alternatives that bind different names, or bind one name differently (`ref x | x`). `..` stands once in a tuple or variant pattern, and nowhere else. Only a number can be negated.
 
 ## Modules and items
 
-- **Paths and imports** (S17): Rust's `mod foo;`, `use a::b;`, `use a::{b, c};`, `a::b::c`, and the path roots `crate::`, `super::` and `self::`.
-- **Visibility** (S18): `pub` only. No `pub(crate)` or `pub(super)`.
-- **Attributes** (S19): Rust's `#[name(..)]` and `#[name = literal]` on items, for example for tests, native declarations, whether a native function may block, and lang items in `core` (`#[lang = "Range"]`).
-- **Entry point** (S20): the entry file declares `proc main()`. The top level allows only declarations (`const`, `fn`, `proc`, `mod`, `use`, `impl`), not statements.
+- **Paths and imports** (S17): Rust's `mod foo;`, `use a::b;`, `use a::{b, c};`, `a::b::c`, and the path roots `crate::`, `super::` and `self::`. After `::`, a keyword is a plain name, so `std::gc::pin` needs no raw identifier.
+- **A `use` in a block** works as in Rust: its names are visible in the whole block and in the items nested there, as the block's items are. A module can't be declared in a block.
+- **A `use` must name something:** `use *;`, `use {};`, `use self;`, `use crate;` and `use super;` are errors. It imports modules, items and variants that are there: not a variant an enum doesn't have, nor an associated item.
+- **Visibility** (S18): three levels. An unmarked item is visible everywhere in its own component. `pub` exports it to other components. `priv` restricts it to its module and the modules inside it. There is no `pub(crate)` or `pub(super)`. `pub` and `priv` are not allowed on trait members, trait implementations or world entries.
+- **Fields take their record's visibility** (S18): a field of a named `record { .. }` or `object { .. }` is visible wherever the record is, unless marked `priv`: `record { priv bytes: Vec(u8) }`. `pub` on a field is an error, since a field can't be more visible than its record. `dynamic { .. }` fields take no marker, and neither do the fields of an inline structural record, which belongs to no module. An enum's variants take the enum's visibility, and `pub` or `priv` on one is an error.
+- **A type that may grow** (S35) ends its members with `_`, as Zig's non-exhaustive enums do: `record { x: f64, _ }`, `object { name: Utf8, _ }`, `enum { A, B, _ }`. Other components can't build such a record with a literal, and their patterns on it need `..`; a `match` on such an enum needs a catch-all. Nothing may follow the `_`. Only a named record takes one. In `dynamic { .. }`, `_` is an error that suggests `..`, which is how a view allows more fields.
+- **Attributes** (S19): Rust's `#[name(..)]` and `#[name = literal]` on items, for example for tests, native routines (`#[native]`, or `#[native(blocking)]` for one that may block), and lang items in `core` (`#[lang = "Range"]`), which only `core` may bind.
+- **A native routine has no body:** `#[native] pub fn panic(kind: PanicKind, message: Utf8) -> never;`. Only the built-in components (`core`, `std`, `raw`) may declare one.
+- **Entry point** (S20): a program to be run declares `proc main()` in its entry file. The host that runs it asks for it and checks it; checking a program doesn't require one. The top level allows only declarations (`const`, `fn`, `proc`, `mod`, `use`, `impl`), not statements.
 - **No `async` or `await`** (S24). Tasks are M:N, and a blocking call parks the task, as in Go, so code needs no `async` colouring.
-- **`unsafe { .. }` blocks** (S25) are needed to call the `unsafe` component, so the dangerous places are easy to find, and a host can refuse untrusted code containing any.
+- **`unsafe { .. }` blocks** (S25) are needed to call the `raw` component, so the dangerous places are easy to find, and a host can refuse untrusted code containing any. **A `proc` can be `unsafe proc`**, when its caller has to guarantee something the compiler can't check, and calling it then needs an `unsafe` block. The routine type says so too: `unsafe proc(..)`. *Assumed (as in Rust 2024):* the body of an `unsafe proc` still needs its own `unsafe` blocks. **A `fn` is never unsafe**, since unchecked operations are all `proc`s. `unsafe fn` and `unsafe impl` are errors, and so is an `unsafe` block in a `fn`, a `fn` closure or a `const` declaration: the innermost routine, closure or `const` decides.
 
-- **Worlds** (S29) are `const` items: `const Extension = world { import std::io; export proc activate(..) -> ..; };`. `world`, `import`, `export` and `include` are contextual words, meaningful only inside `world { .. }`. A component names its world with an attribute in its entry file, `#![world(host_sdk::Extension)]`. *Assumed:* this is an inner attribute, Rust's `#![..]`, allowed only at the start of a file. *Assumed (from old cyallo):* `import path as name;` renames an import, and `import path { fn f(..) -> T; }` lists the members the component may use.
+- **Worlds** (S29) are `const` items: `const Extension = world { import std::io; export proc activate(..) -> ..; };`. `world`, `import`, `export` and `include` are contextual words, meaningful only inside `world { .. }`. `world` starts a world only in expression position, directly followed by `{`. A component names its world in its `cyallo.toml`, under `[world]` (Q31); `#![world(..)]` is an error with a fix that removes it. *Assumed (from old cyallo):* `import path as name;` renames an import, and `import path { fn f(..) -> T; }` lists the members the component may use.
 
 ## Keywords
 
 **The keyword set** (S26, S27), as the lexer has it:
 
-- **from Rust:** `as break const continue crate dyn else enum extern false fn for if impl in let loop match mod mut pub ref return self Self super trait true unsafe use while`;
-- **Cyallo's own:** `gc rc weak pinned indirect dynamic object record delete proc`;
-- **dropped from Rust's set:** `struct` (`record` replaces it), `where` (bounds go on the parameter, S4), `static` (`const` covers constants, and a `fn` reads no mutable globals), `async` and `await` (S24), `move` (capture lists replace it, S15), and `type` (a built-in type name).
+- **from Rust:** `as break const continue crate dyn else enum false fn for if impl in let loop match mod mut pub ref return self Self super trait true unsafe use while`;
+- **Cyallo's own:** `gc rc weak pinned indirect frozen dynamic object record delete proc priv`;
+- **dropped from Rust's set:** `struct` (`record` replaces it), `where` (bounds go on the parameter, S4), `extern` (native routines are `#[native]`), `static` (`const` covers constants, and a `fn` reads no mutable globals), `async` and `await` (S24), `move` (capture lists replace it, S15), and `type` (a built-in type name).
 
-`extern`, `crate` and `super` stay for now. Each goes if the decision that would need it doesn't: native declarations (`extern`) and name resolution (`crate`, `super`). **`where` is no longer a keyword**: bounds are written as the parameter's type (S4).
+- **A keyword is a name where only a name can stand** (S36): after `::`, after `.` (`v.delete()`), as a field name (`record { weak: bool }`, `.{ weak: true }`, `R { weak: w, .. }`), and after `fn` or `proc` (`fn delete(&mut self)`). A shorthand field can't be a keyword, and `self`, `Self`, `super` and `crate` are never names.
+- **Raw identifiers** (S36): `r#delete` is a name anywhere, as in Rust. `r#self`, `r#Self`, `r#super`, `r#crate` and `r#_` are errors.
+- **No reserved words** beyond the keywords.
+
+`crate` and `super` stay, for name resolution. **`where` and `extern` are no longer keywords**: bounds are written as the parameter's type (S4), and a routine the runtime implements is marked `#[native]`.
 
 ## Still open
 
-- **S16, lifetimes.** Whether Cyallo has lifetimes (`'a`) at all depends on the borrow rules, which aren't designed yet. Labels use the same token either way.
-- **S30, supertraits.** How a trait requires another (`Ord` requires `Eq`). For example `trait: Eq { .. }`, or `Eq + trait { .. }`.
-- **Nested block comments.** The lexer nests `/* */` comments as Rust does, and this is still marked provisional in `trivia.rs`.
+- **S37, a many-item raw pointer.** Deferred: whether the `raw` component has Zig's `[*]u8`, decided with `raw`'s API and a single-item raw pointer.
+- **S33, naming an outer `self`.** Deferred until something needs it. Wanted, as Kotlin's `this@<place>`: `self@place` would be the `self` of an outer scope. Nothing needs it yet, since no code sees two `self`s at once: a nested item can't see the outer one, and a closure only has its method's. It matters once something adds a second receiver while the outer one stays visible, such as a closure with its own receiver. To decide: what `place` names (a type, a method, or a label such as `'outer`), and how a capture list writes it. `@` is only used in patterns now, so `self@place` is free in expressions. *Suggestion, not decided:* design it together with whatever adds the second receiver.

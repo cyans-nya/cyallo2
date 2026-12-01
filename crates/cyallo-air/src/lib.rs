@@ -1,6 +1,7 @@
-//! AIR, the analyzed IR: HIR with names resolved and, later, types.
+//! AIR, the analyzed IR: HIR with names resolved, and types.
 //!
-//! This first part covers what comes before type checking:
+//! This first part covers what comes before type checking, and its first
+//! stage:
 //!
 //! 1. **Loading** ([`program`]): a component's module tree, from its entry
 //!    file through `mod` items, each file lexed, parsed and lowered.
@@ -8,35 +9,55 @@
 //!    items, then every path, local and parameter inside items.
 //! 3. **Lang items** ([`lang`]): `#[lang = ".."]` items in `core`, bound to
 //!    the lang items desugared code names.
-//! 4. **Reachability** ([`reach`]): the declarations referenced from
-//!    `proc main()`. Only those go on to type checking.
-//! 5. **Jumps** ([`flow`]): which loop or block each `break` and `continue`
+//! 4. **Jumps** ([`flow`]): which loop or block each `break` and `continue`
 //!    leaves, with Rust's rules for them.
+//! 5. **Types, stage 1** ([`types`]): every type written, in one table, and
+//!    every routine's signature, without evaluating anything.
+//! 6. **Types, stage 2**: each call of a type-building `fn` expanded, with
+//!    its arguments put into the type its body ends with.
+//! 7. **Types, stage 3**: every body checked, with inference: each
+//!    expression's and local's type. Method calls, operators on other types,
+//!    indexing, the desugared `for` and `?`, closures and initializers go
+//!    through trait `impl`s, and the value evaluator runs pure code: type
+//!    bodies that branch, array lengths, and `const` values.
 //!
-//! Type checking is not here yet: it needs decisions that aren't made (see
-//! `docs/open_questions.md`).
+//! [`analyze`] checks every declaration, which is what tools want. AIR knows
+//! no entry point. A host that runs a program keeps an [`Analyzer`] and asks
+//! it for the declarations it will run, such as `main`: only what they reach
+//! is analysed, once, and goes on to the next stage.
+//!
+//! The rest of type checking is not here yet: conversions to views, then
+//! purity, hidden fields, `unsafe` and the computed markers.
 
+pub mod analyzer;
 pub mod core_lib;
 pub mod describe;
 pub mod error;
+pub mod fields;
 pub mod flow;
+pub mod interface;
 pub mod lang;
 pub mod loader;
+pub mod markers;
+pub mod native;
+pub mod options;
 pub mod program;
-pub mod reach;
+mod reach;
 pub mod res;
 pub mod resolve;
 pub mod scope;
+pub mod types;
 
+pub use analyzer::{Analyzer, RequireError, Required};
+pub use cyallo_parser::DEFAULT_MAX_HEIGHT;
 pub use error::AirError;
 pub use lang::{LangItems, LangTarget};
 pub use loader::{DirLoader, Loader, MemoryLoader};
+pub use options::{DEFAULT_STACK_SIZE, Options, ThreadError};
 pub use program::{ComponentId, FileId, ModuleId, Program};
 pub use res::{DefId, Local, Res};
 pub use resolve::{Reference, Resolution};
 pub use scope::Scopes;
-
-use cyallo_hir::hir::ItemKind;
 
 /// The result of analysing a program.
 #[derive(Debug)]
@@ -47,20 +68,23 @@ pub struct Analysis {
     pub resolution: Resolution,
     /// The lang-item table.
     pub lang: LangItems,
-    /// `proc main()`, if the entry component has one.
-    pub main: Option<DefId>,
-    /// The declarations reachable from `main`, in the order reached.
-    pub reachable: Vec<DefId>,
     /// Where each `break` and `continue` goes.
     pub jumps: flow::Jumps,
+    /// Every type written, and every item's signature: the first stage of
+    /// type checking.
+    pub types: types::TypeTable,
     /// Problems found by the analysis. Loading problems are in
     /// [`Program::errors`], and each file keeps its own syntax problems.
     pub errors: Vec<AirError>,
 }
 
 /// Loads the component at `entry` with `core` bound as `core`.
-pub fn load_with_core(loader: &dyn Loader, entry: &str) -> (Program, Option<ComponentId>) {
-    let mut program = Program::new();
+pub fn load_with_core(
+    loader: &dyn Loader,
+    entry: &str,
+    options: Options,
+) -> (Program, Option<ComponentId>) {
+    let mut program = Program::new(options);
     let core = program.load_component(&core_lib::loader(), core_lib::ENTRY);
     let root = program.load_component(loader, entry);
     if let (Some(root), Some(core), Some(name)) = (root, core, program.intern("core")) {
@@ -69,47 +93,45 @@ pub fn load_with_core(loader: &dyn Loader, entry: &str) -> (Program, Option<Comp
     (program, root)
 }
 
-/// Resolves names, binds lang items and finds what `entry`'s `main`
-/// reaches. Lang items are required if any component is `core`, that is,
-/// if one is bound under the name `core`.
-pub fn analyze(program: &Program, entry: ComponentId) -> Analysis {
+/// Checks every declaration of every loaded component: resolves names, binds
+/// lang items and matches jumps. `core` is the component bound under the
+/// name `core`: only it binds lang items, and they are required if it is
+/// there.
+///
+/// Runs on a thread with the stack the program's [`Options`] ask for, and
+/// fails only if that thread cannot be started.
+pub fn analyze(program: &Program) -> Result<Analysis, ThreadError> {
+    program.options().run(|| analyze_here(program))
+}
+
+/// [`analyze`], on the caller's stack.
+fn analyze_here(program: &Program) -> Analysis {
     let mut errors = Vec::new();
     let scopes = Scopes::build(program, &mut errors);
     let resolution = resolve::resolve(program, &scopes, &mut errors);
-    let has_core = program.components.iter().any(|c| {
-        c.externs
-            .iter()
-            .any(|&(name, _)| program.name(name) == "core")
-    });
-    let lang = lang::bind(program, &resolution, has_core, &mut errors);
+    let lang = lang::bind(program, &resolution, core_of(program), &mut errors);
+    native::check(program, core_of(program), &mut errors);
+    fields::check(program, &mut errors);
+    interface::check(program, &resolution, &mut errors);
+    markers::check(program, &mut errors);
     let jumps = flow::check(program, &mut errors);
-    let main = find_main(program, &scopes, entry);
-    let reachable = match main {
-        Some(main) => reach::reachable(main, &resolution, &lang),
-        None => {
-            errors.push(AirError::NoMain);
-            Vec::new()
-        }
-    };
+    let types = types::build(program, &resolution, &lang, &jumps, &mut errors);
     Analysis {
         scopes,
         resolution,
         lang,
-        main,
-        reachable,
         jumps,
+        types,
         errors,
     }
 }
 
-/// `proc main()` in the entry component's root module (S20).
-fn find_main(program: &Program, scopes: &Scopes, entry: ComponentId) -> Option<DefId> {
-    let root = program.component(entry).root;
-    match scopes.module(root).get(program.intern("main")?)? {
-        Res::Def(def) => match program.file(def.file).hir.item(def.item).kind {
-            ItemKind::Routine(_) => Some(def),
-            _ => None,
-        },
-        _ => None,
-    }
+/// The component bound under the name `core`, if one is.
+fn core_of(program: &Program) -> Option<ComponentId> {
+    program.components.iter().find_map(|c| {
+        c.externs
+            .iter()
+            .find(|&&(name, _)| program.name(name) == "core")
+            .map(|&(_, core)| core)
+    })
 }

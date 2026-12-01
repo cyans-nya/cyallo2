@@ -254,6 +254,7 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-parser",
  "proptest",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -289,10 +290,20 @@ dependencies = [
  "cyallo-highlight",
  "cyallo-hir",
  "cyallo-lexer",
+ "cyallo-manifest",
+ "cyallo-parser",
  "lsp-server",
  "lsp-types",
  "proptest",
  "serde_json",
+]
+
+[[package]]
+name = "cyallo-manifest"
+version = "0.1.0"
+dependencies = [
+ "cyallo-air",
+ "toml_edit",
 ]
 
 [[package]]
@@ -313,6 +324,8 @@ dependencies = [
  "cyallo-hir",
  "cyallo-lexer",
  "cyallo-lsp",
+ "cyallo-manifest",
+ "cyallo-parser",
  "mimalloc",
  "oxc_diagnostics",
  "proptest",

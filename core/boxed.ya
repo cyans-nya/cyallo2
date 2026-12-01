@@ -1,0 +1,16 @@
+//! One owned value on the heap.
+
+/// One owned value on the heap, which a recursive type needs. The runtime
+/// provides it (`docs/design_note.md`, "Native routines").
+#[native]
+pub fn Box(const T: type) -> type;
+
+impl[T] Box(T) {
+    /// Moves `value` onto the heap.
+    #[native]
+    pub fn new(value: T) -> Self;
+
+    /// The value.
+    #[native]
+    pub fn get(&self) -> &T;
+}

@@ -1,0 +1,29 @@
+//! The traits behind a type's own initializers (`docs/design_note.md`,
+//! "User-defined initializers"): `Vec::[1, 2, 3]` calls `FromList`, and
+//! `Params::{ foo: true }` calls `FromFields`.
+
+/// A type built from a list: `Path::[a, b, c]` (S31).
+///
+/// The items come as an array by value, so they move in, and the
+/// array's length is inferred. It is a `fn`: owned allocation is allowed
+/// in one, so a list can build a `Vec`, and it works in a `const`.
+#[lang = "FromList"]
+pub const FromList = trait {
+    /// The type of each item.
+    const Item: type;
+    /// Builds the value from the items, in order.
+    fn from_list[N: usize](items: [N]Self::Item) -> Self;
+};
+
+/// A type built from named fields: `Path::{ a: 1, b }` (S32).
+///
+/// The braces are checked as a literal of `Fields`, so shorthand, `..base`
+/// and inference work as in any literal, and a type receives only the
+/// names it declares.
+#[lang = "FromFields"]
+pub const FromFields = trait {
+    /// The record type the braces are read as.
+    const Fields: type;
+    /// Builds the value from the fields.
+    fn from_fields(fields: Self::Fields) -> Self;
+};

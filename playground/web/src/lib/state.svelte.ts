@@ -127,6 +127,18 @@ class Playground {
   /** Set by the editor component, so a new sample can replace its text. */
   replaceEditorText: (text: string) => void = () => {};
 
+  /** Applies a diagnostic's suggested fix to the source. Byte offsets are
+   *  turned into the editor's UTF-16 offsets, and the edits applied from the
+   *  last to the first, so earlier ones keep their offsets. */
+  applyFix(edits: { start: number; end: number; text: string }[]) {
+    const map = this.map;
+    let text = this.source;
+    for (const e of [...edits].sort((a, b) => b.start - a.start)) {
+      text = text.slice(0, map.utf16(e.start)) + e.text + text.slice(map.utf16(e.end));
+    }
+    this.replaceEditorText(text);
+  }
+
   setSource(text: string) {
     this.source = text;
     writeStorage(STORAGE_KEY, text);

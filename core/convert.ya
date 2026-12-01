@@ -1,0 +1,19 @@
+//! Conversions.
+
+/// A type that can be made from a `T`, without failing.
+///
+/// A trait built by a `fn`: the source type is chosen by the user of the
+/// trait.
+pub fn From(const T: type) -> type {
+    trait {
+        fn from(value: T) -> Self;
+    }
+}
+
+/// Every type converts to itself, so `?` works when the error types
+/// already match.
+impl[T] From(T) for T {
+    fn from(value: T) -> T {
+        value
+    }
+}

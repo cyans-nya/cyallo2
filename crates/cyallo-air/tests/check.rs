@@ -1,0 +1,451 @@
+//! Stage 3 of type checking: bodies, with methods and traits.
+
+use cyallo_air::{Analysis, MemoryLoader, Options, Program, analyze, load_with_core};
+use cyallo_hir::hir::{BindingName, PatKind};
+
+/// Loads `source` as `main.ya` with `core`, and analyses it.
+fn check(source: &str) -> (Program, Analysis) {
+    let loader = MemoryLoader::new().file("main.ya", source);
+    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
+    root.expect("the entry file loads");
+    let analysis = analyze(&program).expect("a thread starts");
+    (program, analysis)
+}
+
+/// The type of the local `name` in `main.ya`, as Cyallo writes it.
+fn local(program: &Program, analysis: &Analysis, name: &str) -> String {
+    let (&(file, pat), &ty) = analysis
+        .types
+        .local_types
+        .iter()
+        .find(|((file, pat), _)| {
+            let f = program.file(*file);
+            f.path == "main.ya"
+                && matches!(f.hir.pat(*pat).kind, PatKind::Binding { name: BindingName::Ident(n), .. }
+                    if program.name(n.name) == name)
+        })
+        .unwrap_or_else(|| panic!("no local `{name}`"));
+    let _ = (file, pat);
+    analysis.types.display(program, ty)
+}
+
+/// The analysis problems in `main.ya`, as `text: message`.
+fn errors(program: &Program, analysis: &Analysis) -> Vec<String> {
+    analysis
+        .errors
+        .iter()
+        .filter_map(|e| {
+            let (file, span) = e.place()?;
+            let f = program.file(file);
+            (f.path == "main.ya").then(|| {
+                let text = String::from_utf8_lossy(
+                    &f.source.bytes()[span.start as usize..span.end as usize],
+                )
+                .into_owned();
+                format!("`{text}`: {e}")
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn locals_get_their_types_by_inference() {
+    let (program, analysis) = check(
+        "fn add(a: i32, b: i32) -> i32 { a + b }
+         fn pick[T](a: T, b: T) -> T { a }
+         const Point = record { x: f64, y: f64 };
+         const Limit = 10;
+         proc main() {
+             let p = Point{ x: 1.0, y: 2 };
+             let s = p.x;
+             let n = add(1, 2);
+             let t = (n, true, \"hi\");
+             let arr = [1u8, 2, 3];
+             let first = arr[0];
+             let o: Option(i32) = Some(5);
+             let none: Option(u8) = None;
+             let q = pick(1, n);
+             let w = if n > 0 { 1 } else { 2 };
+             let r = &p;
+             let g = gc Point{ x: 0.0, y: 0.0 };
+             let gx = g.x;
+             let c = 300 as u16;
+             let wide: u64 = Limit;
+             let text: &utf16 = \"hi\";
+             let anon = .{ a: 1u8, b: true };
+             let looped = loop { break 7u8; };
+             let neg = -n;
+             let range = 1..n;
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("p"), "Point");
+    assert_eq!(ty("s"), "f64");
+    assert_eq!(ty("n"), "i32");
+    assert_eq!(ty("t"), "(i32, bool, &utf8)");
+    assert_eq!(ty("arr"), "[3]u8");
+    assert_eq!(ty("first"), "u8");
+    assert_eq!(ty("o"), "Option(i32)");
+    assert_eq!(ty("none"), "Option(u8)");
+    assert_eq!(ty("q"), "i32");
+    // An immutable variable may keep a literal's type (Q26.3).
+    assert_eq!(ty("w"), "{integer}");
+    assert_eq!(ty("r"), "&Point");
+    assert_eq!(ty("g"), "gc Point");
+    assert_eq!(ty("gx"), "f64");
+    assert_eq!(ty("c"), "u16");
+    assert_eq!(ty("wide"), "u64");
+    assert_eq!(ty("text"), "&utf16");
+    assert_eq!(ty("anon"), "record { a: u8, b: bool }");
+    assert_eq!(ty("looped"), "u8");
+    assert_eq!(ty("neg"), "i32");
+    assert_eq!(ty("range"), "Range(i32)");
+}
+
+#[test]
+fn type_errors_in_bodies() {
+    let (program, analysis) = check(
+        "fn add(a: i32, b: i32) -> i32 { a + b }
+         const Point = record { x: f64, y: f64 };
+         fn wrong() -> bool { 1 }
+         proc main() {
+             let a: i32 = true;
+             add(1);
+             let p = Point{ x: 1.0 };
+             p.z;
+             let b: u8 = 256;
+             let c: i8 = -129;
+             let ok: i8 = -128;
+             let d = true + false;
+             let e: i32 = 5;
+             e();
+             let mut m = 0;
+             let f = \"s\" as i32;
+             let u: u32 = 1;
+             let v = -u;
+             let x = (1, 2).2;
+             if 1 { }
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`1`: expected `bool`, found `{integer}`",
+            "`true`: expected `i32`, found `bool`",
+            "`add(1)`: this takes 2 arguments, but 1 was given",
+            "`Point{ x: 1.0 }`: missing fields: `y`",
+            "`p.z`: `Point` has no field `z`",
+            "`256`: this literal doesn't fit in `u8`",
+            "`129`: this literal doesn't fit in `i8`",
+            "`true + false`: `+` doesn't apply to `bool`",
+            "`e`: `i32` is not a routine, so it can't be called",
+            "`mut m`: nothing fixes this number's type; write it, as in `let x: i32 = ..`",
+            "`\"s\" as i32`: `&utf8` can't be cast to `i32` with `as`",
+            "`-u`: `-` doesn't apply to `u32`",
+            "`(1, 2).2`: `({integer}, {integer})` has no field `2`",
+            "`1`: expected `bool`, found `{integer}`",
+        ]
+    );
+}
+
+#[test]
+fn methods_operators_loops_and_closures_go_through_traits() {
+    let (program, analysis) = check(
+        "use core::ops::{Add, Index};
+         const Point = record { x: i32, y: i32 };
+         impl Point {
+             fn new(x: i32, y: i32) -> Point { Point{ x, y } }
+             fn sum(&self) -> i32 { self.x + self.y }
+         }
+         impl Add(Point) for Point {
+             const Output = Point;
+             fn add(self, other: Point) -> Point { Point::new(self.x + other.x, self.y + other.y) }
+         }
+         impl PartialEq for Point {
+             fn eq(&self, other: &Point) -> bool { self.x == other.x }
+         }
+         const Grid = record { cells: [4]u8 };
+         impl Index(usize) for Grid {
+             const Output = u8;
+             fn index(&self, at: usize) -> &u8 { &self.cells[at] }
+         }
+         const Shape = trait { fn area(&self) -> i32; };
+         impl Shape for Point { fn area(&self) -> i32 { self.x * self.y } }
+         fn area_of[S: Shape](s: &S) -> i32 { s.area() }
+         fn same[T: PartialEq](a: &T, b: &T) -> bool { a == b }
+         fn first(xs: Option(i32)) -> Option(i32) { let v = xs?; Some(v + 1) }
+         proc main() {
+             let p = Point::new(1, 2);
+             let total = p.sum();
+             let r = &p;
+             let through = r.sum();
+             let q = p + Point::new(3, 4);
+             let same = p == q;
+             let g = Grid{ cells: [1, 2, 3, 4] };
+             let cell = g[2];
+             let area = area_of(&p);
+             let make = Point::new;
+             let made = make(5, 6);
+             let mut count: i32 = 0;
+             for i in 0..10 { count += i; }
+             let double = fn |a: i32| a * 2;
+             let twice = double(4);
+             let apply = fn |f: fn(i32) -> i32, a: i32| f(a);
+             let applied = apply(fn |x| x + 1, 3);
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("p"), "Point");
+    assert_eq!(ty("total"), "i32");
+    assert_eq!(ty("through"), "i32");
+    assert_eq!(ty("q"), "Point");
+    assert_eq!(ty("same"), "bool");
+    assert_eq!(ty("cell"), "u8");
+    assert_eq!(ty("area"), "i32");
+    assert_eq!(ty("made"), "Point");
+    assert_eq!(ty("i"), "i32");
+    assert_eq!(ty("double"), "fn(i32) -> i32");
+    assert_eq!(ty("twice"), "i32");
+    assert_eq!(ty("v"), "i32");
+    assert_eq!(ty("applied"), "i32");
+}
+
+#[test]
+fn what_traits_reject() {
+    let (program, analysis) = check(
+        "const Point = record { x: i32 };
+         impl Point { fn get(&self) -> i32 { self.x } }
+         fn twice(x: i32) -> i32 { x.wrapping_mul(2) }
+         proc main() {
+             let p = Point{ x: 1 };
+             p.missing();
+             p.get(1);
+             let added = p + p;
+             let compared = p < p;
+             let bad: bool = p.get();
+             for i in 0..10u8 { i.whatever(); }
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`x.wrapping_mul(2)`: `i32` has no method `wrapping_mul`",
+            "`p.missing()`: `Point` has no method `missing`",
+            "`p.get(1)`: this takes 0 arguments, but 1 was given",
+            "`p + p`: `+` doesn't apply to `Point`",
+            "`p < p`: `<` doesn't apply to `Point`",
+            "`p.get()`: expected `bool`, found `i32`",
+            "`i.whatever()`: `u8` has no method `whatever`",
+        ]
+    );
+}
+
+#[test]
+fn a_user_iterator_and_result_question_mark() {
+    let (program, analysis) = check(
+        "const Countdown = record { left: u16 };
+         impl Iterator for Countdown {
+             const Item = u16;
+             fn next(&mut self) -> Option(Self::Item) {
+                 if self.left == 0 { None } else { self.left -= 1; Some(self.left) }
+             }
+         }
+         fn parse(ok: bool) -> Result(u8, bool) { if ok { Ok(1) } else { Err(false) } }
+         fn both() -> Result(u8, bool) { let a = parse(true)?; let b = parse(false)?; Ok(a + b) }
+         proc main() {
+             let mut c = Countdown{ left: 3 };
+             let step = c.next();
+             for n in (Countdown{ left: 2 }) { let m = n; }
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("step"), "Option(u16)");
+    assert_eq!(ty("m"), "u16");
+    assert_eq!(ty("a"), "u8");
+}
+
+#[test]
+fn initializers_delete_and_the_methods_core_gives() {
+    let (program, analysis) = check(
+        "use core::init::FromFields;
+         use core::vec::Vec;
+         const Point = record { x: i32 };
+         const Params = record { size: i32 };
+         const Opts = record { verbose: bool };
+         impl FromFields for Opts {
+             const Fields = Params;
+             fn from_fields(fields: Params) -> Opts { Opts{ verbose: fields.size > 0 } }
+         }
+         proc main() {
+             let v = Vec::[1u8, 2, 3];
+             let w: Vec(i64) = Vec::[1, 2];
+             let built = Vec(u16)::[7; 4];
+             let o = Opts::{ size: 3 };
+             let g: gc object { name: bool } = gc .{ name: true };
+             let gone = delete g.score;
+             let xs = [1u8, 2, 3];
+             let n = xs.len();
+             let s: &[]u8 = &xs;
+             let second = s.get(1);
+             let p = gc Point{ x: 1 };
+             let weak_p: weak gc Point = p;
+             let back = weak_p.upgrade();
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("v"), "Vec(u8)");
+    assert_eq!(ty("w"), "Vec(i64)");
+    assert_eq!(ty("built"), "Vec(u16)");
+    assert_eq!(ty("o"), "Opts");
+    assert_eq!(ty("gone"), "Result(Option(_), Fixed)");
+    assert_eq!(ty("n"), "usize");
+    assert_eq!(ty("second"), "Option(&u8)");
+    assert_eq!(ty("back"), "Option(gc Point)");
+}
+
+#[test]
+fn what_initializers_and_delete_reject() {
+    let (program, analysis) = check(
+        "use core::init::FromFields;
+         const Point = record { x: i32 };
+         const Params = record { size: i32 };
+         const Opts = record { verbose: bool };
+         impl FromFields for Opts {
+             const Fields = Params;
+             fn from_fields(fields: Params) -> Opts { Opts{ verbose: true } }
+         }
+         proc main() {
+             let bad = Opts::{ nope: 1 };
+             let p = Point::[1];
+             let g: gc object { name: bool } = gc .{ name: true };
+             delete g.name;
+             let view: &dynamic { a?: i32, b: i32 } = todo();
+             let a = delete view.a;
+             delete view.b;
+             delete view.c;
+             let r = Point{ x: 1 };
+             delete r.x;
+         }
+         proc todo() -> &dynamic { a?: i32, b: i32 } { todo() }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`Opts::{ nope: 1 }`: missing fields: `size`",
+            "`nope: 1`: `Params` has no field `nope`",
+            "`Point::[1]`: `Point` has no list initializer: it doesn't implement `FromList`",
+            "`delete g.name`: `name` can't be deleted: `object { name: bool }` guarantees it, so it always exists",
+            "`delete view.b`: `b` can't be deleted: `dynamic { a?: i32, b: i32 }` guarantees it, so it always exists",
+            "`delete view.c`: `dynamic { a?: i32, b: i32 }` has no field `c`",
+            "`delete r.x`: `x` can't be deleted: `Point` guarantees it, so it always exists",
+        ]
+    );
+    assert_eq!(
+        local(&program, &analysis, "a"),
+        "Result(Option(i32), Fixed)"
+    );
+}
+
+#[test]
+fn code_runs_while_checking() {
+    let (program, analysis) = check(
+        "fn square(x: u32) -> u32 { x * x }
+         fn sum_to(n: u32) -> u32 {
+             let mut total: u32 = 0;
+             let mut i: u32 = 0;
+             while i <= n { total += i; i += 1; }
+             total
+         }
+         fn pick(n: u32) -> u32 {
+             match n { 0 => 10, 1 | 2 => 20, 3..=9 => 30, _ => 40 }
+         }
+         const Side = 4;
+         const Cells = square(Side);
+         const Total = sum_to(4);
+         const Picked = pick(5);
+         fn Wide(const big: bool) -> type { if big { u64 } else { u8 } }
+         fn Grid(const N: usize) -> type {
+             let side = N * 2;
+             record { cells: [N]u8 }
+         }
+         const Small: type = if Side > 10 { i64 } else { i8 };
+         proc main() {
+             let a: [Cells]u8 = [0; 16];
+             let b: [Total]u8 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+             let wrong: [Side]u8 = [1, 2, 3];
+             let w: Wide(true) = 5;
+             let narrow: Wide(false) = 300;
+             let g = Grid(2){ cells: [1, 2] };
+             let s: Small = 5;
+             let t: i8 = s;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`[1, 2, 3]`: expected `[Side]u8`, found `[3]u8`",
+            "`300`: this literal doesn't fit in `u8`",
+        ]
+    );
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("w"), "Wide(true)");
+}
+
+#[test]
+fn what_panics_while_checking_is_reported() {
+    let (program, analysis) = check(
+        "fn add(a: u8, b: u8) -> u8 { a + b }
+         fn forever(n: u32) -> u32 { forever(n + 1) }
+         fn spin() -> u32 { loop { } }
+         const Over = add(200, 100);
+         const Zero = 1 / (2 - 2);
+         const Out = [1, 2, 3][5];
+         const Deep = forever(0);
+         const Long = spin();
+         const Fine = add(1, 2);
+         const Again = Over;
+         proc main() {}",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`a + b`: evaluating this while checking panicked: attempt to add with overflow",
+            "`1 / (2 - 2)`: evaluating this while checking panicked: attempt to divide by zero",
+            "`[1, 2, 3][5]`: evaluating this while checking panicked: index out of bounds: the length is 3 but the index is 5",
+            "`Deep`: evaluating this while checking nested calls more than 256 deep",
+            "`Long`: evaluating this while checking took more than 100000 calls and loop iterations",
+        ]
+    );
+}
+
+#[test]
+fn a_reference_type_where_a_value_goes() {
+    // S38: `&'a T` is a type; `&T` and `&mut T` are when `T` is one.
+    let (program, analysis) = check(
+        "const Bytes = &[]u8;
+         const Cell = &mut i32;
+         fn Borrowed('a, const T: type) -> type { &'a T }
+         proc main() {
+             let xs = [1u8, 2, 3];
+             let b: Bytes = &xs;
+             let mut n: i32 = 1;
+             let c: Cell = &mut n;
+             let d: Borrowed('_, u8) = &xs[0];
+             let mut total: u8 = 0;
+             for x in xs.iter() { total += *x; }
+             let mut it = xs.iter();
+             let first = it.next();
+             let wrong: Bytes = 5;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        ["`5`: expected `&[]u8`, found `{integer}`"]
+    );
+    assert_eq!(local(&program, &analysis, "first"), "Option(&u8)");
+    assert_eq!(local(&program, &analysis, "x"), "&u8");
+}

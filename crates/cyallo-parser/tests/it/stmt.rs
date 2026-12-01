@@ -149,7 +149,7 @@ fn let_else_rules() {
         &[
             (
                 "let x = if a { b } else { c } else { return };",
-                "(block (let x = (if a (block b) (block c)) else (block (return))))\nerror 30..34: the value of a `let .. else` cannot end with `}`; put it in parentheses",
+                "(block (let x = (if a (block b) (block c)) else (block (return))))\nerror 30..34: the value of a `let .. else` cannot end with `}`; put it in parentheses\n  fix 8..8: \"(\"\n  fix 29..29: \")\"",
             ),
             (
                 "let x = (if a { b } else { c }) else { return };",
@@ -157,7 +157,7 @@ fn let_else_rules() {
             ),
             (
                 "let true = a && b else { return };",
-                "(block (let true = (&& a b) else (block (return))))\nerror 18..22: the value of a `let .. else` cannot be a `&&` or `||` expression; put it in parentheses",
+                "(block (let true = (&& a b) else (block (return))))\nerror 18..22: the value of a `let .. else` cannot be a `&&` or `||` expression; put it in parentheses\n  fix 11..11: \"(\"\n  fix 17..17: \")\"",
             ),
             (
                 "let Some(x) = y else 1;",
@@ -207,15 +207,15 @@ fn unclosed_and_stray_delimiters() {
         &[
             (
                 "{ let x = 1;",
-                "(block (let x = 1))\nerror 12..12: `{` is not closed: expected `}`",
+                "(block (let x = 1))\nerror 12..12: `{` is not closed: expected `}`\n  fix 12..12: \"}\"",
             ),
             (
                 "{ a ) }",
-                "(block a)\nerror 4..5: `{` is not closed: expected `}`",
+                "(block a)\nerror 4..5: `{` is not closed: expected `}`\n  fix 3..3: \"}\"",
             ),
             (
                 "f({ a; b )",
-                "(call f (block (; a) b))\nerror 9..10: `{` is not closed: expected `}`",
+                "(call f (block (; a) b))\nerror 9..10: `{` is not closed: expected `}`\n  fix 8..8: \"}\"",
             ),
             (
                 "unsafe x",

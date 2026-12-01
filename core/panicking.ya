@@ -1,0 +1,48 @@
+//! Panics: raising and catching them (`docs/design_note.md`, "Error
+//! handling").
+
+use crate::result::Result;
+use crate::text::Utf8;
+use crate::vec::Vec;
+
+/// What went wrong. No panic is a bare string.
+pub const PanicKind = enum {
+    /// Integer overflow.
+    Overflow,
+    /// Division or remainder by zero.
+    DivideByZero,
+    /// An index past the end.
+    IndexOutOfBounds,
+    /// A text slice that doesn't start or end where a character does.
+    CharBoundary,
+    /// `unwrap` on `None` or `Err`.
+    Unwrap,
+    /// A call to `panic`.
+    Explicit,
+};
+
+/// Where a panic started.
+pub const Location = record {
+    file: Utf8,
+    line: u32,
+    column: u32,
+};
+
+/// A panic: what went wrong, where, and the panics of destructors that
+/// panicked while it unwound.
+pub const Panic = record {
+    kind: PanicKind,
+    message: Utf8,
+    location: Location,
+    suppressed: Vec(Panic),
+};
+
+/// Raises a panic.
+#[native]
+pub fn panic(kind: PanicKind, message: Utf8) -> never;
+
+/// Runs `f`, and gives its value, or the panic it raised. A `fn`, since
+/// catching is deterministic; given a `proc`, the call is impure, by
+/// "purity follows the arguments".
+#[native]
+pub fn catch[T](f: proc() -> T) -> Result(T, Panic);

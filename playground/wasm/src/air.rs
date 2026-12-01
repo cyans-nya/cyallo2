@@ -1,18 +1,20 @@
 //! The AIR part of the report: the source loaded as the entry file of a
-//! component with `core`, its names resolved, its lang items bound, and
-//! what `main` reaches.
+//! component with `core`, its names resolved, its lang items bound, its
+//! items' signatures, and what each type-building call expands to.
 //!
 //! Only the entry file is shown: `mod name;` finds no other file here, so
 //! it is reported as a missing module.
 
 use cyallo_air::lang::ALL;
+use cyallo_air::resolve::item_name;
 use cyallo_air::{
-    Analysis, DefId, FileId, LangTarget, MemoryLoader, Program, Res, analyze, describe,
+    Analysis, DefId, FileId, LangTarget, MemoryLoader, Options, Program, Res, analyze, describe,
     load_with_core,
 };
 use cyallo_lexer::Span;
 
 use crate::json::Json;
+use crate::report::MAX_TREE_HEIGHT;
 
 /// The path the source is loaded under.
 const ENTRY: &str = "main.ya";
@@ -20,12 +22,17 @@ const ENTRY: &str = "main.ya";
 /// Writes the `air` object for a whole-file source.
 pub fn write_air(j: &mut Json, source: &[u8]) {
     let loader = MemoryLoader::new().file(ENTRY, source.to_vec());
-    let (program, root) = load_with_core(&loader, ENTRY);
-    let Some(root) = root else {
+    let options = Options {
+        max_tree_height: MAX_TREE_HEIGHT,
+        ..Options::default()
+    };
+    let (program, root) = load_with_core(&loader, ENTRY, options);
+    // On WebAssembly no thread is started, so `analyze` cannot fail there.
+    let analysed = root.and_then(|root| Some((root, analyze(&program).ok()?)));
+    let Some((root, analysis)) = analysed else {
         j.null();
         return;
     };
-    let analysis = analyze(&program, root);
     let entry = program.module(program.component(root).root).file;
     let view = View {
         program: &program,
@@ -37,10 +44,12 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
     view.errors(j);
     j.key("names");
     view.names(j);
-    j.key("reachable");
-    view.reachable(j);
     j.key("lang");
     view.lang(j);
+    j.key("signatures");
+    view.signatures(j);
+    j.key("expansions");
+    view.expansions(j);
     j.end_object();
 }
 
@@ -51,8 +60,8 @@ struct View<'a> {
 }
 
 impl View<'_> {
-    /// `{ message, start, end }` for each problem in the entry file, and
-    /// each problem with no place (such as a missing `main`).
+    /// `{ message, start, end, warning }` for each problem in the entry file, and
+    /// each problem with no place (such as a missing lang item).
     fn errors(&self, j: &mut Json) {
         j.begin_array();
         let all = self.program.errors.iter().chain(&self.analysis.errors);
@@ -64,6 +73,8 @@ impl View<'_> {
             j.begin_object();
             j.field_str("message", &error.to_string());
             write_span(j, at);
+            j.key("warning");
+            j.bool(error.is_warning());
             j.end_object();
         }
         j.end_array();
@@ -99,21 +110,6 @@ impl View<'_> {
         j.end_array();
     }
 
-    /// `{ name, where, start, end }` for each reachable declaration, in the
-    /// order reached. `start` and `end` are set for the entry file's own.
-    fn reachable(&self, j: &mut Json) {
-        j.begin_array();
-        for &def in &self.analysis.reachable {
-            j.begin_object();
-            j.field_str("name", &self.def_name(def));
-            j.field_str("where", &self.program.file(def.file).path);
-            let span = (def.file == self.entry).then(|| self.def_span(def));
-            write_span(j, span);
-            j.end_object();
-        }
-        j.end_array();
-    }
-
     /// `{ item, target }` for each lang item: what `core` binds it to.
     fn lang(&self, j: &mut Json) {
         j.begin_array();
@@ -130,12 +126,100 @@ impl View<'_> {
         j.end_array();
     }
 
-    fn def_name(&self, def: DefId) -> String {
-        describe::def_name(self.program, def)
+    /// `{ name, kind, text, start, end }` for each routine and `const` in
+    /// the entry file, in source order: its signature, or what the `const`
+    /// is (stage 1 of type checking).
+    fn signatures(&self, j: &mut Json) {
+        use cyallo_air::types::{ConstClass, NominalKind};
+        let types = &self.analysis.types;
+        let hir = &self.program.file(self.entry).hir;
+        let mut rows = Vec::new();
+        for item in hir.item_ids() {
+            let def = DefId {
+                file: self.entry,
+                item,
+            };
+            let Some((name, span)) = item_name(hir, item) else {
+                continue;
+            };
+            let row = if let Some(sig) = types.routines.get(&def) {
+                let word = match hir.item(item).kind {
+                    cyallo_hir::hir::ItemKind::Routine(r) => match r.kind {
+                        cyallo_hir::hir::RoutineKind::Fn => "fn",
+                        cyallo_hir::hir::RoutineKind::Proc => "proc",
+                        cyallo_hir::hir::RoutineKind::UnsafeProc => "unsafe proc",
+                    },
+                    _ => "fn",
+                };
+                (word, types.display_routine(self.program, sig))
+            } else if let Some(class) = types.consts.get(&def) {
+                let text = match class {
+                    ConstClass::Alias(ty) => format!("= {}", types.display(self.program, *ty)),
+                    ConstClass::Nominal(kind) => match kind {
+                        NominalKind::Record => "a record type",
+                        NominalKind::Object => "an object type",
+                        NominalKind::Dynamic => "a view type",
+                        NominalKind::Enum => "an enum",
+                        NominalKind::Trait => "a trait",
+                        NominalKind::World => "a world",
+                    }
+                    .to_owned(),
+                    ConstClass::Computed => "a type only evaluation can tell".to_owned(),
+                    ConstClass::Value => "a value".to_owned(),
+                };
+                ("const", text)
+            } else {
+                continue;
+            };
+            rows.push((span, self.program.name(name), row));
+        }
+        rows.sort_by_key(|(span, ..)| span.start);
+        j.begin_array();
+        for (span, name, (kind, text)) in rows {
+            j.begin_object();
+            j.field_str("name", &name);
+            j.field_str("kind", kind);
+            j.field_str("text", &text);
+            write_span(j, Some(span));
+            j.end_object();
+        }
+        j.end_array();
     }
 
-    fn def_span(&self, def: DefId) -> Span {
-        describe::def_span(self.program, def)
+    /// `{ call, result, start, end }` for each distinct type-building call
+    /// written in the entry file, at its first place: what it expands to
+    /// (stage 2).
+    fn expansions(&self, j: &mut Json) {
+        use cyallo_air::types::Expansion;
+        let types = &self.analysis.types;
+        let hir = &self.program.file(self.entry).hir;
+        let mut rows: Vec<(Span, cyallo_air::types::TyId)> = types
+            .written
+            .iter()
+            .filter(|((file, _), _)| *file == self.entry)
+            .filter(|(_, ty)| types.expansion(**ty).is_some())
+            .map(|(&(_, written), &ty)| (hir.ty(written).span, ty))
+            .collect();
+        rows.sort_by_key(|(span, _)| (span.start, span.end));
+        let mut seen = std::collections::HashSet::new();
+        j.begin_array();
+        for (span, ty) in rows {
+            if !seen.insert(ty) {
+                continue;
+            }
+            let result = match types.expansion(ty) {
+                Some(Expansion::Nominal { body, .. }) => types.display(self.program, *body),
+                Some(Expansion::Alias(to)) => format!("= {}", types.display(self.program, *to)),
+                Some(Expansion::Native) => "provided by the runtime".to_owned(),
+                Some(Expansion::Stuck) | None => "stays as written".to_owned(),
+            };
+            j.begin_object();
+            j.field_str("call", &types.display(self.program, ty));
+            j.field_str("result", &result);
+            write_span(j, Some(span));
+            j.end_object();
+        }
+        j.end_array();
     }
 
     fn lang_target(&self, target: LangTarget) -> String {

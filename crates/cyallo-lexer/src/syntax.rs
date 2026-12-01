@@ -54,7 +54,6 @@ pub enum TokenKind {
     KwCrate,
     KwElse,
     KwEnum,
-    KwExtern,
     KwFalse,
     KwFn,
     KwFor,
@@ -83,10 +82,12 @@ pub enum TokenKind {
     KwWeak,
     KwPinned,
     KwIndirect,
+    KwFrozen,
     KwDynamic,
     KwObject,
     KwRecord,
     KwDelete,
+    KwPriv,
     KwProc,
 
     // Punctuation kinds, following `docs/syntax.md` (S9-S11).
@@ -182,7 +183,6 @@ pub const KEYWORDS: &[(&str, TokenKind)] = &[
     ("crate", TokenKind::KwCrate),
     ("else", TokenKind::KwElse),
     ("enum", TokenKind::KwEnum),
-    ("extern", TokenKind::KwExtern),
     ("false", TokenKind::KwFalse),
     ("fn", TokenKind::KwFn),
     ("for", TokenKind::KwFor),
@@ -211,15 +211,66 @@ pub const KEYWORDS: &[(&str, TokenKind)] = &[
     ("weak", TokenKind::KwWeak),
     ("pinned", TokenKind::KwPinned),
     ("indirect", TokenKind::KwIndirect),
+    ("frozen", TokenKind::KwFrozen),
     ("dynamic", TokenKind::KwDynamic),
     ("object", TokenKind::KwObject),
     ("record", TokenKind::KwRecord),
     ("delete", TokenKind::KwDelete),
+    ("priv", TokenKind::KwPriv),
     ("proc", TokenKind::KwProc),
 ];
 
 /// Number of keywords. Symbols below this are keywords.
 pub const KEYWORD_COUNT: u32 = KEYWORDS.len() as u32;
+
+/// The longest keyword, in bytes; longer words are never looked up.
+const MAX_KEYWORD_LEN: usize = 8;
+
+/// Slots in the keyword table: a power of two, so a mask finds the slot.
+const KEYWORD_SLOTS: usize = 128;
+
+/// The keyword table's hash (a perfect hash for `KEYWORDS`, Q25.5): the
+/// first two bytes, the last byte and the length, as pierre's lexer does
+/// (`docs/lexer_reference.md`). `bytes` has at least two bytes.
+const fn keyword_slot(bytes: &[u8]) -> usize {
+    let len = bytes.len();
+    let hash = bytes[0] as usize * 3 + bytes[1] as usize * 58 + bytes[len - 1] as usize + len * 15;
+    hash & (KEYWORD_SLOTS - 1)
+}
+
+/// For each slot, the index in `KEYWORDS` plus one, or zero. Built at
+/// compile time, which fails if two keywords share a slot: then choose new
+/// multipliers in [`keyword_slot`].
+const KEYWORD_TABLE: [u8; KEYWORD_SLOTS] = {
+    let mut table = [0u8; KEYWORD_SLOTS];
+    let mut i = 0;
+    while i < KEYWORDS.len() {
+        let bytes = KEYWORDS[i].0.as_bytes();
+        assert!(
+            bytes.len() >= 2 && bytes.len() <= MAX_KEYWORD_LEN,
+            "a keyword's length is outside the table's range"
+        );
+        let slot = keyword_slot(bytes);
+        assert!(
+            table[slot] == 0,
+            "two keywords share a slot: choose new multipliers in `keyword_slot`"
+        );
+        table[slot] = (i + 1) as u8;
+        i += 1;
+    }
+    table
+};
+
+/// The keyword spelled `bytes`, if it is one: its index in `KEYWORDS`.
+/// One table read and one comparison, without the interner.
+#[inline]
+pub fn keyword_index(bytes: &[u8]) -> Option<usize> {
+    if !(2..=MAX_KEYWORD_LEN).contains(&bytes.len()) {
+        return None;
+    }
+    let index = usize::from(KEYWORD_TABLE[keyword_slot(bytes)]).checked_sub(1)?;
+    (KEYWORDS[index].0.as_bytes() == bytes).then_some(index)
+}
 
 /// Scans punctuation from the next three bytes (`b0` is the first byte of
 /// the token; the others may be padding zeros). Returns the kind and its

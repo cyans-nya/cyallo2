@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { ArrowUpRight, ChevronDown, CircleAlert } from '@lucide/svelte'
+  import { ArrowUpRight, ChevronDown, CircleAlert, TriangleAlert } from '@lucide/svelte'
   import type { AirName, AirNameKind } from '$lib/analysis'
   import { rowKeys } from '$lib/keyboard'
   import type { ByteRange } from '$lib/offsets'
@@ -15,9 +15,11 @@
    *  by its `air-<kind>` class (see `app.css`). */
   const KINDS: AirNameKind[] = ['item', 'local', 'type', 'lang', 'module', 'deferred']
 
-  type SectionId = 'problems' | 'reachable' | 'names' | 'lang'
+  type SectionId = 'problems' | 'names' | 'types' | 'lang'
 
   const air = $derived(playground.report?.air ?? null)
+  const warningCount = $derived(air?.errors.filter((e) => e.warning).length ?? 0)
+  const problemCount = $derived((air?.errors.length ?? 0) - warningCount)
   const kindLabel = $derived(entryLabel(playground.entry))
 
   const closed = new SvelteSet<SectionId>()
@@ -88,7 +90,15 @@
   }
 </script>
 
-{#snippet section(id: SectionId, title: string, summary: string, tone: 'muted' | 'error', body: Snippet)}
+{#snippet icon(warning: boolean)}
+  {#if warning}
+    <TriangleAlert class="text-warning mt-0.5 size-3.5 shrink-0" aria-label="Warning" />
+  {:else}
+    <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" aria-label="Error" />
+  {/if}
+{/snippet}
+
+{#snippet section(id: SectionId, title: string, summary: string, tone: 'muted' | 'error' | 'warning', body: Snippet)}
   {@const open = !closed.has(id)}
   <section class="border-b last:border-b-0">
     <h3 class="bg-background sticky top-0 z-10">
@@ -102,7 +112,9 @@
         <span
           class="ml-auto rounded px-1.5 font-mono tracking-normal normal-case tabular-nums {tone === 'error'
             ? 'bg-destructive/10 text-destructive'
-            : 'bg-muted'}">{summary}</span
+            : tone === 'warning'
+              ? 'bg-warning/10 text-warning'
+              : 'bg-muted'}">{summary}</span
         >
       </button>
     </h3>
@@ -128,7 +140,8 @@
         <code class="text-foreground">main.ya</code>, with <code class="text-foreground">core</code>
       </span>
       <span class="ml-auto shrink-0 tabular-nums">
-        <span class={air.errors.length ? 'text-destructive' : ''}>{count(air.errors.length, 'problem')}</span>
+        <span class={problemCount ? 'text-destructive' : ''}>{count(problemCount, 'problem')}</span>
+        {#if warningCount}<span class="text-warning">· {count(warningCount, 'warning')}</span>{/if}
         <span class="hidden sm:inline">· {count(air.names.length, 'name')}</span>
       </span>
     </PaneToolbar>
@@ -137,14 +150,14 @@
     <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="AIR" use:rowKeys>
       {#snippet problems()}
         {#if air.errors.length === 0}
-          {@render none('Every name resolves, and there is a main.')}
+          {@render none('Every name resolves.')}
         {:else}
           <div>
             {#each air.errors as e, i (i)}
               {@const range = place(e.start, e.end)}
               {#if range}
                 <div class="cy-row flex gap-2 px-3 py-1" role="button" tabindex="-1" data-row {...rowEvents(range)}>
-                  <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" />
+                  {@render icon(e.warning)}
                   <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
                     {e.message}
                     <code class="bg-muted rounded px-1 font-mono">{playground.map.slice(range.start, range.end)}</code>
@@ -153,38 +166,9 @@
                 </div>
               {:else}
                 <div class="flex gap-2 px-3 py-1">
-                  <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" />
+                  {@render icon(e.warning)}
                   <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{e.message}</span>
                   <span class="text-muted-foreground shrink-0">no place</span>
-                </div>
-              {/if}
-            {/each}
-          </div>
-        {/if}
-      {/snippet}
-
-      {#snippet reachable()}
-        {#if air.reachable.length === 0}
-          {@render none('Nothing is reachable without a main.')}
-        {:else}
-          <div>
-            {#each air.reachable as r, i (i)}
-              {@const range = place(r.start, r.end)}
-              {#if range}
-                <div
-                  class="cy-row flex items-baseline gap-2 px-3 py-0.5"
-                  role="button"
-                  tabindex="-1"
-                  data-row {...rowEvents(range)}>
-                  <span class="text-muted-foreground w-6 shrink-0 text-right tabular-nums">{i + 1}</span>
-                  <span class="min-w-0 flex-1 font-mono [overflow-wrap:anywhere]">{r.name}</span>
-                  <span class="cy-link shrink-0 font-mono tabular-nums">{r.where}:{lineCol(range)}</span>
-                </div>
-              {:else}
-                <div class="flex items-baseline gap-2 px-3 py-0.5">
-                  <span class="text-muted-foreground w-6 shrink-0 text-right tabular-nums">{i + 1}</span>
-                  <span class="min-w-0 flex-1 font-mono [overflow-wrap:anywhere]">{r.name}</span>
-                  <span class="text-muted-foreground shrink-0 font-mono">{r.where}</span>
                 </div>
               {/if}
             {/each}
@@ -259,6 +243,50 @@
         {/if}
       {/snippet}
 
+      {#snippet typeRows()}
+        {#if air.signatures.length === 0 && air.expansions.length === 0}
+          {@render none('There are no items or type-building calls in this source.')}
+        {:else}
+          <div class="grid grid-cols-[minmax(3rem,max-content)_minmax(0,1fr)_auto] gap-x-3">
+            {#each air.signatures as s, i (i)}
+              <div
+                class="cy-row col-span-full grid grid-cols-subgrid items-baseline px-3 py-0.5"
+                role="button"
+                tabindex="-1"
+                data-row
+                {...rowEvents(s)}
+              >
+                <span class="air-item max-w-40 truncate font-mono"
+                  ><span class="text-muted-foreground">{s.kind}</span> {s.name}</span
+                >
+                <span class="font-mono [overflow-wrap:anywhere]">{s.text}</span>
+                <span class="text-muted-foreground font-mono tabular-nums">{lineCol(s)}</span>
+              </div>
+            {/each}
+          </div>
+          {#if air.expansions.length > 0}
+            <h4 class="text-muted-foreground px-3 pt-2 pb-1 text-[0.7rem] font-medium tracking-wide uppercase">
+              Calls expand to
+            </h4>
+            <div class="grid grid-cols-[minmax(3rem,max-content)_minmax(0,1fr)_auto] gap-x-3">
+              {#each air.expansions as e, i (i)}
+                <div
+                  class="cy-row col-span-full grid grid-cols-subgrid items-baseline px-3 py-0.5"
+                  role="button"
+                  tabindex="-1"
+                  data-row
+                  {...rowEvents(e)}
+                >
+                  <span class="air-type max-w-56 truncate font-mono">{e.call}</span>
+                  <span class="font-mono [overflow-wrap:anywhere]">{e.result}</span>
+                  <span class="text-muted-foreground font-mono tabular-nums">{lineCol(e)}</span>
+                </div>
+              {/each}
+            </div>
+          {/if}
+        {/if}
+      {/snippet}
+
       {#snippet lang()}
         {#if air.lang.length === 0}
           {@render none('There are no lang items.')}
@@ -272,14 +300,20 @@
         {/if}
       {/snippet}
 
-      {@render section('problems', 'Problems', String(air.errors.length), air.errors.length ? 'error' : 'muted', problems)}
-      {@render section('reachable', 'Reachable from main', String(air.reachable.length), 'muted', reachable)}
+      {@render section('problems', 'Problems', String(air.errors.length), problemCount ? 'error' : warningCount ? 'warning' : 'muted', problems)}
       {@render section(
         'names',
         'Resolved names',
         names.length === air.names.length ? String(air.names.length) : `${names.length} of ${air.names.length}`,
         'muted',
         nameRows,
+      )}
+      {@render section(
+        'types',
+        'Types',
+        `${air.signatures.length} · ${air.expansions.length}`,
+        'muted',
+        typeRows,
       )}
       {@render section(
         'lang',

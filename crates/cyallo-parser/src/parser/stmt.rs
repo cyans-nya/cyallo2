@@ -11,7 +11,7 @@ use cyallo_lexer::TokenKind;
 
 use super::{Parser, Restrictions};
 use crate::ast::{BinaryOp, ExprId, ExprKind, Label, List, Safety, StmtId, StmtKind};
-use crate::error::{Delimiter, Expected, ItemContext, ParseError};
+use crate::error::{Delimiter, Edit, Expected, Fix, ItemContext, ParseError};
 
 /// One parsed piece of a block body.
 enum Piece {
@@ -99,6 +99,11 @@ impl Parser<'_> {
             }
             TokenKind::KwLet => self.let_stmt(start),
             _ if self.at_item_start() => self.item_stmt(start),
+            _ if self.at_struct() => {
+                self.rust_struct();
+                let span = self.span_from(start);
+                Piece::Stmt(self.ast.alloc_stmt(StmtKind::Empty, span))
+            }
             _ => self.expr_stmt(start),
         }
     }
@@ -137,17 +142,28 @@ impl Parser<'_> {
     /// the `else`: it may not end with `}`, and may not be `&&` or `||`.
     fn check_let_else(&mut self, init: ExprId) {
         let span = self.span();
+        let value = self.ast.expr(init).span;
+        let fix = Fix::many(vec![
+            Edit::insert(value.start, "("),
+            Edit::insert(value.end, ")"),
+        ]);
         if self.prev_kind() == Some(TokenKind::RBrace) {
-            self.error(ParseError::LetElseAfterBrace { span });
-        } else if matches!(
-            self.ast.expr(init).kind,
-            ExprKind::Binary {
-                op: BinaryOp::And | BinaryOp::Or,
-                ..
-            }
-        ) {
-            self.error(ParseError::LetElseAfterLazyBoolean { span });
+            self.error(ParseError::LetElseAfterBrace { span, fix });
+        } else if self.is_lazy_boolean(init) {
+            self.error(ParseError::LetElseAfterLazyBoolean { span, fix });
         }
+    }
+
+    /// True if `id` is a `&&` or `||` run written without parentheses. A
+    /// run's operators share a level, so the first one tells.
+    fn is_lazy_boolean(&self, id: ExprId) -> bool {
+        let ExprKind::Binary { rest, .. } = self.ast.expr(id).kind else {
+            return false;
+        };
+        self.ast
+            .list(rest)
+            .first()
+            .is_some_and(|term| matches!(term.op, BinaryOp::And | BinaryOp::Or))
     }
 
     /// An expression statement, or the tail.
@@ -172,7 +188,9 @@ impl Parser<'_> {
     /// (`if`, `match`, a loop, a block) ends after it, so `{ a } - 1` is two
     /// statements. Only `.` and `?` continue it, as in `match x { .. }.f()`;
     /// then it is an ordinary expression again.
-    fn stmt_expr(&mut self, start: u32) -> (ExprId, bool) {
+    ///
+    /// A `match` arm's body follows the same rule.
+    pub(crate) fn stmt_expr(&mut self, start: u32) -> (ExprId, bool) {
         if !self.starts_block_like() {
             return (self.expr(), false);
         }
@@ -187,7 +205,7 @@ impl Parser<'_> {
     }
 
     /// True at a token that starts a block-like expression.
-    fn starts_block_like(&self) -> bool {
+    pub(crate) fn starts_block_like(&self) -> bool {
         matches!(
             self.kind(),
             TokenKind::LBrace

@@ -7,6 +7,7 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use cyallo_air::{Options, ThreadError};
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Interner, SourceBuffer, lex};
 use lsp_server::{
@@ -16,7 +17,13 @@ use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
     PublishDiagnostics,
 };
-use lsp_types::request::{GotoDefinition, HoverRequest, Request as _, SemanticTokensFullRequest};
+use lsp_types::request::{
+    CodeActionRequest, GotoDefinition, HoverRequest, Request as _, SemanticTokensFullRequest,
+};
+use lsp_types::{
+    CodeAction, CodeActionKind, CodeActionOrCommand, CodeActionParams,
+    CodeActionProviderCapability, TextEdit, WorkspaceEdit,
+};
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DidChangeTextDocumentParams, DidCloseTextDocumentParams,
     DidOpenTextDocumentParams, GotoDefinitionParams, GotoDefinitionResponse, Hover, HoverContents,
@@ -34,6 +41,8 @@ use crate::tokens::{self, TokenType};
 /// Why the server stopped with an error.
 #[derive(Debug)]
 pub enum ServerError {
+    /// A thread with the asked-for stack could not be started.
+    Thread(ThreadError),
     /// The client broke the protocol, for example during start-up.
     Protocol(ProtocolError),
     /// A message that the server itself builds could not be turned into JSON.
@@ -47,6 +56,7 @@ pub enum ServerError {
 impl fmt::Display for ServerError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Thread(error) => write!(f, "{error}"),
             Self::Protocol(error) => write!(f, "language server protocol error: {error}"),
             Self::Json(error) => write!(f, "cannot encode a message: {error}"),
             Self::ClientGone => f.write_str("the client closed the connection"),
@@ -56,6 +66,12 @@ impl fmt::Display for ServerError {
 }
 
 impl std::error::Error for ServerError {}
+
+impl From<ThreadError> for ServerError {
+    fn from(error: ThreadError) -> Self {
+        Self::Thread(error)
+    }
+}
 
 impl From<ProtocolError> for ServerError {
     fn from(error: ProtocolError) -> Self {
@@ -77,9 +93,9 @@ impl From<io::Error> for ServerError {
 
 /// Runs the server on standard input and output until the client shuts it
 /// down. Nothing else may print to standard output: it carries the protocol.
-pub fn run_stdio() -> Result<(), ServerError> {
+pub fn run_stdio(options: Options) -> Result<(), ServerError> {
     let (connection, io_threads) = Connection::stdio();
-    run(&connection)?;
+    run(&connection, options)?;
     // The writer thread ends when every sender is gone, so the connection
     // must be dropped before joining the threads.
     drop(connection);
@@ -87,8 +103,14 @@ pub fn run_stdio() -> Result<(), ServerError> {
     Ok(())
 }
 
-/// Runs the server on `connection` until the client shuts it down.
-pub fn run(connection: &Connection) -> Result<(), ServerError> {
+/// Runs the server on `connection` until the client shuts it down, on a
+/// thread with the stack `options` asks for.
+pub fn run(connection: &Connection, options: Options) -> Result<(), ServerError> {
+    options.run(|| serve(connection, options))?
+}
+
+/// [`run`], on the caller's stack.
+fn serve(connection: &Connection, options: Options) -> Result<(), ServerError> {
     let (id, _initialize_params) = connection.initialize_start()?;
     let result = InitializeResult {
         capabilities: capabilities(),
@@ -98,7 +120,7 @@ pub fn run(connection: &Connection) -> Result<(), ServerError> {
         }),
     };
     connection.initialize_finish(id, serde_json::to_value(result)?)?;
-    main_loop(connection)
+    main_loop(connection, options)
 }
 
 /// What the server offers: full-text sync, full-file semantic tokens, go
@@ -124,6 +146,7 @@ fn capabilities() -> ServerCapabilities {
         )),
         definition_provider: Some(OneOf::Left(true)),
         hover_provider: Some(HoverProviderCapability::Simple(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         ..ServerCapabilities::default()
     }
 }
@@ -132,6 +155,7 @@ fn capabilities() -> ServerCapabilities {
 /// loading modules, and the analysis of each `file:` document.
 #[derive(Default)]
 struct Documents {
+    options: Options,
     texts: HashMap<String, String>,
     by_path: HashMap<PathBuf, String>,
     analyses: HashMap<String, DocumentAnalysis>,
@@ -139,17 +163,22 @@ struct Documents {
 
 impl Documents {
     /// Stores the text of `uri` and analyses it again.
-    fn set(&mut self, uri: &Uri, text: String) {
+    fn set(&mut self, uri: &Uri, text: String) -> Result<(), ThreadError> {
         let key = uri.as_str().to_owned();
         let path = path_of(uri);
         if let Some(path) = &path {
             self.by_path.insert(path.clone(), text.clone());
         }
         self.texts.insert(key.clone(), text);
-        match path.and_then(|path| DocumentAnalysis::new(&path, &self.by_path)) {
+        let analysis = match path {
+            Some(path) => DocumentAnalysis::new(&path, &self.by_path, self.options)?,
+            None => None,
+        };
+        match analysis {
             Some(analysis) => self.analyses.insert(key, analysis),
             None => self.analyses.remove(&key),
         };
+        Ok(())
     }
 
     /// Forgets `uri`.
@@ -162,8 +191,11 @@ impl Documents {
     }
 }
 
-fn main_loop(connection: &Connection) -> Result<(), ServerError> {
-    let mut documents = Documents::default();
+fn main_loop(connection: &Connection, options: Options) -> Result<(), ServerError> {
+    let mut documents = Documents {
+        options,
+        ..Documents::default()
+    };
     for message in &connection.receiver {
         match message {
             Message::Request(request) => {
@@ -174,7 +206,7 @@ fn main_loop(connection: &Connection) -> Result<(), ServerError> {
                 send(connection, Message::Response(response))?;
             }
             Message::Notification(notification) => {
-                if let Some(published) = update(&mut documents, notification) {
+                if let Some(published) = update(&mut documents, notification)? {
                     let notification =
                         Notification::new(PublishDiagnostics::METHOD.to_owned(), published);
                     send(connection, Message::Notification(notification))?;
@@ -214,6 +246,9 @@ fn answer(documents: &Documents, request: Request) -> Response {
         HoverRequest::METHOD => request
             .extract::<HoverParams>(HoverRequest::METHOD)
             .map(|(id, params)| Response::new_ok(id, hover(documents, &params))),
+        CodeActionRequest::METHOD => request
+            .extract::<CodeActionParams>(CodeActionRequest::METHOD)
+            .map(|(id, params)| Response::new_ok(id, code_actions(documents, &params))),
         method => {
             return Response::new_err(
                 id,
@@ -275,27 +310,101 @@ fn hover(documents: &Documents, params: &HoverParams) -> Option<Hover> {
 /// publish, if it changed a document. Notifications the server does not
 /// use, and ones with unreadable parameters, are ignored: there is nobody
 /// to answer.
-fn update(documents: &mut Documents, notification: Notification) -> Option<serde_json::Value> {
+fn update(
+    documents: &mut Documents,
+    notification: Notification,
+) -> Result<Option<serde_json::Value>, ThreadError> {
     let Notification { method, params } = notification;
     let uri = if method == DidOpenTextDocument::METHOD {
-        let params = serde_json::from_value::<DidOpenTextDocumentParams>(params).ok()?;
-        documents.set(&params.text_document.uri, params.text_document.text);
+        let Ok(params) = serde_json::from_value::<DidOpenTextDocumentParams>(params) else {
+            return Ok(None);
+        };
+        documents.set(&params.text_document.uri, params.text_document.text)?;
         params.text_document.uri
     } else if method == DidChangeTextDocument::METHOD {
         // The server asks for full-text sync, so the last change is the
         // whole new text.
-        let params = serde_json::from_value::<DidChangeTextDocumentParams>(params).ok()?;
-        let change = params.content_changes.into_iter().last()?;
-        documents.set(&params.text_document.uri, change.text);
+        let Ok(params) = serde_json::from_value::<DidChangeTextDocumentParams>(params) else {
+            return Ok(None);
+        };
+        let Some(change) = params.content_changes.into_iter().last() else {
+            return Ok(None);
+        };
+        documents.set(&params.text_document.uri, change.text)?;
         params.text_document.uri
     } else if method == DidCloseTextDocument::METHOD {
-        let params = serde_json::from_value::<DidCloseTextDocumentParams>(params).ok()?;
+        let Ok(params) = serde_json::from_value::<DidCloseTextDocumentParams>(params) else {
+            return Ok(None);
+        };
         documents.remove(&params.text_document.uri);
         params.text_document.uri
     } else {
-        return None;
+        return Ok(None);
     };
-    serde_json::to_value(diagnostics(documents, uri)).ok()
+    Ok(serde_json::to_value(diagnostics(documents, uri)).ok())
+}
+
+/// A problem as the protocol's diagnostic.
+fn diagnostic(lines: &LineIndex<'_>, problem: &crate::analysis::Problem) -> Diagnostic {
+    Diagnostic {
+        range: lines.range(problem.span),
+        severity: Some(if problem.warning {
+            DiagnosticSeverity::WARNING
+        } else {
+            DiagnosticSeverity::ERROR
+        }),
+        source: Some(problem.stage.name().to_owned()),
+        message: problem.message.clone(),
+        ..Diagnostic::default()
+    }
+}
+
+/// `textDocument/codeAction`: a quick fix for each problem in the asked
+/// range that has a suggested replacement.
+fn code_actions(documents: &Documents, params: &CodeActionParams) -> Vec<CodeActionOrCommand> {
+    let uri = &params.text_document.uri;
+    let (Some(text), Some(analysis)) = (
+        documents.texts.get(uri.as_str()),
+        documents.analyses.get(uri.as_str()),
+    ) else {
+        return Vec::new();
+    };
+    let lines = LineIndex::new(text.as_bytes());
+    let asked = (
+        lines.offset(params.range.start),
+        lines.offset(params.range.end),
+    );
+    analysis
+        .problems()
+        .iter()
+        .filter(|problem| problem.span.start <= asked.1 && asked.0 <= problem.span.end)
+        .filter_map(|problem| {
+            let fix = problem.fix.as_ref()?;
+            let edits: Vec<TextEdit> = fix
+                .edits
+                .iter()
+                .map(|edit| TextEdit {
+                    range: lines.range(edit.span),
+                    new_text: edit.text.clone(),
+                })
+                .collect();
+            let title = match fix.edits.as_slice() {
+                [only] => format!("Write `{}`", only.text),
+                _ => "Apply the suggested fix".to_owned(),
+            };
+            Some(CodeActionOrCommand::CodeAction(CodeAction {
+                title,
+                kind: Some(CodeActionKind::QUICKFIX),
+                diagnostics: Some(vec![diagnostic(&lines, problem)]),
+                edit: Some(WorkspaceEdit {
+                    changes: Some(HashMap::from([(uri.clone(), edits)])),
+                    ..WorkspaceEdit::default()
+                }),
+                is_preferred: Some(true),
+                ..CodeAction::default()
+            }))
+        })
+        .collect()
 }
 
 /// The diagnostics of `uri`: none if it is closed or not a file.
@@ -306,14 +415,8 @@ fn diagnostics(documents: &Documents, uri: Uri) -> PublishDiagnosticsParams {
             let lines = LineIndex::new(text.as_bytes());
             analysis
                 .problems()
-                .into_iter()
-                .map(|problem| Diagnostic {
-                    range: lines.range(problem.span),
-                    severity: Some(DiagnosticSeverity::ERROR),
-                    source: Some(problem.stage.name().to_owned()),
-                    message: problem.message,
-                    ..Diagnostic::default()
-                })
+                .iter()
+                .map(|problem| diagnostic(&lines, problem))
                 .collect()
         }
         _ => Vec::new(),

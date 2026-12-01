@@ -3,6 +3,7 @@
 mod common;
 mod control;
 mod expr;
+mod fixes;
 mod generics;
 mod item;
 mod pat;

@@ -20,6 +20,7 @@ pub fn def_name(program: &Program, def: DefId) -> String {
         ItemKind::Routine(r) => match r.kind {
             RoutineKind::Fn => "fn",
             RoutineKind::Proc => "proc",
+            RoutineKind::UnsafeProc => "unsafe proc",
         },
         ItemKind::Impl { .. } => return "impl".to_owned(),
         ItemKind::Mod { .. } => "mod",
@@ -29,6 +30,31 @@ pub fn def_name(program: &Program, def: DefId) -> String {
     match item_name(hir, def.item) {
         Some((name, _)) => format!("{word} {}", program.name(name)),
         None => word.to_owned(),
+    }
+}
+
+/// What stage 1 of type checking knows of `def`, to follow its name: a
+/// routine's signature, `(x: i32) -> bool` as `(i32) -> bool`, or what a
+/// `const` is.
+fn signature(program: &Program, analysis: &Analysis, def: DefId) -> String {
+    use crate::types::{ConstClass, NominalKind};
+    if let Some(sig) = analysis.types.routines.get(&def) {
+        return analysis.types.display_routine(program, sig);
+    }
+    match analysis.types.consts.get(&def) {
+        Some(ConstClass::Alias(ty)) => format!(" = {}", analysis.types.display(program, *ty)),
+        Some(ConstClass::Nominal(kind)) => format!(
+            ", a {}",
+            match kind {
+                NominalKind::Record => "record type",
+                NominalKind::Object => "object type",
+                NominalKind::Dynamic => "view type",
+                NominalKind::Enum => "enum",
+                NominalKind::Trait => "trait",
+                NominalKind::World => "world",
+            }
+        ),
+        _ => String::new(),
     }
 }
 
@@ -42,7 +68,7 @@ pub fn def_span(program: &Program, def: DefId) -> Span {
 fn variant(program: &Program, def: DefId, index: u32) -> Option<(Symbol, Span)> {
     let hir = &program.file(def.file).hir;
     match hir.ty(defined_type(program, def)?).kind {
-        TypeKind::Enum(variants) => hir
+        TypeKind::Enum { variants, .. } => hir
             .list(variants)
             .get(index as usize)
             .map(|v| (v.name.name, v.name.span)),
@@ -88,7 +114,12 @@ pub fn describe(program: &Program, analysis: &Analysis, res: Res, from: FileId) 
             None => "the root module".to_owned(),
         },
         Res::Component(_) => "component core".to_owned(),
-        Res::Def(def) => format!("{}{}", def_name(program, def), in_file(def)),
+        Res::Def(def) => format!(
+            "{}{}{}",
+            def_name(program, def),
+            signature(program, analysis, def),
+            in_file(def)
+        ),
         Res::Variant { def, index } => {
             let name = variant(program, def, index)
                 .map_or_else(|| index.to_string(), |(n, _)| program.name(n));
@@ -98,7 +129,12 @@ pub fn describe(program: &Program, analysis: &Analysis, res: Res, from: FileId) 
                 in_file(def)
             )
         }
-        Res::Local(Local::Binding { .. }) => "local variable".to_owned(),
+        Res::Local(Local::Binding { file, pat }) => {
+            match analysis.types.local_types.get(&(file, pat)) {
+                Some(&ty) => format!("local variable: {}", analysis.types.display(program, ty)),
+                None => "local variable".to_owned(),
+            }
+        }
         Res::Local(Local::ConstParam { .. }) => "const parameter".to_owned(),
         Res::Local(Local::GenericParam { .. }) => "generic parameter".to_owned(),
         Res::Primitive(name) => format!("built-in type {}", program.name(name)),
@@ -140,7 +176,10 @@ pub fn definition(program: &Program, analysis: &Analysis, res: Res) -> Option<(F
                 _ => return None,
             };
             let param = hir.list(generics).get(index as usize)?;
-            Some((def.file, param.name.span))
+            match param.kind {
+                cyallo_hir::hir::GenericParamKind::Type { name, .. } => Some((def.file, name.span)),
+                cyallo_hir::hir::GenericParamKind::Lifetime { .. } => None,
+            }
         }
         Res::Local(Local::ConstParam { def, index }) => {
             let hir = &program.file(def.file).hir;

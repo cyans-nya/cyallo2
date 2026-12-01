@@ -19,7 +19,7 @@ use oxc_diagnostics::{
 use crate::pretty::{RESET, line_col, style_of};
 
 /// What the renderer shows for a byte that is not valid UTF-8.
-const REPLACEMENT: char = '\u{FFFD}';
+pub const REPLACEMENT: char = '\u{FFFD}';
 
 /// The first of the Unicode "control pictures" (`␀`): the picture of the
 /// control character `c` is this plus `c`.
@@ -156,7 +156,7 @@ impl Builder<'_> {
 /// the renderer's own layout: it becomes its picture from the Unicode
 /// "control pictures" block (`ESC` becomes `␛`), or the replacement character
 /// when it has none. Tabs stay, and the renderer lays them out.
-fn shown_char(c: char) -> char {
+pub fn shown_char(c: char) -> char {
     match c {
         '\t' => c,
         DELETE => DELETE_PICTURE,
@@ -242,21 +242,39 @@ pub fn render_problem(
     problem: &LexError,
     color: bool,
 ) -> Result<String, fmt::Error> {
-    render_report(source, problem.span(), &problem.to_string(), color)
+    render_report(
+        source,
+        problem.span(),
+        &problem.to_string(),
+        None,
+        false,
+        color,
+    )
 }
 
-/// Renders a report of `message` at `span`, from any stage.
+/// Renders a report of `message` at `span`, from any stage, with a `help`
+/// line when there is one, such as a suggested replacement. A warning is
+/// shown as one.
 pub fn render_report(
     source: &ShownSource<'_>,
     span: Span,
     message: &str,
+    help: Option<&str>,
+    warning: bool,
     color: bool,
 ) -> Result<String, fmt::Error> {
     let start = source.shown_offset(span.start);
     let end = source.shown_end(span.start, span.end);
-    let diagnostic = OxcDiagnostic::error(message.to_owned())
-        .with_label(LabeledSpan::new(None, start, end - start))
-        .with_source_code(SourceRef(source));
+    let diagnostic = if warning {
+        OxcDiagnostic::warn(message.to_owned())
+    } else {
+        OxcDiagnostic::error(message.to_owned())
+    };
+    let mut diagnostic = diagnostic.with_label(LabeledSpan::new(None, start, end - start));
+    if let Some(help) = help {
+        diagnostic = diagnostic.with_help(help.to_owned());
+    }
+    let diagnostic = diagnostic.with_source_code(SourceRef(source));
     let theme = if color {
         GraphicalTheme::unicode()
     } else {

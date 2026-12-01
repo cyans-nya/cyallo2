@@ -1,0 +1,49 @@
+//! Lists that grow, on the heap.
+
+use crate::init::FromList;
+use crate::option::Option;
+
+/// A list that grows, on the heap. The runtime provides it, knowing the
+/// layout and trace map of each instantiation (`docs/design_note.md`,
+/// "Native routines").
+#[native]
+pub fn Vec(const T: type) -> type;
+
+impl[T] Vec(T) {
+    /// An empty list.
+    #[native]
+    pub fn new() -> Self;
+
+    /// How many items it holds.
+    #[native]
+    pub fn len(&self) -> usize;
+
+    /// True if it holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Adds an item at the end.
+    ///
+    /// OPEN: a `fn` may take `&mut` only to plain data (Q17.2), and whether
+    /// a `Vec(T)` is plain data depends on `T`. How that rule applies to a
+    /// generic `&mut self` is not decided.
+    #[native]
+    pub fn push(&mut self, value: T);
+
+    /// Takes the last item off, if there is one.
+    #[native]
+    pub fn pop(&mut self) -> Option(T);
+
+    /// The item at `index`, if there is one.
+    #[native]
+    pub fn get(&self, index: usize) -> Option(&T);
+}
+
+/// `Vec::[a, b, c]` (S31).
+impl[T] FromList for Vec(T) {
+    const Item = T;
+
+    #[native]
+    fn from_list[N: usize](items: [N]T) -> Self;
+}

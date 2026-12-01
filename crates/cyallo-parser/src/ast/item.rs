@@ -2,6 +2,7 @@
 //! with attributes and `pub`; the whole file; generic parameters (S4) and
 //! the entries of a `world { .. }` (S29).
 
+use crate::ast::Lifetime;
 use cyallo_lexer::Span;
 
 use super::{ExprId, Ident, ItemId, List, PatId, Path, RoutineKind, TypeId};
@@ -9,8 +10,9 @@ use super::{ExprId, Ident, ItemId, List, PatId, Path, RoutineKind, TypeId};
 /// A whole source file: its items, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct File {
-    /// `#![..]` attributes at the start of the file, such as
-    /// `#![world(sdk::Extension)]` (S29). They apply to the whole file.
+    /// `#![..]` attributes at the start of the file. They apply to the
+    /// whole file. None is defined yet: a world is declared in the
+    /// component's `cyallo.toml` (Q31).
     pub attrs: List<Attribute>,
     /// The top-level items.
     pub items: List<ItemId>,
@@ -90,17 +92,35 @@ pub struct Routine {
     pub body: Option<ExprId>,
 }
 
-/// One inferred `const` parameter in brackets (S4): `T`, or `T: Bound`.
-/// `[T: Ord]` is shorthand for an inferred `const T: Ord`.
+/// One parameter in brackets (S4): an inferred `const` parameter, `T` or
+/// `T: Bound` (`[T: Ord]` is shorthand for an inferred `const T: Ord`), or
+/// a lifetime, `'a` (Q33).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenericParam {
-    /// The name.
-    pub name: Ident,
-    /// The bound, written as the parameter's type: `Ord`, `Eq + Hash`, or
-    /// `type`. `None` for a bare `T`, which means `T: type`.
-    pub bound: Option<TypeId>,
+    /// What it is.
+    pub kind: GenericParamKind,
     /// The whole parameter.
     pub span: Span,
+}
+
+/// What a generic parameter is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenericParamKind {
+    /// `T` or `T: Bound`: an inferred `const` parameter.
+    Type {
+        /// The name.
+        name: Ident,
+        /// The bound, written as the parameter's type: `Ord`, `Eq + Hash`,
+        /// or `type`. `None` for a bare `T`, which means `T: type`.
+        bound: Option<TypeId>,
+    },
+    /// `'a`, or `'b: 'a + 'c` with the lifetimes it outlives (Q33).
+    Lifetime {
+        /// The lifetime.
+        lifetime: Lifetime,
+        /// The lifetimes it outlives.
+        outlives: List<Lifetime>,
+    },
 }
 
 /// One routine parameter.
@@ -133,6 +153,8 @@ pub enum ParamKind {
     SelfShort(SelfMode),
     /// `self: T`, for other receivers such as `self: gc Self` (S8).
     SelfTyped(TypeId),
+    /// `'a` in a type-building `fn`'s parameters (Q33).
+    Lifetime(Lifetime),
 }
 
 /// The shorthand `self` receivers.
@@ -163,10 +185,13 @@ pub struct Attribute {
 /// Whether an item is visible outside its module (S18).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
-    /// No `pub`.
-    Private,
-    /// `pub`.
+    /// No marker: visible in the whole component. For a field, the
+    /// record's own visibility.
+    Component,
+    /// `pub`: visible to other components too.
     Pub,
+    /// `priv`: visible in its module and the modules inside it.
+    Priv,
 }
 
 /// One tree of a `use`: `a::b`, `a::b as c`, `a::*`, `a::{b, c}`.

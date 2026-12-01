@@ -57,6 +57,24 @@
           <code class="text-muted-foreground truncate pl-1 font-mono text-xs whitespace-pre"
             >{playground.map.lineText(pos.line).trim() || ' '}</code
           >
+          {#if d.fix}
+            {@const fix = d.fix}
+            <div class="flex items-baseline gap-2 pl-1 text-xs">
+              <span class="text-muted-foreground shrink-0">Fix:</span>
+              <code class="min-w-0 flex-1 truncate font-mono"
+                >{fix.map((e) => playground.map.slice(e.start, e.end)).join(' … ')} → {fix
+                  .map((e) => e.text)
+                  .join(' … ')}</code
+              >
+              <button
+                class="cy-link shrink-0"
+                onclick={(e) => {
+                  e.stopPropagation()
+                  playground.applyFix(fix)
+                }}>Apply</button
+              >
+            </div>
+          {/if}
         </div>
       {/each}
     </div>

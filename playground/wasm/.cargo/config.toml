@@ -1,4 +1,10 @@
+# Cargo reads this file only when it is run from this directory or below.
+#
 # The playground runs in browsers, which all support Wasm SIMD128, so the
 # lexer's `u8x16` scans compile to real vector instructions.
+#
+# WebAssembly cannot start a thread with a stack of its own, so the front
+# end runs on the module's one stack. 8388608 bytes (8 MiB) matches
+# `cyallo_air::DEFAULT_STACK_SIZE`; the linker's default is 1 MiB.
 [target.wasm32-unknown-unknown]
-rustflags = ["-C", "target-feature=+simd128"]
+rustflags = ["-C", "target-feature=+simd128", "-C", "link-arg=-zstack-size=8388608"]

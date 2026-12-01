@@ -30,19 +30,20 @@ use cyallo_lexer::Span;
 
 pub use cyallo_parser::ast::{
     AllocKind, AssignOp, BinaryOp, BindingMode, Capture, CaptureMode, CaptureTarget, CastKind,
-    ClosureKind, Ident, Label, LitKind, PathSegment, PointerKind, RangeKind, RoutineKind, Safety,
-    SegmentName, SelfMode, ShapeKind, UnaryOp, Visibility,
+    ClosureKind, Ident, Label, Lifetime, LitKind, PathSegment, PointerKind, RangeKind, RoutineKind,
+    Safety, SegmentName, SelfMode, ShapeKind, UnaryOp, Visibility,
 };
 pub use expr::{
-    Closure, ClosureParam, Expr, ExprKind, FieldInit, FieldName, LiteralRest, MatchArm,
+    BinaryTerm, Closure, ClosureParam, Expr, ExprKind, FieldInit, FieldName, IfArm, LiteralRest,
+    MatchArm,
 };
 pub use item::{
-    Attribute, File, GenericParam, Item, ItemKind, Param, ParamKind, Routine, UseTree, UseTreeKind,
-    Variant, WorldEntry, WorldEntryKind,
+    Attribute, File, GenericParam, GenericParamKind, Item, ItemKind, Param, ParamKind, Routine,
+    UseTree, UseTreeKind, Variant, WorldEntry, WorldEntryKind,
 };
 pub use pat::{BindingName, FieldPat, Pat, PatKind};
 pub use stmt::{Stmt, StmtKind};
-pub use ty::{ConstArg, ShapeField, Type, TypeKind};
+pub use ty::{AssocConstraint, ConstArg, ShapeField, Type, TypeKind};
 
 use crate::lang::LangItem;
 
@@ -241,7 +242,7 @@ static FOREIGN_STMT: Stmt = Stmt {
 static FOREIGN_ITEM: Item = Item {
     kind: ItemKind::Error,
     attrs: List::EMPTY,
-    visibility: Visibility::Private,
+    visibility: Visibility::Component,
     span: NO_SPAN,
 };
 
@@ -262,6 +263,8 @@ pub struct Hir {
     field_inits: Vec<FieldInit>,
     field_pats: Vec<FieldPat>,
     arms: Vec<MatchArm>,
+    binary_terms: Vec<BinaryTerm>,
+    if_arms: Vec<IfArm>,
     captures: Vec<Capture>,
     closure_params: Vec<ClosureParam>,
     item_params: Vec<Param>,
@@ -270,7 +273,9 @@ pub struct Hir {
     variants: Vec<Variant>,
     shape_fields: Vec<ShapeField>,
     const_args: Vec<ConstArg>,
+    assoc_constraints: Vec<AssocConstraint>,
     generic_params: Vec<GenericParam>,
+    lifetimes: Vec<Lifetime>,
     world_entries: Vec<WorldEntry>,
 }
 
@@ -308,6 +313,11 @@ impl Hir {
             .unwrap_or_default()
     }
 
+    /// Every item, nested ones included, in the order they were added.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
     /// Every expression, in the order they were added.
     pub fn exprs(&self) -> &[Expr] {
         &self.exprs
@@ -326,6 +336,17 @@ impl Hir {
     /// Every type, in the order they were added.
     pub fn types(&self) -> &[Type] {
         &self.types
+    }
+
+    /// The id of every type, in the order they were added.
+    pub fn type_ids(&self) -> impl Iterator<Item = TypeId> + use<> {
+        (0..to_index(self.types.len())).map(TypeId)
+    }
+
+    /// The id of every item, nested ones included, in the order they were
+    /// added.
+    pub fn item_ids(&self) -> impl Iterator<Item = ItemId> + use<> {
+        (0..to_index(self.items.len())).map(ItemId)
     }
 
     /// Every match arm, in the order they were added.
@@ -416,6 +437,8 @@ list_item!(PathSegment, segments);
 list_item!(FieldInit, field_inits);
 list_item!(FieldPat, field_pats);
 list_item!(MatchArm, arms);
+list_item!(BinaryTerm, binary_terms);
+list_item!(IfArm, if_arms);
 list_item!(Capture, captures);
 list_item!(ClosureParam, closure_params);
 list_item!(Param, item_params);
@@ -424,5 +447,7 @@ list_item!(UseTree, use_trees);
 list_item!(Variant, variants);
 list_item!(ShapeField, shape_fields);
 list_item!(ConstArg, const_args);
+list_item!(AssocConstraint, assoc_constraints);
 list_item!(GenericParam, generic_params);
+list_item!(Lifetime, lifetimes);
 list_item!(WorldEntry, world_entries);

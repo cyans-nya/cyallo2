@@ -93,6 +93,11 @@ pub enum LexError {
     InvalidNumberSuffix { span: Span },
     /// The interner ran out of symbol numbers.
     SymbolTableFull { span: Span },
+    /// A carriage return: line breaks are `\n` only (Q25.3). Reported once
+    /// per file, at the first one, with how many the file has.
+    CarriageReturn { span: Span, count: u32 },
+    /// `r#self`, `r#Self`, `r#super`, `r#crate` or `r#_`.
+    RawIdentNotAllowed { span: Span },
 }
 
 impl LexError {
@@ -113,14 +118,16 @@ impl LexError {
             | Self::UppercaseBasePrefix { .. }
             | Self::MissingExponentDigits { .. }
             | Self::NonAsciiNumberSuffix { .. }
-            | Self::InvalidNumberSuffix { .. } => false,
+            | Self::InvalidNumberSuffix { .. }
+            | Self::CarriageReturn { .. } => false,
             Self::UnterminatedString { .. }
             | Self::UnterminatedBlockComment { .. }
             | Self::BadCharLiteral { .. }
             | Self::InvalidByte { .. }
             | Self::InvalidUtf8 { .. }
             | Self::NonXidIdentifier { .. }
-            | Self::SymbolTableFull { .. } => true,
+            | Self::SymbolTableFull { .. }
+            | Self::RawIdentNotAllowed { .. } => true,
         }
     }
 
@@ -140,7 +147,9 @@ impl LexError {
             | Self::MissingExponentDigits { span }
             | Self::NonAsciiNumberSuffix { span }
             | Self::InvalidNumberSuffix { span }
-            | Self::SymbolTableFull { span } => *span,
+            | Self::SymbolTableFull { span }
+            | Self::CarriageReturn { span, .. }
+            | Self::RawIdentNotAllowed { span } => *span,
         }
     }
 }
@@ -168,6 +177,16 @@ impl fmt::Display for LexError {
                 f.write_str("number suffix must be `f`, `i` or `u` followed by digits")
             }
             Self::SymbolTableFull { .. } => f.write_str("too many distinct identifiers"),
+            Self::CarriageReturn { count: 1, .. } => {
+                f.write_str("a carriage return: line breaks must be `\\n` only")
+            }
+            Self::CarriageReturn { count, .. } => write!(
+                f,
+                "a carriage return: line breaks must be `\\n` only, and this file has {count}"
+            ),
+            Self::RawIdentNotAllowed { .. } => {
+                f.write_str("`self`, `Self`, `super`, `crate` and `_` can't be raw identifiers")
+            }
         }
     }
 }

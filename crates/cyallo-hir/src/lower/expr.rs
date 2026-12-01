@@ -6,8 +6,8 @@ use cyallo_parser::ast::{self, ExprKind as A};
 use super::{JumpScope, Lowerer};
 use crate::error::LowerError;
 use crate::hir::{
-    Closure, ClosureParam, ExprId, ExprKind, FieldInit, FieldName, Label, List, LiteralRest,
-    MatchArm, PathRef,
+    BinaryTerm, Closure, ClosureParam, ExprId, ExprKind, FieldInit, FieldName, IfArm, Label, List,
+    LiteralRest, MatchArm, PathRef,
 };
 
 impl Lowerer<'_> {
@@ -45,10 +45,9 @@ impl Lowerer<'_> {
                 value: self.expr(value),
             },
             A::Delete(place) => ExprKind::Delete(self.expr(place)),
-            A::Binary { op, lhs, rhs } => ExprKind::Binary {
-                op,
-                lhs: self.expr(lhs),
-                rhs: self.expr(rhs),
+            A::Binary { first, rest } => ExprKind::Binary {
+                first: self.expr(first),
+                rest: self.binary_terms(rest),
             },
             A::Assign { op, place, value } => ExprKind::Assign {
                 op,
@@ -80,6 +79,24 @@ impl Lowerer<'_> {
                 target: self.expr(target),
                 args: self.const_args(args),
             },
+            A::ListInit {
+                target,
+                elements,
+                count,
+            } => ExprKind::ListInit {
+                target: self.expr(target),
+                elements: self.exprs(elements),
+                count: count.map(|count| self.expr(count)),
+            },
+            A::ObjectInit {
+                target,
+                fields,
+                rest,
+            } => ExprKind::ObjectInit {
+                target: self.expr(target),
+                fields: self.field_inits(fields),
+                rest: self.literal_rest(rest),
+            },
             A::Specialize { base, args } => ExprKind::Specialize {
                 base: self.expr(base),
                 args: self.const_args(args),
@@ -105,13 +122,8 @@ impl Lowerer<'_> {
             A::Closure(closure) => {
                 ExprKind::Closure(self.with_scope(JumpScope::Barrier, |l| l.closure(closure)))
             }
-            A::If {
-                cond,
-                then,
-                otherwise,
-            } => ExprKind::If {
-                cond: self.expr(cond),
-                then: self.expr(then),
+            A::If { arms, otherwise } => ExprKind::If {
+                arms: self.if_arms(arms),
                 otherwise: self.opt_expr(otherwise),
             },
             A::Let { pat, scrutinee } => ExprKind::Let {
@@ -225,6 +237,34 @@ impl Lowerer<'_> {
     }
 
     /// Lowers the arms of a `match` the user wrote.
+    fn binary_terms(&mut self, list: ast::List<ast::BinaryTerm>) -> List<BinaryTerm> {
+        let ast = self.ast;
+        let terms = ast
+            .list(list)
+            .iter()
+            .map(|term| BinaryTerm {
+                op: term.op,
+                operand: self.expr(term.operand),
+                span: term.span,
+            })
+            .collect();
+        self.list(terms)
+    }
+
+    fn if_arms(&mut self, list: ast::List<ast::IfArm>) -> List<IfArm> {
+        let ast = self.ast;
+        let arms = ast
+            .list(list)
+            .iter()
+            .map(|arm| IfArm {
+                cond: self.expr(arm.cond),
+                then: self.expr(arm.then),
+                span: arm.span,
+            })
+            .collect();
+        self.list(arms)
+    }
+
     fn arms(&mut self, list: ast::List<ast::MatchArm>) -> List<MatchArm> {
         let ast = self.ast;
         let arms = ast

@@ -82,14 +82,13 @@ pub enum ExprKind {
     },
     /// `delete place`. Not desugared.
     Delete(ExprId),
-    /// A binary operator other than assignment.
+    /// A run of binary operators of one precedence level, other than
+    /// assignment, applied left to right: `a + b - c` is `(a + b) - c`.
     Binary {
-        /// The operator.
-        op: BinaryOp,
-        /// The left operand.
-        lhs: ExprId,
-        /// The right operand.
-        rhs: ExprId,
+        /// The leftmost operand.
+        first: ExprId,
+        /// The operators and their right operands, never empty.
+        rest: List<BinaryTerm>,
     },
     /// `place = value`, or a compound assignment such as `place += value`,
     /// which is not desugared.
@@ -128,13 +127,34 @@ pub enum ExprKind {
         /// The arguments.
         args: List<ExprId>,
     },
-    /// `target::[args]`: explicit instantiation of a generic routine. Not
-    /// resolved: AIR decides what `target` is.
+    /// `target::[args](..)`: explicit instantiation of a generic routine,
+    /// always the callee of a call. Not resolved: AIR decides what `target`
+    /// is.
     Instantiate {
         /// What is instantiated, a path expression.
         target: ExprId,
         /// The `const` arguments.
         args: List<ConstArg>,
+    },
+    /// `target::[a, b]`: a list initializer. Not desugared: what it calls
+    /// is not designed yet.
+    ListInit {
+        /// A path or call expression.
+        target: ExprId,
+        /// The elements, in order: one for the repeat form.
+        elements: List<ExprId>,
+        /// `n` in the repeat form `target::[x; n]`.
+        count: Option<ExprId>,
+    },
+    /// `target::{ a: 1, b }`: a user-defined initializer. Not desugared:
+    /// what it calls is not designed yet.
+    ObjectInit {
+        /// A path expression.
+        target: ExprId,
+        /// The fields, in source order.
+        fields: List<FieldInit>,
+        /// A trailing `..` or `..base`.
+        rest: Option<LiteralRest>,
     },
     /// `base.[args]`: dynamic specialization through `Specialize`. Not
     /// desugared yet: its signature is open (Q21).
@@ -169,18 +189,17 @@ pub enum ExprKind {
     },
     /// `fn |x| e` or `proc [captures] |x| e`, carried as written.
     Closure(Closure),
-    /// `if cond { .. } else ..`. `if let` and `let` chains are not
-    /// desugared: the condition keeps its `let`, as in rustc's HIR.
+    /// `if cond { .. } else if cond { .. } else { .. }`. `if let` and `let`
+    /// chains are not desugared: a condition keeps its `let`, as in
+    /// rustc's HIR.
     If {
-        /// The condition, possibly with `let`.
-        cond: ExprId,
-        /// The block run when the condition holds.
-        then: ExprId,
-        /// A block or another `if`.
+        /// The `if` and every `else if`, in order, never empty.
+        arms: List<IfArm>,
+        /// The final `else` block.
         otherwise: Option<ExprId>,
     },
-    /// `let pat = scrutinee`, only inside an `if` condition, alone or in a
-    /// `&&` chain.
+    /// `let pat = scrutinee`, only inside an `if` condition or a `match`
+    /// guard, alone or in a `&&` chain.
     Let {
         /// The pattern to match.
         pat: PatId,
@@ -288,12 +307,35 @@ pub struct ClosureParam {
     pub span: Span,
 }
 
+/// One step of a [`ExprKind::Binary`] run: `+ b`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BinaryTerm {
+    /// The operator.
+    pub op: BinaryOp,
+    /// The right operand.
+    pub operand: ExprId,
+    /// From the operator to the operand.
+    pub span: Span,
+}
+
+/// One condition of an `if` and the block it guards.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IfArm {
+    /// The condition, possibly with `let`.
+    pub cond: ExprId,
+    /// The block run when the condition holds.
+    pub then: ExprId,
+    /// From the `if` to the end of the block, or the construct a generated
+    /// arm came from.
+    pub span: Span,
+}
+
 /// One arm of a `match`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MatchArm {
     /// The pattern, possibly an or-pattern.
     pub pat: PatId,
-    /// `if guard`, if written.
+    /// `if guard`, if written, possibly with `let`.
     pub guard: Option<ExprId>,
     /// The value of the arm.
     pub body: ExprId,

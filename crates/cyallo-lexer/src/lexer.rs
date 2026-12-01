@@ -7,10 +7,10 @@ use crate::class::{ByteClass, Classify, MatchDispatch};
 use crate::error::{LexError, Span};
 use crate::interner::Interner;
 use crate::number::{scan_number, scan_tuple_index};
-use crate::simd::{ident_run, skip_whitespace};
+use crate::simd::{find_carriage_return, ident_run, skip_whitespace};
 use crate::source::SourceBuffer;
 use crate::string::{scan_prefixed, scan_quote, scan_text_string};
-use crate::syntax::{KEYWORDS, TokenKind, scan_punct};
+use crate::syntax::{KEYWORDS, TokenKind, keyword_index, scan_punct};
 use crate::token::{Lexed, Tokens};
 use crate::trivia::{NESTED_BLOCK_COMMENTS, scan_block_comment, scan_line_comment};
 use crate::unicode::{check_ascii_ident, check_unicode_ident};
@@ -53,6 +53,16 @@ pub fn lex_with<C: Classify>(src: &SourceBuffer, interner: &Interner) -> Lexed {
         pos = next;
     }
     lexer.tokens.push(TokenKind::Eof, end);
+    // Line breaks are `\n` only (Q25.3). One report for the file, at the
+    // first carriage return, since a file with `\r\n` has one on every line.
+    let first = find_carriage_return(src, 0);
+    if first < end {
+        let count = src.bytes()[first..].iter().filter(|&&b| b == b'\r').count();
+        lexer.diagnostics.push(LexError::CarriageReturn {
+            span: Span::new(first, first + 1),
+            count: u32::try_from(count).unwrap_or(u32::MAX),
+        });
+    }
     Lexed {
         tokens: lexer.tokens,
         diagnostics: lexer.diagnostics,
@@ -78,6 +88,12 @@ impl Lexer<'_> {
         match C::class(b[start]) {
             ByteClass::Whitespace => (TokenKind::Whitespace, skip_whitespace(self.src, start)),
             ByteClass::IdentStart | ByteClass::High => self.scan_ident(start),
+            // `r#name`, a raw identifier, before `r#"..."#`, a raw string.
+            ByteClass::StrPrefix
+                if b[start] == b'r' && b[start + 1] == b'#' && starts_ident::<C>(b[start + 2]) =>
+            {
+                self.scan_raw_ident(start)
+            }
             ByteClass::StrPrefix => match scan_prefixed(self.src, start, &mut self.diagnostics) {
                 Some(found) => found,
                 None => self.scan_ident(start),
@@ -145,28 +161,66 @@ impl Lexer<'_> {
         let Some(text) = text else {
             return (TokenKind::Error, run.end);
         };
+        // Keywords are ASCII, and found without the interner.
+        if !run.non_ascii
+            && let Some(index) = keyword_index(bytes)
+        {
+            let kind = KEYWORDS[index].1;
+            // `as?` is one token when `?` directly follows `as` (S10 in
+            // `docs/syntax.md`). The padding makes the lookahead safe.
+            return if kind == TokenKind::KwAs && self.src.padded()[run.end] == b'?' {
+                (TokenKind::AsQuestion, run.end + 1)
+            } else {
+                (kind, run.end)
+            };
+        }
+        self.intern_ident(text, start, run.end)
+    }
+
+    /// `r#name`: a name that may be spelled as a keyword (Q25.1). The path
+    /// roots `self`, `Self`, `super` and `crate`, and `_`, can't be raw.
+    fn scan_raw_ident(&mut self, start: usize) -> (TokenKind, usize) {
+        let name_start = start + 2;
+        let run = ident_run(self.src, name_start);
+        let bytes = &self.src.bytes()[name_start..run.end];
+        let text = if run.non_ascii {
+            check_unicode_ident(bytes, name_start, &mut self.diagnostics)
+        } else {
+            check_ascii_ident(bytes, name_start, &mut self.diagnostics)
+        };
+        let Some(text) = text else {
+            return (TokenKind::Error, run.end);
+        };
+        if matches!(text, "_" | "self" | "Self" | "super" | "crate") {
+            self.diagnostics.push(LexError::RawIdentNotAllowed {
+                span: Span::new(start, run.end),
+            });
+            return (TokenKind::Error, run.end);
+        }
+        self.intern_ident(text, start, run.end)
+    }
+
+    /// An identifier token for `text`, spanning `start..end`.
+    fn intern_ident(&mut self, text: &str, start: usize, end: usize) -> (TokenKind, usize) {
         match self.interner.intern(text) {
-            // `is_keyword` guarantees the index is inside `KEYWORDS`.
-            Ok(symbol) if symbol.is_keyword() => {
-                let kind = KEYWORDS[symbol.0 as usize].1;
-                // `as?` is one token when `?` directly follows `as` (S10 in
-                // `docs/syntax.md`). The padding makes the lookahead safe.
-                if kind == TokenKind::KwAs && self.src.padded()[run.end] == b'?' {
-                    (TokenKind::AsQuestion, run.end + 1)
-                } else {
-                    (kind, run.end)
-                }
-            }
             Ok(symbol) => {
                 self.tokens.idents.push(symbol);
-                (TokenKind::Ident, run.end)
+                (TokenKind::Ident, end)
             }
             Err(_) => {
                 self.diagnostics.push(LexError::SymbolTableFull {
-                    span: Span::new(start, run.end),
+                    span: Span::new(start, end),
                 });
-                (TokenKind::Error, run.end)
+                (TokenKind::Error, end)
             }
         }
     }
+}
+
+/// True if `b` can start an identifier: a letter, `_` or a non-ASCII byte.
+fn starts_ident<C: Classify>(b: u8) -> bool {
+    matches!(
+        C::class(b),
+        ByteClass::IdentStart | ByteClass::High | ByteClass::StrPrefix
+    )
 }

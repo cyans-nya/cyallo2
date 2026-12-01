@@ -1,8 +1,9 @@
 //! Type nodes.
 
+use crate::ast::Lifetime;
 use cyallo_lexer::Span;
 
-use super::{ExprId, Ident, ItemId, List, Path, TypeId, Variant, WorldEntry};
+use super::{ExprId, Ident, ItemId, List, Path, TypeId, Variant, Visibility, WorldEntry};
 
 /// A type and its source range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,9 @@ pub enum TypeKind {
         path: Path,
         /// The `const` arguments in parentheses, if written.
         args: Option<List<ConstArg>>,
+        /// `[Item = T, ..]` after it: constraints on the trait's associated
+        /// `const` items (S34). Empty if not written.
+        constraints: List<AssocConstraint>,
     },
     /// `(T)`.
     Paren(TypeId),
@@ -40,6 +44,8 @@ pub enum TypeKind {
     Slice(TypeId),
     /// `&T` or `&mut T`.
     Ref {
+        /// `'a` in `&'a T`, if written.
+        lifetime: Option<Lifetime>,
         /// True for `&mut`.
         mutable: bool,
         /// The referenced type.
@@ -66,12 +72,27 @@ pub enum TypeKind {
         fields: List<ShapeField>,
         /// True if the list ends with `..` (only `dynamic`).
         open: bool,
+        /// True if the list ends with `_`: other components must allow for
+        /// fields added later (Q30.8).
+        non_exhaustive: bool,
     },
-    /// `enum { A, B: T }` (S5).
-    Enum(List<Variant>),
+    /// `enum { A, B: T }` (S5), or `enum { A, B, _ }`.
+    Enum {
+        /// The variants, in source order.
+        variants: List<Variant>,
+        /// True if the list ends with `_`: other components must allow for
+        /// variants added later (Q30.8).
+        non_exhaustive: bool,
+    },
     /// `trait { .. }` (S7): routine signatures, each with an optional
-    /// default body.
-    Trait(List<ItemId>),
+    /// default body, after the traits it requires: `trait: Eq + Hash { .. }`
+    /// (S30).
+    Trait {
+        /// The required traits, the supertraits.
+        supertraits: List<TypeId>,
+        /// The members.
+        items: List<ItemId>,
+    },
     /// `world { .. }` (S29): what a component may import and must export.
     World(List<WorldEntry>),
     /// `fn(A, B) -> R` or `proc(A) -> R`.
@@ -86,7 +107,7 @@ pub enum TypeKind {
 }
 
 /// A prefix pointer type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PointerKind {
     /// `gc T`.
     Gc,
@@ -100,10 +121,13 @@ pub enum PointerKind {
     PinnedGc,
     /// `indirect gc T`.
     IndirectGc,
+    /// `frozen gc T`: a `gc` object that never changes, which tasks may
+    /// share (Q34).
+    FrozenGc,
 }
 
 /// The three shape types.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ShapeKind {
     /// `record { .. }`: fixed fields, fixed layout.
     Record,
@@ -118,6 +142,9 @@ pub enum ShapeKind {
 pub struct ShapeField {
     /// The field name.
     pub name: Ident,
+    /// `pub` before the name: visible outside the declaring module. Fields
+    /// are private by default; `dynamic` fields take no `pub`.
+    pub visibility: Visibility,
     /// True for `name?: T`: the field may be missing at runtime.
     pub optional: bool,
     /// The field type.
@@ -127,12 +154,16 @@ pub struct ShapeField {
 }
 
 /// `fn` or `proc` in a routine type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum RoutineKind {
     /// `fn(..)`: pure.
     Fn,
     /// `proc(..)`: general.
     Proc,
+    /// `unsafe proc(..)`: its caller has to guarantee something the
+    /// compiler can't check, so it is called in `unsafe { .. }` (S25). A
+    /// `fn` is never unsafe.
+    UnsafeProc,
 }
 
 /// One argument of a type-building call such as `List(i32)` or `Buf(16)`.
@@ -143,4 +174,18 @@ pub enum ConstArg {
     /// An argument that can only be a value: a literal, a negated literal,
     /// or a block.
     Expr(ExprId),
+    /// A lifetime, `'a` in `Parser('a, i32)` (Q33).
+    Lifetime(Lifetime),
+}
+
+/// `Item = T` in a bound such as `Iterator[Item = T]`: the trait's
+/// associated `const` `Item` is `T` (S34).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AssocConstraint {
+    /// The associated `const`.
+    pub name: Ident,
+    /// Its value.
+    pub ty: TypeId,
+    /// From the name to the end of the type.
+    pub span: Span,
 }

@@ -5,8 +5,8 @@ use cyallo_parser::ast::{self, ItemKind as A};
 
 use super::{JumpScope, Lowerer};
 use crate::hir::{
-    Attribute, File, GenericParam, Item, ItemId, ItemKind, List, Param, ParamKind, Routine,
-    UseTree, UseTreeKind,
+    Attribute, File, GenericParam, GenericParamKind, Item, ItemId, ItemKind, List, Param,
+    ParamKind, Routine, UseTree, UseTreeKind,
 };
 
 impl Lowerer<'_> {
@@ -86,6 +86,7 @@ impl Lowerer<'_> {
                     },
                     ast::ParamKind::SelfShort(mode) => ParamKind::SelfShort(mode),
                     ast::ParamKind::SelfTyped(ty) => ParamKind::SelfTyped(self.ty(ty)),
+                    ast::ParamKind::Lifetime(lifetime) => ParamKind::Lifetime(lifetime),
                 },
                 span: param.span,
             })
@@ -108,8 +109,19 @@ impl Lowerer<'_> {
             .list(list)
             .iter()
             .map(|param| GenericParam {
-                name: param.name,
-                bound: self.opt_ty(param.bound),
+                kind: match param.kind {
+                    ast::GenericParamKind::Type { name, bound } => GenericParamKind::Type {
+                        name,
+                        bound: self.opt_ty(bound),
+                    },
+                    ast::GenericParamKind::Lifetime { lifetime, outlives } => {
+                        let outlives = ast.list(outlives).to_vec();
+                        GenericParamKind::Lifetime {
+                            lifetime,
+                            outlives: self.list(outlives),
+                        }
+                    }
+                },
                 span: param.span,
             })
             .collect();

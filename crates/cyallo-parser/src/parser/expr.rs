@@ -5,8 +5,8 @@ use cyallo_lexer::{Span, TokenKind};
 
 use super::prec::{Infix, Prec, infix};
 use super::{AMPERSAND_LEN, Parser, Restrictions};
-use crate::ast::{AllocKind, ExprId, ExprKind, RangeKind, UnaryOp};
-use crate::error::{Delimiter, Expected, ParseError};
+use crate::ast::{AllocKind, BinaryOp, BinaryTerm, ExprId, ExprKind, RangeKind, UnaryOp};
+use crate::error::{Delimiter, Edit, Expected, Fix, ParseError, Qualifier};
 
 /// Base of a tuple index such as `x.12`.
 const TUPLE_INDEX_RADIX: u32 = 10;
@@ -43,26 +43,15 @@ impl Parser<'_> {
                 break;
             }
             let op_span = self.span();
+            // Looser than `&&`: `||`, a range or an assignment.
+            if prec < Prec::And && r.allow_let && self.holds_let(lhs) {
+                self.error(ParseError::LetNotUnderAnd { span: op_span });
+            }
             lhs = match op {
-                Infix::Binary(op) => {
-                    if op.is_comparison() && self.is_comparison(lhs) {
-                        self.error(ParseError::ChainedComparison { span: op_span });
-                    }
-                    self.bump();
-                    // `let` may appear on both sides of `&&` only.
-                    let rhs_r = if op == crate::ast::BinaryOp::And {
-                        r
-                    } else {
-                        r.without_let()
-                    };
-                    let rhs = self.expr_bp(prec.tighter(), rhs_r);
-                    let span = self.span_from(start);
-                    self.ast.alloc_expr(ExprKind::Binary { op, lhs, rhs }, span)
-                }
+                Infix::Binary(_) => self.binary_run(lhs, start, prec, r),
                 Infix::Assign(op) => {
                     self.bump();
-                    // Right to left: the right side may assign again.
-                    let value = self.expr_bp(Prec::Assign, r.without_let());
+                    let value = self.assigned_value(r);
                     let span = self.span_from(start);
                     self.ast.alloc_expr(
                         ExprKind::Assign {
@@ -91,7 +80,7 @@ impl Parser<'_> {
                 }
                 Infix::Cast(kind) => {
                     self.bump();
-                    let ty = self.ty();
+                    let ty = self.cast_type();
                     let span = self.span_from(start);
                     let cast = self.ast.alloc_expr(
                         ExprKind::Cast {
@@ -108,9 +97,62 @@ impl Parser<'_> {
         lhs
     }
 
-    /// True if `id` is a comparison written without parentheses.
-    fn is_comparison(&self, id: ExprId) -> bool {
-        matches!(self.ast.expr(id).kind, ExprKind::Binary { op, .. } if op.is_comparison())
+    /// Every binary operator of level `prec` after `first`, which started
+    /// at `start`, as one node. Called at the first of them.
+    fn binary_run(&mut self, first: ExprId, start: u32, prec: Prec, r: Restrictions) -> ExprId {
+        let mut terms = Vec::new();
+        while let Some((Infix::Binary(op), level)) = infix(self.kind()) {
+            if level != prec {
+                break;
+            }
+            if prec == Prec::Compare && !terms.is_empty() {
+                self.error(ParseError::ChainedComparison { span: self.span() });
+            }
+            let term_start = self.start();
+            self.bump();
+            // `let` may appear on both sides of `&&` only.
+            let operand_r = if op == BinaryOp::And {
+                r
+            } else {
+                r.without_let()
+            };
+            let operand = self.expr_bp(prec.tighter(), operand_r);
+            terms.push(BinaryTerm {
+                op,
+                operand,
+                span: self.span_from(term_start),
+            });
+        }
+        let rest = self.ast.alloc_list(terms);
+        let span = self.span_from(start);
+        self.ast.alloc_expr(ExprKind::Binary { first, rest }, span)
+    }
+
+    /// True if `id` is a `let`, or a `&&` run with one in it.
+    fn holds_let(&self, id: ExprId) -> bool {
+        match self.ast.expr(id).kind {
+            ExprKind::Let { .. } => true,
+            ExprKind::Binary { first, rest } => {
+                let terms = self.ast.list(rest);
+                terms.first().is_some_and(|term| term.op == BinaryOp::And)
+                    && (self.holds_let(first)
+                        || terms.iter().any(|term| self.holds_let(term.operand)))
+            }
+            _ => false,
+        }
+    }
+
+    /// The right side of an assignment. Assignment goes right to left, so
+    /// `a = b = c` recurses here without passing through [`Self::unary`]:
+    /// the level is counted here instead.
+    fn assigned_value(&mut self, r: Restrictions) -> ExprId {
+        let start = self.start();
+        if !self.enter() {
+            return self.error_expr(start);
+        }
+        let value = self.expr_bp(Prec::Assign, r.without_let());
+        self.leave();
+        value
     }
 
     /// True if `id` is a range written without parentheses.
@@ -124,21 +166,31 @@ impl Parser<'_> {
             return Some(self.expr_bp(Prec::Range.tighter(), r.without_let()));
         }
         if kind == RangeKind::Inclusive {
-            self.error(ParseError::InclusiveRangeWithoutEnd { span: op_span });
+            self.error(ParseError::InclusiveRangeWithoutEnd {
+                span: op_span,
+                fix: Fix::one(Edit::replace(op_span, "..")),
+            });
         }
         None
     }
 
     /// `x as T?` and the like: reported, then parsed as if parenthesized.
     ///
-    /// PROVISIONAL: Rust's rule. `v as? T?` would be natural, since `as?`
+    /// Decided (Q24, parser 2): Rust's rule. `v as? T?` would be natural, since `as?`
     /// gives an `Option`, but it needs parentheses here.
     fn postfix_after_cast(&mut self, cast: ExprId, start: u32) -> ExprId {
         if matches!(
             self.kind(),
             TokenKind::Question | TokenKind::Dot | TokenKind::LBracket
         ) {
-            self.error(ParseError::PostfixAfterCast { span: self.span() });
+            let cast_span = self.ast.expr(cast).span;
+            self.error(ParseError::PostfixAfterCast {
+                span: self.span(),
+                fix: Fix::many(vec![
+                    Edit::insert(cast_span.start, "("),
+                    Edit::insert(cast_span.end, ")"),
+                ]),
+            });
             return self.postfix(cast, start);
         }
         cast
@@ -166,6 +218,11 @@ impl Parser<'_> {
             | T::Star
             | T::And
             | T::AndAnd
+            // Closure parameters: a closure without `fn` or `proc`, which
+            // `atom` reports. Without these, `return |x| x` would read as
+            // two bit-ors of a bare `return`.
+            | T::Or
+            | T::OrOr
             | T::DotDot
             | T::DotDotEq
             | T::KwTrue
@@ -185,6 +242,7 @@ impl Parser<'_> {
             | T::KwFn
             | T::KwProc
             | T::KwGc
+            | T::KwFrozen
             | T::KwRc
             | T::KwDelete
             | T::KwLet
@@ -221,6 +279,13 @@ impl Parser<'_> {
             TokenKind::Minus => UnaryOp::Neg,
             TokenKind::Bang => UnaryOp::Not,
             TokenKind::Star => UnaryOp::Deref,
+            // `&'a T` where a value goes is a reference type (S38): no value
+            // has a lifetime after its `&`.
+            TokenKind::And if self.nth(1) == TokenKind::Lifetime => {
+                let ty = self.ty();
+                let span = self.span_from(start);
+                return self.ast.alloc_expr(ExprKind::Type(ty), span);
+            }
             TokenKind::And => {
                 self.bump();
                 let op = if self.eat(TokenKind::KwMut) {
@@ -248,11 +313,9 @@ impl Parser<'_> {
                     span,
                 );
             }
-            // PROVISIONAL: `gc`, `rc` and `delete` bind like the other prefix
-            // operators (Rust's unary level), so `gc a + b` is `(gc a) + b`
-            // and `delete a.b + 1` is `(delete a.b) + 1`. The docs give no
-            // level, and `delete` accepts any operand here: whether it is a
-            // place is checked later.
+            // Decided (Q24, parser 1): `gc` and `rc` bind like the other
+            // prefix operators (Rust's unary level), so `gc a + b` is
+            // `(gc a) + b`. `delete` is an atom instead (S13).
             TokenKind::KwGc | TokenKind::KwRc => {
                 let kind = if self.bump().kind == TokenKind::KwGc {
                     AllocKind::Gc
@@ -263,11 +326,32 @@ impl Parser<'_> {
                 let span = self.span_from(start);
                 return self.ast.alloc_expr(ExprKind::Alloc { kind, value }, span);
             }
-            TokenKind::KwDelete => {
-                self.bump();
-                let place = self.unary(operand_r);
+            // `frozen gc value` (Q34): allocated frozen, so no mutable
+            // pointer to it ever exists.
+            TokenKind::KwFrozen => {
+                let word = self.bump().span;
+                if !self.eat(TokenKind::KwGc) {
+                    let fix = if self.at(TokenKind::KwRc) {
+                        Fix::one(Edit::replace(self.span(), "gc"))
+                    } else {
+                        Fix::one(Edit::insert(word.end, " gc"))
+                    };
+                    self.eat(TokenKind::KwRc);
+                    self.diagnostics.push(ParseError::MissingPointer {
+                        qualifier: Qualifier::Frozen,
+                        span: self.span_from(start),
+                        fix,
+                    });
+                }
+                let value = self.unary(operand_r);
                 let span = self.span_from(start);
-                return self.ast.alloc_expr(ExprKind::Delete(place), span);
+                return self.ast.alloc_expr(
+                    ExprKind::Alloc {
+                        kind: AllocKind::FrozenGc,
+                        value,
+                    },
+                    span,
+                );
             }
             TokenKind::DotDot | TokenKind::DotDotEq => {
                 let tok = self.bump();
@@ -333,9 +417,30 @@ impl Parser<'_> {
                     let span = self.span_from(start);
                     self.ast.alloc_expr(ExprKind::Try(lhs), span)
                 }
+                // `Vec(i32)::[1, 2]` and `Map(K, V)::{ .. }`: an
+                // initializer on a type a call builds (Q27.3).
+                TokenKind::PathSep
+                    if matches!(self.nth(1), TokenKind::LBracket | TokenKind::LBrace)
+                        && self.is_path_call(lhs) =>
+                {
+                    self.bump();
+                    if self.at(TokenKind::LBracket) {
+                        self.list_init(lhs, start)
+                    } else {
+                        self.object_init(lhs, start)
+                    }
+                }
                 _ => return lhs,
             };
         }
+    }
+
+    /// True if `expr` calls a path, as `Vec(i32)` does.
+    fn is_path_call(&self, expr: ExprId) -> bool {
+        matches!(
+            self.ast.expr(expr).kind,
+            ExprKind::Call { callee, .. } if matches!(self.ast.expr(callee).kind, ExprKind::Path(_))
+        )
     }
 
     /// `(args)`, at the `(`.
@@ -357,7 +462,10 @@ impl Parser<'_> {
                     .alloc_expr(ExprKind::Specialize { base, args }, span),
             );
         }
-        if let Some(name) = self.ident() {
+        if let Some(name) = self.name() {
+            if self.at_angle_arguments() {
+                self.skip_angle_arguments();
+            }
             let generics = if self.at(TokenKind::PathSep) && self.nth(1) == TokenKind::LBracket {
                 self.bump();
                 Some(self.bracket_args())

@@ -3,7 +3,8 @@
 use cyallo_highlight::class_of;
 use cyallo_lexer::{Interner, LexError, Lexed, SourceBuffer, TokenKind, lex};
 use cyallo_parser::{
-    ParseError, parse_block_body, parse_expr, parse_file, parse_pat, parse_type, print,
+    ParseError, ParseOptions, parse_block_body_with, parse_expr_with, parse_file_with,
+    parse_pat_with, parse_type_with, print,
 };
 
 use cyallo_hir::{LowerError, lower_expr, lower_file};
@@ -11,6 +12,13 @@ use cyallo_hir::{LowerError, lower_expr, lower_file};
 use crate::hir_tree::HirConverter;
 use crate::json::Json;
 use crate::tree::{Converter, Node};
+
+/// The tallest syntax tree the playground builds, far below the front
+/// end's default. The page draws a tree with one nested component per
+/// level, and opening about 170 levels at once overflowed the JavaScript
+/// stack in testing. A tree on the page can be twice as deep as the syntax
+/// tree, through HIR's desugarings and rows such as `BinaryTerm`.
+pub const MAX_TREE_HEIGHT: u32 = 48;
 
 /// What to parse the source as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,10 +100,13 @@ fn parse(
     lexed: &Lexed,
     interner: &Interner,
 ) -> Option<ParseOutput> {
+    let options = ParseOptions {
+        max_tree_height: MAX_TREE_HEIGHT,
+    };
     match entry {
         Entry::None => None,
         Entry::Expression => {
-            let p = parse_expr(buffer, lexed);
+            let p = parse_expr_with(buffer, lexed, options);
             let conv = Converter::new(&p.ast, interner, buffer.bytes());
             Some(ParseOutput {
                 root: conv.expr(p.root),
@@ -105,7 +116,7 @@ fn parse(
             })
         }
         Entry::Type => {
-            let p = parse_type(buffer, lexed);
+            let p = parse_type_with(buffer, lexed, options);
             let conv = Converter::new(&p.ast, interner, buffer.bytes());
             Some(ParseOutput {
                 root: conv.ty(p.root),
@@ -115,7 +126,7 @@ fn parse(
             })
         }
         Entry::File => {
-            let p = parse_file(buffer, lexed);
+            let p = parse_file_with(buffer, lexed, options);
             let conv = Converter::new(&p.ast, interner, buffer.bytes());
             Some(ParseOutput {
                 root: conv.file(&p.root),
@@ -135,7 +146,7 @@ fn parse(
             })
         }
         Entry::Statements => {
-            let p = parse_block_body(buffer, lexed);
+            let p = parse_block_body_with(buffer, lexed, options);
             let conv = Converter::new(&p.ast, interner, buffer.bytes());
             Some(ParseOutput {
                 root: conv.expr(p.root),
@@ -145,7 +156,7 @@ fn parse(
             })
         }
         Entry::Pattern => {
-            let p = parse_pat(buffer, lexed);
+            let p = parse_pat_with(buffer, lexed, options);
             let conv = Converter::new(&p.ast, interner, buffer.bytes());
             Some(ParseOutput {
                 root: conv.pat(p.root),
@@ -274,6 +285,8 @@ fn write_tokens(j: &mut Json, lexed: &Lexed) {
 /// One diagnostic, from either stage.
 struct Diag<'a> {
     stage: &'a str,
+    /// A suggested replacement, written as `fix` (null if none).
+    fix: Option<&'a cyallo_parser::error::Fix>,
     debug: String,
     message: String,
     start: u32,
@@ -287,6 +300,21 @@ fn write_diagnostic(j: &mut Json, d: &Diag<'_>) {
     j.field_str("message", &d.message);
     j.field_num("start", u64::from(d.start));
     j.field_num("end", u64::from(d.end));
+    j.key("fix");
+    match d.fix {
+        Some(fix) => {
+            j.begin_array();
+            for edit in &fix.edits {
+                j.begin_object();
+                j.field_num("start", u64::from(edit.span.start));
+                j.field_num("end", u64::from(edit.span.end));
+                j.field_str("text", &edit.text);
+                j.end_object();
+            }
+            j.end_array();
+        }
+        None => j.null(),
+    }
     j.end_object();
 }
 
@@ -295,6 +323,7 @@ fn write_lex_diagnostics(j: &mut Json, diagnostics: &[LexError]) {
         let span = d.span();
         let diag = Diag {
             stage: "lexer",
+            fix: None,
             debug: format!("{d:?}"),
             message: d.to_string(),
             start: span.start,
@@ -309,6 +338,7 @@ fn write_parse_diagnostics(j: &mut Json, diagnostics: &[ParseError]) {
         let span = d.span();
         let diag = Diag {
             stage: "parser",
+            fix: d.fix(),
             debug: format!("{d:?}"),
             message: d.to_string(),
             start: span.start,
@@ -323,6 +353,7 @@ fn write_hir_diagnostics(j: &mut Json, diagnostics: &[LowerError]) {
         let span = d.span();
         let diag = Diag {
             stage: "hir",
+            fix: None,
             debug: format!("{d:?}"),
             message: d.to_string(),
             start: span.start,
@@ -393,21 +424,41 @@ mod tests {
         assert!(out.contains(r#""stage":"parser""#), "{out}");
     }
 
-    /// A whole file gets an AIR report: resolved names, what `main`
-    /// reaches, and the lang items `core` binds.
+    /// The AIR report lists each item's signature and what each
+    /// type-building call expands to.
+    #[test]
+    fn whole_files_get_signatures_and_expansions() {
+        let report = analyze(
+            b"fn Buf(const N: usize) -> type { record { bytes: [N]u8 } } proc save(b: Buf(16)) {}",
+            Entry::File,
+        );
+        assert!(
+            report.contains(r#""kind":"proc","text":"(Buf(16)) -> ()""#),
+            "{report}"
+        );
+        assert!(
+            report.contains(r#""call":"Buf(16)","result":"record { bytes: [16]u8 }""#),
+            "{report}"
+        );
+    }
+
+    /// A whole file gets an AIR report: resolved names and the lang items
+    /// `core` binds.
     #[test]
     fn whole_files_get_an_air_report() {
         let report = analyze(
             b"fn f() {} proc main() { let x = 1; f(); x; y; }",
             Entry::File,
         );
-        assert!(report.contains(r#""label":"fn f""#), "{report}");
-        assert!(report.contains(r#""label":"local variable""#), "{report}");
+        assert!(report.contains(r#""label":"fn f() -> ()""#), "{report}");
+        assert!(
+            report.contains(r#""label":"local variable: {integer}""#),
+            "{report}"
+        );
         assert!(
             report.contains(r#""message":"cannot find this name""#),
             "{report}"
         );
-        assert!(report.contains(r#""name":"proc main""#), "{report}");
         assert!(report.contains(r#""item":"Iterator::next""#), "{report}");
         assert!(
             !report.contains(r#""target":null}]"#),
@@ -457,5 +508,12 @@ mod tests {
             Entry::File,
         );
         assert!(!broken.contains(r#""diagnostics":[]"#));
+    }
+
+    #[test]
+    fn a_tree_too_tall_for_the_page_is_cut_short() {
+        let chain = format!("proc main() {{ a{}; }}", "?".repeat(1000));
+        let report = analyze(chain.as_bytes(), Entry::File);
+        assert!(report.contains("TreeTooTall"), "{report}");
     }
 }

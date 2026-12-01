@@ -33,7 +33,7 @@ fn precedence_follows_rust() {
         &[
             ("1 + 2 * 3", "(+ 1 (* 2 3))"),
             ("1 * 2 + 3", "(+ (* 1 2) 3)"),
-            ("a - b - c", "(- (- a b) c)"),
+            ("a - b - c", "(chain a (- b) (- c))"),
             ("a << b + c", "(<< a (+ b c))"),
             ("a & b ^ c | d", "(| (^ (& a b) c) d)"),
             ("a == b && c != d || e", "(|| (&& (== a b) (!= c d)) e)"),
@@ -159,14 +159,30 @@ fn zig_style_literals() {
 }
 
 #[test]
-fn allocation_and_delete_bind_like_prefix_operators() {
+fn allocation_binds_like_a_prefix_operator() {
+    check_all(expr, &[("gc a + b", "(+ (gc a) b)")]);
+}
+
+/// `delete` takes a field path, so what follows applies to the delete
+/// (S13).
+#[test]
+fn delete_takes_a_field_path() {
     check_all(
         expr,
         &[
-            ("gc a + b", "(+ (gc a) b)"),
             ("delete o.score", "(delete (. o score))"),
-            ("delete o.score?", "(delete (? (. o score)))"),
-            ("delete a.b + 1", "(+ (delete (. a b)) 1)"),
+            ("delete o.score?", "(? (delete (. o score)))"),
+            ("delete a.b.c + 1", "(+ (delete (. (. a b) c)) 1)"),
+            ("delete self.weak", "(delete (. self weak))"),
+            (
+                "delete x",
+                "(delete x)\nerror 7..8: `delete` takes a field: write `delete value.field`",
+            ),
+            // Only a path can start the field path; the rest is read after it.
+            (
+                "delete f().x",
+                "(. (call (delete f)) x)\nerror 7..8: `delete` takes a field: write `delete value.field`",
+            ),
         ],
     );
 }
@@ -177,13 +193,40 @@ fn types_in_expression_position() {
         expr,
         &[
             (
-                "record { len: usize, items: [T; 16] }",
+                "record { len: usize, items: [16]T }",
                 "(type (record (len usize) (items (array T 16))))",
             ),
             ("dynamic { a?: T, .. }", "(type (dynamic (a? T) ..))"),
             ("weak gc T", "(type (weak-gc T))"),
             ("fn(i32) -> i32", "(type (fn (params i32) -> i32))"),
             ("dyn Logger", "(type (dyn Logger))"),
+            // A lifetime after `&` makes it a reference type (S38); without
+            // one, `&T` is a reference, which AIR reads as a type when `T`
+            // is one.
+            ("&'a T", "(type (& 'a T))"),
+            ("&'a mut [N]T", "(type (&mut 'a (array T N)))"),
+            ("&T", "(& T)"),
+        ],
+    );
+}
+
+/// At `[` where an expression starts, the brackets are an array or slice
+/// type if a type follows them (S37); otherwise an array literal.
+#[test]
+fn array_types_in_expression_position() {
+    check_all(
+        expr,
+        &[
+            ("List([4]u8)", "(call List (type (array u8 4)))"),
+            ("List([1, 2])", "(call List (array 1 2))"),
+            ("[3][4]f32", "(type (array (array f32 4) 3))"),
+            ("[a][b]", "(index (array a) b)"),
+            // `(` after the brackets is a call.
+            ("[f](x)", "(call (array f) x)"),
+            // `&` after them starts a type, never a bitwise and.
+            ("[N]&u8", "(type (array (& u8) N))"),
+            ("[]u8", "(type (slice u8))"),
+            ("[0; 16]", "(repeat 0 16)"),
         ],
     );
 }

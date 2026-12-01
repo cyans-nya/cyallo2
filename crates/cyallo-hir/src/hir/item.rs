@@ -1,6 +1,7 @@
 //! Item nodes and the whole file, carried over from the AST as they are.
 //! Modules, `use`, `impl` and visibility mean nothing yet in HIR.
 
+use super::Lifetime;
 use cyallo_lexer::Span;
 
 use super::{ExprId, Ident, ItemId, List, PatId, Path, RoutineKind, SelfMode, TypeId, Visibility};
@@ -84,15 +85,34 @@ pub struct Routine {
     pub body: Option<ExprId>,
 }
 
-/// One inferred `const` parameter, `T` or `T: Bound`.
+/// One parameter in brackets: an inferred `const` parameter, `T` or
+/// `T: Bound`, or a lifetime, `'a`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GenericParam {
-    /// The name.
-    pub name: Ident,
-    /// The bound; `None` for a bare `T`, which means `T: type`.
-    pub bound: Option<TypeId>,
+    /// What it is.
+    pub kind: GenericParamKind,
     /// The whole parameter.
     pub span: Span,
+}
+
+/// What a generic parameter is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GenericParamKind {
+    /// `T` or `T: Bound`: an inferred `const` parameter.
+    Type {
+        /// The name.
+        name: Ident,
+        /// The bound, written as the parameter's type: `Ord`, `Eq + Hash`,
+        /// or `type`. `None` for a bare `T`, which means `T: type`.
+        bound: Option<TypeId>,
+    },
+    /// `'a`, or `'b: 'a + 'c` with the lifetimes it outlives (Q33).
+    Lifetime {
+        /// The lifetime.
+        lifetime: Lifetime,
+        /// The lifetimes it outlives.
+        outlives: List<Lifetime>,
+    },
 }
 
 /// One entry of a `world { .. }`, carried over unresolved.
@@ -154,6 +174,8 @@ pub enum ParamKind {
     SelfShort(SelfMode),
     /// `self: T`.
     SelfTyped(TypeId),
+    /// `'a` in a type-building `fn`'s parameters (Q33).
+    Lifetime(Lifetime),
 }
 
 /// `#[path(args)]`, stored without interpretation.

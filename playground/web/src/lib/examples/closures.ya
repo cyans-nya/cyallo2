@@ -1,7 +1,7 @@
 // A closure says whether it is a `fn` or a `proc`. A `fn` closure
 // captures by copy; a `proc` closure lists every capture and its mode.
 
-proc demo(xs: &[i64], log: &mut Log, button: gc Button) {
+proc demo(xs: &[]i64, log: &mut Log, button: gc Button) {
     let factor = 3;
     let scaled = xs.iter().map(fn |x| x * factor);
 

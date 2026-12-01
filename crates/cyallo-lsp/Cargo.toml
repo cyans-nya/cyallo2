@@ -8,6 +8,8 @@ cyallo-air = { path = "../cyallo-air" }
 cyallo-hir = { path = "../cyallo-hir" }
 cyallo-highlight = { path = "../cyallo-highlight" }
 cyallo-lexer = { path = "../cyallo-lexer" }
+cyallo-manifest = { path = "../cyallo-manifest" }
+cyallo-parser = { path = "../cyallo-parser" }
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
 serde_json = "1.0.154"

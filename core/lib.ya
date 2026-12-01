@@ -9,8 +9,18 @@
 //! Only what the design settles is here. Open points are marked `OPEN:`.
 
 pub mod cmp;
+pub mod convert;
 pub mod option;
 pub mod result;
 pub mod ops;
 pub mod range;
 pub mod iter;
+pub mod init;
+pub mod property;
+pub mod slice;
+pub mod vec;
+pub mod pointer;
+pub mod boxed;
+pub mod text;
+pub mod panicking;
+pub mod prelude;

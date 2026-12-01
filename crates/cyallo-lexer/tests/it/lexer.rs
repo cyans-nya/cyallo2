@@ -470,6 +470,78 @@ fn punctuation_longest_match() {
     );
 }
 
+/// `diagnostics` without the carriage-return report, for tests about how
+/// a token recovers at a line break.
+fn without_carriage_returns(diagnostics: &[LexError]) -> Vec<LexError> {
+    diagnostics
+        .iter()
+        .filter(|e| !matches!(e, LexError::CarriageReturn { .. }))
+        .cloned()
+        .collect()
+}
+
+/// Lines break at `\n` only (Q25.3): one report per file, at the first
+/// carriage return, counting them all. Tokens are unchanged.
+#[test]
+fn a_carriage_return_is_reported_once() {
+    let lexed = check_invariants(b"let a\r\n= 1;\r\n// \r\n");
+    assert_eq!(
+        lexed.diagnostics,
+        [LexError::CarriageReturn {
+            span: span(5, 6),
+            count: 3
+        }]
+    );
+    assert!(!lexed.tokens.kinds().contains(&K::Error));
+    assert_eq!(
+        LexError::CarriageReturn {
+            span: span(5, 6),
+            count: 3
+        }
+        .to_string(),
+        "a carriage return: line breaks must be `\\n` only, and this file has 3"
+    );
+    assert!(check_invariants(b"let a\n= 1;\n").diagnostics.is_empty());
+}
+
+/// `r#name` is a name even when spelled as a keyword (Q25.1); `r#"..."#` is
+/// still a raw string, and the path roots can't be raw.
+#[test]
+fn raw_identifiers() {
+    let interner = Interner::new();
+    let lexed = lex(&buffer(b"r#delete r#x r#\"s\"#"), &interner);
+    assert!(lexed.diagnostics.is_empty());
+    assert_eq!(
+        lexed
+            .tokens
+            .kinds()
+            .iter()
+            .copied()
+            .filter(|k| !k.is_trivia() && *k != K::Eof)
+            .collect::<Vec<_>>(),
+        [K::Ident, K::Ident, K::Str]
+    );
+    assert_eq!(
+        lexed
+            .tokens
+            .idents
+            .iter()
+            .map(|&s| interner.resolve(s).expect("interned").to_string())
+            .collect::<Vec<_>>(),
+        ["delete", "x"]
+    );
+    for text in [&b"r#self"[..], b"r#Self", b"r#super", b"r#crate", b"r#_"] {
+        let lexed = check_invariants(text);
+        assert_eq!(
+            lexed.diagnostics,
+            [LexError::RawIdentNotAllowed {
+                span: span(0, u32::try_from(text.len()).expect("short"))
+            }],
+            "{text:?}"
+        );
+    }
+}
+
 /// Lexes `bytes`, which must give exactly one error token with the
 /// given diagnostics.
 fn expect_error(bytes: &[u8], expected: &[LexError]) {
@@ -526,7 +598,7 @@ fn a_line_break_ends_a_text_or_byte_string() {
             .expect("a short test string");
         let lexed = check_invariants(text.as_bytes());
         assert_eq!(
-            lexed.diagnostics,
+            without_carriage_returns(&lexed.diagnostics),
             [LexError::UnterminatedString { span: span(0, end) }],
             "{text:?}"
         );
@@ -542,7 +614,10 @@ fn a_line_break_ends_a_text_or_byte_string() {
 fn a_backslash_continues_a_text_string_over_a_line_break() {
     for text in ["\"a\\\nb\"", "\"a\\\r\nb\""] {
         assert_eq!(sig(text), [(K::Str, text)], "{text:?}");
-        assert!(lex_text(text).diagnostics.is_empty(), "{text:?}");
+        assert!(
+            without_carriage_returns(&lex_text(text).diagnostics).is_empty(),
+            "{text:?}"
+        );
     }
     // Not in a byte string: there it is an unknown escape, and the literal
     // still ends at its closing quote.
@@ -552,7 +627,10 @@ fn a_backslash_continues_a_text_string_over_a_line_break() {
     // A backslash before a lone `\r` is an unknown escape too.
     let text = "\"a\\\rb\"";
     assert_eq!(sig(text), [(K::Str, text)]);
-    assert_eq!(lex_text(text).diagnostics.len(), 1);
+    assert_eq!(
+        without_carriage_returns(&lex_text(text).diagnostics).len(),
+        1
+    );
 }
 
 #[test]
@@ -564,7 +642,10 @@ fn a_raw_string_may_span_lines() {
             K::Str
         };
         assert_eq!(sig(text), [(kind, text)], "{text:?}");
-        assert!(lex_text(text).diagnostics.is_empty(), "{text:?}");
+        assert!(
+            without_carriage_returns(&lex_text(text).diagnostics).is_empty(),
+            "{text:?}"
+        );
     }
     // Only the closing quote and hashes end it: without them the rest of the
     // file is the string, and the error is at its end.
@@ -706,7 +787,12 @@ fn error_bad_char_literal() {
     expect_error(b"'\\n", &[LexError::BadCharLiteral { span: span(0, 3) }]);
     // A line break never belongs to a char: the literal ends before it.
     for text in [&b"'\n"[..], b"'\r", b"'\r\n"] {
-        expect_error(text, &[LexError::BadCharLiteral { span: span(0, 1) }]);
+        let lexed = check_invariants(text);
+        assert_eq!(
+            without_carriage_returns(&lexed.diagnostics),
+            [LexError::BadCharLiteral { span: span(0, 1) }],
+            "{text:?}"
+        );
     }
 }
 
@@ -925,5 +1011,34 @@ fn table_dispatch_matches_match_dispatch() {
     use cyallo_lexer::class::{Classify, TableDispatch as T};
     for b in 0..=u8::MAX {
         assert_eq!(T::class(b), class_by_match(b));
+    }
+}
+
+/// The keyword table (Q25.5) finds every keyword at its index, and nothing
+/// else: not a keyword with one byte changed, a prefix, or a longer word.
+#[test]
+fn the_keyword_table_matches_the_keyword_list() {
+    use cyallo_lexer::syntax::{KEYWORDS, keyword_index};
+    for (index, &(word, _)) in KEYWORDS.iter().enumerate() {
+        assert_eq!(keyword_index(word.as_bytes()), Some(index), "{word}");
+        let mut changed = word.as_bytes().to_vec();
+        for at in 0..changed.len() {
+            let before = changed[at];
+            changed[at] = if before == b'z' { b'a' } else { before + 1 };
+            assert_eq!(keyword_index(&changed), None, "{word} at {at}");
+            changed[at] = before;
+        }
+        assert_eq!(
+            keyword_index(&word.as_bytes()[..word.len() - 1]).filter(|_| word.len() > 2),
+            None
+        );
+        assert_eq!(
+            keyword_index(format!("{word}s").as_bytes()),
+            None,
+            "{word}s"
+        );
+    }
+    for word in ["type", "struct", "where", "extern", "static", "r", "_", ""] {
+        assert_eq!(keyword_index(word.as_bytes()), None, "{word}");
     }
 }

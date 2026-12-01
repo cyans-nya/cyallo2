@@ -9,11 +9,12 @@
 use std::collections::HashMap;
 
 use cyallo_hir::LangItem;
+use cyallo_hir::hir::Attribute;
 use cyallo_hir::hir::ItemKind;
 use cyallo_lexer::Span;
 
 use crate::error::AirError;
-use crate::program::{FileId, Program};
+use crate::program::{ComponentId, FileId, ModuleId, Program};
 use crate::res::DefId;
 use crate::resolve::Resolution;
 use crate::scope::{trait_member, variant_index};
@@ -37,7 +38,12 @@ pub const ALL: [LangItem; 14] = [
 ];
 
 /// The names `#[lang = ".."]` accepts.
-pub const DECLS: [&str; 12] = [
+pub const DECLS: [&str; 48] = [
+    "FromList",
+    "FromFields",
+    "Result",
+    "Fixed",
+    "Drop",
     "Option",
     "Iterator",
     "IntoIterator",
@@ -50,6 +56,37 @@ pub const DECLS: [&str; 12] = [
     "Try",
     "ControlFlow",
     "FromResidual",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "BitAnd",
+    "BitOr",
+    "BitXor",
+    "Shl",
+    "Shr",
+    "Neg",
+    "Not",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "BitAndAssign",
+    "BitOrAssign",
+    "BitXorAssign",
+    "ShlAssign",
+    "ShrAssign",
+    "Index",
+    "IndexMut",
+    "Deref",
+    "DerefMut",
+    "Step",
 ];
 
 /// Where a lang item is: the marked item, and the member inside it if the
@@ -119,29 +156,31 @@ impl LangItems {
     }
 }
 
-/// Collects `#[lang = ".."]` attributes from every item, and binds the lang
-/// items. Missing ones are reported only if `require` is set, which is the
-/// case when `core` was loaded.
+/// Collects the `#[lang = ".."]` attributes of `core`'s items, and binds the
+/// lang items. The attribute anywhere else is reported. Missing lang items
+/// are reported only if `core` was loaded.
 pub fn bind(
     program: &Program,
     resolution: &Resolution,
-    require: bool,
+    core: Option<ComponentId>,
     errors: &mut Vec<AirError>,
 ) -> LangItems {
     let mut table = LangItems::default();
-    for &(def, _) in &resolution.defs {
+    for &(def, module) in &resolution.defs {
         let file = program.file(def.file);
         let item = file.hir.item(def.item);
-        if !matches!(item.kind, ItemKind::Const { .. } | ItemKind::Routine(_)) {
-            continue;
-        }
+        let in_core = core == Some(program.module(module).component);
+        let can_be_lang = matches!(item.kind, ItemKind::Const { .. } | ItemKind::Routine(_));
         for attr in file.hir.list(item.attrs) {
-            let is_lang = matches!(
-                file.hir.list(attr.path.segments),
-                [segment] if matches!(segment.name, cyallo_hir::hir::SegmentName::Ident(name)
-                    if program.name(name) == "lang")
-            );
-            let Some(value) = attr.value.filter(|_| is_lang) else {
+            let is_lang = is_lang(program, def.file, attr);
+            if is_lang && !in_core {
+                errors.push(AirError::LangOutsideCore {
+                    file: def.file,
+                    span: attr.span,
+                });
+                continue;
+            }
+            let Some(value) = attr.value.filter(|_| is_lang && can_be_lang) else {
                 continue;
             };
             match DECLS
@@ -183,7 +222,7 @@ pub fn bind(
             table.items.insert(item, target);
         }
     }
-    if require {
+    if core.is_some() {
         for item in ALL {
             if !table.items.contains_key(&item) {
                 errors.push(AirError::MissingLangItem { name: item.name() });
@@ -191,6 +230,39 @@ pub fn bind(
         }
     }
     table
+}
+
+/// True for `#[lang ..]`.
+fn is_lang(program: &Program, file: FileId, attr: &Attribute) -> bool {
+    matches!(
+        program.file(file).hir.list(attr.path.segments),
+        [segment] if matches!(segment.name, cyallo_hir::hir::SegmentName::Ident(name)
+            if program.name(name) == "lang")
+    )
+}
+
+/// Reports the `#[lang]` attributes on those of `defs` that are not
+/// `core`'s, for items walked after [`bind`].
+pub(crate) fn outside_core(
+    program: &Program,
+    defs: &[(DefId, ModuleId)],
+    core: Option<ComponentId>,
+    errors: &mut Vec<AirError>,
+) {
+    for &(def, module) in defs {
+        if core == Some(program.module(module).component) {
+            continue;
+        }
+        let hir = &program.file(def.file).hir;
+        for attr in hir.list(hir.item(def.item).attrs) {
+            if is_lang(program, def.file, attr) {
+                errors.push(AirError::LangOutsideCore {
+                    file: def.file,
+                    span: attr.span,
+                });
+            }
+        }
+    }
 }
 
 /// True if the string literal at `span` is `"name"`.

@@ -7,12 +7,12 @@
 
 use cyallo_lexer::{Span, TokenKind};
 
-use super::{Parser, Restrictions};
+use super::{Parser, Pure, Restrictions};
 use crate::ast::{
-    Attribute, File, GenericParam, Item, ItemId, ItemKind, List, Param, ParamKind, Routine,
-    RoutineKind, Safety, SelfMode, TypeKind, Visibility,
+    Attribute, File, GenericParam, GenericParamKind, Item, ItemId, ItemKind, List, Param,
+    ParamKind, Routine, RoutineKind, Safety, SelfMode, TypeKind, Visibility,
 };
-use crate::error::{Delimiter, Expected, ItemContext, ParseError};
+use crate::error::{Delimiter, Edit, Expected, Fix, ItemContext, ParseError};
 
 use super::atom::{lit_kind, starts_path};
 
@@ -20,19 +20,39 @@ impl Parser<'_> {
     /// True at a token that starts an item (S20): `fn` or `proc` before a
     /// name, `const`, `impl`, `mod`, `use`, `pub`, `extern`, or an
     /// attribute `#`. `fn |x|` and `fn(..)` are expressions; `const` has no
-    /// expression form.
+    /// expression form. `unsafe` before a routine or `impl` counts too:
+    /// `unsafe proc` is an item, and the others get their own messages.
     pub(crate) fn at_item_start(&self) -> bool {
         match self.kind() {
-            TokenKind::KwFn | TokenKind::KwProc => self.nth(1) == TokenKind::Ident,
+            TokenKind::KwFn | TokenKind::KwProc => self.at_routine_name(1),
             TokenKind::KwConst
             | TokenKind::KwImpl
             | TokenKind::KwMod
             | TokenKind::KwUse
             | TokenKind::KwPub
-            | TokenKind::KwExtern
+            | TokenKind::KwPriv
             | TokenKind::Pound => true,
+            TokenKind::KwUnsafe => self.at_unsafe_item(),
             _ => false,
         }
+    }
+
+    /// True if the token at `n`, after `fn` or `proc`, is where an item's
+    /// name goes: an identifier or any keyword. A keyword that can't be a
+    /// name, such as `self`, is still read as one, to report it there.
+    fn at_routine_name(&self, n: usize) -> bool {
+        let kind = self.nth(n);
+        kind == TokenKind::Ident || kind.is_keyword()
+    }
+
+    /// At `unsafe fn name`, `unsafe proc name` or `unsafe impl`.
+    fn at_unsafe_item(&self) -> bool {
+        self.at(TokenKind::KwUnsafe)
+            && match self.nth(1) {
+                TokenKind::KwFn | TokenKind::KwProc => self.at_routine_name(2),
+                TokenKind::KwImpl => true,
+                _ => false,
+            }
     }
 
     /// A whole file: `#![..]` attributes, then items up to the end of
@@ -41,7 +61,16 @@ impl Parser<'_> {
         let mut attrs = Vec::new();
         while self.at(TokenKind::Pound) && self.nth(1) == TokenKind::Bang {
             match self.attribute() {
-                Some(attr) => attrs.push(attr),
+                Some(attr) => {
+                    // A component's world is declared in its manifest (Q31).
+                    if self.text_of(attr.path.span) == "world" {
+                        self.diagnostics.push(ParseError::WorldAttribute {
+                            span: attr.span,
+                            fix: Fix::one(Edit::delete(attr.span)),
+                        });
+                    }
+                    attrs.push(attr);
+                }
                 None => break,
             }
         }
@@ -83,6 +112,8 @@ impl Parser<'_> {
             let before = self.pos;
             if self.at_item_start() {
                 items.push(self.item(context));
+            } else if self.at_struct() {
+                self.rust_struct();
             } else {
                 self.not_an_item(context);
             }
@@ -91,6 +122,59 @@ impl Parser<'_> {
             }
         }
         self.ast.alloc_list(items)
+    }
+
+    /// At `struct Name`, as Rust declares a record. `struct` is an ordinary
+    /// name, but two names in a row mean nothing else.
+    pub(crate) fn at_struct(&self) -> bool {
+        self.at_word(b"struct") && self.nth(1) == TokenKind::Ident
+    }
+
+    /// Reports `struct Name ..`, and skips it: through its `{..}` or its
+    /// `;`, but not into an item that follows or past an enclosing closer.
+    pub(crate) fn rust_struct(&mut self) {
+        let span = self.span();
+        let name = self.nth_tok(1).span;
+        let name = self
+            .source
+            .get(name.start as usize..name.end as usize)
+            .map(|text| String::from_utf8_lossy(text).into_owned())
+            .unwrap_or_default();
+        self.error(ParseError::NoStruct { name, span });
+        self.bump();
+        let mut depth = 0_usize;
+        loop {
+            match self.kind() {
+                TokenKind::Eof => return,
+                TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::DotBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    let Some(outer) = depth.checked_sub(1) else {
+                        return;
+                    };
+                    depth = outer;
+                }
+                TokenKind::RBrace => {
+                    let Some(outer) = depth.checked_sub(1) else {
+                        return;
+                    };
+                    depth = outer;
+                    if depth == 0 {
+                        self.bump();
+                        return;
+                    }
+                }
+                TokenKind::Semi if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ if depth == 0 && self.at_item_start() => return,
+                _ => {}
+            }
+            self.bump();
+        }
     }
 
     /// Something that is not an item where only items are allowed:
@@ -181,13 +265,21 @@ impl Parser<'_> {
         let (visibility, pub_span) = if entered {
             self.visibility()
         } else {
-            (Visibility::Private, None)
+            (Visibility::Component, None)
         };
+        let native = self.native_attribute(attrs);
+        let outer_native = std::mem::replace(&mut self.native_item, native.is_some());
         let kind = if entered {
             self.item_kind(context)
         } else {
             ItemKind::Error
         };
+        self.native_item = outer_native;
+        if let Some(span) = native
+            && !matches!(kind, ItemKind::Routine(_) | ItemKind::Error)
+        {
+            self.diagnostics.push(ParseError::NativeNotRoutine { span });
+        }
         if entered {
             self.leave();
         }
@@ -201,20 +293,29 @@ impl Parser<'_> {
         })
     }
 
+    /// The span of a `#[native]` or `#[native(..)]` among `attrs`, if any.
+    fn native_attribute(&self, attrs: List<Attribute>) -> Option<Span> {
+        self.ast.list(attrs).iter().find_map(|attr| {
+            let segments = self.ast.list(attr.path.segments);
+            let text = self
+                .source
+                .get(attr.path.span.start as usize..attr.path.span.end as usize);
+            (segments.len() == 1 && text == Some(b"native".as_slice())).then_some(attr.span)
+        })
+    }
+
     /// The item after its attributes and `pub`.
     fn item_kind(&mut self, context: ItemContext) -> ItemKind {
         match self.kind() {
+            TokenKind::KwUnsafe if self.at_unsafe_item() => self.unsafe_item(context),
             TokenKind::KwConst => self.const_item(context),
             TokenKind::KwFn | TokenKind::KwProc => self.routine_item(context),
             TokenKind::KwImpl => self.impl_item(),
             TokenKind::KwMod => self.mod_item(),
             TokenKind::KwUse => self.use_item(),
-            TokenKind::KwExtern => {
-                let start = self.start();
-                self.skip_item();
-                let span = self.span_from(start);
-                self.diagnostics
-                    .push(ParseError::ExternNotDesigned { span });
+            // After `pub` or an attribute.
+            _ if self.at_struct() => {
+                self.rust_struct();
                 ItemKind::Error
             }
             _ => {
@@ -223,6 +324,34 @@ impl Parser<'_> {
                 ItemKind::Error
             }
         }
+    }
+
+    /// At `unsafe` before an item: `unsafe proc`. Before a `fn` or an
+    /// `impl` the word is reported, and the item read as if it weren't
+    /// there.
+    fn unsafe_item(&mut self, context: ItemContext) -> ItemKind {
+        let span = self.bump().span;
+        match self.kind() {
+            TokenKind::KwProc => {}
+            TokenKind::KwFn => self.diagnostics.push(ParseError::UnsafeFn {
+                span,
+                fix: Fix::one(Edit::replace(self.span(), "proc")),
+            }),
+            _ => self.diagnostics.push(ParseError::UnsafeImpl {
+                span,
+                fix: Fix::one(Edit::delete(Span {
+                    start: span.start,
+                    end: self.start(),
+                })),
+            }),
+        }
+        let mut kind = self.item_kind(context);
+        if let ItemKind::Routine(routine) = &mut kind
+            && routine.kind == RoutineKind::Proc
+        {
+            routine.kind = RoutineKind::UnsafeProc;
+        }
+        kind
     }
 
     /// Reports an item that `context` cannot hold, and `pub` where it means
@@ -258,8 +387,14 @@ impl Parser<'_> {
                 ItemContext::Trait | ItemContext::TraitImpl | ItemContext::World
             )
         {
-            self.diagnostics
-                .push(ParseError::VisibilityNotAllowed { span });
+            let end = self.after_space(span.end);
+            self.diagnostics.push(ParseError::VisibilityNotAllowed {
+                span,
+                fix: Fix::one(Edit::delete(Span {
+                    start: span.start,
+                    end,
+                })),
+            });
         }
     }
 
@@ -340,19 +475,26 @@ impl Parser<'_> {
         })
     }
 
-    /// `pub`, if present, and its span. `pub(..)` is reported (S18) and
-    /// read as `pub`.
+    /// `pub` or `priv`, if present, and its span. With neither, an item is
+    /// visible in its whole component (S18). `pub(..)` is reported and read
+    /// as `pub`.
     fn visibility(&mut self) -> (Visibility, Option<Span>) {
+        if self.at(TokenKind::KwPriv) {
+            let span = self.bump().span;
+            return (Visibility::Priv, Some(span));
+        }
         if !self.at(TokenKind::KwPub) {
-            return (Visibility::Private, None);
+            return (Visibility::Component, None);
         }
         let span = self.bump().span;
         if self.at(TokenKind::LParen) {
             let start = self.start();
             self.skip_group();
             let restriction = self.span_from(start);
-            self.diagnostics
-                .push(ParseError::RestrictedVisibility { span: restriction });
+            self.diagnostics.push(ParseError::RestrictedVisibility {
+                span: restriction,
+                fix: Fix::one(Edit::delete(restriction)),
+            });
         }
         (Visibility::Pub, Some(span))
     }
@@ -373,7 +515,11 @@ impl Parser<'_> {
             self.item_resync();
             return ItemKind::Error;
         };
-        let ty = self.eat(TokenKind::Colon).then(|| self.ty());
+        // A `const` declaration is a pure context, wherever it is.
+        let pure = Some(Pure::Const);
+        let ty = self
+            .eat(TokenKind::Colon)
+            .then(|| self.within(pure, Self::ty));
         let value = if ty.is_some() && self.at(TokenKind::Semi) {
             if !matches!(context, ItemContext::Trait | ItemContext::World) {
                 let span = self.span();
@@ -382,7 +528,7 @@ impl Parser<'_> {
             }
             None
         } else if self.expect(TokenKind::Eq) {
-            Some(self.expr())
+            Some(self.within(pure, Self::expr))
         } else {
             Some(self.error_expr(self.start()))
         };
@@ -390,19 +536,42 @@ impl Parser<'_> {
         ItemKind::Const { name, ty, value }
     }
 
-    /// `[T, U: Bound, ..]`, at the `[`: inferred `const` parameters (S4).
+    /// `['a, T, U: Bound, ..]`, at the `[`: lifetimes (Q33) and inferred
+    /// `const` parameters (S4).
     fn generic_params(&mut self) -> List<GenericParam> {
         let open = self.bump().span;
         let params = self.comma_list(TokenKind::RBracket, |p| {
             let start = p.start();
+            if let Some(lifetime) = p.lifetime() {
+                // `'b: 'a + 'c`: the lifetimes it outlives.
+                let mut outlives = Vec::new();
+                if p.eat(TokenKind::Colon) {
+                    loop {
+                        match p.lifetime() {
+                            Some(other) => outlives.push(other),
+                            None => {
+                                p.expected(Expected::Token(TokenKind::Lifetime));
+                                break;
+                            }
+                        }
+                        if !p.eat(TokenKind::Plus) {
+                            break;
+                        }
+                    }
+                }
+                let outlives = p.ast.alloc_list(outlives);
+                return Some(GenericParam {
+                    kind: GenericParamKind::Lifetime { lifetime, outlives },
+                    span: p.span_from(start),
+                });
+            }
             let Some(name) = p.expect_ident() else {
                 p.skip_until(&[TokenKind::Comma]);
                 return None;
             };
             let bound = p.eat(TokenKind::Colon).then(|| p.bound_type());
             Some(GenericParam {
-                name,
-                bound,
+                kind: GenericParamKind::Type { name, bound },
                 span: p.span_from(start),
             })
         });
@@ -413,12 +582,13 @@ impl Parser<'_> {
     /// `fn name(params) -> T { .. }` or the same with `proc`. In a trait
     /// the body may be `;`.
     fn routine_item(&mut self, context: ItemContext) -> ItemKind {
-        let kind = if self.bump().kind == TokenKind::KwFn {
+        let word = self.bump();
+        let kind = if word.kind == TokenKind::KwFn {
             RoutineKind::Fn
         } else {
             RoutineKind::Proc
         };
-        let Some(name) = self.expect_ident() else {
+        let Some(name) = self.expect_name() else {
             self.item_resync();
             return ItemKind::Error;
         };
@@ -437,12 +607,28 @@ impl Parser<'_> {
         let body = match self.kind() {
             TokenKind::LBrace => {
                 let start = self.start();
-                Some(self.block(None, Safety::Safe, start))
+                let pure = (kind == RoutineKind::Fn).then_some(Pure::Fn {
+                    keyword: Some(word.span),
+                });
+                let body = self.within(pure, |p| p.block(None, Safety::Safe, start));
+                if self.native_item {
+                    let span = self.span_from(start);
+                    self.diagnostics.push(ParseError::NativeWithBody {
+                        span,
+                        fix: Fix::one(Edit::replace(span, ";")),
+                    });
+                }
+                Some(body)
             }
             TokenKind::Semi => {
                 let span = self.bump().span;
-                if !matches!(context, ItemContext::Trait | ItemContext::World) {
-                    self.diagnostics.push(ParseError::MissingBody { span });
+                let needs_body = !self.native_item
+                    && !matches!(context, ItemContext::Trait | ItemContext::World);
+                if needs_body {
+                    self.diagnostics.push(ParseError::MissingBody {
+                        span,
+                        fix: Fix::one(Edit::replace(span, " {}")),
+                    });
                 }
                 None
             }
@@ -483,6 +669,7 @@ impl Parser<'_> {
                 delimiter: Delimiter::Paren,
                 open,
                 span: self.span(),
+                fix: Fix::one(Edit::insert(self.prev_end, ")")),
             });
         } else {
             self.close(Delimiter::Paren, open);
@@ -500,6 +687,9 @@ impl Parser<'_> {
                 self.diagnostics.push(ParseError::SelfNotFirst { span });
             }
             kind
+        } else if let Some(lifetime) = self.lifetime() {
+            // A lifetime parameter of a type-building `fn` (Q33).
+            ParamKind::Lifetime(lifetime)
         } else if self.eat(TokenKind::KwConst) {
             let Some(name) = self.expect_ident() else {
                 self.skip_until(&[TokenKind::Comma]);
@@ -565,12 +755,18 @@ impl Parser<'_> {
     /// `const` parameter takes no default; inferred ones go in brackets.
     fn const_param_default(&mut self) {
         if self.at(TokenKind::Eq) {
+            let before = self.prev_end;
             let start = self.start();
             self.bump();
             self.expr();
             let span = self.span_from(start);
-            self.diagnostics
-                .push(ParseError::ConstParamDefault { span });
+            self.diagnostics.push(ParseError::ConstParamDefault {
+                span,
+                fix: Fix::one(Edit::delete(Span {
+                    start: before,
+                    end: span.end,
+                })),
+            });
         }
     }
 
@@ -578,12 +774,23 @@ impl Parser<'_> {
     /// optional generic parameters: `impl[T: Display] Display for List(T)`.
     fn impl_item(&mut self) -> ItemKind {
         self.bump();
-        let generics = if self.impl_has_generics() {
+        let bare_type = self.impl_bracket_is_type();
+        let generics = if self.at(TokenKind::LBracket) && !bare_type {
             self.generic_params()
         } else {
             List::EMPTY
         };
         let first = self.ty();
+        if bare_type {
+            let span = self.ast.ty(first).span;
+            self.diagnostics.push(ParseError::ImplBracketType {
+                span,
+                fix: Fix::many(vec![
+                    Edit::insert(span.start, "("),
+                    Edit::insert(span.end, ")"),
+                ]),
+            });
+        }
         let (trait_ref, self_ty, context) = if self.eat(TokenKind::KwFor) {
             (Some(first), self.ty(), ItemContext::TraitImpl)
         } else {
@@ -598,32 +805,17 @@ impl Parser<'_> {
         }
     }
 
-    /// True if the `[` after `impl` opens generic parameters rather than a
-    /// slice type, as in `impl [u8] { .. }`: the brackets are generics
-    /// unless a `{` or `for` directly follows the matching `]`.
-    fn impl_has_generics(&self) -> bool {
-        if !self.at(TokenKind::LBracket) {
-            return false;
-        }
-        let mut depth = 0_usize;
-        let mut n = 0;
-        loop {
-            match self.nth(n) {
-                TokenKind::Eof => return false,
-                TokenKind::LParen
-                | TokenKind::LBracket
-                | TokenKind::LBrace
-                | TokenKind::DotBrace => depth += 1,
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        return !matches!(self.nth(n + 1), TokenKind::LBrace | TokenKind::KwFor);
-                    }
-                }
-                _ => {}
-            }
-            n += 1;
-        }
+    /// Brackets right after `impl` are generics (S37), so an array or slice
+    /// self type goes in parentheses: `impl ([]u8) { .. }`. True at brackets
+    /// that can't be generics and are a type written without them: `[]u8`,
+    /// `[4]u8`, or Rust's `[u8]` before `{` or `for`. The type is read and
+    /// reported with a fix.
+    fn impl_bracket_is_type(&self) -> bool {
+        self.at(TokenKind::LBracket)
+            && (!matches!(self.nth(1), TokenKind::Ident | TokenKind::Lifetime)
+                || self
+                    .nth_after_group(0)
+                    .is_some_and(|next| matches!(next, TokenKind::LBrace | TokenKind::KwFor)))
     }
 
     /// `mod name;`, or `mod name { items }`.
@@ -633,8 +825,7 @@ impl Parser<'_> {
             self.item_resync();
             return ItemKind::Error;
         };
-        // PROVISIONAL: an inline module `mod name { .. }`, as in Rust. The
-        // docs show only `mod name;` (S17).
+        // An inline module `mod name { .. }`, as in Rust (Q24, parser 9).
         let items = if self.at(TokenKind::LBrace) {
             Some(self.braced_items(ItemContext::Module))
         } else {
@@ -647,52 +838,9 @@ impl Parser<'_> {
     /// `use tree;` (S17).
     fn use_item(&mut self) -> ItemKind {
         self.bump();
-        let tree = self.use_tree();
+        let tree = self.use_tree(None);
         self.expect_item_semi();
         ItemKind::Use(tree)
-    }
-
-    /// Skips one item: its attributes and `pub`, then up to and including
-    /// a `;`, or the closing `}` of its body for items that have one. Used
-    /// for `extern`, which is not designed.
-    fn skip_item(&mut self) {
-        let has_body = matches!(
-            self.kind(),
-            TokenKind::KwFn
-                | TokenKind::KwProc
-                | TokenKind::KwImpl
-                | TokenKind::KwMod
-                | TokenKind::KwExtern
-        );
-        let mut depth = 0_usize;
-        loop {
-            let kind = self.kind();
-            match kind {
-                TokenKind::Eof => return,
-                TokenKind::LParen
-                | TokenKind::LBracket
-                | TokenKind::LBrace
-                | TokenKind::DotBrace => {
-                    depth += 1;
-                }
-                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
-                    if depth == 0 {
-                        return;
-                    }
-                    depth -= 1;
-                    if depth == 0 && kind == TokenKind::RBrace && has_body {
-                        self.bump();
-                        return;
-                    }
-                }
-                TokenKind::Semi if depth == 0 => {
-                    self.bump();
-                    return;
-                }
-                _ => {}
-            }
-            self.bump();
-        }
     }
 
     /// Skips a bracketed group, at its opener.

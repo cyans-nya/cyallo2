@@ -1,0 +1,2 @@
+// A program with no problems, for `cyallo check`.
+pub fn twice(x: i32) -> i32 { x + x }

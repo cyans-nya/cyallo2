@@ -30,9 +30,25 @@ fn tuples_arrays_and_slices() {
             ("(T)", "(paren T)"),
             ("(T,)", "(tuple T)"),
             ("(A, B)", "(tuple A B)"),
-            ("[T; 16]", "(array T 16)"),
-            ("[T; N * 2]", "(array T (* N 2))"),
-            ("[T]", "(slice T)"),
+            ("[16]T", "(array T 16)"),
+            ("[N * 2]T", "(array T (* N 2))"),
+            ("[]T", "(slice T)"),
+            ("&[]u8", "(& (slice u8))"),
+            ("[3][4]f32", "(array (array f32 4) 3)"),
+            ("[2](i32, i32)", "(array (tuple i32 i32) 2)"),
+            // Rust's forms, with a fix (S37).
+            (
+                "[T; 16]",
+                "(array T 16)
+error 0..7: the length goes before the element type: write `[N]T` for an array and `[]T` for a slice
+  fix 0..7: \"[16]T\"",
+            ),
+            (
+                "&[u8]",
+                "(& (slice u8))
+error 1..5: the length goes before the element type: write `[N]T` for an array and `[]T` for a slice
+  fix 1..5: \"[]u8\"",
+            ),
         ],
     );
 }
@@ -74,6 +90,18 @@ fn shapes() {
             ("dynamic { a: T, b?: U }", "(dynamic (a T) (b? U))"),
             ("dynamic { a?: T, .. }", "(dynamic (a? T) ..)"),
             ("dynamic { .. }", "(dynamic ..)"),
+            // `_` marks a type that may grow (Q30.8).
+            ("record { x: f64, _ }", "(record (x f64) _)"),
+            ("object { _ }", "(object _)"),
+            ("enum { A, B: i32, _ }", "(enum A (B i32) _)"),
+            (
+                "enum { A, _, B }",
+                "(enum A _)\nerror 13..14: expected `}`, found identifier",
+            ),
+            (
+                "dynamic { x: i32, _ }",
+                "(dynamic (x i32) ..)\nerror 18..19: `_` marks a record or enum that may grow; a `dynamic` view that allows more fields is open with `..`\n  fix 18..19: \"..\"",
+            ),
             ("dynamic { a: T, }", "(dynamic (a T))"),
             (
                 "record { foo: record { bar: i32 } }",
@@ -93,6 +121,101 @@ fn routine_types() {
             ("proc(&mut Log)", "(proc (params (&mut Log)))"),
             ("fn() -> fn() -> T", "(fn (params) -> (fn (params) -> T))"),
             ("gc proc(T) -> U", "(gc (proc (params T) -> U))"),
+        ],
+    );
+}
+
+#[test]
+fn field_visibility() {
+    check_all(
+        ty,
+        &[
+            (
+                "record { priv x: f64, y: f64 }",
+                "(record (priv x f64) (y f64))",
+            ),
+            ("object { priv name: Utf8 }", "(object (priv name Utf8))"),
+            (
+                "record { pub x: f64 }",
+                "(record (x f64))\nerror 9..12: a field takes its record's visibility: only `priv` narrows it\n  fix 9..13: \"\"",
+            ),
+            (
+                "dynamic { priv x: i32 }",
+                "(dynamic (x i32))\nerror 10..14: a `dynamic` field takes no visibility: it is a view of what the viewed value has\n  fix 10..15: \"\"",
+            ),
+            // A variant takes its enum's visibility.
+            (
+                "enum { pub A, priv B: i32 }",
+                "(enum A (B i32))\nerror 7..10: a variant takes its enum's visibility: write no `pub` or `priv` on it\n  fix 7..11: \"\"\nerror 14..18: a variant takes its enum's visibility: write no `pub` or `priv` on it\n  fix 14..19: \"\"",
+            ),
+        ],
+    );
+}
+
+/// Lifetimes are written as in Rust (Q33); a type-building `fn` takes one
+/// as a bare parameter and a use passes one positionally.
+#[test]
+fn lifetimes() {
+    check_all(
+        ty,
+        &[
+            ("&'a T", "(& 'a T)"),
+            ("&'a mut T", "(&mut 'a T)"),
+            ("&&'a T", "(& (& 'a T))"),
+            ("Parser('a, i32)", "(app Parser 'a i32)"),
+            ("Parser('_, i32)", "(app Parser '_ i32)"),
+        ],
+    );
+    check_all(
+        crate::common::file,
+        &[
+            (
+                "fn Parser('a, const T: type) -> type { record { input: &'a utf8 } }",
+                "(file (fn Parser (params 'a (const T type)) -> type (block (type (record (input (& 'a utf8)))))))",
+            ),
+            (
+                // An ordinary routine declares its lifetimes in the brackets.
+                "fn first['a, T](xs: &'a List(T)) -> &'a T {}",
+                "(file (fn first (generics 'a T) (params (: xs (& 'a (app List T)))) -> (& 'a T) (block)))",
+            ),
+            (
+                "fn f['a, 'b: 'a + 'c, T: Ord](x: &'b T) {}",
+                "(file (fn f (generics 'a (: 'b 'a 'c) (: T Ord)) (params (: x (& 'b T))) (block)))",
+            ),
+            (
+                "impl['a] Parser('a, i32) {}",
+                "(file (impl (generics 'a) (app Parser 'a i32)))",
+            ),
+        ],
+    );
+}
+
+/// `frozen gc T` (Q34): a `gc` object that never changes, which tasks may
+/// share. `frozen` needs `gc` after it.
+#[test]
+fn frozen_pointers() {
+    check_all(
+        ty,
+        &[
+            ("frozen gc Config", "(frozen-gc Config)"),
+            ("Vec(frozen gc Node)", "(app Vec (frozen-gc Node))"),
+            (
+                "frozen rc T",
+                "(error)\nerror 0..11: `frozen` must be followed by `gc`\n  fix 7..9: \"gc\"",
+            ),
+        ],
+    );
+    check_all(
+        crate::common::expr,
+        &[
+            (
+                "frozen gc Config::{ a: 1 }",
+                "(frozen-gc (init Config (a 1)))",
+            ),
+            (
+                "frozen x",
+                "(frozen-gc x)\nerror 0..6: `frozen` must be followed by `gc`\n  fix 6..6: \" gc\"",
+            ),
         ],
     );
 }

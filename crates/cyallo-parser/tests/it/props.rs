@@ -235,7 +235,7 @@ const ITEM_PIECES: &[&str] = &[
     "const L = trait { proc info(&mut self, m: string); fn f(&self) -> i32 { 1 } };",
     "fn f(x: i32) -> i32 { x }",
     "proc main() { let x = 1; f(x); }",
-    "fn List(const T: type) -> type { record { items: [T; 16] } }",
+    "fn List(const T: type) -> type { record { items: [16]T } }",
     "impl P { fn n(&self) {} }",
     "impl L for P { proc info(&mut self, m: string) {} }",
     "mod m;",

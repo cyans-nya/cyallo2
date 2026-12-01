@@ -1,0 +1,61 @@
+//! Owned text in an explicit encoding (`docs/design_note.md`, "Strings").
+//!
+//! `Utf8` wraps a `Vec(u8)` and `Utf16` a `Vec(u16)`. Each field is
+//! `priv`, so no other code can put text in that isn't well-formed. The
+//! other records' fields take the record's own visibility, `pub`.
+
+use crate::result::Result;
+use crate::vec::Vec;
+
+/// Bytes, or 16-bit units, that are not well-formed text.
+pub const EncodingError = record {
+    /// How far the input was well-formed, in bytes or units.
+    valid_up_to: usize,
+};
+
+/// Owned UTF-8 text: a `Vec(u8)` that always holds well-formed UTF-8.
+pub const Utf8 = record { priv bytes: Vec(u8) };
+
+impl Utf8 {
+    /// Empty text.
+    pub fn new() -> Self {
+        Self{ bytes: Vec::new() }
+    }
+
+    /// Keeps `bytes` as text, if they are well-formed UTF-8.
+    #[native]
+    pub fn from_bytes(bytes: Vec(u8)) -> Result(Self, EncodingError);
+
+    /// A view of the text.
+    #[native]
+    pub fn as_utf8(&self) -> &utf8;
+
+    /// Its length in bytes.
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+}
+
+/// Owned UTF-16 text: a `Vec(u16)` that always holds well-formed UTF-16,
+/// with no lone surrogates.
+pub const Utf16 = record { priv units: Vec(u16) };
+
+impl Utf16 {
+    /// Empty text.
+    pub fn new() -> Self {
+        Self{ units: Vec::new() }
+    }
+
+    /// Keeps `units` as text, if they are well-formed UTF-16.
+    #[native]
+    pub fn from_units(units: Vec(u16)) -> Result(Self, EncodingError);
+
+    /// A view of the text.
+    #[native]
+    pub fn as_utf16(&self) -> &utf16;
+
+    /// Its length in 16-bit units.
+    pub fn len(&self) -> usize {
+        self.units.len()
+    }
+}

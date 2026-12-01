@@ -7,7 +7,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use cyallo_air::{MemoryLoader, analyze, load_with_core};
+use cyallo_air::{Analyzer, MemoryLoader, Options, analyze, load_with_core};
 use cyallo_hir::lower_file;
 use cyallo_lexer::{Interner, SourceBuffer, lex};
 use cyallo_parser::parse_file;
@@ -144,19 +144,29 @@ fn main() {
         "load tree, with core (parallel)",
         bytes,
         best(|| {
-            black_box(load_with_core(&loader, "main.ya"));
+            black_box(load_with_core(&loader, "main.ya", Options::default()));
         }),
     );
-    let (program, root) = load_with_core(&loader, "main.ya");
+    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     let root = root.expect("the entry loads");
-    let mut reached = 0;
     report(
-        "analyse: resolve, lang, reach",
+        "analyse everything, as a tool",
         bytes,
         best(|| {
-            let analysis = analyze(&program, root);
-            reached = analysis.reachable.len();
-            black_box(analysis);
+            black_box(analyze(&program).expect("a thread starts"));
+        }),
+    );
+    // As a host would, to run it. Loading is in the time too, since an
+    // analyzer takes the program.
+    let mut reached = 0;
+    report(
+        "load, then analyse what main reaches",
+        bytes,
+        best(|| {
+            let (program, _) = load_with_core(&loader, "main.ya", Options::default());
+            let mut analyzer = Analyzer::new(program).expect("a thread starts");
+            reached = analyzer.require(root, "main").expect("main").new.len();
+            black_box(analyzer);
         }),
     );
     println!("\n{reached} declarations reachable from main");

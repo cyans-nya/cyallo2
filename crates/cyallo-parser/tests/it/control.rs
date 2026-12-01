@@ -30,7 +30,7 @@ fn if_expressions() {
             ("if a { b } else { c }", "(if a (block b) (block c))"),
             (
                 "if a { b } else if c { d } else { e }",
-                "(if a (block b) (if c (block d) (block e)))",
+                "(if a (block b) (else-if c (block d)) (block e))",
             ),
             (
                 "if let Some(x) = y { x }",
@@ -42,7 +42,7 @@ fn if_expressions() {
             ),
             (
                 "if a && let b = c && d { e }",
-                "(if (&& (&& a (let b c)) d) (block e))",
+                "(if (chain a (&& (let b c)) (&& d)) (block e))",
             ),
         ],
     );
@@ -140,6 +140,17 @@ fn jumps() {
             ("return a + b", "(return (+ a b))"),
             ("(return)", "(paren (return))"),
             ("[break, return]", "(array (break) (return))"),
+            // An operator after a jump with no value is a typo (Q24, parser 14).
+            (
+                "return + 1",
+                "(+ (return) 1)\nerror 7..8: `return` with no value can't be combined with an operator",
+            ),
+            (
+                "continue | x",
+                "(| (continue) x)\nerror 9..10: `continue` with no value can't be combined with an operator",
+            ),
+            // `-` starts a value, so this returns `-1`.
+            ("return -1", "(return (neg 1))"),
         ],
     );
 }
@@ -184,6 +195,80 @@ fn proc_closures() {
             (
                 "proc [self, &self] || self",
                 "(proc (captures self (& self)) (params) self)",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_block_like_arm_body_ends_the_arm() {
+    check_all(
+        expr,
+        &[
+            (
+                "match x { 0 => {} (a, b) => 2 }",
+                "(match x (arm 0 (block)) (arm (tuple a b) 2))",
+            ),
+            (
+                "match x { 0 => {} -1 => 2, _ => 3 }",
+                "(match x (arm 0 (block)) (arm -1 2) (arm _ 3))",
+            ),
+            (
+                "match x { 0 => {} | 1 => 2 }",
+                "(match x (arm 0 (block)) (arm 1 2))",
+            ),
+            (
+                "match x { 0 => if a {} else {} ..5 => 2 }",
+                "(match x (arm 0 (if a (block) (block))) (arm (.. ~ 5) 2))",
+            ),
+            (
+                "match x { 0 => { y }.f(), 1 => {}?, _ => 2 }",
+                "(match x (arm 0 (method (block y) f)) (arm 1 (? (block))) (arm _ 2))",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn match_guards_take_let() {
+    check_all(
+        expr,
+        &[
+            (
+                "match o { y if let Some(z) = y => z }",
+                "(match o (arm y (if (let (variant Some z) y)) z))",
+            ),
+            (
+                "match o { y if let Some(z) = y && z > 0 => z }",
+                "(match o (arm y (if (&& (let (variant Some z) y) (> z 0))) z))",
+            ),
+            (
+                "match o { y if y == T{ a: 1 } => y }",
+                "(match o (arm y (if (== y (lit T (a 1)))) y))",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn unsafe_closures() {
+    check_all(
+        expr,
+        &[
+            (
+                "unsafe proc [&p] |x| write(p, x)",
+                "(unsafe proc (captures (& p)) (params x) (call write p x))",
+            ),
+            ("unsafe proc [] || 0", "(unsafe proc (captures) (params) 0)"),
+            // A routine type stays a type.
+            ("unsafe proc(i32)", "(type (unsafe proc (params i32)))"),
+            (
+                "unsafe fn |x| x",
+                "(fn (params x) x)\nerror 0..6: a `fn` can't be `unsafe`: unchecked operations are all `proc`s\n  fix 7..9: \"proc\"",
+            ),
+            (
+                "unsafe proc |x| x",
+                "(unsafe proc (params x) x)\nerror 12..13: a `proc` closure needs a capture list, such as `[]`\n  fix 11..11: \" []\"",
             ),
         ],
     );

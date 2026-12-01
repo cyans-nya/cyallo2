@@ -1,0 +1,11 @@
+//! The names every module of a component that has `core` sees without a
+//! `use`. They are imported as a glob, so a module's own names, and its
+//! own imports, shadow them (`docs/design_note.md`, "Names, operators and
+//! the prelude").
+
+pub use crate::option::Option;
+pub use crate::option::Option::{Some, None};
+pub use crate::result::Result;
+pub use crate::result::Result::{Ok, Err};
+pub use crate::cmp::{PartialEq, Eq, PartialOrd, Ord};
+pub use crate::iter::{Iterator, IntoIterator};

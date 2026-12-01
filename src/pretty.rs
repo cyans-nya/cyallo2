@@ -7,6 +7,8 @@ use std::ops::Range;
 use cyallo_highlight::{HighlightClass, HighlightSpan};
 use cyallo_lexer::Span;
 
+use crate::diagnostics::{REPLACEMENT, shown_char};
+
 /// Ends every colored span.
 pub const RESET: &str = "\x1b[0m";
 
@@ -141,7 +143,7 @@ fn write_marked(
             None => (range.end, false),
         };
         if base.is_none() && !marked {
-            out.write_all(&source[at..piece_end])?;
+            write_shown(out, &source[at..piece_end])?;
         } else {
             if let Some(base) = base {
                 out.write_all(base.as_bytes())?;
@@ -149,7 +151,7 @@ fn write_marked(
             if marked {
                 out.write_all(underline.escape().as_bytes())?;
             }
-            out.write_all(&source[at..piece_end])?;
+            write_shown(out, &source[at..piece_end])?;
             out.write_all(RESET.as_bytes())?;
         }
         at = piece_end;
@@ -160,11 +162,10 @@ fn write_marked(
     Ok(())
 }
 
-/// Writes `source` unchanged, except that with [`Style::Color`] each span is
-/// wrapped in the color of its class and each byte inside `problems` is
-/// underlined. The spans must be sorted, must not overlap and must end inside
-/// `source`, which `cyallo_highlight::highlight` guarantees. The source is
-/// written as bytes, so invalid UTF-8 is fine.
+/// Writes `source` as [`write_shown`] does, and with [`Style::Color`] wraps
+/// each span in the color of its class and underlines each byte inside
+/// `problems`. The spans must be sorted, must not overlap and must end inside
+/// `source`, which `cyallo_highlight::highlight` guarantees.
 pub fn render(
     source: &[u8],
     spans: &[HighlightSpan],
@@ -173,7 +174,7 @@ pub fn render(
     out: &mut impl Write,
 ) -> io::Result<()> {
     let Style::Color(underline) = style else {
-        return out.write_all(source);
+        return write_shown(out, source);
     };
     let marks = merged_ranges(problems, source.len());
     let mut written = 0;
@@ -185,6 +186,32 @@ pub fn render(
         written = end;
     }
     write_marked(out, source, written..source.len(), None, &marks, underline)
+}
+
+/// Writes `bytes` as text that can't act on the terminal (Q25.4), as
+/// reports show source: a control character becomes its picture (`ESC`
+/// becomes `␛`), and a C1 control or bytes that aren't UTF-8 become the
+/// replacement character, one per byte. Tabs and line feeds stay.
+fn write_shown(out: &mut impl Write, bytes: &[u8]) -> io::Result<()> {
+    let mut buf = [0; 4];
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let mut written = 0;
+        for (at, c) in valid.char_indices() {
+            let shown = if c == '\n' { c } else { shown_char(c) };
+            if shown != c {
+                out.write_all(&valid.as_bytes()[written..at])?;
+                out.write_all(shown.encode_utf8(&mut buf).as_bytes())?;
+                written = at + c.len_utf8();
+            }
+        }
+        out.write_all(&valid.as_bytes()[written..])?;
+        // One per byte, so the text doesn't depend on where a span splits it.
+        for _ in chunk.invalid() {
+            out.write_all(REPLACEMENT.encode_utf8(&mut buf).as_bytes())?;
+        }
+    }
+    Ok(())
 }
 
 /// Selects the two high bits of a UTF-8 continuation byte (`10xxxxxx`).
@@ -227,6 +254,7 @@ mod tests {
         CURLY_UNDERLINE, KEYWORD_STYLE, NUMBER_STYLE, RESET, STRAIGHT_UNDERLINE, Style, Underline,
         line_col, render,
     };
+    use crate::diagnostics::shown_char;
 
     /// Lexes, highlights and renders `source` into bytes, underlining the
     /// lexer's own problems.
@@ -259,19 +287,44 @@ mod tests {
         plain
     }
 
+    /// `source` as it should be shown: control characters as pictures, and
+    /// C1 controls and bytes that aren't UTF-8 as the replacement character.
+    fn shown(source: &[u8]) -> Vec<u8> {
+        let mut text = String::new();
+        for chunk in source.utf8_chunks() {
+            text.extend(
+                chunk
+                    .valid()
+                    .chars()
+                    .map(|c| if c == '\n' { c } else { shown_char(c) }),
+            );
+            text.extend(chunk.invalid().iter().map(|_| '\u{fffd}'));
+        }
+        text.into_bytes()
+    }
+
     proptest! {
         #[test]
-        fn plain_output_is_the_source(source in sources()) {
-            prop_assert_eq!(rendered(&source, Style::Plain), source);
+        fn plain_output_is_the_shown_source(source in sources()) {
+            prop_assert_eq!(rendered(&source, Style::Plain), shown(&source));
         }
 
         #[test]
         fn escapes_never_change_the_text(source in sources()) {
             for underline in [Underline::Curly, Underline::Straight] {
                 let out = rendered(&source, Style::Color(underline));
-                prop_assert_eq!(without_escapes(&out), source.clone());
+                prop_assert_eq!(without_escapes(&out), shown(&source));
             }
         }
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_terminal() {
+        let out = rendered(b"// \x1b[2J\x07\x7f\tx\n\xc2\x9b\xff", Style::Plain);
+        assert_eq!(
+            String::from_utf8(out).expect("shown text is UTF-8"),
+            "// \u{241b}[2J\u{2407}\u{2421}\tx\n\u{fffd}\u{fffd}"
+        );
     }
 
     #[test]

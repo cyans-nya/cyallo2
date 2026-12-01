@@ -22,8 +22,8 @@ use crate::ast::{
     ShapeKind, StmtId, StmtKind, TypeId, TypeKind, UnaryOp,
 };
 use crate::ast::{
-    Attribute, File, GenericParam, ItemId, ItemKind, List, Param, ParamKind, SelfMode, UseTree,
-    UseTreeKind, Visibility, WorldEntryKind,
+    Attribute, File, GenericParam, GenericParamKind, ItemId, ItemKind, List, Param, ParamKind,
+    SelfMode, UseTree, UseTreeKind, Visibility, WorldEntryKind,
 };
 
 /// Prints the expression `id`.
@@ -204,11 +204,23 @@ impl<'a> Printer<'a> {
                 let head = match kind {
                     AllocKind::Gc => "gc",
                     AllocKind::Rc => "rc",
+                    AllocKind::FrozenGc => "frozen-gc",
                 };
                 self.node_expr(head, &[value]);
             }
             ExprKind::Delete(place) => self.node_expr("delete", &[place]),
-            ExprKind::Binary { op, lhs, rhs } => self.node_expr(binary_head(op), &[lhs, rhs]),
+            ExprKind::Binary { first, rest } => match ast.list(rest) {
+                [term] => self.node_expr(binary_head(term.op), &[first, term.operand]),
+                terms => {
+                    self.open("chain");
+                    self.exprs(&[first]);
+                    for term in terms {
+                        self.sep();
+                        self.node_expr(binary_head(term.op), &[term.operand]);
+                    }
+                    self.close();
+                }
+            },
             ExprKind::Assign { op, place, value } => {
                 self.node_expr(assign_head(op), &[place, value]);
             }
@@ -254,6 +266,30 @@ impl<'a> Printer<'a> {
                 self.const_args(args);
                 self.close();
             }
+            ExprKind::ListInit {
+                target,
+                elements,
+                count,
+            } => {
+                self.open("list");
+                self.exprs(&[target]);
+                self.exprs(ast.list(elements));
+                if let Some(count) = count {
+                    self.out.push_str(" ;");
+                    self.exprs(&[count]);
+                }
+                self.close();
+            }
+            ExprKind::ObjectInit {
+                target,
+                fields,
+                rest,
+            } => {
+                self.open("init");
+                self.exprs(&[target]);
+                self.field_inits(ast.list(fields), rest);
+                self.close();
+            }
             ExprKind::Specialize { base, args } => {
                 self.open(".[]");
                 self.exprs(&[base]);
@@ -282,13 +318,16 @@ impl<'a> Printer<'a> {
                 self.close();
             }
             ExprKind::Closure(closure) => self.closure(closure),
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => {
+            ExprKind::If { arms, otherwise } => {
                 self.open("if");
-                self.exprs(&[cond, then]);
+                for (index, arm) in ast.list(arms).iter().enumerate() {
+                    if index == 0 {
+                        self.exprs(&[arm.cond, arm.then]);
+                    } else {
+                        self.sep();
+                        self.node_expr("else-if", &[arm.cond, arm.then]);
+                    }
+                }
                 if let Some(otherwise) = otherwise {
                     self.exprs(&[otherwise]);
                 }
@@ -415,6 +454,7 @@ impl<'a> Printer<'a> {
         self.open(match closure.kind {
             ClosureKind::Fn => "fn",
             ClosureKind::Proc => "proc",
+            ClosureKind::UnsafeProc => "unsafe proc",
         });
         if let Some(captures) = closure.captures {
             self.sep();
@@ -527,8 +567,10 @@ impl<'a> Printer<'a> {
             self.attribute(attr, false);
             self.sep();
         }
-        if item.visibility == Visibility::Pub {
-            self.out.push_str("pub ");
+        match item.visibility {
+            Visibility::Pub => self.out.push_str("pub "),
+            Visibility::Priv => self.out.push_str("priv "),
+            Visibility::Component => {}
         }
         match item.kind {
             ItemKind::Error => self.out.push_str("error"),
@@ -547,6 +589,7 @@ impl<'a> Printer<'a> {
                 self.out.push_str(match routine.kind {
                     RoutineKind::Fn => "fn ",
                     RoutineKind::Proc => "proc ",
+                    RoutineKind::UnsafeProc => "unsafe proc ",
                 });
                 self.symbol(routine.name.name);
                 self.generics(routine.generics);
@@ -621,15 +664,31 @@ impl<'a> Printer<'a> {
         self.out.push_str(" (generics");
         for param in ast.list(generics) {
             self.sep();
-            match param.bound {
-                Some(bound) => {
+            match param.kind {
+                GenericParamKind::Type {
+                    name,
+                    bound: Some(bound),
+                } => {
                     self.open(": ");
-                    self.symbol(param.name.name);
+                    self.symbol(name.name);
                     self.sep();
                     self.ty(bound);
                     self.close();
                 }
-                None => self.symbol(param.name.name),
+                GenericParamKind::Type { name, bound: None } => self.symbol(name.name),
+                GenericParamKind::Lifetime { lifetime, outlives } => {
+                    if outlives.is_empty() {
+                        self.text(lifetime.span);
+                    } else {
+                        self.out.push_str("(: ");
+                        self.text(lifetime.span);
+                        for other in ast.list(outlives) {
+                            self.sep();
+                            self.text(other.span);
+                        }
+                        self.close();
+                    }
+                }
             }
         }
         self.close();
@@ -643,6 +702,7 @@ impl<'a> Printer<'a> {
             match arg {
                 ConstArg::Type(ty) => self.ty(ty),
                 ConstArg::Expr(expr) => self.expr(expr),
+                ConstArg::Lifetime(lifetime) => self.text(lifetime.span),
             }
         }
     }
@@ -673,6 +733,7 @@ impl<'a> Printer<'a> {
                 self.ty(ty);
                 self.close();
             }
+            ParamKind::Lifetime(lifetime) => self.text(lifetime.span),
             ParamKind::SelfShort(mode) => self.out.push_str(match mode {
                 SelfMode::Value => "self",
                 SelfMode::Ref => "&self",
@@ -726,20 +787,40 @@ impl<'a> Printer<'a> {
 
     // ---- Types ----
 
-    fn ty(&mut self, id: TypeId) {
-        let ast = self.ast;
-        match ast.ty(id).kind {
-            TypeKind::Error => self.out.push_str("(error)"),
-            TypeKind::Path { path, args: None } => self.path(path),
-            TypeKind::Path {
-                path,
-                args: Some(args),
-            } => {
+    /// `a::B`, or `(app List i32)` for a call of a type-building routine.
+    fn path_type(&mut self, path: Path, args: Option<List<ConstArg>>) {
+        match args {
+            None => self.path(path),
+            Some(args) => {
                 self.open("app ");
                 self.path(path);
                 self.const_args(args);
                 self.close();
             }
+        }
+    }
+
+    fn ty(&mut self, id: TypeId) {
+        let ast = self.ast;
+        match ast.ty(id).kind {
+            TypeKind::Error => self.out.push_str("(error)"),
+            TypeKind::Path {
+                path,
+                args,
+                constraints,
+            } if !constraints.is_empty() => {
+                self.out.push_str("(assoc ");
+                self.path_type(path, args);
+                for c in self.ast.list(constraints) {
+                    self.out.push_str(" (= ");
+                    self.symbol(c.name.name);
+                    self.sep();
+                    self.ty(c.ty);
+                    self.close();
+                }
+                self.close();
+            }
+            TypeKind::Path { path, args, .. } => self.path_type(path, args),
             TypeKind::Paren(inner) => self.node_type("paren", &[inner]),
             TypeKind::Tuple(elems) => self.node_type("tuple", ast.list(elems)),
             TypeKind::Array { elem, len } => {
@@ -748,8 +829,23 @@ impl<'a> Printer<'a> {
                 self.close();
             }
             TypeKind::Slice(elem) => self.node_type("slice", &[elem]),
-            TypeKind::Ref { mutable, inner } => {
-                self.node_type(if mutable { "&mut" } else { "&" }, &[inner]);
+            TypeKind::Ref {
+                lifetime,
+                mutable,
+                inner,
+            } => {
+                let head = if mutable { "&mut" } else { "&" };
+                match lifetime {
+                    None => self.node_type(head, &[inner]),
+                    Some(lifetime) => {
+                        self.open(head);
+                        self.sep();
+                        self.text(lifetime.span);
+                        self.sep();
+                        self.ty(inner);
+                        self.close();
+                    }
+                }
             }
             TypeKind::Pointer { kind, inner } => self.node_type(pointer_head(kind), &[inner]),
             TypeKind::Dyn(inner) => self.node_type("dyn", &[inner]),
@@ -795,7 +891,12 @@ impl<'a> Printer<'a> {
                 }
                 self.close();
             }
-            TypeKind::Shape { kind, fields, open } => {
+            TypeKind::Shape {
+                kind,
+                fields,
+                open,
+                non_exhaustive,
+            } => {
                 self.open(match kind {
                     ShapeKind::Record => "record",
                     ShapeKind::Object => "object",
@@ -804,6 +905,9 @@ impl<'a> Printer<'a> {
                 for field in ast.list(fields) {
                     self.sep();
                     self.out.push('(');
+                    if field.visibility == Visibility::Priv {
+                        self.out.push_str("priv ");
+                    }
                     self.symbol(field.name.name);
                     if field.optional {
                         self.out.push('?');
@@ -815,9 +919,15 @@ impl<'a> Printer<'a> {
                 if open {
                     self.out.push_str(" ..");
                 }
+                if non_exhaustive {
+                    self.out.push_str(" _");
+                }
                 self.close();
             }
-            TypeKind::Enum(variants) => {
+            TypeKind::Enum {
+                variants,
+                non_exhaustive,
+            } => {
                 self.open("enum");
                 for variant in ast.list(variants) {
                     self.sep();
@@ -832,10 +942,24 @@ impl<'a> Printer<'a> {
                         None => self.symbol(variant.name.name),
                     }
                 }
+                if non_exhaustive {
+                    self.out.push_str(" _");
+                }
                 self.close();
             }
-            TypeKind::Trait(items) => {
+            TypeKind::Trait { supertraits, items } => {
                 self.open("trait");
+                if !supertraits.is_empty() {
+                    self.sep();
+                    self.out.push_str("(: ");
+                    for (i, &ty) in ast.list(supertraits).iter().enumerate() {
+                        if i > 0 {
+                            self.sep();
+                        }
+                        self.ty(ty);
+                    }
+                    self.out.push(')');
+                }
                 self.items(ast.list(items));
                 self.close();
             }
@@ -843,6 +967,7 @@ impl<'a> Printer<'a> {
                 self.open(match kind {
                     RoutineKind::Fn => "fn ",
                     RoutineKind::Proc => "proc ",
+                    RoutineKind::UnsafeProc => "unsafe proc ",
                 });
                 self.node_type("params", ast.list(params));
                 if let Some(ret) = ret {
@@ -1043,5 +1168,6 @@ fn pointer_head(kind: PointerKind) -> &'static str {
         PointerKind::WeakRc => "weak-rc",
         PointerKind::PinnedGc => "pinned-gc",
         PointerKind::IndirectGc => "indirect-gc",
+        PointerKind::FrozenGc => "frozen-gc",
     }
 }

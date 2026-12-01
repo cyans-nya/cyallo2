@@ -1,6 +1,10 @@
-#![world(host_sdk::Extension)]
-// A component names its world in a file attribute. A world says what a
-// component may import and what it must export. `world`, `import`,
+// A component names its world in its cyallo.toml:
+//
+//     [world]
+//     sdk = "host_sdk@^1.2"
+//     name = "Extension"
+//
+// A world says what a component may import and what it must export. `world`, `import`,
 // `export` and `include` are contextual words, not keywords.
 
 const Base = world {

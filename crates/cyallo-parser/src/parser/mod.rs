@@ -10,7 +10,10 @@
 //! - a list with a missing separator skips, keeping brackets balanced, to
 //!   the next separator or closer;
 //! - nesting deeper than [`MAX_DEPTH`] is reported and skipped, so deep
-//!   input cannot overflow the stack.
+//!   input cannot overflow the parser's stack;
+//! - the tree never grows taller than
+//!   [`ParseOptions::max_tree_height`](crate::ParseOptions), so a later pass
+//!   that recurses over it has a bounded depth too.
 
 mod atom;
 mod control;
@@ -24,8 +27,9 @@ mod use_tree;
 
 use cyallo_lexer::{Lexed, SourceBuffer, Span, Symbol, TokenKind};
 
+use crate::ParseOptions;
 use crate::ast::{Ast, ExprId, ExprKind, Ident};
-use crate::error::{Delimiter, Expected, ParseError};
+use crate::error::{Delimiter, Edit, Expected, Fix, ParseError};
 
 /// Deepest nesting of expressions, types and patterns together.
 ///
@@ -52,8 +56,8 @@ pub(crate) struct Restrictions {
     /// `Path {` does not start a literal. Set for the head of `if`, `while`,
     /// `match` and `for`, where `{` starts the body.
     no_struct: bool,
-    /// `let` is allowed: at the top of an `if` or `while` condition, and on
-    /// either side of `&&` there.
+    /// `let` is allowed: at the top of an `if` or `while` condition or a
+    /// `match` guard, and on either side of `&&` there.
     allow_let: bool,
 }
 
@@ -68,6 +72,12 @@ impl Restrictions {
     const NO_STRUCT: Self = Self {
         no_struct: true,
         allow_let: false,
+    };
+
+    /// A `match` guard: `let` is allowed, and so is `Path {`.
+    const GUARD: Self = Self {
+        no_struct: false,
+        allow_let: true,
     };
 
     /// The condition of `if` and `while`.
@@ -85,6 +95,19 @@ impl Restrictions {
     }
 }
 
+/// What has to be pure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pure {
+    /// The body of a `fn` or a `fn` closure: `keyword` is a routine's
+    /// `fn`, which a fix can make `proc`.
+    Fn {
+        /// The `fn` of a routine item; `None` for a closure.
+        keyword: Option<Span>,
+    },
+    /// A `const` declaration.
+    Const,
+}
+
 /// Parser state for one file.
 pub(crate) struct Parser<'a> {
     /// The source, for reading tuple indices.
@@ -97,6 +120,16 @@ pub(crate) struct Parser<'a> {
     prev_end: u32,
     /// Current nesting depth, see [`MAX_DEPTH`].
     depth: u32,
+    /// What is being read that has to be pure, if it does, and so has no
+    /// `unsafe` blocks.
+    pure: Option<Pure>,
+    /// Whether the type being read follows `as`, where `<` is an operator.
+    in_cast_type: bool,
+    /// Whether the item being read is marked `#[native]`, so a routine has
+    /// no body.
+    native_item: bool,
+    /// The height limit of the tree, for the message when it is passed.
+    max_tree_height: u32,
     /// Token position of the last diagnostic, to drop cascades at one token.
     last_error_at: Option<usize>,
     /// The tree being built.
@@ -107,7 +140,7 @@ pub(crate) struct Parser<'a> {
 
 impl<'a> Parser<'a> {
     /// A parser over `lexed`, the tokens of `source`.
-    pub(crate) fn new(source: &'a SourceBuffer, lexed: &Lexed) -> Self {
+    pub(crate) fn new(source: &'a SourceBuffer, lexed: &Lexed, options: ParseOptions) -> Self {
         let tokens = &lexed.tokens;
         let mut toks = Vec::with_capacity(tokens.len());
         let mut idents = tokens.idents.iter().copied();
@@ -138,6 +171,8 @@ impl<'a> Parser<'a> {
                 symbol: None,
             });
         }
+        let mut ast = Ast::default();
+        ast.limit_height(options.max_tree_height);
         Self {
             source: source.bytes(),
             toks,
@@ -145,13 +180,24 @@ impl<'a> Parser<'a> {
             prev_end: 0,
             depth: 0,
             last_error_at: None,
-            ast: Ast::default(),
+            pure: None,
+            in_cast_type: false,
+            native_item: false,
+            max_tree_height: options.max_tree_height,
+            ast,
             diagnostics: Vec::new(),
         }
     }
 
-    /// Reports anything left before the end of input, and skips it.
+    /// Reports anything left before the end of input, and skips it. Also
+    /// reports a tree that grew too tall.
     pub(crate) fn finish(&mut self) {
+        if let Some(span) = self.ast.finish_heights() {
+            self.diagnostics.push(ParseError::TreeTooTall {
+                span,
+                max_height: self.max_tree_height,
+            });
+        }
         if !self.at(TokenKind::Eof) {
             self.error(ParseError::TrailingInput { span: self.span() });
             while !self.at(TokenKind::Eof) {
@@ -186,6 +232,60 @@ impl<'a> Parser<'a> {
     /// The kind of the token `n` places ahead.
     fn nth(&self, n: usize) -> TokenKind {
         self.nth_tok(n).kind
+    }
+
+    /// The token after the bracketed group whose opener is `n` places
+    /// ahead, or `None` if the group is not closed.
+    fn nth_after_group(&self, n: usize) -> Option<TokenKind> {
+        let mut depth = 0_usize;
+        for at in n.. {
+            match self.nth(at) {
+                TokenKind::Eof => break,
+                TokenKind::LParen
+                | TokenKind::LBracket
+                | TokenKind::LBrace
+                | TokenKind::DotBrace => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(self.nth(at + 1));
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// The offset after `end` and any spaces and tabs after it, so a fix
+    /// that removes a word removes the space after it too.
+    fn after_space(&self, end: u32) -> u32 {
+        let rest = self.source.get(end as usize..).unwrap_or_default();
+        let spaces = rest
+            .iter()
+            .take_while(|&&b| b == b' ' || b == b'\t')
+            .count();
+        end + u32::try_from(spaces).unwrap_or(0)
+    }
+
+    /// The span of the last consumed token, or an empty span at the start.
+    fn prev_span_or_start(&self) -> Span {
+        self.prev_span().unwrap_or(Span { start: 0, end: 0 })
+    }
+
+    /// The span of the last consumed token, if any.
+    fn prev_span(&self) -> Option<Span> {
+        let prev = self.pos.checked_sub(1)?;
+        self.toks.get(prev).map(|tok| tok.span)
+    }
+
+    /// The source text at `span`.
+    fn text_of(&self, span: Span) -> String {
+        let bytes = self
+            .source
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_default();
+        String::from_utf8_lossy(bytes).into_owned()
     }
 
     /// The kind of the last consumed token, if any.
@@ -270,6 +370,77 @@ impl<'a> Parser<'a> {
         })
     }
 
+    /// Consumes a name where only a name can stand: an identifier, or a
+    /// keyword (Q25.1), as after `.`, for a field, or after `fn`. The path
+    /// roots `self`, `Self`, `super` and `crate` are never names.
+    fn name(&mut self) -> Option<Ident> {
+        let tok = self.nth_tok(0);
+        if !is_name_keyword(tok.kind) {
+            return self.ident();
+        }
+        let name = keyword_symbol(tok.kind)?;
+        self.bump();
+        Some(Ident {
+            name,
+            span: tok.span,
+        })
+    }
+
+    /// The bracket group at token `n` (a `[`): the index of the token
+    /// after its matching `]`, and whether it has a `;` directly inside, as
+    /// Rust's `[T; N]` does. Stops at the end of input.
+    fn bracket_group(&self, n: usize) -> (usize, bool) {
+        let mut depth = 0_u32;
+        let mut semi = false;
+        let mut at = n;
+        loop {
+            match self.nth(at) {
+                TokenKind::LBracket | TokenKind::LParen | TokenKind::LBrace => depth += 1,
+                TokenKind::RBracket | TokenKind::RParen | TokenKind::RBrace => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return (at + 1, semi);
+                    }
+                }
+                TokenKind::Semi if depth == 1 => semi = true,
+                TokenKind::Eof => return (at, semi),
+                _ => {}
+            }
+            at += 1;
+        }
+    }
+
+    /// True at a `[` that starts an array or slice type in expression
+    /// position (S37): after the bracket groups, a type starts. `(` there
+    /// is a call on an array literal, and `&` starts a type, since `&` on
+    /// an array literal is never meaningful.
+    fn at_array_type(&self) -> bool {
+        let mut n = 0;
+        while self.nth(n) == TokenKind::LBracket {
+            let (after, rust_array) = self.bracket_group(n);
+            if rust_array {
+                return false;
+            }
+            n = after;
+        }
+        n > 0 && self.nth(n) != TokenKind::LParen && can_start_type(self.nth(n))
+    }
+
+    /// Consumes a name as [`Self::name`] does, or reports that it is missing.
+    fn expect_name(&mut self) -> Option<Ident> {
+        let name = self.name();
+        if name.is_none() {
+            self.expected(Expected::Identifier);
+        }
+        name
+    }
+
+    /// True at a name, as [`Self::name`] reads one.
+    fn at_name(&self, n: usize) -> bool {
+        let kind = self.nth(n);
+        kind == TokenKind::Ident || is_name_keyword(kind)
+    }
+
     /// Consumes an identifier, or reports that it is missing.
     fn expect_ident(&mut self) -> Option<Ident> {
         let ident = self.ident();
@@ -282,6 +453,16 @@ impl<'a> Parser<'a> {
     // ---- Diagnostics and recovery ----
 
     /// Records a diagnostic, unless one was already recorded at this token.
+    /// Reports `error` as if at token `pos`, the start of a construct the
+    /// parser has since skipped, once per position as [`Self::error`].
+    fn error_at(&mut self, pos: usize, error: ParseError) {
+        if self.last_error_at == Some(pos) {
+            return;
+        }
+        self.last_error_at = Some(pos);
+        self.diagnostics.push(error);
+    }
+
     fn error(&mut self, error: ParseError) {
         if self.last_error_at == Some(self.pos) {
             return;
@@ -366,6 +547,7 @@ impl<'a> Parser<'a> {
                 delimiter,
                 open,
                 span: self.span(),
+                fix: Fix::one(Edit::insert(self.prev_end, closer_text(delimiter))),
             });
             return;
         }
@@ -419,6 +601,14 @@ impl<'a> Parser<'a> {
         false
     }
 
+    /// Runs `parse` on something that has to be pure, or need not be.
+    fn within<T>(&mut self, pure: Option<Pure>, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let around = std::mem::replace(&mut self.pure, pure);
+        let parsed = parse(self);
+        self.pure = around;
+        parsed
+    }
+
     /// Leaves a level entered with [`Self::enter`].
     fn leave(&mut self) {
         self.depth = self.depth.saturating_sub(1);
@@ -429,4 +619,62 @@ impl<'a> Parser<'a> {
         let span = self.span_from(start);
         self.ast.alloc_expr(ExprKind::Error, span)
     }
+}
+
+/// The text of the token that closes `delimiter`, for a fix that adds it.
+fn closer_text(delimiter: Delimiter) -> &'static str {
+    match delimiter {
+        Delimiter::Paren => ")",
+        Delimiter::Bracket => "]",
+        Delimiter::Brace | Delimiter::DotBrace => "}",
+        Delimiter::Bar => "|",
+    }
+}
+
+/// True for a keyword that can be a name where only a name can stand
+/// (Q25.1): any keyword but the path roots.
+pub(crate) fn is_name_keyword(kind: TokenKind) -> bool {
+    kind.is_keyword()
+        && !matches!(
+            kind,
+            TokenKind::KwSelfValue
+                | TokenKind::KwSelfType
+                | TokenKind::KwSuper
+                | TokenKind::KwCrate
+        )
+}
+
+/// The symbol of a keyword: the interner seeds keyword `i` as symbol `i`.
+pub(crate) fn keyword_symbol(kind: TokenKind) -> Option<Symbol> {
+    let index = cyallo_lexer::syntax::KEYWORDS
+        .iter()
+        .position(|&(_, k)| k == kind)?;
+    u32::try_from(index).ok().map(Symbol)
+}
+
+/// True if `kind` can start a type.
+pub(crate) fn can_start_type(kind: TokenKind) -> bool {
+    use TokenKind as T;
+    crate::parser::atom::starts_path(kind)
+        || matches!(
+            kind,
+            T::LParen
+                | T::LBracket
+                | T::And
+                | T::AndAnd
+                | T::KwGc
+                | T::KwRc
+                | T::KwWeak
+                | T::KwPinned
+                | T::KwIndirect
+                | T::KwDyn
+                | T::KwRecord
+                | T::KwObject
+                | T::KwDynamic
+                | T::KwEnum
+                | T::KwTrait
+                | T::KwFn
+                | T::KwProc
+                | T::KwUnsafe
+        )
 }

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+rustc-hash = "2.1.3"
 cyallo-hir = { path = "../cyallo-hir" }
 cyallo-lexer = { path = "../cyallo-lexer" }
 cyallo-parser = { path = "../cyallo-parser" }

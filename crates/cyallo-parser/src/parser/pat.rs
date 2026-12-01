@@ -5,8 +5,8 @@ use cyallo_lexer::TokenKind;
 
 use super::Parser;
 use super::atom::{lit_kind, starts_path};
-use crate::ast::{BindingMode, FieldPat, List, PatId, PatKind, RangeKind};
-use crate::error::{Delimiter, Expected, ParseError};
+use crate::ast::{BindingMode, FieldPat, List, LitKind, PatId, PatKind, RangeKind};
+use crate::error::{Delimiter, Edit, Expected, Fix, ParseError};
 
 impl Parser<'_> {
     /// A pattern that may be an or-pattern, with an optional leading `|`.
@@ -54,7 +54,10 @@ impl Parser<'_> {
             TokenKind::DotDot | TokenKind::DotDotEq => {
                 let tok = self.bump();
                 if tok.kind == TokenKind::DotDot && !self.can_begin_range_end() {
-                    return PatKind::Rest;
+                    // [`Self::element_pat`] takes the ones that belong.
+                    self.diagnostics
+                        .push(ParseError::RestPatternOutsideTuple { span: tok.span });
+                    return PatKind::Error;
                 }
                 let range_kind = if tok.kind == TokenKind::DotDot {
                     RangeKind::HalfOpen
@@ -103,10 +106,16 @@ impl Parser<'_> {
 
     /// A literal pattern, possibly negated: `1`, `-1`, `"s"`, `true`.
     fn lit_pat(&mut self) -> PatKind {
+        let start = self.start();
         let negative = self.eat(TokenKind::Minus);
         match lit_kind(self.kind()) {
             Some(kind) => {
                 self.bump();
+                if negative && !matches!(kind, LitKind::Int | LitKind::Float) {
+                    let span = self.span_from(start);
+                    self.diagnostics.push(ParseError::NegatedPattern { span });
+                    return PatKind::Error;
+                }
                 PatKind::Lit { negative, kind }
             }
             None => {
@@ -197,7 +206,10 @@ impl Parser<'_> {
             PatKind::Path(self.path())
         } else {
             if kind == RangeKind::Inclusive {
-                self.error(ParseError::InclusiveRangeWithoutEnd { span: op_span });
+                self.error(ParseError::InclusiveRangeWithoutEnd {
+                    span: op_span,
+                    fix: Fix::one(Edit::replace(op_span, "..")),
+                });
             } else {
                 self.expected(Expected::RangePatternEnd);
             }
@@ -213,13 +225,15 @@ impl Parser<'_> {
         if self.eat(TokenKind::RParen) {
             return PatKind::Tuple(List::EMPTY);
         }
-        let first = self.pat_top();
+        let mut had_rest = false;
+        let first = self.element_pat(&mut had_rest);
         if self.eat(TokenKind::RParen) {
             return PatKind::Paren(first);
         }
         let mut elems = vec![first];
         if self.eat(TokenKind::Comma) {
-            elems.extend(self.comma_list(TokenKind::RParen, |p| Some(p.pat_top())));
+            elems
+                .extend(self.comma_list(TokenKind::RParen, |p| Some(p.element_pat(&mut had_rest))));
         }
         self.close(Delimiter::Paren, open);
         PatKind::Tuple(self.ast.alloc_list(elems))
@@ -228,9 +242,43 @@ impl Parser<'_> {
     /// `(p, q)` after a variant path.
     fn pat_elems(&mut self) -> List<PatId> {
         let open = self.bump().span;
-        let elems = self.comma_list(TokenKind::RParen, |p| Some(p.pat_top()));
+        let mut had_rest = false;
+        let elems = self.comma_list(TokenKind::RParen, |p| Some(p.element_pat(&mut had_rest)));
         self.close(Delimiter::Paren, open);
         self.ast.alloc_list(elems)
+    }
+
+    /// An element of a tuple or variant pattern, where `..` may stand once
+    /// for the elements not written.
+    fn element_pat(&mut self, had_rest: &mut bool) -> PatId {
+        let alone = matches!(self.nth(1), TokenKind::Comma | TokenKind::RParen);
+        if !(self.at(TokenKind::DotDot) && alone) {
+            return self.pat_top();
+        }
+        let before = self.prev_kind().zip(self.prev_span());
+        let span = self.bump().span;
+        if std::mem::replace(had_rest, true) {
+            // Remove the `..` with the comma next to it.
+            let remove = if self.at(TokenKind::Comma) {
+                cyallo_lexer::Span {
+                    start: span.start,
+                    end: self.span().end,
+                }
+            } else if let Some((TokenKind::Comma, comma)) = before {
+                cyallo_lexer::Span {
+                    start: comma.start,
+                    end: span.end,
+                }
+            } else {
+                span
+            };
+            self.diagnostics.push(ParseError::SecondRestPattern {
+                span,
+                fix: Fix::one(Edit::delete(remove)),
+            });
+            return self.ast.alloc_pat(PatKind::Error, span);
+        }
+        self.ast.alloc_pat(PatKind::Rest, span)
     }
 
     /// The fields of a struct pattern and its closer, after `{` or `.{`:
@@ -261,8 +309,8 @@ impl Parser<'_> {
     /// `f: p`, or a shorthand `f`, `mut f`, `ref f`, `ref mut f`.
     fn field_pat(&mut self) -> Option<FieldPat> {
         let start = self.start();
-        if self.at(TokenKind::Ident) && self.nth(1) == TokenKind::Colon {
-            let name = self.ident()?;
+        if self.at_name(0) && self.nth(1) == TokenKind::Colon {
+            let name = self.name()?;
             self.bump();
             let pat = self.pat_top();
             return Some(FieldPat {

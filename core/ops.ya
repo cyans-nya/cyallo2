@@ -1,4 +1,18 @@
-//! The traits behind operators: `?` for now.
+//! The traits behind operators (Q35), `?`, `Deref` and `Drop`.
+//!
+//! An operator calls its trait's method: `a + b` is `Add::add(a, b)` and
+//! `a[i]` is `*Index::index(&a, i)`. A binary operator's trait is built by
+//! a `fn` taking the right-hand type, with the result as `Output`, so
+//! `Vec2 * f32` works; `impl Add(Self) for Point` writes the same type on
+//! both sides. `a += b` has its own trait, taking `&mut self`. `&&` and
+//! `||` are built in, for `bool`. The primitive types also have built-in
+//! rules for every operator (Q23.7).
+//!
+//! The methods are declared `fn`s (Q35.4). An `impl` on plain data keeps
+//! them `fn`s; one on data that isn't plain, such as a `gc string`, may make
+//! them `proc`s, and a call on such data is then impure, as Q29's rule for
+//! `&mut` makes it. A generic `fn` that uses `+` on a `T` needs `T: Plain`
+//! to stay pure.
 //!
 //! `expr?` lowers to
 //! `match <lang Try::branch>(expr) { <lang ControlFlow::Continue>(v) => v,
@@ -32,13 +46,276 @@ pub const Try = trait {
 /// A type that a residual of type `R` converts to, so `?` can return it.
 ///
 /// A trait built by a `fn`: the residual type is chosen by the user of the
-/// trait, as `From(T)` would be.
-///
-/// OPEN: the type of a trait value. `type` is used here until that is
-/// decided.
+/// trait, as `From(T)` is. A trait value has type `type` (Q23.4).
 #[lang = "FromResidual"]
 pub fn FromResidual(const R: type) -> type {
     trait {
         fn from_residual(residual: R) -> Self;
     }
 }
+
+/// Runs when a value goes away: at the end of its scope, or while a panic
+/// unwinds. It is a `proc`, since closing a resource is an effect. `gc`
+/// values have no destructors (`docs/design_note.md`, "Panics and
+/// cleanup").
+#[lang = "Drop"]
+pub const Drop = trait {
+    proc drop(&mut self);
+};
+
+// ---- Operators (Q35) ----
+
+/// `a + b`: addition.
+#[lang = "Add"]
+pub fn Add(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self + rhs`.
+        fn add(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a - b`: subtraction.
+#[lang = "Sub"]
+pub fn Sub(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self - rhs`.
+        fn sub(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a * b`: multiplication.
+#[lang = "Mul"]
+pub fn Mul(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self * rhs`.
+        fn mul(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a / b`: division.
+#[lang = "Div"]
+pub fn Div(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self / rhs`.
+        fn div(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a % b`: the remainder.
+#[lang = "Rem"]
+pub fn Rem(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self % rhs`.
+        fn rem(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a & b`: bitwise and.
+#[lang = "BitAnd"]
+pub fn BitAnd(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self & rhs`.
+        fn bitand(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a | b`: bitwise or.
+#[lang = "BitOr"]
+pub fn BitOr(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self | rhs`.
+        fn bitor(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a ^ b`: bitwise exclusive or.
+#[lang = "BitXor"]
+pub fn BitXor(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self ^ rhs`.
+        fn bitxor(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a << b`: shift left.
+#[lang = "Shl"]
+pub fn Shl(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self << rhs`.
+        fn shl(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `a >> b`: shift right.
+#[lang = "Shr"]
+pub fn Shr(const Rhs: type) -> type {
+    trait {
+        /// The result.
+        const Output: type;
+        /// `self >> rhs`.
+        fn shr(self, rhs: Rhs) -> Self::Output;
+    }
+}
+
+/// `-a`.
+#[lang = "Neg"]
+pub const Neg = trait {
+    /// The result.
+    const Output: type;
+    /// `-self`.
+    fn neg(self) -> Self::Output;
+};
+
+/// `!a`.
+#[lang = "Not"]
+pub const Not = trait {
+    /// The result.
+    const Output: type;
+    /// `!self`.
+    fn not(self) -> Self::Output;
+};
+
+/// `a += b`, changing `a` in place.
+#[lang = "AddAssign"]
+pub fn AddAssign(const Rhs: type) -> type {
+    trait {
+        /// `self += rhs`.
+        fn add_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a -= b`, changing `a` in place.
+#[lang = "SubAssign"]
+pub fn SubAssign(const Rhs: type) -> type {
+    trait {
+        /// `self -= rhs`.
+        fn sub_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a *= b`, changing `a` in place.
+#[lang = "MulAssign"]
+pub fn MulAssign(const Rhs: type) -> type {
+    trait {
+        /// `self *= rhs`.
+        fn mul_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a /= b`, changing `a` in place.
+#[lang = "DivAssign"]
+pub fn DivAssign(const Rhs: type) -> type {
+    trait {
+        /// `self /= rhs`.
+        fn div_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a %= b`, changing `a` in place.
+#[lang = "RemAssign"]
+pub fn RemAssign(const Rhs: type) -> type {
+    trait {
+        /// `self %= rhs`.
+        fn rem_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a &= b`, changing `a` in place.
+#[lang = "BitAndAssign"]
+pub fn BitAndAssign(const Rhs: type) -> type {
+    trait {
+        /// `self &= rhs`.
+        fn bitand_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a |= b`, changing `a` in place.
+#[lang = "BitOrAssign"]
+pub fn BitOrAssign(const Rhs: type) -> type {
+    trait {
+        /// `self |= rhs`.
+        fn bitor_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a ^= b`, changing `a` in place.
+#[lang = "BitXorAssign"]
+pub fn BitXorAssign(const Rhs: type) -> type {
+    trait {
+        /// `self ^= rhs`.
+        fn bitxor_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a <<= b`, changing `a` in place.
+#[lang = "ShlAssign"]
+pub fn ShlAssign(const Rhs: type) -> type {
+    trait {
+        /// `self <<= rhs`.
+        fn shl_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a >>= b`, changing `a` in place.
+#[lang = "ShrAssign"]
+pub fn ShrAssign(const Rhs: type) -> type {
+    trait {
+        /// `self >>= rhs`.
+        fn shr_assign(&mut self, rhs: Rhs);
+    }
+}
+
+/// `a[i]`, reading: the element at `idx`.
+#[lang = "Index"]
+pub fn Index(const Idx: type) -> type {
+    trait {
+        /// The element type.
+        const Output: type;
+        /// A reference to the element at `idx`.
+        fn index(&self, idx: Idx) -> &Self::Output;
+    }
+}
+
+/// `a[i]`, writing: the element at `idx`, to change.
+#[lang = "IndexMut"]
+pub fn IndexMut(const Idx: type) -> type {
+    trait: Index(Idx) {
+        /// A mutable reference to the element at `idx`.
+        fn index_mut(&mut self, idx: Idx) -> &mut Self::Output;
+    }
+}
+
+/// A type that method calls look through to another, as `Vec(T)` to its
+/// slice of elements and `Utf8` to its text (Q35.6).
+#[lang = "Deref"]
+pub const Deref = trait {
+    /// The type looked through to.
+    const Target: type;
+    /// A reference to it.
+    fn deref(&self) -> &Self::Target;
+};
+
+/// `Deref`, for methods that take `&mut self`.
+#[lang = "DerefMut"]
+pub const DerefMut = trait: Deref {
+    /// A mutable reference to the target.
+    fn deref_mut(&mut self) -> &mut Self::Target;
+};

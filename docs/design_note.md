@@ -36,7 +36,21 @@ Cyallo is a *semi-dynamic* language. The syntax is like Rust's, but the language
 | Type | Only for declarations that are referenced, as in Zig. A declaration that is never referenced is never type-checked, so its type errors are never reported |
 | Type, on a dynamic value | At runtime, when the value is used. Types are enforced at runtime |
 
+**Code with a problem never runs.** The parser recovers from syntax problems, sometimes reading a mistake as what it meant (`Iterator(Item = T)` as `Iterator[Item = T]`), so later stages can report everything at once. Recovery is only for reporting: a program with a problem from any stage, in any file, or in anything a run reaches, may not run. A host asks `Analyzer::may_run` before running.
+
+**A problem may carry a suggested fix:** text edits that make the code what the message asks for. `cyallo check` shows it as a help line, the language server offers it as a quick fix, and the playground can apply it.
+
 "Referenced" is decided **before running**, by following references transitively from the entry point, as Zig does. Every declaration the program could reach is type-checked, and its errors are reported before anything runs.
+
+**The rule above is for a run. Tools check everything.** `cyallo check`, the editor and the playground check every declaration of every file they load, referenced or not, and need no entry point.
+
+**A run starts from the host:**
+
+1. The host (the runtime or an embedder) keeps an analyzer (`cyallo_air::Analyzer`) and asks it for each declaration it will run, such as `main`, or a server's `fetch` and `websocket` handlers. The name is looked up in the component's root module, imports included. When there is nothing to run, the analyzer says why: no such name, not an item, an ambiguous name, or a `use` that doesn't resolve.
+2. Only what that declaration reaches and nothing earlier has is analyzed. What two handlers share is analyzed once, and what neither reaches is skipped.
+3. The host gets the new declarations, to lower to MIR and execute, and every problem in anything the declaration reaches, including those found for an earlier one.
+
+**The AIR crate knows no `main`.** What an entry point must be is the host's to require: for `main`, a plain `proc` with no type parameters.
 
 ## Values and memory
 
@@ -52,9 +66,10 @@ Two questions are independent of each other:
 | Form | Meaning |
 | --- | --- |
 | `T` | An owned value, like in Rust. The owner decides where it lives: a local on the stack (conceptually; the JIT may place it elsewhere as long as the program can't tell), a field of another value, and so on |
-| `&T`, `&mut T` | A borrowed reference. *Assumed (follows Rust)* |
+| `&T`, `&mut T` | A borrowed reference, checked as in Rust, with named lifetimes ([References and moves](#references-and-moves)) |
 | `rc T` | A reference-counted pointer to a `T` |
 | `gc T` | A pointer to a garbage-collected `T`. Think of it as a smart pointer whose target the collector frees |
+| `frozen gc T` | A pointer to a `gc` object that never changes, created frozen (`frozen gc value`). Any task may share it ([Mutation through `gc`](#mutation-through-gc-and-sharing-between-tasks)) |
 | `weak rc T` | Does not keep the target alive. Downgrading from `rc T` is **explicit**, because it increments the weak count. Upgrading gives an `rc T`, or nothing if the target is gone. Like Rust's `Weak<T>` |
 | `weak gc T` | Does not keep the target alive. Downgrading from `gc T` is **implicit**, because it can't fail and has no side effect. Upgrading is explicit and gives a `gc T`, or nothing. The collector clears it when the target dies, and updates it when the target moves |
 
@@ -65,6 +80,63 @@ Two questions are independent of each other:
 **Why `gc` is a marker of its own.** The collector is **concurrent**. It needs explicit compiler support: stack maps saying which slots hold `gc` pointers, and safepoints where a thread can be stopped. So the compiler must be able to see every `gc` pointer. A `gc` pointer cannot hide inside a type that doesn't say `gc` somewhere. A concurrent collector also needs barriers (see [Barriers](#barriers)).
 
 `gc` is planned but may not be implemented yet. We still declare safepoints now, so a collector can be added later without reworking the IR or the execution tiers (see [Safepoints](#safepoints)).
+
+### References and moves
+
+**References follow Rust's rules, with named lifetimes** (Q32). A reference can be stored in a record and returned, as in Rust, and the checker proves it never outlives what it points to. Long-lived shared data still belongs under `gc` or `rc`; references are for borrowing.
+
+- **Many `&T` or one `&mut T`**, never both at once, for locals, owned values and references. Mutation through `gc` and `rc` pointers is not covered here: it belongs to the collector and task rules.
+- **Values move by default.** A `Copy` marker trait, which the compiler checks is plain data with no destructor, makes small types copy; `Clone` is explicit. Destructors run where Rust runs them, including for a value moved out of a variable or a field.
+- **A closure that captures a reference** (`proc [&log] |msg| ..`) holds that reference, so the same rules bound it: it can't outlive what it borrows.
+- **A string literal's reference is bound to its source file** ([Strings](#strings)), and no one can tell when a file is unloaded. Its lifetime is the body of the routine or `const` it is written in, as if it were a local constant: it can be passed down into any call, and a call that needs it to live longer, or code that returns or stores it, is rejected. To keep text or hand it out, convert it with `Utf8::from(..)` or to a `gc string`.
+- **`&mut` to generic data in a `fn`** (Q29): a call that takes `&mut` to data that isn't plain is an impure call, so `Vec(i32)::push` is allowed in a `fn` and `Vec(gc Node)::push` only in a `proc`. `Plain` is a marker trait the compiler computes, like Rust's `Send`, and a generic `fn` that mutates a `T` needs `T: Plain`.
+
+**Lifetimes are written as in Rust** (Q33): `&'a T` and `&'a mut T`, with Rust's elision rules in signatures and `'_` for an anonymous lifetime. An ordinary routine or `impl` declares its lifetimes in the brackets with its inferred parameters: `fn first['a, T](xs: &'a List(T)) -> &'a T`, with outlives bounds as `'b: 'a`. A type-building `fn` that holds a reference takes the lifetime as an ordinary parameter, written bare: `fn Parser('a, const T: type) -> type { record { input: &'a utf8 } }`, used as `Parser('a, i32)` or `Parser('_, i32)`.
+
+**There is no `'static`.** A literal is bound to its file and a component can be unloaded, so nothing lives for the whole program. Where Rust writes `T: 'static`, such as spawning a task or storing into `gc`, Cyallo needs `T: Owned`, a marker the compiler computes for values that hold no references, as it computes `Plain`.
+
+### Mutation through `gc` and sharing between tasks
+
+**Objects change as in JavaScript, and the compiler keeps it sound** (Q34). Two `gc` pointers can name one object, which the borrow checker can't see, so a reference into a field could outlive a change made through the other pointer: a `Vec` that reallocates, an enum whose variant changes. Rather than cells or runtime checks, the rule uses the split between `fn` and `proc`: a `fn` can't read `gc`, so it can never reach an object through a second pointer.
+
+- **Fields are read and written freely** through any `gc` or `rc` pointer: `obj.x = 5`, `a.next = b`.
+- **A reference into a `gc` object** (`&obj.items`, or calling a `&mut self` method on `obj.items`) **is valid only until the next gc effect**: a `proc` call, a call of a `proc` closure, a write through a `gc` pointer, or dropping a value that isn't plain. Using it afterwards is a compile error.
+- **Such a reference may be passed to a `fn`**, which can't reach the object another way, so `obj.items.push(5)` and `len(&obj.items)` just work. A plain value's destructor can't reach `gc` either, since it has no `gc` fields and there are no globals.
+- **It may not be passed to a `proc`**, which could reach the object some other way. A `proc` takes the object itself, as a JavaScript method takes `this`: a `self: gc Self` receiver, or a `gc Node` argument.
+
+```
+let r = &a.items[0];
+b.items.push(5);     // a write through a gc pointer: a gc effect, so r ends here
+use(r);              // compile error, never a panic
+```
+
+**Between tasks.** Two tasks changing one object would race, so a mutable `gc T` stays in its task. A **`frozen gc T`** is shared instead:
+
+- It is created frozen, `frozen gc value`, so no mutable pointer to it ever exists, and no field of it can be assigned.
+- `T` must be `Sync`: nothing reachable from it changes without synchronization. Inside go plain data, other `frozen gc` pointers, and `Mutex`, `RwLock` and atomics, whose locks wait rather than fail. A mutable `gc U` can't be inside.
+- So `frozen gc Mutex(T)` is Rust's `Arc<Mutex<T>>`. A reference into a frozen object doesn't end at a gc effect, since its fields never change, so a lock guard lives across `proc` calls.
+- `Mutex(T)` needs `T: Send`, so a mutable `gc` graph can't be shared under a lock: a pointer copied out could be used after the lock is released. Heap regions guarded by one lock, as in Project Verona, may come later.
+
+```
+const Counter = record { hits: Mutex(u64), name: Utf8 };
+let shared = frozen gc Counter::{ hits: Mutex::new(0), name: Utf8::from("c") };
+spawn(proc [shared] || { *shared.hits.lock() += 1; });   // the change goes through the lock
+shared.name = Utf8::from("d");                           // error: shared is frozen
+```
+
+**`Send` and `Sync` are computed from fields**, as in Rust, like `Plain` and `Owned`:
+
+| Type | `Send` (may move to another task) | `Sync` (may be shared) |
+| --- | --- | --- |
+| plain data, owned collections of `Send` data | yes | yes |
+| `gc T`, `rc T`, `object`, `dynamic` | no | no |
+| `frozen gc T` | if `T: Sync` | if `T: Sync` |
+| `Mutex(T)`, `RwLock(T)` | if `T: Send` | if `T: Send` |
+| atomics | yes | yes |
+
+Spawning a task needs `Send` (and `Owned`) captures, and a channel carries `Send` values.
+
+**A `pub` type may give up a computed marker on purpose**: `#[not(Send)]`, `#[not(Plain, Sync)]`, for any of `Plain`, `Owned`, `Send` and `Sync`. Otherwise adding a field could silently take one away and break other components; with the attribute, the author decides what the type promises.
 
 ### Finding every `gc` pointer
 
@@ -88,7 +160,7 @@ The cases that make a trace map more than a list of offsets:
 
 **"Contains `gc`" spreads to everything around it.** `Outer` above is an ordinary stack record, but because it contains a `gc` pointer it inherits every restriction a `gc` pointer has. This works like Rust's auto traits: a struct is `Send` only if all of its fields are. The type checker computes "contains `gc`" automatically, and it should be visible in diagnostics and reflection, so a value that looks pure isn't a surprise.
 
-The heap is shared between tasks ([Concurrency](#concurrency)), so a `gc` pointer *can* cross between tasks, and so can an `Outer`. The restriction that spreads is about storage: a value containing a plain `gc` pointer can't be stored in non-gc memory (see [`gc` pointers in non-gc memory](#gc-pointers-in-non-gc-memory)).
+The heap is shared between tasks ([Concurrency](#concurrency)), but a mutable `gc` object stays in its task; a `frozen gc` pointer can cross between tasks, and so can a value holding only frozen ones ([Mutation through `gc`](#mutation-through-gc-and-sharing-between-tasks)). The restriction that spreads is about storage: a value containing a plain `gc` pointer can't be stored in non-gc memory (see [`gc` pointers in non-gc memory](#gc-pointers-in-non-gc-memory)).
 
 | Where the `gc` pointer is | Example | How the collector finds it |
 | --- | --- | --- |
@@ -152,6 +224,32 @@ Using a handle after its scope has closed is caught by the compiler; other misus
 Because native code holds only handles, a thread running native code doesn't have to stop for the collector. It checks for a pending safepoint when it returns to Cyallo code (see [Safepoints](#safepoints)). HotSpot treats threads in JNI code the same way.
 
 Cranelift note: `declare_value_needs_stack_map` covers SSA values. An owned struct that Cranelift keeps in memory, in an explicit stack slot, is not an SSA value. It needs our own frame metadata, or its `gc` fields must be kept as separate SSA values.
+
+### Strings
+
+There is no `str`. Text comes in five types:
+
+| Type | What it is | Like |
+| --- | --- | --- |
+| `utf8` | UTF-8 text, unsized: used behind a fat pointer (`&utf8`) | Rust's `str` |
+| `Utf8` | Owned UTF-8 text on the heap: a `Vec(u8)` that is valid UTF-8 | Rust's `String` |
+| `utf16` | UTF-16 text, unsized: used behind a fat pointer | |
+| `Utf16` | Owned UTF-16 text on the heap: a `Vec(u16)` that is valid UTF-16 | |
+| `string` | The everyday string, like JavaScript's: the runtime chooses its representation and may optimize it | JavaScript's `string` |
+
+- The encodings are explicit where they matter (files, the network, native code, Windows and JavaScript APIs), and `string` is the convenient default.
+- **`Utf8` and `Utf16` are wrappers, defined in `core::text`:** `Utf8` wraps a `Vec(u8)` and `Utf16` a `Vec(u16)`. Each is still its own named type, not an alias: it carries the guarantee that its contents are valid UTF-8 or UTF-16, so a plain `Vec(u8)` can't be used where a `Utf8` is expected. `utf8` and `utf16` are built-in types. A capital letter marks a named type.
+- **`&utf8` and `&utf16` are fat pointers:** a pointer and a length.
+  - The pointer is opaque: no user program can read it or make one.
+  - The length can be read, and made smaller, but never larger, so a reference never reaches past its text.
+  - Slicing works this way: it moves the pointer forward and shrinks the length, both within bounds.
+  - *Assumed (follows Rust):* slicing a `&utf8` where a character doesn't start panics, so a `&utf8` always holds valid UTF-8.
+  - **Both are always well-formed:** a `Utf8` or `&utf8` holds valid UTF-8, and a `Utf16` or `&utf16` valid UTF-16, with no lone surrogates. Text that may not be well-formed, such as a Windows path, is a `Vec(u16)` until it is checked.
+- **Slicing is by code-unit offset, checked, as in Rust.** `&s[1..3]` on a `&utf8` counts bytes, and on a `&utf16` counts 16-bit units, in constant time. An offset where a character doesn't start panics (in UTF-16, one that splits a surrogate pair), and `s.get(1..3)` gives `None` instead. Offsets usually come from `find`, `char_indices` or an earlier slice, not from counting characters.
+- **Helper iterators and views, as in Rust:** `bytes()` and `as_bytes()` (a `&[]u8`) for UTF-8, `units()` and `as_units()` (a `&[]u16`) for UTF-16, and `chars()` and `char_indices()` for both, which decode to `char`. Grapheme clusters can come later, as a library.
+- **A `string` is immutable and always lives under `gc`.** A plain `string` is rejected, as an unsized type is; only `gc string` is accepted for now.
+- **A string literal has a literal type, `<string>`**, as a numeric literal has an unbounded literal type, and becomes `&utf8` or `&utf16` from the type expected where it is used, `&utf8` when nothing says. It never becomes a `gc string` or owned `Utf8`: those take an explicit conversion, so every allocation is written. The reference points into the loaded source file, and no one can tell when the file is unloaded, so its lifetime is the body of the routine it is written in ([References and moves](#references-and-moves)): it can be passed down into calls, but not returned or stored. To keep the text or hand it out, convert it.
+- **Converting a `gc string`:** `string::from_utf8(text: &utf8) -> gc string` and `s.to_utf8() -> Utf8`, with the same pair for UTF-16. They are `proc`s, since they allocate or read `gc`. There is no borrowed view into a `string`, since the runtime chooses its representation.
 
 ### Static and dynamic types
 
@@ -272,7 +370,7 @@ Any view may delete the fields it can name: a closed view its listed `?` fields,
 
 **Traits as types** work like Rust's `dyn Trait`. The JIT may still call the implementation directly when only one type is possible. It can know this statically, when only one type implements the trait, or from feedback, when a call site has only ever seen one type. In the feedback case the direct call is guarded by a check, with deoptimization if another type shows up. The JVM does the static version with class hierarchy analysis, and deoptimizes when a new implementation is loaded.
 
-**Literals are Zig-style.** `.{ .. }` takes its type from context, and `Type{ .. }` names it. Neither clashes with a block.
+**Literals are Zig-style.** `.{ .. }` takes its type from context, and `Type{ .. }` names it. Neither clashes with a block. Both are the language's own initializers: a type can't change what they do.
 
 ```rust
 const Point = record { x: f64, y: f64 };
@@ -299,6 +397,24 @@ let back = v as? gc object { name: string };       // back to a concrete type: O
 - Old `dynamic` was a sized tagged value. Now it is an unsized structural view.
 - Old views locked fields with contracts. Now only an object's declared fields are fixed, and anything else that may disappear is marked `?`.
 
+#### User-defined initializers
+
+A type can also say for itself how it is built, with two forms that start with `::` ([Syntax](./syntax.md#initializers)):
+
+```rust
+let v = Vec::[1, 2, 3];                           // a list initializer
+let p = Params::{ foo: true, bar: 42u8 };         // a user-defined initializer
+(Vec::[f, g])();                                  // calls what the list gives
+```
+
+The type handles what is written between the brackets or braces and returns a value, like a function call written another way:
+
+- **`Path::[a, b, c]` calls `FromList`**, a lang-item trait with `const Item: type` and `fn from_list[N: usize](items: [N]Self::Item) -> Self`. The items come as an array by value, so they move in, and `N` is inferred.
+- **`Path::{ .. }` calls `FromFields`**, with `const Fields: type`, a record type, and `fn from_fields(fields: Self::Fields) -> Self`. The braces are checked as a literal of `Fields`, so shorthand, `..base` and inference work as in any literal, and a type receives only the names it declares.
+- Both are `fn`s: owned allocation is allowed in one, so a list can build a `Vec`, and both work in a `const`.
+
+A type-building call may come before `::`, as in `Vec(i32)::[1, 2]`; `Vec::[0; 16]` hands `FromList` the array `[0; 16]`; and neither form is a pattern, since an initializer runs code ([Q27](./open_questions.md#q27-user-defined-initializers)). The parser, HIR and AIR carry both forms over as written and resolve the names in them; calling the traits waits for type checking.
+
 ## Functions and procedures
 
 Cyallo has two kinds of routine. **`proc` is the general function** of most languages, like `fn` in Rust or Go's `func`: it may do anything. **`fn` is a pure function**, as in functional languages. Both can return a value.
@@ -310,18 +426,38 @@ proc main() { std::io::print(area(3, 4)); }                   // may do anything
 
 ### What a `fn` may not do
 
-A `fn`'s result depends only on its arguments, so the same call always gives the same answer. A `fn` may not:
+A `fn`'s result depends only on its arguments, so the same call always gives the same answer, as long as [nothing impure is passed to it](#purity-follows-the-arguments). A `fn` may not:
 
 - **read through `gc`, `rc`, `dynamic` or `object`.** Any of these can be changed through another pointer, so reading them wouldn't give the same answer every time;
 - **allocate `gc` values.** A new object's identity can be observed, for example with `weak` pointers. Owned allocation (`Vec`, `String`) is allowed: running out of memory is the boundary's problem (below);
-- **take `&mut` parameters.** It may change only its own locals;
-- **call a `proc`.** A `proc` may call a `fn`.
+- **take `&mut` to anything but plain data.** A `fn` may take `&T` and `&mut T` to plain data, values that contain no `gc`, `rc`, `weak`, `dynamic`, `object`, cells or raw pointers at any depth. Changing a caller's plain data is still deterministic, as with Haskell's `ST`, so `Iterator::next` is a `fn` and a `fn` can loop with `for`;
+- **call a `proc`,** other than one [it was given](#purity-follows-the-arguments). A `proc` may call a `fn`. Every unchecked operation is a `proc`, so a `fn` has none: there is no `unsafe fn`, and no `unsafe` block in a `fn`.
 
-**A `fn` may panic.** Integer overflow panics, inside a `fn` as everywhere else, and a panic can be caught. A panic doesn't break purity: the same arguments panic the same way every time. Checked forms that return an `Option` or a `Result` (`checked_add`, `get`) are there for code that wants to handle the failure itself. How a panic is caught is not designed yet.
+**A `fn` may panic.** Integer overflow panics, inside a `fn` as everywhere else, and a panic can be caught. A panic doesn't break purity: the same arguments panic the same way every time. Checked forms that return an `Option` or a `Result` (`checked_add`, `get`) are there for code that wants to handle the failure itself. How a panic is caught, and how cleanup runs, is in [Panics and cleanup](#panics-and-cleanup) and [Error handling](#error-handling).
 
 **Running out isn't a `fn`'s concern.** Proving that a function stops is impossible in general, so a `fn` may in principle run forever, and any code can run out of memory. Neither is visible inside a `fn`. Running out stops the whole computation at its boundary, and the code at that boundary decides what happens next: the [resource group](#resource-groups) at runtime, or the type checker during checking. Haskell treats these the same way: pure code can't catch `HeapOverflow` or `StackOverflow`, only `IO` code can.
 
-**Whether a routine is a `fn` or a `proc` is part of its type** (*probably*; see [Q17](./open_questions.md#q17-fn-and-proc-details)). A `fn` can be used wherever a `proc` is expected, but not the other way round. A trait method declares which one it is, and every implementation must keep to it. A `dynamic` field holding a routine needs no special rule inside a `fn`, because a `fn` can't read through `dynamic` at all.
+**Whether a routine is a `fn` or a `proc` is part of its type. A `fn` can be used wherever a `proc` is expected, but not the other way round. A trait method declares which one it is, and every implementation must keep to it. A `dynamic` field holding a routine needs no special rule inside a `fn`, because a `fn` can't read through `dynamic` at all.
+
+### Purity follows the arguments
+
+**A `fn` is pure unless it is given something impure:** a `proc`, or an impure `fn`. It may call what it was given, and a call that passes it such a thing is then impure. The routine is still declared once, as a `fn`, so a library writes `map` once:
+
+```rust
+x.map(fn |v| v + 1)           // a pure call
+x.map(proc [&log] |v| ..)     // an impure call
+```
+
+**A `const` declaration requires a pure context.** Its value rejects a call that passes anything impure, and it has no `unsafe` blocks.
+
+*Assumed:*
+
+- Apart from calling what it was given, the body of such a `fn` follows every rule above.
+- An impure call can be made wherever what makes it impure may be called: in a `proc`, or in a `fn` that was itself given it.
+
+**Every `fn` value is pure.** A `fn` closure captures only plain data, so it never holds a `proc`. A parameter of type `proc(T) -> U` takes any callable, since a `fn` can be used wherever a `proc` is expected, and one of type `fn(T) -> U` takes only a pure one; there is no separate `Callable` trait. A `const` may hold a `proc` value: holding it is pure, and only calling it is not.
+
+**A closure can be `unsafe` too:** `unsafe proc [..] |x| ..`, as a routine can be an `unsafe proc`. A host never accepts an `unsafe proc main`. The rule may be replaced if a better design is found.
 
 ### Types built by functions
 
@@ -329,18 +465,18 @@ Because a `fn` is pure, it can build types, as Zig does. A parameter that must b
 
 ```rust
 fn List(const T: type) -> type {
-    record { len: usize, items: [T; 16] }
+    record { len: usize, items: [16]T }
 }
 const IntList = List(i32);                // evaluated once, during checking
 ```
 
 `List(i32)` must give the same type every time, or two values of type `List(i32)` wouldn't match. Purity is what guarantees it: the checker runs each call once and caches the result by its arguments. These calls run while AIR is checked, before the program starts, and only for declarations that are reachable ([When errors are reported](#when-errors-are-reported)).
 
-**Running code during checking uses fuel, counted as Zig counts it**: each function call and each loop iteration costs one. Zig counts backward branches, with a default quota of 1,000 that code can raise with `@setEvalBranchQuota`. A call that runs out is a type error at the call site. The default, whether code can raise it, and any memory limit are open ([Q17](./open_questions.md#q17-fn-and-proc-details)).
+**Running code during checking uses fuel, counted as Zig counts it**: each function call and each loop iteration costs one. Zig counts backward branches, with a default quota of 1,000 that code can raise with `@setEvalBranchQuota`. A call that runs out is a type error at the call site. The default is 100,000 steps, a placeholder to be tuned. A declaration may raise it with `#[fuel(n)]`, up to a ceiling the host sets for the group, so untrusted code can't raise it without bound. A separate limit caps how deeply calls nest, since recursion can overflow the stack before the step limit is reached. A memoized call is charged its fuel again on a cache hit, as in Zig, so whether checking succeeds never depends on what was evaluated first. Whether memory needs its own limit is open ([Q17](./open_questions.md#q17-fn-and-proc-details)).
 
 **A type alias is a `const` item**, as in Zig: `const Meters = f64;`. There is no Rust-style `type Meters = f64;`, so `type` isn't a keyword. `type`, the type of types in `const T: type`, is a built-in type name like `i32`, as in Zig.
 
-Purity also helps the JIT: two identical calls can be merged, a call whose result is unused can be dropped, a call can move out of a loop, a `fn` can be inlined without keeping a frame, and a call with constant arguments can be computed during compilation.
+Purity also helps the JIT: two identical pure calls can be merged, a call whose result is unused can be dropped, a call can move out of a loop, a `fn` can be inlined without keeping a frame, and a call with constant arguments can be computed during compilation.
 
 **Changes from old cyallo.** Few: old `fn` was also pure, and could also panic and allocate. Old `proc` is the same as now.
 
@@ -353,6 +489,16 @@ Generics have one mechanism, `const` parameters ([Types built by functions](#typ
 **A generic body is checked once, against its bounds**, as in Rust, not once per instantiation as in Zig. Inside the body, a `T` can only be used as its bounds allow. The reason is components: when one component calls a generic routine another exports, a type error must be reported in the component that wrote the body, not in a caller who never saw it. Zig can check each instantiation because it has no component boundary.
 
 A type-building `fn` is checked once like any other `fn`. Its calls are cached by their arguments ([Types built by functions](#types-built-by-functions)), so `const` arguments must be comparable and hashable.
+
+**Bodies are inferred Rust-style.** Signatures are written out. Inside a body, the checker uses unification variables and passes expected types down as hints, as rustc does, so `.{ .. }` and literals can take their type from where they are used.
+
+**Numeric literals are Zig-style.** A literal has an unbounded literal type, and converts to a concrete numeric type when its value fits: `let b: u8 = 300;` is an error, and `1 << 70` is fine while it stays a literal. When nothing fixes a literal's type and its value is needed at runtime (`let x = 1; f(x)` with a generic `f`), a type annotation is required, as in Zig.
+
+**A `.{ .. }` literal with no expected type** has the structural record type of its fields, and converts to a named record with the same fields later ([Type identity](#type-identity)).
+
+**Only type-building `fn`s unfold during checking.** Evaluation with a symbolic `T` stops where it would branch on a symbolic value, and a call stopped there equals another only if it calls the same `fn` with equal arguments. There are no per-function unfolding controls for now.
+
+**A type-building call with a parameter in it is evaluated symbolically**, as Lean and Idris do. In `fn first[T](xs: &List(T)) -> T`, the checker runs `List`'s body with `T` as a symbol, so the generic body sees `List(T)`'s fields. Evaluation stops where it would branch on `T`, and the call is left as it is there. Which definitions unfold, where evaluation stops, and how two stuck calls compare are not decided yet ([Q26](./open_questions.md#q26-type-checking); the options are in the [Type checking reference](./type_checking_reference.md#3-mixing-both-type-level-evaluation-with-generic-bodies-checked-once)).
 
 ### Bounds and inferred parameters
 
@@ -368,9 +514,9 @@ x.parse::[i32]();               // on a method
 impl[T: Display] Display for List(T) { .. }
 ```
 
-**Explicit instantiation is `::[..]`.** `::` already means "resolved statically" (in old cyallo, `::` resolves at link time and `.` is a value or runtime lookup), and instantiation is static. A plain `e[..]` is always indexing, whatever `e` is, so a callable or indexable value never makes `e[..]` ambiguous.
+**Explicit instantiation is `::[..]`.** `::` already means "resolved statically" (in old cyallo, `::` resolves at link time and `.` is a value or runtime lookup), and instantiation is static. A plain `e[..]` is always indexing, whatever `e` is, so a callable or indexable value never makes `e[..]` ambiguous. In an expression, `::[..]` after a path instantiates only when a call follows: without the `(`, it is a [list initializer](#user-defined-initializers). So an instantiated routine that isn't called is written as a closure.
 
-**`e.[..]` is dynamic specialization**, through a `Specialize` trait, as `e[..]` is indexing through an indexing trait. It is the runtime counterpart of `::[..]`, for values whose specialization is only known at runtime. Its signature and details are open ([Q21](./open_questions.md#q21-specialize)).
+**`e.[..]` is dynamic specialization**, through a `Specialize` trait, as `e[..]` is indexing through an indexing trait. It is the runtime counterpart of `::[..]`, for values whose specialization is only known at runtime. Its arguments are types only, which reflection can give at runtime. A generic routine used as a value implements `Specialize` itself, so `f.[i32]` works where `f::[i32](..)` would, checked at runtime instead. `e.[..]` lowers to a call of the `Specialize` lang item, as `?` is lowered. The trait is built by a `fn`, `Specialize(Args)`, with `const Output: type` and `proc specialize(&self, args: Args) -> Self::Output` ([Q21](./open_questions.md#q21-specialize)).
 
 ### Associated constants and traits built by functions
 
@@ -396,17 +542,23 @@ If `Item` were a parameter, a type could implement `Iterator(u32)` and `Iterator
 
 **A record is nominal when it is named**: a record that is the value of a `const` item, or the result of a type-building `fn`, is a new type. Its identity is the instance that declared it, the declaration, and the `const` arguments of the call that built it, so `List(i32)` is the same type every time. **A record written inline**, for example in a signature (`fn f(p: record { x: f64 })`), **is structural**: field names and field types. A nominal record converts to a structural one with the same fields.
 
+**Only a body that creates a type makes a new one.** A type-building `fn` whose body ends with `record { .. }`, `object { .. }`, `dynamic { .. }`, `enum { .. }`, a trait or a world creates a new type for each `fn` and arguments: `A(i32)` and `B(i32)` are different types even when both bodies are `record { x: T }`, and two calls `A(i32)`, wherever written, are one type. A body that gives an existing type creates nothing, and the call is an alias of it: a parameter (`{ T }`), a built-in type, a tuple, or another `fn`'s type, so `Wrap(i32)` with the body `{ A(T) }` *is* `A(i32)`. Checking compares named types by the call that made them, never by their structure.
+
 This keeps old cyallo's useful split: plain data crosses isolated instances as a structural record, while a named record stays with the instance that declared it and can keep its invariants.
 
 **`impl`s go on nominal types only.** A structural record belongs to no component, so under the orphan rule below no component could own an `impl` for it, and `impl Trait for record { .. }` is rejected.
 
+
+**A record's fields take the record's visibility**, unless marked `priv`: `record { x: f64, priv cache: f64 }`. A `priv` field is visible in the module that declares the record and the modules inside it, by the same rule as a `priv` item. That is what lets a type keep an invariant: `Utf8` hides its `Vec(u8)`, so no other code can put invalid UTF-8 in it. `pub` on a field is an error, since a field can't be more visible than its record. `object { .. }` fields follow the same rule. Only a named record can hide a field: an inline structural record belongs to no module, so its fields take no marker, and `dynamic { .. }` fields are a view of what the viewed value has, so they take none either. **A hidden field** is a `priv` field outside its module, or any field of a non-`pub` record in another component. It can't be read, written, or named in a literal or pattern, and a record with one is built only by its own routines, `FromList` or `FromFields`. A conversion between nominal and structural records needs every field involved to be visible, and a `dynamic { .. }` view or reflection sees a hidden field as absent. It still counts for layout, "contains `gc`" and `Plain`. An enum's variants take the enum's visibility, with no markers ([Q30](./open_questions.md#q30-hidden-fields)).
+
+**A named type can be marked to grow** with `_` as its last member ([S35](./syntax.md)): `record { x: f64, _ }` or `enum { A, B, _ }`. Other components then can't build the record with a literal, must end their patterns on it with `..`, and need a catch-all in a `match` on the enum, so adding a field or a variant later breaks none of them. This is Rust's `#[non_exhaustive]`, written as Zig writes a non-exhaustive enum. A structural record can't take it, since its fields are what it is. *Not checked yet:* what it forbids needs types. *Not checked yet:* field access needs types. A `pub` field can be read and written from outside, as in Rust; read-only access is a method that returns a reference, such as `fn location(&self) -> &Location { &self.location }`.
 ### `impl`s and coherence
 
 **Rust's orphan rule, applied per component:** an `impl` must be in the component that declares the trait or the one that declares the type. Otherwise two components could each implement a foreign trait for a foreign type, and loading both would conflict.
 
 - **Default method bodies** in traits are allowed, as in Rust.
 - **Calling through `dyn`** follows Rust's rules: a method with `const` parameters, or one that returns `Self`, isn't in the vtable. A trait method declares whether it is a `fn` or a `proc` ([Functions and procedures](#functions-and-procedures)).
-- **Supertraits** (`Ord` requires `Eq`) are wanted, but their syntax is open ([Syntax](./syntax.md#still-open)).
+- **Supertraits** are written after a colon, `const Ord = trait: Eq { .. }` (S30), as Rust's `trait Ord: Eq`.
 - *Suggestion, not decided:* **`dynamic { .. }` names no traits.** It is structural and traits are nominal. Several traits together are `dyn A + B`, and whether a `dynamic` value implements a trait is checked at runtime with `as? dyn Logger`, which the value's type descriptor can answer.
 
 ### How generic code runs
@@ -415,15 +567,25 @@ This keeps old cyallo's useful split: plain data crosses isolated instances as a
 
 **Changes from old cyallo.** Old cyallo wrote generics Rust's way (`Result<T, E>`, `view<T>`); now they are `const` parameters, `[T: Ord]` and `::[..]`. Old anonymous records were structural even when bound to a name; now a named record is nominal.
 
+### Names, operators and the prelude
+
+- **A variant of a type built by a `fn` is named through the `fn`:** `Option::Some(x)`. The checker evaluates `Option`'s body with `T` as a symbol ([Checking](#checking)) to find the variant, and infers `T` from the use. Inside an `impl`, `Self::Some` works too. A leading-dot form, `.Some(x)` with the type taken from context, may come later.
+- **A trait value has type `type`.** A trait is a kind of type, and `type` is the bound with no requirements, so a trait-building `fn` is `fn From(const T: type) -> type { trait { .. } }`.
+- **Operators go through traits** (Q35), so a body checked once can use `<` on a `T: Ord`. A binary operator's trait is built by a `fn` of the right-hand type, with the result as `Output`: `a + b` is `Add::add(a, b)` with `Add(Rhs)`, so `Vec2 * f32` works. `a += b` has its own trait, `AddAssign(Rhs)`, taking `&mut self`, so it works on a field of a `gc` object. `a[i]` goes through `Index(Idx)` and `IndexMut(Idx)`, `-a` and `!a` through `Neg` and `Not`; `&&` and `||` are built in, for `bool`. Comparison is Rust's: `==` through `PartialEq`, `<` and the others through `PartialOrd`, with `Eq` and `Ord` adding that equality and order are total, which floats are not. The primitive types also have built-in rules for every operator, so the interpreter and evaluation during checking take a fast path. An operator `impl` may be a `proc`, so `+` can work on a `gc string` (Q35.4). An operator method is declared a `fn`. An `impl` on plain data must keep it a `fn`; an `impl` on data that isn't plain (a `gc string`, an object) may make it a `proc`, and a call on such data is then impure, as Q29's rule for `&mut` already makes it. So a generic `fn` that uses `+` on a `T` needs `T: Plain` to stay pure, just as it does to mutate a `T`; without the bound the call is impure and allowed only in a `proc`.
+- **A method call `x.m(..)`** looks first at the type's own methods, then at methods of traits in scope, as in Rust; when two traits give the same name, that is an error, fixed by writing `Trait::m(x)`. It tries `x`, then `&x` and `&mut x`, then looks through `&`, `gc`, `frozen gc`, `rc`, `Box` and a `Deref` trait for user types, so `Vec(T)` gets slice methods and `Utf8` gets text methods. `impl[T] List(T)` applies to a `List(i32)` by matching the call; an `impl` on an alias is on the type it names. On `object` and `dynamic` values, `o.f()` calls the property `f` if no method has that name, as in JavaScript; on a record, a field holding a closure is called as `(r.f)()`.
+- **A bound can constrain an associated `const`:** `const IntoIter: Iterator[Item = Self::Item];` (S34), Rust's `<Item = T>` with the brackets Cyallo uses for generics. Brackets after a trait never mean a call, so a constraint can't be mistaken for an argument of a trait-building `fn` (`From(T)`), and the two combine: `From(T)[Item = X]`.
+- **Visibility has three levels** (S18). An unmarked item is visible everywhere in its own component, `pub` exports it to other components, and `priv` restricts it to its module and the modules inside it. Unlike Rust, a helper shared by two modules of one component needs no marker, and `pub` always means "part of the component's interface". A `pub` signature that names a non-`pub` item gets a warning, since other components can't name it.
+- **The prelude** is `core::prelude`, a module of `pub use` items: `Option`, `Some`, `None`, `Result`, `Ok`, `Err`, `Eq`, `Ord`, `Iterator` and `IntoIterator`. Every module of a component that has `core` imports it as a glob, so the module's own names shadow it.
+
 ## Components and `core`
 
 A **component** is one module tree, found from an entry file by following explicit `mod` declarations ([Finding the files](#pipeline-overview)). It is the unit that is loaded, isolated and limited: a [resource group](#resource-groups) is typically a loaded component and every task it starts. Old cyallo made the file tree the module tree, found by probing for files; Cyallo keeps explicit `mod`.
 
-### `core`, `std` and `unsafe`
+### `core`, `std` and `raw`
 
 - **`core` is given to every component**, as Rust's `core` is. It is what old cyallo called the pure std modules: option, result, string, char, num, array, collections, cell, any, object, reflect, generator, gc, rc, mem, channel, and so on. A pure module affects only values passed to it or created by it, so it grants no authority.
 - **`std` holds the authority:** fs, net, io, time, random, task, runtime and module. A component gets these only through what its host binds or its world imports. A module that would mix pure and authority-bearing operations is split between the two.
-- **Unmanaged memory and other unchecked operations are a dedicated `unsafe` component**, given only to the init guest (the root component that `cyallo run` or an embedder starts). It replaces old cyallo's `mem::manual`. The init guest can pass it on, but a component never has it unless it was handed over. `unsafe { .. }` blocks ([Syntax](./syntax.md#modules-and-items)) still mark where it is called.
+- **Unmanaged memory and other unchecked operations are a dedicated `raw` component**, given only to the init guest (the root component that `cyallo run` or an embedder starts). It replaces old cyallo's `mem::manual`. The init guest can pass it on, but a component never has it unless it was handed over. `unsafe { .. }` blocks ([Syntax](./syntax.md#modules-and-items)) still mark where it is called. **Its operations are all `proc`s.** A `proc` of your own that passes their conditions on to its caller is marked `unsafe proc`; a `fn` is never unsafe.
 
 **Lang items are bound by attributes in `core`'s source**, as in rustc: `#[lang = "Range"]` on the item that implements `<lang Range>`. The compiler finds lang items by the attribute, never by name, so a user's own `Range` can't replace one ([HIR](#hir)).
 
@@ -440,12 +602,45 @@ const Extension = world {
 ```
 
 - `world`, `import`, `export` and `include` are **contextual words**, meaningful only inside `world { .. }`. None of them is a keyword.
-- **A component names its world with an attribute**: `#![world(host_sdk::Extension)]` at the top of its entry file. *Assumed:* an inner attribute (Rust's `#![..]`), since it applies to the whole module tree rather than to one item.
+- **A component names its world in its manifest**, under `[world]`, next to the SDK version range it depends on ([The manifest](#the-manifest)). `#![world(..)]` is an error with a fix that removes it.
 - The rest of old cyallo's world design is the starting point but isn't reviewed yet: SDK packages, generated `W::Env` and `W::Exports`, opaque types, versioning and the load handshake ([Q22](./open_questions.md#q22-components-and-worlds)).
+
+### The manifest
+
+**A component is a folder with a `cyallo.toml`** (Q31), as in old cyallo:
+
+```toml
+[component]
+name = "shout"
+version = "0.1.0"
+entry = "lib.ya"              # optional: `main.ya` if the folder has one, else `lib.ya`
+
+[world]
+sdk = "host_sdk@^1.2"
+name = "Extension"
+
+[imports]
+text = { path = "../text" }   # reached as `text::..`
+```
+
+- **TOML**, so editors, CI and other languages read it without Cyallo's parser, and tools can read it before any Cyallo is checked. Unknown sections and keys are errors, to catch misspellings.
+- **A file belongs to the nearest folder above it with a manifest.** A subfolder with its own manifest is another component, so `mod` can't reach into it. A `.ya` file with no manifest above it is a component of its own: the file and what it declares with `mod`, so scripts and folders of examples keep working.
+- **Modules are still declared with `mod`**, as in Rust, rather than taken from the file tree: the tree is what the code says, and a stray file can't join a component.
+- **Imports are paths for now**, bound under their names and loaded once each. A version range (`text = "^1"`) is reported as not resolved yet; ranges, `cyallo.lock` and a registry come with the loading API. Several components in one repository need nothing more, so there is no workspace section.
+- `cyallo check` and the language server find a file's component this way; the crate is `cyallo-manifest`.
 
 ### Loading
 
-Loading a component at runtime is needed, but not immediately. The place it goes is old cyallo's last revision: `std::module::load(loader.entry("lib.ya"), bindings)`, where a loader supplies the files and the bindings are the only names the child gets beyond `core` and its own files. A child can only receive bindings its parent holds, so authority only shrinks. See [Q22](./open_questions.md#q22-components-and-worlds).
+**The target design** (Q22), from old cyallo's last revision, adapted. Built when a runtime exists.
+
+- **Terms.** A *source* is a file tree (in memory, a folder, or a packed `.yamod`). A *component* is a checked source, immutable. An *instance* is a component running with one set of *bindings*, the only names it reaches beyond `core` and its own files; every load is a new instance with its own types. An *SDK* is a component of declarations only: worlds, records, traits.
+- **One loading call:** `std::module::load(source.entry("lib.ya"), bindings) -> Result(Instance, LoadError)`, a `proc`. The loader never fetches or searches. The host reads the child's manifest with `std::module::Manifest::parse`, backed by the `cyallo-manifest` crate the CLI uses, finds each import by its own policy, and builds the bindings. A manifest is a claim; authority is only the bindings.
+- **Least privilege.** A child gets exactly its bindings, and can only pass on what it holds. An unbound name, an absent file and a denied component are one not-found to the child; details go to the host. `raw` is given only to the init guest.
+- **Worlds type the boundary.** A component that names a world in `[world]` is checked against it: it reaches only the world's imports and exports every item with a matching signature. On the host side, `std::module::Env(W)` and `Exports(W)` are type-building `fn`s evaluated during checking, so a typed load needs no generated code: `let ext: Exports(Extension) = std::module::load_world(Extension, source, Env(Extension)::{ io: std::io })?;`.
+- **Types across the boundary.** An instance's own types are opaque handles to the host. Types declared in an SDK are shared by both sides, since an SDK has no state. A `_` enum (Q30.8) may gain variants in a minor version.
+- **Versions.** Imports and `[world] sdk` take semver ranges. Compiling an SDK produces item and world digests; a load compares SDK name, version and world digest before checking any child code, and a mismatch is a `LoadError` naming the item. The child is always checked at load. `#[since(..)]` and the compatibility table come with the first published SDK.
+- **Groups and unloading.** `load` takes the group the instance runs in, under the isolation model the host chose (Q19.1); calls into another group copy plain values and pass handles as `own` or `borrow`. Unloading revokes the instance's capabilities, so calls then return the denied error, and frees its source, which is why a string literal's reference can't leave its routine body.
+- **The root.** `cyallo run` builds the root's bindings in Rust: every `std` authority, the CLI's grants, and `raw` for the init guest.
 
 ## Concurrency
 
@@ -476,13 +671,31 @@ Rules that follow from this:
   ```
 - **Native code runs on the carrier's own stack**, not on the task's stack, as Go does with cgo. Rust code can't grow a task's stack: it has no stack checks or stack maps. A task can only be suspended, moved to another carrier, or have its stack grown at a point in Cyallo code (see [Native code and task stacks](#native-code-and-task-stacks)).
 
+### Native routines
+
+A routine the runtime implements, such as `core::panicking::catch`, is declared like any other, with no body and the attribute `#[native]`:
+
+```rust
+#[native] pub fn catch[T](f: proc() -> T) -> Result(T, Panic);
+#[native(blocking)] pub proc read(file: &File, into: &mut [u8]) -> Result(usize, IoError);
+```
+
+- **The runtime finds the implementation by the item's path** in its component (`core::panicking::catch`), in a table it keeps for each built-in component. A missing one is a load error, so a native call never fails for want of its implementation.
+- **Only the built-in components may declare one:** `core`, `std` and `raw`. A user component can't, since a native routine is outside every check the language makes. Foreign C functions come only through the `raw` component, which only the init guest gets; they will be declared with an attribute there, such as `#[foreign(lib = "c")]`.
+- **A native routine may be a `fn`** when the runtime guarantees that it is pure.
+- **`#[native(blocking)]` marks one that may block** (below); a plain `#[native]` one never blocks.
+
+**A native type is a native type-building `fn`:** `#[native] pub fn Vec(const T: type) -> type;`. The runtime provides the type, knowing each instantiation's layout and trace map, and its methods are native routines in an ordinary `impl`. `core`'s owned memory works this way: `Vec(T)` and `Box(T)` are native types, which can later be rewritten in Cyallo over native memory routines without changing their API. `Utf8` and `Utf16` are not native: they wrap a `Vec(u8)` and a `Vec(u16)` ([Strings](#strings)).
+
+`extern` is not a keyword.
+
 ### Blocking native code
 
 A task blocked inside native code would hold its carrier and stop the other tasks on it. Two mechanisms prevent that:
 
 - **Async-aware native APIs, where the OS supports them**: network I/O, timers, and file I/O through io_uring where available. The operation registers with an event loop (epoll, kqueue, io_uring) and parks the task, and the carrier moves on to other tasks. This is how Go's network poller and Tokio work. It costs no extra thread.
 - **Hand-off for everything else**, as Go does for system calls and cgo. The thread making the call keeps its task, but gives its *scheduling slot* (the right to run tasks) to another OS thread, which runs the other tasks. When the call returns, the thread tries to get a slot back. The task stays put because native code runs on the carrier's own stack, and a thread in native code already counts as at a safepoint.
-  - **Native functions declare whether they may block.** A call to one that may block hands off immediately.
+  - **Native functions declare whether they may block,** with `#[native(blocking)]` ([Native routines](#native-routines)). A call to one that may block hands off immediately.
   - **A monitor thread hands off any other native call that runs too long.**
   - **Foreign functions with no declaration count as possibly blocking.**
 
@@ -497,7 +710,7 @@ Native code runs on the carrier's own stack. Two facts shape the rules: while na
 
 **Foreign (C) code gets raw pointers only to memory that never moves**:
 
-- **Unmanaged memory** from the [`unsafe` component](#core-std-and-unsafe), which is allocated and freed explicitly; or
+- **Unmanaged memory** from the [`raw` component](#core-std-and-raw), which is allocated and freed explicitly; or
 - **A pinned `gc` value** (`pinned gc T`).
 
 So a foreign function that keeps a pointer after it returns, or calls back into Cyallo, never holds a pointer into a task stack. *Suggestion, not decided:* a pointer into the task's stack could still be allowed for foreign functions declared to do neither, such as `read` and `write`. During such a call the stack can't move, because the task is pinned and no Cyallo code runs on it. Undeclared foreign functions would be assumed to do both, matching how undeclared functions are assumed to block.
@@ -519,13 +732,46 @@ So a foreign function that keeps a pointer after it returns, or calls back into 
 
 `fn` and `proc` fit this: a `fn` has no authority at all, so it is safe to run from untrusted code apart from the resources it uses, which its group limits.
 
-**Isolation inside a process has limits.** It is only as strong as the interpreter and the JIT tiers, so untrusted code must never get the [`unsafe` component](#core-std-and-unsafe) or foreign functions. It also doesn't stop side channels: Spectre-style attacks let hostile JIT code read other memory in the same process, which is why V8 isolates hostile sites in separate processes. So code that is *untrusted but not hostile* can share a process, and *hostile* code needs a process of its own.
+**Isolation inside a process has limits.** It is only as strong as the interpreter and the JIT tiers, so untrusted code must never get the [`raw` component](#core-std-and-raw) or foreign functions. It also doesn't stop side channels: Spectre-style attacks let hostile JIT code read other memory in the same process, which is why V8 isolates hostile sites in separate processes. So code that is *untrusted but not hostile* can share a process, and *hostile* code needs a process of its own.
 
-**So tasks and processes talk through channels**, with the same channel working within a process and across processes. What a message may carry is not decided. *Suggestion, not decided:*
+**So tasks and processes talk through channels**, with the same channel working within a process and across processes.
 
-- **between tasks in the same group:** owned values are moved, as with Rust's `Send`;
-- **across an isolation boundary**, between groups or processes: data is copied, and no `gc` pointer crosses. A capability crosses as a handle, and the receiver calls it through the channel;
-- **references:** Erlang (separate heaps, messages copied), JavaScript's `postMessage` (structured cloning), Cap'n Proto RPC (capabilities across processes).
+#### Panics and cleanup
+
+A panic must not leave a resource behind, whether its destructor panics too, never finishes, or never runs.
+
+- **The guarantee is the group.** Every resource outside the program is a handle owned by one group ([What crosses between groups](#what-crosses-between-groups)), and killing a group closes them all. So the worst a group that can't finish unwinding can do is leak memory inside itself, which is freed with it.
+- **Destructors are the normal path.** Unwinding runs every destructor. A destructor that panics during unwinding has its panic attached to the first one, as a suppressed panic, as Java's try-with-resources does, and unwinding goes on. Nothing aborts.
+- **An uncaught panic ends its task**, after unwinding it, and reports to the group's parent, as running out of fuel or memory does.
+- **Pure code is cheap to unwind.** A `fn` holds no authority, so its frames own only memory.
+- **JIT frames deoptimise to the interpreter, which unwinds them,** so the tiers need no unwind tables of their own.
+- **Destructors are Rust's `Drop`:** a lang-item trait with `proc drop(&mut self)`, run at the end of a scope and during unwinding. It is a `proc`, since closing a resource is an effect.
+- **`gc` values have no destructors and no finalizers,** for now. A resource inside a `gc` object is closed explicitly, or by its group when the group ends. Java removed finalizers because when they run can't be relied on.
+- **No `panic = abort` mode** for now. The group guarantee makes it safe to add later, if unwinding turns out to cost too much.
+
+#### Error handling
+
+- **A panic is caught with `core::panicking::catch(fn || ..)`,** which returns a `Result(T, Panic)`, as Rust's `catch_unwind` does. Catching is deterministic, so `catch` is a `fn`, and by [purity follows the arguments](#purity-follows-the-arguments) it takes a `proc` closure too. A `catch { .. }` form may come later, as sugar.
+- **A `Panic` is a record in `core`:** a typed `kind` (`Overflow`, `IndexOutOfBounds`, `Explicit`, ..), the message as a `Utf8`, the source location (a record of the file, line and column), and the panics suppressed while unwinding, as a `Vec(Panic)`. No error is a bare string.
+- **`panic` and `catch` are native routines** ([Native routines](#native-routines)): `#[native] pub fn panic(kind: PanicKind, message: Utf8) -> never;` and `#[native] pub fn catch[T](f: proc() -> T) -> Result(T, Panic);`.
+- **`core::panicking::panic(kind, message)` raises a panic.** It is a function, not a keyword, and returns `never`.
+- **`never` is the built-in type of expressions that don't finish:** a call to `panic`, `return`, `break`, `continue`, and a `loop` without a `break`. It converts to any type. Rust writes it `!`; Cyallo uses a word, since `!` already means "not".
+- **`?` works on `Option` and `Result`,** through the `Try` and `FromResidual` lang items ([The `?` operator](#the--operator)). In a routine that returns `Result(U, F)`, `?` on a `Result(T, E)` converts `E` with `From(E)`, as in Rust. `?` never turns an `Option` into a `Result` or back.
+
+#### What crosses between groups
+
+**Groups share no memory, and every resource has one owning group**, as in the WebAssembly component model. Old cyallo cited the component model for its worlds.
+
+- **Memory.** Nothing a group allocates, owned or `gc`, is reachable from another group. Values cross only by copy: plain data is copied into the receiving group's memory, and no `gc` pointer crosses.
+- **Resources outside the program** (files, sockets, locks, child processes) are handles, each owned by exactly one group. A handle crosses in one of two ways:
+  - **`own`:** ownership moves to the receiver;
+  - **`borrow`:** lent for the length of one call, and it can't outlive the call.
+- **Calls across a group boundary** copy their plain-data arguments and results, and pass handles as `own` or `borrow`. The callee runs in its own group and is charged to it, the way a system call is charged to the kernel. This is how a child calls what its host bound into it.
+- **Long-lived access to another group's resource** (a host's logger, say) is a **revocable capability**: a handle the holder can use and the owner can cut off at any time ("membranes", as in E and Hardened JavaScript). Using it is a call across the boundary, so it runs in the owner's group. After revocation, a call returns an error value rather than faulting, as old cyallo's revocable interfaces did.
+- **Killing a group** closes every handle it owns and revokes every capability it handed out. No other group's resources are affected, and no borrow is left hanging, since a borrow ends with its call.
+- **Later, not now:** explicit shared memory. A group creates a region of plain data, with no `gc` values and no pointers, and maps it into others, like JavaScript's `SharedArrayBuffer`. Killing another group just unmaps it from that group.
+
+**Between tasks of the same group**, owned values move, as with Rust's `Send`, and a `frozen gc` object may be shared; a mutable `gc` object stays in its task ([Mutation through `gc`](#mutation-through-gc-and-sharing-between-tasks)). References for the cross-group rules: the WebAssembly component model (`own` and `borrow` handles, copied values), Erlang (separate heaps, messages copied), JavaScript's `postMessage` (structured cloning), Cap'n Proto RPC (capabilities across processes).
 
 **Making channels fast.** *Suggestion, not decided.* Go's channel is a struct with a lock, an optional ring buffer, and queues of parked senders and receivers. When a receiver is already parked, the sender skips the buffer: it copies the value straight into the receiver's stack slot and wakes it, so a message costs one copy. The woken goroutine goes into the `runnext` slot of the sender's processor, so it runs next on the same thread with its data still in cache. Cyallo can take the same design and improve on it:
 
@@ -694,6 +940,8 @@ The lexer produces a token stream. Token recognition is sped up with Rust nightl
 - **Keywords are recognised through the interner.** The interner is seeded with every keyword at fixed symbol numbers `0..K`. Interning an identifier then tells you whether it is a keyword with one integer comparison. There is no separate keyword table, and none of the collision problems a hash keyed on a few bytes has.
 - **SIMD vectors are 16 lanes (`u8x16`) everywhere** to start with. That works on every target (SSE2, NEON) without runtime CPU detection. Wider vectors (32 lanes on AVX2) can be added later behind the same helper functions, once a benchmark shows they help.
 - **Source buffers are padded.** The file loader copies each source file into a buffer with at least one vector width (16 bytes) of zero bytes after its end. Every scanner then loads whole vectors at any offset up to the real end, and discards any match at or past it. The loads are ordinary bounds-checked slice reads, so without the padding they would panic instead of reading out of bounds; with it, the check never fires. Unchecked loads were measured at 1–4% faster (the SIMD helpers only, on a synthetic 24 MB input), so the lexer stays in safe code. When wider vectors are added, the padding grows to match.
+- **Lines break at `\n` only.** A carriage return, in `\r\n` or alone, is an error, reported once per file at the first one ([Q25](./open_questions.md#q25-keywords-and-line-breaks-from-the-lexer-review)), so every tool counts lines the same way.
+- **Keywords are found by a perfect hash:** a table keyed on the first two bytes, the last byte and the length, built at compile time, so the interner only sees other names.
 - **Strings end on the line they start on.** A text or byte string, and a char, that reaches a line break (`\n` or `\r`) before its closing quote is an unterminated literal, so a missing quote only spoils its own line. That keeps error recovery local, which matters for editors, where a quote is often half typed. A text string continues on the next line only with a backslash right before the line break. Raw strings may span lines, since only their closing quote and hashes end them. A separate multi-line literal (Zig-style `\\` lines) may be added later.
 - Techniques borrowed from pierre's highlighter, and the reasoning behind these choices, are in the [lexer reference](./lexer_reference.md).
 
@@ -703,10 +951,29 @@ The lexer produces a token stream. Token recognition is sped up with Rust nightl
 - **Identifiers are interned.** Each distinct name is stored once and given a small integer symbol, so comparing two names is one integer comparison. Tokens and AST nodes still keep spans for diagnostics. Files are processed in parallel, so the interner must be safe to share between threads (for example sharded, or lock-free).
 - Nodes are arena-allocated and refer to each other by index, for example a typed index such as `ExprId(u32)` rather than a bare `usize`.
 - **The parser is written by hand**: recursive descent for items and statements, and Pratt parsing (precedence climbing) for expressions, as rustc, rust-analyzer and Zig do. It follows [Syntax](./syntax.md).
+- **Chains are flat.** A run of binary operators of one precedence level, such as `a + b - c`, is one node: a first operand, then operator and operand pairs, grouped from the left. An `if` with its `else if`s is one node with a list of arms. A long chain then doesn't make a tall tree. Trees are never rebalanced, since regrouping would change what a program means. Method and field chains are not flat.
 - **It builds a typed AST**, not a lossless syntax tree. The lexer keeps whitespace and comments as tokens, so a lossless tree for editors or a formatter can be added later without changing the lexer.
 - **It recovers from errors.** Syntax errors are reported for every file up front, and the language server needs a tree for broken code. On an error the parser records a typed diagnostic, skips to a safe token (`;`, `}`, or the start of the next item), and leaves an `Error` node in the tree.
 - **It is built in three steps**, each reviewed on its own: expressions, types and patterns; then statements and blocks; then items (`const`, `fn` and `proc`, `impl`, `mod`, `use`, attributes).
 - **Tests compare a printed tree with expected text**, and `proptest` checks that on any input the parser never panics and always finishes.
+
+#### Stack and tree limits
+
+The parser and every pass after it walk the tree by recursion, so deep input must not overflow the stack.
+
+| Limit | Default | Library | Command line |
+| --- | --- | --- | --- |
+| Stack of each front-end thread | 8 MiB | `Options::stack_size` | `CYALLO_STACK_SIZE`, in bytes |
+| Height of a syntax tree | 1,024 levels | `ParseOptions::max_tree_height`, `Options::max_tree_height` | `CYALLO_MAX_TREE_HEIGHT` |
+| Nesting while parsing | 256 levels | fixed | fixed |
+
+- **The command line and the language server read the two variables once, when they start**, and run everything on a thread of that size. A value that isn't a number above zero is an error.
+- **A node over the height limit becomes an `Error` node** and is reported, so no later pass sees a taller tree.
+- **The limit applies to `core` too**, so a very low one reports problems in `core` itself.
+- *Assumed:* the default height of 1,024. On an 8 MiB stack, a debug build survived about 2,500 levels of its worst case.
+- **The two settings are not checked against each other.** A much smaller stack, or a much higher limit, can still overflow.
+- **Calling the parser or HIR lowering directly runs on the caller's stack.** The AIR entry points and the tools start their own threads.
+- **WebAssembly can't start threads with their own stack**, so there the stack is set when the module is linked. The [playground](../playground/README.md) links 8 MiB, and limits trees to 48 levels for the sake of its page.
 
 ### HIR
 
@@ -724,7 +991,7 @@ Below, a lang item is written `<lang Range>`. Tools that display HIR (pretty pri
 
 - `<_n>` stands for a compiler-generated binding. It is hygienic: user code cannot name it or collide with it.
 - Every generated node keeps the span of the source construct it came from, plus a marker of which desugaring produced it (for example `Desugaring::ForLoop`). Diagnostics then point at, and talk about, the code the user actually wrote.
-- Names of lang items below follow Rust's until Cyallo's `core` is designed. Each is bound by a `#[lang = ".."]` attribute on its item in `core` ([Components and `core`](#core-std-and-unsafe)).
+- Names of lang items below follow Rust's until Cyallo's `core` is designed. Each is bound by a `#[lang = ".."]` attribute on its item in `core` ([Components and `core`](#core-std-and-raw)).
 
 #### `for` loops
 
@@ -776,7 +1043,9 @@ becomes
 loop { if let Some(item) = iter.next() { … } else { break } }
 ```
 
-`if let` itself is **not** desugared: it stays an `if` whose condition is a `let`, as in rustc's HIR. That form also covers `let` chains (`if let A = a && let B = b`).
+`if let` itself is **not** desugared: it stays an `if` whose condition is a `let`, as in rustc's HIR. That form also covers `let` chains (`if let A = a && let B = b`). A `match` guard keeps its `let` the same way.
+
+[Flat chains](#to-ast) stay flat in HIR.
 
 #### Range literals
 
@@ -787,7 +1056,7 @@ loop { if let Some(item) = iter.next() { … } else { break } }
 | `a..` | `<lang RangeFrom> { start: a }` |
 | `..b` | `<lang RangeTo> { end: b }` |
 | `..=b` | `<lang RangeToInclusive> { last: b }` |
-| `..` | `<lang RangeFull>` |
+| `..` | `<lang RangeFull> {}` |
 
 The set and the field names follow Rust's new `core::range` types, which use `last` for an inclusive end.
 
@@ -816,18 +1085,25 @@ or **AIR**
 
 HIR together with type information. AIR keeps HIR's tree shape. Building the control-flow graph (MIR) comes after it, because MIR's decisions need types: whether an operand is `copy` or `move`, and whether `.foo` is a fixed-offset field or a dynamic property lookup.
 
-AIR is built before running, for every declaration reachable from the entry point. This is where type errors are found.
+AIR is where type errors are found. For a run it is built before running, for every declaration reachable from the one the host asks for; tools build it for every declaration ([When errors are reported](#when-errors-are-reported)).
 
-**What is built so far** (`crates/cyallo-air`), everything before type checking:
+**What is built so far** (`crates/cyallo-air`), everything before type checking, and its first stage:
 
-1. **Loading.** A component's module tree is read through a loader (in memory, or a directory), following `mod` items from the entry file, one level of the tree at a time. The files of one level are lexed, parsed and lowered to HIR in parallel, one thread per core, and then added in declaration order, so ids don't depend on timing. All files share one interner. `core` is embedded and loaded first, and bound under the name `core`.
-2. **Module scopes.** *Assumed (follows from S3):* one namespace per module, since every named type is a `const` item. `use` items are resolved together, repeating until no more resolve, so their order doesn't matter. An explicit item or import shadows a glob import. A path starts at `crate`, `self`, `super`, `Self`, a name in the module, another component bound by name (`core`), or a built-in type.
-3. **Names in items.** *Assumed (follows Rust):* a `let` binding is visible after its statement, a match arm's bindings in its guard and body, an `if let`'s bindings in its `then` block. A bare name in a pattern that names a `const` is a path pattern. Generic and `const` parameters are locals. `Shape::Rect` resolves to the variant when `Shape` is a `const` item whose value is an `enum`. A path that goes on into something only types can show (`T::Item`, `Self::Some`, `i64::MIN`) is kept for type checking. Method and field names, and labels, are not resolved.
-4. **Lang items.** Items in `core` marked `#[lang = "Name"]` are bound to the lang items HIR generates. *Assumed:* a lang item that is a member (`Iterator::next`, `Option`'s `Some`) is found by name inside the marked item, since variants and trait members can't carry attributes.
-5. **Reachability.** The declarations referenced from `proc main()`, transitively, including lang items that desugared code names. An `impl` is reached when the item its self type names is reached (and its trait, for a trait `impl`); until types resolve method calls, all of its methods are kept.
-6. **Jumps.** Each `break` and `continue` is matched to the loop or labeled block it leaves, with Rust's rules checked (see [Q24](./open_questions.md#q24-provisional-choices-in-the-front-end)). Loops are recognised in HIR's desugared form by their markers.
+1. **Loading.** A component's module tree is read through a loader (in memory, or a directory), following `mod` items from the entry file, one level of the tree at a time. The files of one level are lexed, parsed and lowered to HIR in parallel, one thread per core, each with the [configured stack](#stack-and-tree-limits), and then added in declaration order, so ids don't depend on timing. All files share one interner. `core` is embedded and loaded first, and bound under the name `core`.
+2. **Module scopes.** *Assumed (follows from S3):* one namespace per module, since every named type is a `const` item. `use` items are resolved together, repeating until no more resolve, so their order doesn't matter. An explicit item or import shadows a glob import. A name that two globs give different meanings is ambiguous, and using it is an error, as in Rust. A module declared twice is an error, and is loaded once. A path starts at `crate`, `self`, `super`, `Self`, a name in the module, another component bound by name (`core`), or a built-in type.
+3. **Names in items.** *Assumed (follows Rust):* a `let` binding is visible after its statement, a match arm's bindings in its guard and body, an `if let`'s bindings in its `then` block, and a guard's `let` bindings in the rest of its arm. A `proc` closure's body sees only the variables its capture list names; items, `const` parameters and generic parameters need no listing. Each alternative of an or-pattern binds the same names in the same way, and a name is one local whichever alternative matched. A block's items and `use`s are visible in the whole block and in the items nested in it, which don't see its variables. A bare name in a pattern that names a `const` is a path pattern. Generic and `const` parameters are locals. `Shape::Rect` resolves to the variant when `Shape` is a `const` item whose value is an `enum`. A path that goes on into something only types can show (`T::Item`, `Self::Some`, `i64::MIN`) is kept for type checking. Method and field names, and labels, are not resolved.
+4. **Lang items.** Items in `core` marked `#[lang = "Name"]` are bound to the lang items HIR generates, and the attribute anywhere else is an error. *Assumed:* a lang item that is a member (`Iterator::next`, `Option`'s `Some`) is found by name inside the marked item, since variants and trait members can't carry attributes.
+5. **Reachability**, for a run ([`Analyzer`](#when-errors-are-reported)). The declarations referenced from those the host asks for, transitively, including lang items that desugared code names. As in Rust, a trait's methods and items can only be used where the trait is in scope: a method call or associated item (`x.m()`, `S::m`) refers to every trait in scope there that declares the name, and a trait out of scope is as if it didn't exist. An `impl` is reached when the item its self type names is reached, or its self type is no declared item (`i32`, `&T`, a generic `T`), and, for a trait `impl`, its trait is too. An `impl` with no trait whose self type is no declared item, as `core`'s `impl[T] []T`, is reached once a reached item calls a method or names an associated item it declares. Until types resolve method calls, all of its methods are kept. An `impl` can become reached by two requests together, when one reaches its type and another its trait.
 
-The built-in types are, *assumed*, Rust's primitive types plus `string` and `type`. Visibility is not checked yet, and the inside of `world { .. }` is not resolved. The open points are in [Q23](./open_questions.md#q23-core-and-name-resolution).
+6. **Types, stage 1** (`types.rs`). Every type written in the program goes into one table, hash-consed so equal types share an id, and every routine gets a signature: its bracket parameters (type or lifetime, with bounds), its parameters and its return type, `()` when none is written. Each `const` is classified as a named type (its value is a `record`, `object`, `dynamic`, `enum`, `trait` or `world`), an alias of another type (`const Meters = f64;`, `const Ints = List(i32);`), a type only evaluation can tell (declared `: type`), or a value. Nothing is evaluated yet: a type-building call stays an application, an array's length stays the expression written, and `T::Item` stays as written; running them is stage 2. A parameter stands for a type when its type or bound is `type`, a trait, or several bounds, so `[N: usize]` is a value. Reported: a path in type position that names no type (a value `const`, a module, a variant, a value parameter, a routine that doesn't return `type`); a type-building call with the wrong number of arguments, or an argument of the wrong kind (a type, a value or a lifetime); arguments on a type no call builds; and a type alias that refers to itself. The language server's hover shows a routine's signature and what a `const` is.
+7. **Types, stage 2** (`types/eval.rs`). Each call of a type-building `fn` is expanded: its body runs with the parameters bound to the arguments, which may be symbols such as a generic `T` (Q26.1). A body that ends with a record, object, view or enum gives a named type with the arguments put in (`Option(i32)` is `enum { Some: i32, None }`, `Buf(16)` is `record { bytes: [16]u8 }`); one that ends with another type makes the call an alias (`{ T }`); a `#[native]` one, such as `Vec(T)`, is provided by the runtime; and one that branches or runs statements is run by the value evaluator (item 10), and stays as written where it branches on a generic argument. Expansion is lazy inside a type, so a recursive type doesn't loop; a call that builds an ever larger call of itself (`Grow(List(T))` inside `Grow`) is stopped at a nesting depth of 64, with fuel (100,000 expansions) as a backstop. Every type-building `fn`'s body is also expanded once with its parameters as they are, so a body that ends with no type is reported even if nothing calls it. The playground's AIR tab shows each item's signature and what each call expands to.
+8. **Types, stage 3a** (`types/check/mod.rs`). Every routine body and every `const` value is checked as Rust does (Q26.2): types flow down from what is expected (a parameter, an annotation, a return type) and up from what is written, through inference variables that unification binds, and a generic routine gets fresh variables at each use. Literals are Zig-style (Q26.3): an integer literal fits any numeric type its value fits, and is reported when it doesn't (`let b: u8 = 256;`); a float literal fits any float type; a string literal becomes `&utf8` or `&utf16`, `&utf8` when nothing says. A literal nothing fixes keeps its literal type, `{integer}`, in an immutable variable or a `const`, which is a constant; a `let mut` needs its type written, as Zig's `var` does. Checked: locals and parameters, `let`, blocks, `if`, `match` with patterns of tuples, records and variants, loops and the jumps out of them (a `while` or `for` gives `()`), `return`, calls of known routines and variant constructors, tuples, arrays, fields through `&`, `gc`, `frozen gc` and `rc`, record and `.{ .. }` literals with their missing and unknown fields, `gc` and `rc` allocation, `as` casts, assignment, and operators on primitive types. Reported: a value of the wrong type, a call with the wrong number of arguments, a call of something that isn't a routine, a missing or unknown field, a literal that doesn't fit, an unfixed `let mut`, an operator that doesn't apply, and a cast `as` can't do. A mismatch involving something already reported isn't reported again. Each expression's and local's type is kept for tools and MIR; hover shows a local's type. Initializers and `delete` are left for later: such an expression gets an unknown type, which is never reported. On the front-end benchmark (25,600 routines, 1.6 million expressions) it adds about 165 ms: inference variables live in a list per body and are never hashed, a type records whether a variable is inside it so resolving one without costs nothing, and expression types are stored densely by index.
+9. **Types, stage 3b** (`types/check/traits.rs`). Every `impl` goes into one table, indexed by the head of its self type (`Point`, `Range`, a primitive, `&`), with blanket `impl`s such as `impl[I: Iterator] IntoIterator for I` apart. Matching an `impl` against a type gives its generic parameters fresh variables and checks their bounds; a failed match undoes what it bound. Checked through it: method calls (Q35.5, Q35.6), looking at the type's own `impl` first, then the traits it implements, then a generic parameter's bounds, and through `&`, `gc`, `frozen gc`, `rc` and a `Deref` `impl`'s `Target` when nothing matches; `Point::new` and `Self::None` as values; operators on types other than primitives through their traits (`a + b` gives `Add(B)`'s `Output`, and `==` and `<` need `PartialEq` and `PartialOrd`); `x[i]` through `Index(I)` on anything but an array or slice; the desugared `for` and `?` as calls of trait members (`IntoIterator::into_iter`, `Iterator::next`, `Try::branch`, `FromResidual::from_residual`), where `Self` comes from the arguments and the `impl` found then fixes associated `const`s such as `Self::Item`; and closures, whose parameter types come from what is written or from the routine type expected. Primitive types implement the comparison, arithmetic, bit and `Step` traits by built-in rules (Q23.7). Reported: a method no `impl` gives (`` `Point` has no method `missing` ``), and an operator no trait gives. A method on an object or view is a property call and is not checked (Q35.8). *Assumed:* every `impl` in the program is considered, whether or not its trait is in scope where the call is (reachability does check scope), and when two traits give a method of the same name, the first found is used. A method call on an unfixed literal (`{integer}`) is not checked yet. `core` gained `Step`, `Range`'s `Iterator` `impl` over it, and the blanket `IntoIterator` `impl` for iterators. On the front-end benchmark, whose 25,600 routines each run a `for` and a `?`, checking now takes about 100 ms more than stage 3a did (analysis is about 440 ms); what a trait member gives for a `Self` with no variable left is kept for every body, and an inference variable meeting an error type takes it.
+10. **Types, stage 3b, part 2** (`types/check/init.rs`, `types/value.rs`). *Initializers* (Q27): `T::[a, b]` checks each item against the `Item` of `T`'s `FromList` `impl`, and `T::{ .. }` checks the braces as a literal of its `FromFields` `impl`'s `Fields`; before `::` may come a type, a type-building call, or a bare type-building `fn` whose arguments are inferred (`Vec::[1u8, 2]` is a `Vec(u8)`). A type without the `impl` is reported. *`delete o.f`* gives `Result(Option(F), Fixed)` with `F` the field's type, through references and pointers to the object or view; a record's field, an object's declared field and a view's field listed without `?` always exist, and deleting one is reported; a property an object or open view doesn't list has a type not known yet. `Result` and `Fixed` (in `core/property.ya`, its name marked open) are lang items for it. *The value evaluator* runs pure code while checking (Q17.5), over HIR, as Zig runs `comptime` code: an integer is unbounded until a suffix, a cast, a typed parameter, a `let` or a `const` gives it a type, and from then on leaving the type's range panics. It runs literals other than strings, tuples, arrays, `let`, blocks, `if` and `if let`, `match` with literal, range, tuple and or-patterns, `loop`, `while`, `break`, `continue` and `return`, assignment to locals, casts between numbers, indexing, `const` items, and calls of `fn`s; each call and loop iteration costs one unit of fuel (100,000 per evaluation) and calls nest at most 256 deep. Anything else stops it without a report, and the value is then known only when the program runs. It is used for a type-building body that runs statements or branches (`if big { u64 } else { u8 }`), which stays as written where it branches on a generic `T`; for array lengths, so `[Side]u8` and `[3]u8` differ when `Side` is 4; for a `const` declared `: type` whose value is computed; and for every `const` value, so a panic, running out of fuel or nesting too deeply is reported once, where it happens or at the `const`. *Assumed:* records, enums, strings, methods and closures are not evaluated yet; a value's `#[fuel(n)]` is not read; calls are not memoized. A lifetime of an `impl` or routine becomes elided where its signature is used, since regions are not checked yet. `core` gained slice methods (`len`, `is_empty`, `get` and `iter` with its `Iter` type, in `core/slice.ya`) and `upgrade` for `weak gc` and `weak rc` (`core/pointer.ya`); a method call looks at an array as a slice last.
+
+*Assumed:* what is analyzed once is an item written in a module, so a block's items are analyzed with their routine and an `impl`'s methods with the `impl`. An `impl` written inside a routine that nothing reaches is not seen. `core` is analyzed in full. Problems with the program as a whole (loading, duplicate names, an unresolved `use`) concern every request. With generics, what is analyzed once will have to be a declaration with its `const` arguments.
+
+The built-in types are Rust's primitive types without `str`, plus `utf8`, `utf16`, `string` and `type` ([Strings](#strings)). Visibility is checked at three levels: a path into another component finds only its `pub` names, and a path to a `priv` item works only inside the item's module. A `priv` marker on a field of an inline structural record is an error. The inside of `world { .. }` is not resolved. The open points are in [Q23](./open_questions.md#q23-core-and-name-resolution).
 
 ### MIR
 
@@ -929,18 +1205,19 @@ fn abs(_1: i64) -> i64 {
 
 These are named in the features above or in [Ingredients](./ingredients.md), but nothing is written about them yet:
 
+- **Incremental analysis for editors, deferred.** Today the language server reloads and re-analyses the whole component, `core` included, on every change, which is fine for small projects and won't scale. The plan, in two steps: first, keep `core` loaded across edits, cache each file's parse and lowering by its text so an edit re-parses one file, and wait about 100 ms after the last change before analysing, dropping analyses that went stale; then, with checking bodies, per-item queries as rust-analyzer has with Salsa, so editing a routine's body re-checks only that routine unless its signature changes. Stages 1 and 2 of types already work item by item, and body checking is to be written as per-item functions that take signatures as input, so queries can be added without a rewrite.
 - Bytecode instruction set and encoding
 - Tiering policy: when to move code from the interpreter to each JIT tier, on-stack replacement, and deoptimization back to the interpreter
 - Feedback vector and inline caches: slot kinds, shapes / hidden classes, invalidation
 - The concurrent collector's implementation: span allocator, mark loop, sweeper
-- Borrow rules for `&` / `&mut`. The rules above about *where* a reference may be stored (frame-local interior references, stack references kept in their own stack) are checked in AIR. Whether Rust-like aliasing and lifetime rules exist as well is not decided
+- Borrow checking. The rules are decided, Rust's ([Q32](./open_questions.md#q32-references-and-moves)): many `&T` or one `&mut T`, values that move, and named lifetimes. How the checker runs them is not: where (on MIR, as rustc does) and how far the first one goes (moves only, or borrows and lifetimes too)
 - Type reflection: what is reflectable and how it is represented at runtime
-- Name resolution: the prelude, what a private item is visible to, and how the variants of a type built by a `fn` are named ([Q23](./open_questions.md#q23-core-and-name-resolution))
-- Type checking (AIR's second half)
-- Error handling: `Result`, which types implement the `Try` lang items behind `?`, and how panics are caught. Panics are catchable, including a panic that starts in a `fn`
+- Name resolution: what a private item is visible to ([Q23](./open_questions.md#q23-core-and-name-resolution))
+- Type checking past stage 3: conversions to `dynamic` views (`gc Point` to `gc dynamic { x: i32 }`), and evaluating records, enums and strings; then purity, hidden fields, `unsafe` and the computed markers (stage 4) ([Q26](./open_questions.md#q26-type-checking))
+- How `core::panicking::catch` and `core::panicking::panic` reach the runtime, which waits for native declarations ([Q28](./open_questions.md#q28-panics-and-cleanup))
 - The channel API, and the message format between processes
 - Diagnostics conventions with `oxc_diagnostics`
-- The few syntax points still open, listed at the end of [Syntax](./syntax.md): supertraits, lifetimes and nested comments
-- The `unsafe` component's API for unmanaged memory
+- The few syntax points deferred, listed at the end of [Syntax](./syntax.md): naming an outer `self`, and a many-item raw pointer
+- The `raw` component's API for unmanaged memory
 - The `Specialize` trait behind `e.[..]` ([Q21](./open_questions.md#q21-specialize))
 - Worlds in detail, and runtime loading ([Q22](./open_questions.md#q22-components-and-worlds))

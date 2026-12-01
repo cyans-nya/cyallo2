@@ -3,7 +3,18 @@
 //! Range literals lower to these (`docs/design_note.md`, "Range literals"):
 //! `a..b` is `<lang Range>{ start: a, end: b }`, and so on.
 
-use crate::cmp::Ord;
+use crate::cmp::{Ord, PartialOrd};
+use crate::iter::Iterator;
+use crate::option::Option;
+
+/// A value that can move to the next one, so a range of it can be
+/// iterated: `for i in 0..10`. The integer types implement it by built-in
+/// rules (Q23.7).
+#[lang = "Step"]
+pub const Step = trait: PartialOrd {
+    /// Gives the current value and moves to the next.
+    fn forward(&mut self) -> Self;
+};
 
 /// `start..end`: from `start`, up to but not including `end`.
 #[lang = "Range"]
@@ -39,14 +50,70 @@ pub fn RangeToInclusive(const Idx: type) -> type {
 #[lang = "RangeFull"]
 pub const RangeFull = record {};
 
+// The ranges compare through `Ord::cmp`, so a range of floats has no
+// `contains`; `<` and the others go through `PartialOrd` (Q35.2).
+
 impl[Idx: Ord] Range(Idx) {
     /// True if `item` is in the range.
     pub fn contains(&self, item: &Idx) -> bool {
-        self.start <= *item && *item < self.end
+        !self.start.cmp(item).is_gt() && item.cmp(&self.end).is_lt()
     }
 
     /// True if the range holds nothing.
     pub fn is_empty(&self) -> bool {
-        !(self.start < self.end)
+        !self.start.cmp(&self.end).is_lt()
+    }
+}
+
+impl[Idx: Ord] RangeInclusive(Idx) {
+    /// True if `item` is in the range.
+    pub fn contains(&self, item: &Idx) -> bool {
+        !self.start.cmp(item).is_gt() && !item.cmp(&self.last).is_gt()
+    }
+
+    /// True if the range holds nothing.
+    pub fn is_empty(&self) -> bool {
+        self.start.cmp(&self.last).is_gt()
+    }
+}
+
+impl[Idx: Ord] RangeFrom(Idx) {
+    /// True if `item` is in the range.
+    pub fn contains(&self, item: &Idx) -> bool {
+        !self.start.cmp(item).is_gt()
+    }
+}
+
+impl[Idx: Ord] RangeTo(Idx) {
+    /// True if `item` is in the range.
+    pub fn contains(&self, item: &Idx) -> bool {
+        item.cmp(&self.end).is_lt()
+    }
+}
+
+impl[Idx: Ord] RangeToInclusive(Idx) {
+    /// True if `item` is in the range.
+    pub fn contains(&self, item: &Idx) -> bool {
+        !item.cmp(&self.last).is_gt()
+    }
+}
+
+impl RangeFull {
+    /// True: everything is in the range.
+    pub fn contains[Idx](&self, item: &Idx) -> bool {
+        true
+    }
+}
+
+/// `start..end` gives `start`, then each next value up to `end`.
+impl[Idx: Step] Iterator for Range(Idx) {
+    const Item = Idx;
+
+    fn next(&mut self) -> Option(Idx) {
+        if self.start < self.end {
+            Option::Some(self.start.forward())
+        } else {
+            Option::None
+        }
     }
 }

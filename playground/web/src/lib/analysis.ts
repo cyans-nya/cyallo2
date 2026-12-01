@@ -25,6 +25,9 @@ export interface Diagnostic {
   message: string;
   start: number;
   end: number;
+  /** A suggested replacement that fixes it: byte ranges and their new text,
+   *  applied together. Null if the stage knows none. */
+  fix: { start: number; end: number; text: string }[] | null;
 }
 
 /** One AST node, in a generic shape so the viewer needs no per-node code. */
@@ -74,16 +77,20 @@ export interface AirName {
   target: { start: number; end: number } | null;
 }
 
-/** Name resolution, reachability and lang items, for a whole file. */
+/** Name resolution and lang items, for a whole file. */
 export interface AirReport {
-  /** Problems in this source, or with no place (such as a missing `main`). */
-  errors: { message: string; start: number | null; end: number | null }[];
+  /** Problems in this source, or with no place (such as a missing lang item).
+   * A warning doesn't stop the program from running. */
+  errors: { message: string; start: number | null; end: number | null; warning: boolean }[];
   names: AirName[];
-  /** Declarations `main` reaches, in the order reached. `start` is null
-   *  for those outside this source (in `core`). */
-  reachable: { name: string; where: string; start: number | null; end: number | null }[];
   /** What `core` binds each lang item to, or null. */
   lang: { item: string; target: string | null }[];
+  /** Each routine's signature and what each `const` is, in source order
+   * (type checking, stage 1). */
+  signatures: { name: string; kind: string; text: string; start: number; end: number }[];
+  /** What each type-building call written in the source expands to, at its
+   * first place (stage 2). */
+  expansions: { call: string; result: string; start: number; end: number }[];
 }
 
 export interface Report {

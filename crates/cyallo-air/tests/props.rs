@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use cyallo_air::{MemoryLoader, analyze, load_with_core};
+use cyallo_air::{Analyzer, MemoryLoader, Options, analyze, load_with_core};
 use proptest::collection::vec;
 use proptest::prelude::{Strategy, prop_assert_eq, proptest};
 use proptest::sample::select;
@@ -82,13 +82,17 @@ fn run(files: &[(String, String)]) -> String {
     let loader = files
         .iter()
         .fold(MemoryLoader::new(), |l, (p, t)| l.file(p, t.as_str()));
-    let (program, root) = load_with_core(&loader, "main.ya");
-    let paths: Vec<&str> = program.files.iter().map(|f| f.path.as_str()).collect();
-    let analysis = root.map(|root| analyze(&program, root));
-    let found = analysis
-        .as_ref()
-        .map(|a| format!("{:?} {:?} {:?}", a.errors, a.reachable, a.main));
-    format!("{paths:?} {:?} {found:?}", program.errors)
+    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
+    let paths: Vec<String> = program.files.iter().map(|f| f.path.clone()).collect();
+    let checked = analyze(&program).expect("a thread starts").errors;
+    let load_errors = program.errors.clone();
+    let paths = format!("{paths:?}");
+    let mut analyzer = Analyzer::new(program).expect("a thread starts");
+    let required = root.map(|root| {
+        let main = analyzer.require(root, "main");
+        main.map(|main| (main.new, main.errors))
+    });
+    format!("{paths} {load_errors:?} {checked:?} {required:?}")
 }
 
 proptest! {

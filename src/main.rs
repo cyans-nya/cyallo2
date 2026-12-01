@@ -6,12 +6,15 @@ mod pretty;
 #[cfg(test)]
 mod test_sources;
 
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, BufWriter, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::str::FromStr;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use cyallo_air::{Options, ThreadError};
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Interner, SourceBuffer, SourceError, Span, lex};
 use cyallo_lsp::{ServerError, run_stdio};
@@ -23,6 +26,12 @@ use crate::pretty::{Style, Underline};
 /// The allocator for the whole program.
 #[global_allocator]
 static ALLOCATOR: MiMalloc = MiMalloc;
+
+/// Sets the stack size, in bytes, of the threads that run the tools.
+const STACK_SIZE_VAR: &str = "CYALLO_STACK_SIZE";
+
+/// Sets how many levels deep a syntax tree may be.
+const TREE_HEIGHT_VAR: &str = "CYALLO_MAX_TREE_HEIGHT";
 
 /// Exit status when the source has problems.
 const EXIT_PROBLEMS: u8 = 1;
@@ -50,8 +59,8 @@ enum Command {
     /// Check a program: load its module tree from its entry file, with `core`,
     /// resolve its names, and report every problem.
     Check {
-        /// The entry file, for example `main.ya`. Its `mod` items are found
-        /// next to it.
+        /// A file or folder of the component to check: the nearest folder
+        /// above it with a `cyallo.toml`, or the file alone if there is none.
         file: PathBuf,
         /// When to use colors.
         #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
@@ -95,6 +104,12 @@ enum CliError {
     Render(fmt::Error),
     /// The language server stopped with an error.
     Server(ServerError),
+    /// [`STACK_SIZE_VAR`] is not a size.
+    StackSize { value: OsString },
+    /// [`TREE_HEIGHT_VAR`] is not a height.
+    TreeHeight { value: OsString },
+    /// A thread with the asked-for stack could not be started.
+    Thread(ThreadError),
 }
 
 impl From<check::CheckError> for CliError {
@@ -102,6 +117,7 @@ impl From<check::CheckError> for CliError {
         match error {
             check::CheckError::Write(source) => Self::Write(source),
             check::CheckError::Render(source) => Self::Render(source),
+            check::CheckError::Thread(source) => Self::Thread(source),
         }
     }
 }
@@ -114,6 +130,15 @@ impl fmt::Display for CliError {
             Self::Write(source) => write!(f, "cannot write output: {source}"),
             Self::Render(source) => write!(f, "cannot render a problem report: {source}"),
             Self::Server(source) => write!(f, "{source}"),
+            Self::StackSize { value } => write!(
+                f,
+                "{STACK_SIZE_VAR} must be a number of bytes above zero, not {value:?}"
+            ),
+            Self::TreeHeight { value } => write!(
+                f,
+                "{TREE_HEIGHT_VAR} must be a number of levels above zero, not {value:?}"
+            ),
+            Self::Thread(source) => write!(f, "{source}"),
         }
     }
 }
@@ -132,13 +157,57 @@ enum Outcome {
     HasProblems,
 }
 
+/// The number above zero written in `value`, if it is one.
+fn positive<T: FromStr + Default + PartialOrd>(value: &OsStr) -> Option<T> {
+    let number = value.to_str()?.parse::<T>().ok()?;
+    (number > T::default()).then_some(number)
+}
+
+/// The options asked for by the contents of [`STACK_SIZE_VAR`] and
+/// [`TREE_HEIGHT_VAR`]. An unset variable leaves the default.
+fn options_from(
+    stack_size: Option<OsString>,
+    tree_height: Option<OsString>,
+) -> Result<Options, CliError> {
+    let mut options = Options::default();
+    if let Some(value) = stack_size {
+        match positive(&value) {
+            Some(size) => options.stack_size = size,
+            None => return Err(CliError::StackSize { value }),
+        }
+    }
+    if let Some(value) = tree_height {
+        match positive(&value) {
+            Some(height) => options.max_tree_height = height,
+            None => return Err(CliError::TreeHeight { value }),
+        }
+    }
+    Ok(options)
+}
+
+/// Runs one command, on the caller's stack.
+fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
+    match command {
+        Command::Pretty { file, color } => pretty(&file, color),
+        Command::Check { file, color } => check(&file, color, options),
+        Command::Lsp => lsp(options),
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let result = match cli.command {
-        Command::Pretty { file, color } => pretty(&file, color),
-        Command::Check { file, color } => check(&file, color),
-        Command::Lsp => lsp(),
-    };
+    // The environment is read here, once: the whole run uses these options.
+    let from_environment = options_from(
+        std::env::var_os(STACK_SIZE_VAR),
+        std::env::var_os(TREE_HEIGHT_VAR),
+    );
+    let result = from_environment.and_then(|options| {
+        // On a thread of our own: the main thread's stack size is the
+        // platform's choice, as little as 1 MiB.
+        options
+            .run(|| run(cli.command, options))
+            .map_err(CliError::Thread)?
+    });
     match result {
         Ok(Outcome::Clean) => ExitCode::SUCCESS,
         Ok(Outcome::HasProblems) => ExitCode::from(EXIT_PROBLEMS),
@@ -151,16 +220,17 @@ fn main() -> ExitCode {
 
 /// `cyallo check`: reports every problem of the program whose entry file is
 /// `file` on stderr, and a summary on stdout.
-fn check(file: &Path, color: ColorChoice) -> Result<Outcome, CliError> {
-    // Read once here so a missing entry file is an I/O failure, not a problem.
-    std::fs::metadata(file).map_err(|source| CliError::Read {
+fn check(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, CliError> {
+    // Read once here so an entry file that can't be read (missing, a folder,
+    // not permitted) is an I/O failure, not a problem.
+    std::fs::read(file).map_err(|source| CliError::Read {
         path: file.to_path_buf(),
         source,
     })?;
     let stderr_color = color.enabled(io::stderr().is_terminal());
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
-    let checked = check::check(file, stderr_color, &mut stdout, &mut stderr)?;
+    let checked = check::check(file, stderr_color, &mut stdout, &mut stderr, options)?;
     Ok(if checked.problems == 0 {
         Outcome::Clean
     } else {
@@ -170,8 +240,8 @@ fn check(file: &Path, color: ColorChoice) -> Result<Outcome, CliError> {
 
 /// `cyallo lsp`: serves an editor over standard input and output. Standard
 /// output carries the protocol, so nothing else may be printed to it.
-fn lsp() -> Result<Outcome, CliError> {
-    run_stdio().map_err(CliError::Server)?;
+fn lsp(options: Options) -> Result<Outcome, CliError> {
+    run_stdio(options).map_err(CliError::Server)?;
     Ok(Outcome::Clean)
 }
 
@@ -218,4 +288,27 @@ fn pretty(file: &Path, color: ColorChoice) -> Result<Outcome, CliError> {
     } else {
         Outcome::HasProblems
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(stack_size: Option<&str>, tree_height: Option<&str>) -> Option<Options> {
+        options_from(stack_size.map(Into::into), tree_height.map(Into::into)).ok()
+    }
+
+    #[test]
+    fn the_options_come_from_the_environment() {
+        assert_eq!(options(None, None), Some(Options::default()));
+        let asked = Options {
+            stack_size: 1_048_576,
+            max_tree_height: 200,
+        };
+        assert_eq!(options(Some("1048576"), Some("200")), Some(asked));
+        for bad in ["", "0", "-1", "8MiB", " 4096"] {
+            assert_eq!(options(Some(bad), None), None, "{bad:?}");
+            assert_eq!(options(None, Some(bad)), None, "{bad:?}");
+        }
+    }
 }

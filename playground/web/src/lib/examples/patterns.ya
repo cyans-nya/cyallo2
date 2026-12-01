@@ -3,7 +3,7 @@
 fn describe(shape: &Shape, value: i64) -> string {
     let kind = match shape {
         Shape::Rect { w, h: 0.0..=1.0, .. } => "thin rectangle",
-        Shape::Circle(r @ 1.0..) | Shape::Dot => "round",
+        Shape::Circle(r @ 1.0..) | Shape::Sphere(r @ 1.0..) => "round",
         .{ x, y: ref y2 } => "anonymous",
         _ => "other",
     };

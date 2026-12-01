@@ -188,3 +188,11 @@ pub fn find_string_special<const ESCAPES: bool, const LINE_BREAK: bool>(
         hits.to_bitmask()
     })
 }
+
+/// Offset of the first carriage return at or after `from`, or `len`.
+pub fn find_carriage_return(src: &SourceBuffer, from: usize) -> usize {
+    let carriage_return = u8x16::splat(b'\r');
+    find_first(src, from, |p, at| {
+        load(p, at).simd_eq(carriage_return).to_bitmask()
+    })
+}

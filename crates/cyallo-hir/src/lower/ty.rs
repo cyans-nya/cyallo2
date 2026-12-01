@@ -6,7 +6,8 @@ use cyallo_parser::ast::{self, TypeKind as A};
 
 use super::{JumpScope, Lowerer};
 use crate::hir::{
-    ConstArg, ExprId, List, ShapeField, Type, TypeId, TypeKind, Variant, WorldEntry, WorldEntryKind,
+    AssocConstraint, ConstArg, ExprId, List, ShapeField, Type, TypeId, TypeKind, Variant,
+    WorldEntry, WorldEntryKind,
 };
 
 impl Lowerer<'_> {
@@ -15,9 +16,14 @@ impl Lowerer<'_> {
         let ty = *self.ast.ty(id);
         let kind = match ty.kind {
             A::Error => TypeKind::Error,
-            A::Path { path, args } => TypeKind::Path {
+            A::Path {
+                path,
+                args,
+                constraints,
+            } => TypeKind::Path {
                 path: self.path(path),
                 args: args.map(|args| self.const_args(args)),
+                constraints: self.assoc_constraints(constraints),
             },
             A::Paren(inner) => TypeKind::Paren(self.ty(inner)),
             A::Tuple(elems) => TypeKind::Tuple(self.types(elems)),
@@ -26,7 +32,12 @@ impl Lowerer<'_> {
                 len: self.type_expr(len),
             },
             A::Slice(elem) => TypeKind::Slice(self.ty(elem)),
-            A::Ref { mutable, inner } => TypeKind::Ref {
+            A::Ref {
+                lifetime,
+                mutable,
+                inner,
+            } => TypeKind::Ref {
+                lifetime,
                 mutable,
                 inner: self.ty(inner),
             },
@@ -37,13 +48,28 @@ impl Lowerer<'_> {
             A::Dyn(inner) => TypeKind::Dyn(self.ty(inner)),
             A::Bounds(bounds) => TypeKind::Bounds(self.types(bounds)),
             A::World(entries) => TypeKind::World(self.world_entries(entries)),
-            A::Shape { kind, fields, open } => TypeKind::Shape {
+            A::Shape {
+                kind,
+                fields,
+                open,
+                non_exhaustive,
+            } => TypeKind::Shape {
                 kind,
                 fields: self.shape_fields(fields),
                 open,
+                non_exhaustive,
             },
-            A::Enum(variants) => TypeKind::Enum(self.variants(variants)),
-            A::Trait(items) => TypeKind::Trait(self.items(items)),
+            A::Enum {
+                variants,
+                non_exhaustive,
+            } => TypeKind::Enum {
+                variants: self.variants(variants),
+                non_exhaustive,
+            },
+            A::Trait { supertraits, items } => TypeKind::Trait {
+                supertraits: self.types(supertraits),
+                items: self.items(items),
+            },
             A::Routine { kind, params, ret } => TypeKind::Routine {
                 kind,
                 params: self.types(params),
@@ -71,6 +97,24 @@ impl Lowerer<'_> {
     /// Lowers an expression that is part of a type.
     fn type_expr(&mut self, id: ast::ExprId) -> ExprId {
         self.with_scope(JumpScope::Barrier, |l| l.expr(id))
+    }
+
+    /// Lowers `[Item = T, ..]` constraints.
+    fn assoc_constraints(
+        &mut self,
+        list: ast::List<ast::AssocConstraint>,
+    ) -> List<AssocConstraint> {
+        let ast = self.ast;
+        let constraints = ast
+            .list(list)
+            .iter()
+            .map(|c| AssocConstraint {
+                name: c.name,
+                ty: self.ty(c.ty),
+                span: c.span,
+            })
+            .collect();
+        self.list(constraints)
     }
 
     /// Lowers the entries of a world, unresolved.
@@ -110,6 +154,7 @@ impl Lowerer<'_> {
             .map(|&arg| match arg {
                 ast::ConstArg::Type(ty) => ConstArg::Type(self.ty(ty)),
                 ast::ConstArg::Expr(expr) => ConstArg::Expr(self.type_expr(expr)),
+                ast::ConstArg::Lifetime(lifetime) => ConstArg::Lifetime(lifetime),
             })
             .collect();
         self.list(args)
@@ -123,6 +168,7 @@ impl Lowerer<'_> {
             .iter()
             .map(|field| ShapeField {
                 name: field.name,
+                visibility: field.visibility,
                 optional: field.optional,
                 ty: self.ty(field.ty),
                 span: field.span,

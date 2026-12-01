@@ -1,13 +1,15 @@
 //! Optional values.
 
+use crate::ops::{ControlFlow, FromResidual, Try};
+use crate::result::Result;
+
 /// A value that may be missing: `Some(value)` or `None`.
 ///
 /// `for` loops use its `Some` and `None` variants (the lang items
 /// `<lang Some>` and `<lang None>`).
 ///
-/// OPEN: how code outside an `impl` names the variants of a type built by
-/// a `fn` (`Option(T)::Some`?), and whether a prelude brings `Some` and
-/// `None` into scope.
+/// Outside an `impl`, its variants are `Option::Some` and `Option::None`
+/// (Q23.3), and the prelude brings `Some` and `None` into every module.
 #[lang = "Option"]
 pub fn Option(const T: type) -> type {
     enum { Some: T, None }
@@ -33,5 +35,80 @@ impl[T] Option(T) {
             Self::Some(value) => value,
             Self::None => default,
         }
+    }
+
+    /// `other` if there is a value, else `None`.
+    pub fn and[U](self, other: Option(U)) -> Option(U) {
+        match self {
+            Self::Some(_) => other,
+            Self::None => Option::None,
+        }
+    }
+
+    /// This if it has a value, else `other`.
+    pub fn or(self, other: Option(T)) -> Option(T) {
+        match self {
+            Self::Some(value) => Self::Some(value),
+            Self::None => other,
+        }
+    }
+
+    /// The one that has a value, if exactly one of the two has.
+    pub fn xor(self, other: Option(T)) -> Option(T) {
+        match (self, other) {
+            (Self::Some(value), Self::None) => Self::Some(value),
+            (Self::None, Self::Some(value)) => Self::Some(value),
+            _ => Self::None,
+        }
+    }
+
+    /// Both values together, if both are there.
+    pub fn zip[U](self, other: Option(U)) -> Option((T, U)) {
+        match (self, other) {
+            (Self::Some(a), Option::Some(b)) => Option::Some((a, b)),
+            _ => Option::None,
+        }
+    }
+
+    /// `Ok` with the value, or `Err(error)` if there is none.
+    pub fn ok_or[E](self, error: E) -> Result(T, E) {
+        match self {
+            Self::Some(value) => Result::Ok(value),
+            Self::None => Result::Err(error),
+        }
+    }
+}
+
+impl[T] Option(Option(T)) {
+    /// Removes one level: `Some(Some(v))` is `Some(v)`.
+    pub fn flatten(self) -> Option(T) {
+        match self {
+            Self::Some(inner) => inner,
+            Self::None => Option::None,
+        }
+    }
+}
+
+/// `?` on an `Option` gives the value, or returns `None` from the routine.
+impl[T] Try for Option(T) {
+    const Output = T;
+    const Residual = Option(never);
+
+    fn from_output(output: T) -> Self {
+        Self::Some(output)
+    }
+
+    fn branch(self) -> ControlFlow(Option(never), T) {
+        match self {
+            Self::Some(value) => ControlFlow::Continue(value),
+            Self::None => ControlFlow::Break(Option::None),
+        }
+    }
+}
+
+/// What `?` returns from a routine that gives an `Option`.
+impl[T] FromResidual(Option(never)) for Option(T) {
+    fn from_residual(residual: Option(never)) -> Self {
+        Self::None
     }
 }
