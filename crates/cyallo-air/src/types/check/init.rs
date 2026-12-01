@@ -244,7 +244,10 @@ impl Checker<'_, '_, '_> {
 
     /// The record, object or view `ty` is: its kind, fields and whether it
     /// is open.
-    fn shape_of(&mut self, ty: TyId) -> Option<(ShapeKind, Vec<crate::types::FieldTy>, bool)> {
+    pub(super) fn shape_of(
+        &mut self,
+        ty: TyId,
+    ) -> Option<(ShapeKind, Vec<crate::types::FieldTy>, bool)> {
         let ty = self.shallow(ty);
         let body = match self.kind(ty) {
             TyKind::Named(def) => self.named_body(def)?,

@@ -199,7 +199,7 @@ pub(super) struct Found {
 
 impl Checker<'_, '_, '_> {
     /// Runs `f`, undoing every variable it bound if it gives false.
-    fn probe(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+    pub(super) fn probe(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
         let len = self.vars.len();
         let mark = self.trail.len();
         self.probing += 1;
@@ -656,11 +656,22 @@ impl Checker<'_, '_, '_> {
             _ => {}
         }
         let candidates = self.candidates(ty);
-        // Inherent `impl`s first (Q35.5).
+        // Inherent `impl`s first (Q35.5); then those of traits in scope,
+        // where two traits giving the name is ambiguous.
+        let scope = self.scope.clone();
+        let traits = self.traits_giving(ty, name, &candidates, scope.as_deref());
+        if traits.len() > 1 {
+            self.ambiguous = traits;
+        }
         for pass in [true, false] {
             for &index in &candidates {
                 let entry = self.b.impls.all[index].clone();
                 if entry.trait_def.is_none() != pass {
+                    continue;
+                }
+                if let (Some(t), Some(scope)) = (entry.trait_def, scope.as_deref())
+                    && !scope.contains(&t)
+                {
                     continue;
                 }
                 let member = self.member_named(&entry, name);
@@ -698,6 +709,49 @@ impl Checker<'_, '_, '_> {
         }
         // A primitive's built-in traits give no routines here.
         None
+    }
+
+    /// The traits in `scope` (all, if `None`) whose `impl` for `ty` gives
+    /// `name`, when no inherent `impl` does. Nothing stays bound.
+    fn traits_giving(
+        &mut self,
+        ty: TyId,
+        name: Symbol,
+        candidates: &[usize],
+        scope: Option<&[DefId]>,
+    ) -> Vec<DefId> {
+        let mut found: Vec<DefId> = Vec::new();
+        let mut inherent = false;
+        for &index in candidates {
+            let entry = self.b.impls.all[index].clone();
+            let gives = self.member_named(&entry, name).is_some()
+                || entry
+                    .trait_def
+                    .is_some_and(|t| self.trait_member(t, name).is_some());
+            if !gives {
+                continue;
+            }
+            if let (Some(t), Some(scope)) = (entry.trait_def, scope)
+                && !scope.contains(&t)
+            {
+                continue;
+            }
+            let mut matched = false;
+            self.probe(|c| {
+                let mut inst = Inst::default();
+                matched = c.match_impl(&entry, ty, &mut inst, 0);
+                false
+            });
+            if !matched {
+                continue;
+            }
+            match entry.trait_def {
+                None => inherent = true,
+                Some(t) if !found.contains(&t) => found.push(t),
+                Some(_) => {}
+            }
+        }
+        if inherent { Vec::new() } else { found }
     }
 
     /// For a trait built by a `fn`, `From(T)` in `impl From(T) for ..`:

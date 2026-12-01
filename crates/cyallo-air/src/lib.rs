@@ -26,8 +26,9 @@
 //! it for the declarations it will run, such as `main`: only what they reach
 //! is analysed, once, and goes on to the next stage.
 //!
-//! The rest of type checking is not here yet: conversions to views, then
-//! purity, hidden fields, `unsafe` and the computed markers.
+//! Pointers to values convert to views of them. The rest of type checking
+//! is not here yet: purity, hidden fields, `unsafe` and the computed
+//! markers.
 
 pub mod analyzer;
 pub mod core_lib;

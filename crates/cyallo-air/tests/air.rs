@@ -556,10 +556,14 @@ fn a_trait_impl_is_reached_if_the_trait_is_in_scope_at_a_use() {
         );
         let files = [("main.ya", text.as_str())];
         let (program, _, analysis) = check(&files);
-        // Only a call of a member nobody has is an error here.
+        // Only a call of a member nobody has is an error here, and one
+        // that two traits in scope give (Q35.5).
         let unexpected: Vec<String> = errors(&program, &analysis)
             .into_iter()
-            .filter(|e| !e.ends_with("`S` has no method `other`"))
+            .filter(|e| {
+                !e.ends_with("`S` has no method `other`")
+                    && !e.contains("is given by more than one trait in scope")
+            })
             .collect();
         assert_eq!(unexpected, Vec::<String>::new(), "{main}");
         reached(&files)

@@ -256,6 +256,66 @@ pub enum AirError {
         /// The field.
         name: String,
     },
+    /// A conversion to a view that requires a field the source has not.
+    ViewMissingField {
+        /// The file.
+        file: FileId,
+        /// The value converted.
+        span: Span,
+        /// The field.
+        field: String,
+        /// The source's type.
+        source: String,
+    },
+    /// A conversion to a view whose field has another type in the source.
+    ViewFieldType {
+        /// The file.
+        file: FileId,
+        /// The value converted.
+        span: Span,
+        /// The field.
+        field: String,
+        /// Its type in the view.
+        view: String,
+        /// Its type in the source.
+        found: String,
+        /// The source's type.
+        source: String,
+    },
+    /// A conversion to a view that requires a field the source has but
+    /// doesn't guarantee.
+    ViewFieldMayBeMissing {
+        /// The file.
+        file: FileId,
+        /// The value converted.
+        span: Span,
+        /// The field.
+        field: String,
+        /// The source's type.
+        source: String,
+    },
+    /// A warning: a view's optional field a record can never have.
+    ViewFieldNever {
+        /// The file.
+        file: FileId,
+        /// The value converted.
+        span: Span,
+        /// The field.
+        field: String,
+        /// The source's type.
+        source: String,
+    },
+    /// `x.m()` where several traits in scope give `m` (Q35.5).
+    AmbiguousMethod {
+        /// The file.
+        file: FileId,
+        /// The call or path.
+        span: Span,
+        /// The method.
+        name: String,
+        /// The traits, as text.
+        traits: String,
+    },
     /// A literal of a record that leaves out fields.
     MissingFields {
         /// The file.
@@ -533,7 +593,9 @@ impl AirError {
     pub fn is_warning(&self) -> bool {
         matches!(
             self,
-            Self::PrivateInPublic { .. } | Self::CapitalBinding { .. }
+            Self::PrivateInPublic { .. }
+                | Self::CapitalBinding { .. }
+                | Self::ViewFieldNever { .. }
         )
     }
 
@@ -572,6 +634,11 @@ impl AirError {
             | Self::NoMethod { file, span, .. }
             | Self::NoInitializer { file, span, .. }
             | Self::DeleteFixed { file, span, .. }
+            | Self::AmbiguousMethod { file, span, .. }
+            | Self::ViewMissingField { file, span, .. }
+            | Self::ViewFieldType { file, span, .. }
+            | Self::ViewFieldMayBeMissing { file, span, .. }
+            | Self::ViewFieldNever { file, span, .. }
             | Self::MissingFields { file, span, .. }
             | Self::LiteralTooLarge { file, span, .. }
             | Self::UnfixedLiteral { file, span }
@@ -694,6 +761,32 @@ impl fmt::Display for AirError {
             Self::NoInitializer { ty, list: false, .. } => {
                 write!(f, "`{ty}` has no field initializer: it doesn't implement `FromFields`")
             }
+            Self::AmbiguousMethod { name, traits, .. } => write!(
+                f,
+                "`{name}` is given by more than one trait in scope, {traits}; name the trait, as in `Trait::{name}(x)`"
+            ),
+            Self::ViewMissingField { field, source, .. } => write!(
+                f,
+                "`{source}` has no field `{field}`, which the view requires"
+            ),
+            Self::ViewFieldType {
+                field,
+                view,
+                found,
+                source,
+                ..
+            } => write!(
+                f,
+                "the view's `{field}` is `{view}`, but `{source}`'s is `{found}`"
+            ),
+            Self::ViewFieldMayBeMissing { field, source, .. } => write!(
+                f,
+                "field `{field}` may be missing at runtime: `{source}` doesn't guarantee it; mark it optional (`{field}?`) and handle the `Option`, or convert with `as?`"
+            ),
+            Self::ViewFieldNever { field, source, .. } => write!(
+                f,
+                "`{source}` never has the view's `{field}?` as written: it is always missing"
+            ),
             Self::DeleteFixed { ty, name, .. } => write!(
                 f,
                 "`{name}` can't be deleted: `{ty}` guarantees it, so it always exists"

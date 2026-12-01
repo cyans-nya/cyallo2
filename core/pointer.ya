@@ -1,17 +1,18 @@
 //! Methods of pointers: upgrading `weak gc T` and `weak rc T`
 //! (`docs/design_note.md`, "Memory"). Upgrading is always explicit, and
-//! gives `None` once the target is gone.
+//! gives `None` once the target is gone. It is a `proc`: whether the
+//! target is still there changes, and a `fn` can't read through `gc`.
 
 use crate::option::Option;
 
 impl[T] weak gc T {
     /// The target, if it is still alive. During marking, this marks it.
     #[native]
-    pub fn upgrade(&self) -> Option(gc T);
+    pub proc upgrade(&self) -> Option(gc T);
 }
 
 impl[T] weak rc T {
     /// The target, if it is still alive, counting one more strong owner.
     #[native]
-    pub fn upgrade(&self) -> Option(rc T);
+    pub proc upgrade(&self) -> Option(rc T);
 }

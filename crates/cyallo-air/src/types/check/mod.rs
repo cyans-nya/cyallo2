@@ -40,6 +40,7 @@ use crate::res::{DefId, Local, Res};
 
 mod init;
 mod traits;
+mod view;
 
 pub(super) use traits::Impls;
 
@@ -196,6 +197,13 @@ struct Checker<'c, 'b, 'a> {
     trait_def: Option<DefId>,
     /// How deeply associated `const`s are being looked up.
     projecting: u32,
+    /// What the last conversion to a view found, to report.
+    view_notes: Vec<view::ViewNote>,
+    /// The traits in scope for the method or associated item being looked
+    /// up; `None` considers every trait.
+    scope: Option<Vec<DefId>>,
+    /// The traits that gave the last method looked up, when more than one.
+    ambiguous: Vec<DefId>,
 }
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
@@ -222,6 +230,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             incomplete: false,
             trait_def: None,
             projecting: 0,
+            view_notes: Vec::new(),
+            scope: None,
+            ambiguous: Vec::new(),
         }
     }
 
@@ -655,10 +666,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// Checks that `found` is `expected`, allowing the coercions Rust
     /// allows here: `&mut T` to `&T`, `&[N]T` to `&[]T`, `gc T` to
-    /// `weak gc T`, and a `fn` where a `proc` is expected. Reports a
-    /// mismatch at `span`.
+    /// `weak gc T`, and a `fn` where a `proc` is expected; and a pointer to
+    /// a value as the same pointer to a view of it. Reports a mismatch at
+    /// `span`.
     fn coerce(&mut self, found: TyId, expected: TyId, span: Span) {
         if self.coerces(found, expected) {
+            // A view's warnings.
+            self.report_view_notes(span);
+            return;
+        }
+        if self.report_view_notes(span) {
             return;
         }
         let expected = self.resolve(expected);
@@ -675,9 +692,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     fn coerces(&mut self, found: TyId, expected: TyId) -> bool {
+        self.view_notes.clear();
         let f = self.shallow(found);
         let e = self.shallow(expected);
-        match (self.kind(f), self.kind(e)) {
+        let (kf, ke) = (self.kind(f), self.kind(e));
+        // A pointer to a value as the same pointer to a view of it.
+        if let Some((x, y)) = view::same_pointer(&kf, &ke)
+            && let Some(ok) = self.view_conversion(x, y)
+        {
+            return ok;
+        }
+        match (kf, ke) {
             (
                 TyKind::Ref {
                     mutable: true,
@@ -2168,6 +2193,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     ) -> TyId {
         let mut step = self.shallow(recv);
         let mut found = None;
+        self.scope = self.member_scope(expr);
         for _ in 0..crate::types::MAX_NESTING {
             if let Some(f) = self.lookup(step, name) {
                 found = Some(f);
@@ -2178,6 +2204,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 None => break,
             }
         }
+        self.scope = None;
+        self.report_ambiguous(expr, name);
         let Some(found) = found else {
             for &arg in args {
                 self.expr(arg, None);
@@ -2188,6 +2216,39 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return self.unknown();
         };
         self.check_args(expr, &params, args, ret, expected)
+    }
+
+    /// The traits in scope for the member `expr` names, as resolution saw
+    /// them.
+    fn member_scope(&self, expr: ExprId) -> Option<Vec<DefId>> {
+        self.b
+            .resolution
+            .member_traits
+            .get(&(self.file, expr))
+            .cloned()
+    }
+
+    /// Reports that the last lookup found the method in several traits.
+    fn report_ambiguous(&mut self, expr: ExprId, name: Symbol) {
+        let traits = std::mem::take(&mut self.ambiguous);
+        if traits.len() < 2 {
+            return;
+        }
+        let names: Vec<String> = traits
+            .iter()
+            .map(|t| {
+                let n = crate::resolve::item_name(&self.b.program.file(t.file).hir, t.item)
+                    .map(|(n, _)| self.b.program.name(n))
+                    .unwrap_or_default();
+                format!("`{n}`")
+            })
+            .collect();
+        self.b.errors.push(AirError::AmbiguousMethod {
+            file: self.file,
+            span: self.span(expr),
+            name: self.b.program.name(name),
+            traits: names.join(" and "),
+        });
     }
 
     /// What `ty` points to, for a method call that looks through it:
@@ -2276,7 +2337,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let Some((base, name)) = self.path_base(expr) else {
             return self.unknown();
         };
-        if let Some(found) = self.lookup(base, name) {
+        self.scope = self.member_scope(expr);
+        let found = self.lookup(base, name);
+        self.scope = None;
+        self.report_ambiguous(expr, name);
+        if let Some(found) = found {
             let Some((receiver, params, ret)) = self.found_signature(&found) else {
                 return self.unknown();
             };

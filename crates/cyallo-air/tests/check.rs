@@ -449,3 +449,64 @@ fn a_reference_type_where_a_value_goes() {
     assert_eq!(local(&program, &analysis, "first"), "Option(&u8)");
     assert_eq!(local(&program, &analysis, "x"), "&u8");
 }
+
+#[test]
+fn values_convert_to_views_of_what_they_guarantee() {
+    let (program, analysis) = check(
+        "const Point = record { x: f64, y: f64 };
+         const Player = object { name: bool, _ };
+         proc main() {
+             let p = Point{ x: 1.0, y: 2.0 };
+             let a: &dynamic { x: f64 } = &p;
+             let b: &dynamic { other: i32 } = &p;
+             let c: &dynamic { x: i32, y: f64 } = &p;
+             let d: &dynamic { x?: i32 } = &p;
+             let e: &dynamic { x?: f64, z?: u8, .. } = &p;
+             let g = gc Point{ x: 0.0, y: 0.0 };
+             let h: gc dynamic { y: f64 } = g;
+             let o: gc Player = gc .{ name: true };
+             let named: gc dynamic { name: bool } = o;
+             let score: gc dynamic { score: i32 } = o;
+             let maybe: gc dynamic { score?: i32, .. } = o;
+             let narrower: gc dynamic { name: bool } = named;
+             let from_optional: gc dynamic { score: i32 } = maybe;
+             let wrong_pointer: rc dynamic { y: f64 } = g;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`&p`: `Point` has no field `other`, which the view requires",
+            "`&p`: the view's `x` is `i32`, but `Point`'s is `f64`",
+            "`&p`: `Point` never has the view's `x?` as written: it is always missing",
+            "`&p`: `Point` never has the view's `z?` as written: it is always missing",
+            "`o`: field `score` may be missing at runtime: `Player` doesn't guarantee it; mark it optional (`score?`) and handle the `Option`, or convert with `as?`",
+            "`maybe`: field `score` may be missing at runtime: `dynamic { score?: i32, .. }` doesn't guarantee it; mark it optional (`score?`) and handle the `Option`, or convert with `as?`",
+            "`g`: expected `rc dynamic { y: f64 }`, found `gc Point`",
+        ]
+    );
+}
+
+#[test]
+fn only_traits_in_scope_give_methods() {
+    let (program, analysis) = check(
+        "mod shapes {
+             pub const Area = trait { fn area(&self) -> i32; };
+             pub const Size = trait { fn area(&self) -> i32; };
+             impl Area for crate::Square { fn area(&self) -> i32 { 1 } }
+             impl Size for crate::Square { fn area(&self) -> i32 { 2 } }
+         }
+         const Square = record {};
+         fn hidden(s: Square) -> i32 { s.area() }
+         fn one(s: Square) -> i32 { use shapes::Area; s.area() }
+         fn both(s: Square) -> i32 { use shapes::{Area, Size}; s.area() }
+         fn named(s: Square) -> i32 { shapes::Size::area(&s) }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`s.area()`: `Square` has no method `area`",
+            "`s.area()`: `area` is given by more than one trait in scope, `Area` and `Size`; name the trait, as in `Trait::area(x)`",
+        ]
+    );
+}

@@ -75,6 +75,10 @@ pub struct Resolution {
     /// What each item refers to, in the order first seen. The items of an
     /// `impl` and the members of a trait count as part of it.
     pub references: HashMap<DefId, Vec<Reference>>,
+    /// The traits in scope that declare the member a method call or an
+    /// associated path names (`m` in `x.m()` or `S::m`), by expression:
+    /// only their `impl`s give it there (Q35.5).
+    pub member_traits: HashMap<(FileId, ExprId), Vec<DefId>>,
     /// Every `impl` block.
     pub impls: Vec<ImplInfo>,
     /// Every item that can be reached by name or is an `impl`, with the
@@ -290,6 +294,9 @@ struct Walker<'a> {
     barrier: Option<Barrier>,
     /// Whether the routine being walked has a `self` parameter.
     has_self: bool,
+    /// The method call or path being resolved, to record the traits in
+    /// scope for its member.
+    member_at: Option<ExprId>,
 }
 
 impl<'a> Walker<'a> {
@@ -315,6 +322,7 @@ impl<'a> Walker<'a> {
             locals: Vec::new(),
             barrier: None,
             has_self: false,
+            member_at: None,
         }
     }
 
@@ -414,8 +422,15 @@ impl<'a> Walker<'a> {
         let in_module = traits
             .get(self.module.0 as usize)
             .and_then(|by_member| by_member.get(&member));
+        let mut found = Vec::new();
         for &def in in_module.into_iter().flatten().chain(&in_blocks) {
             self.refer(Res::Def(def));
+            if !found.contains(&def) {
+                found.push(def);
+            }
+        }
+        if let Some(at) = self.member_at {
+            self.out.member_traits.insert((self.file, at), found);
         }
     }
 
@@ -831,7 +846,10 @@ impl<'a> Walker<'a> {
             | ExprKind::Underscore
             | ExprKind::Continue { .. } => {}
             ExprKind::Path(path) => {
-                if let Some(res) = self.path_ref(path) {
+                self.member_at = Some(id);
+                let res = self.path_ref(path);
+                self.member_at = None;
+                if let Some(res) = res {
                     self.out.exprs.insert((self.file, id), res);
                 }
             }
@@ -874,7 +892,9 @@ impl<'a> Walker<'a> {
                 generics,
                 args,
             } => {
+                self.member_at = Some(id);
                 self.refer_traits(method.name);
+                self.member_at = None;
                 self.expr(receiver);
                 if let Some(generics) = generics {
                     self.const_args(generics);
