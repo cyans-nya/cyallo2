@@ -501,7 +501,7 @@ impl Checker<'_, '_, '_> {
 
     /// The traits a bound names: `A + B`, or one, with any constraints
     /// dropped.
-    fn bound_traits(&mut self, bound: TyId) -> Vec<TyId> {
+    pub(super) fn bound_traits(&mut self, bound: TyId) -> Vec<TyId> {
         match self.kind(bound) {
             TyKind::Bounds(list) => list
                 .into_iter()
@@ -529,6 +529,9 @@ impl Checker<'_, '_, '_> {
         let Some(trait_def) = self.trait_def_of(trait_ty) else {
             return true;
         };
+        if let Some(m) = self.marker_of(trait_def) {
+            return self.has_marker(ty, m);
+        }
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Prim(p) => return self.builtin(trait_def, p),
@@ -567,7 +570,7 @@ impl Checker<'_, '_, '_> {
     }
 
     /// True if the bound `bound` is the trait `want`, or requires it.
-    fn trait_includes(&mut self, bound: TyId, want: DefId, depth: u32) -> bool {
+    pub(super) fn trait_includes(&mut self, bound: TyId, want: DefId, depth: u32) -> bool {
         if depth > MAX_BOUND_DEPTH {
             return false;
         }
@@ -1077,7 +1080,12 @@ impl Checker<'_, '_, '_> {
 
     /// The `impl` of `trait_def` for `ty`, if one matches, with what its
     /// generic parameters are; its trait is unified with the one asked for.
-    fn impl_for(&mut self, ty: TyId, trait_def: DefId, asked: &Inst) -> Option<(usize, Inst)> {
+    pub(super) fn impl_for(
+        &mut self,
+        ty: TyId,
+        trait_def: DefId,
+        asked: &Inst,
+    ) -> Option<(usize, Inst)> {
         if matches!(
             self.kind(ty),
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error

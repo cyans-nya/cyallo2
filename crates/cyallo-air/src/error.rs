@@ -316,6 +316,106 @@ pub enum AirError {
         /// The traits, as text.
         traits: String,
     },
+    /// A field used where it is hidden (Q30.1).
+    HiddenField {
+        /// The file.
+        file: FileId,
+        /// The use.
+        span: Span,
+        /// The record.
+        ty: String,
+        /// The field.
+        name: String,
+    },
+    /// A literal of a record it can't build here (Q30.2, Q30.8).
+    CantBuild {
+        /// The file.
+        file: FileId,
+        /// The literal.
+        span: Span,
+        /// The record.
+        ty: String,
+        /// Why.
+        why: String,
+    },
+    /// A record pattern without `..` where some fields are hidden or more
+    /// may come (Q30.1, Q30.8).
+    PatternNeedsRest {
+        /// The file.
+        file: FileId,
+        /// The pattern.
+        span: Span,
+        /// The record.
+        ty: String,
+    },
+    /// A `match` on another component's enum marked `_` without a
+    /// catch-all (Q30.8).
+    MatchNeedsCatchAll {
+        /// The file.
+        file: FileId,
+        /// The `match`.
+        span: Span,
+        /// The enum.
+        ty: String,
+    },
+    /// A call of an `unsafe proc` outside an `unsafe` block.
+    UnsafeCall {
+        /// The file.
+        file: FileId,
+        /// The call.
+        span: Span,
+    },
+    /// Something a pure context can't do (Q17, Q36).
+    Impure {
+        /// The file.
+        file: FileId,
+        /// What does it.
+        span: Span,
+        /// `fn` or `const`.
+        context: &'static str,
+        /// What it does.
+        why: String,
+    },
+    /// A generic routine used with a type that doesn't meet a bound.
+    BoundNotMet {
+        /// The file.
+        file: FileId,
+        /// The routine's name where it is used.
+        span: Span,
+        /// The type inferred.
+        ty: String,
+        /// The trait it doesn't implement.
+        bound: String,
+        /// The parameter.
+        param: String,
+    },
+    /// An `impl` of a computed marker outside `core` (Q36.1).
+    MarkerImpl {
+        /// The file.
+        file: FileId,
+        /// The trait written.
+        span: Span,
+        /// The marker.
+        marker: &'static str,
+    },
+    /// `impl Copy` for a type that can't be `Copy` (Q36.3).
+    BadCopy {
+        /// The file.
+        file: FileId,
+        /// The trait written.
+        span: Span,
+        /// The type.
+        ty: String,
+        /// Why not.
+        why: String,
+    },
+    /// `#[not(..)]` on an item that isn't a type.
+    NotOnType {
+        /// The file.
+        file: FileId,
+        /// The attribute.
+        span: Span,
+    },
     /// A literal of a record that leaves out fields.
     MissingFields {
         /// The file.
@@ -635,6 +735,16 @@ impl AirError {
             | Self::NoInitializer { file, span, .. }
             | Self::DeleteFixed { file, span, .. }
             | Self::AmbiguousMethod { file, span, .. }
+            | Self::Impure { file, span, .. }
+            | Self::UnsafeCall { file, span }
+            | Self::HiddenField { file, span, .. }
+            | Self::CantBuild { file, span, .. }
+            | Self::PatternNeedsRest { file, span, .. }
+            | Self::MatchNeedsCatchAll { file, span, .. }
+            | Self::BoundNotMet { file, span, .. }
+            | Self::MarkerImpl { file, span, .. }
+            | Self::BadCopy { file, span, .. }
+            | Self::NotOnType { file, span }
             | Self::ViewMissingField { file, span, .. }
             | Self::ViewFieldType { file, span, .. }
             | Self::ViewFieldMayBeMissing { file, span, .. }
@@ -761,6 +871,38 @@ impl fmt::Display for AirError {
             Self::NoInitializer { ty, list: false, .. } => {
                 write!(f, "`{ty}` has no field initializer: it doesn't implement `FromFields`")
             }
+            Self::Impure { context, why, .. } => write!(f, "a `{context}` can't {why}"),
+            Self::HiddenField { ty, name, .. } => {
+                write!(f, "`{ty}`'s field `{name}` is hidden here")
+            }
+            Self::CantBuild { ty, why, .. } => {
+                write!(f, "a literal can't build `{ty}` here: {why}")
+            }
+            Self::PatternNeedsRest { ty, .. } => write!(
+                f,
+                "`{ty}` has fields this pattern can't name here, so it needs `..`"
+            ),
+            Self::MatchNeedsCatchAll { ty, .. } => write!(
+                f,
+                "`{ty}` may gain variants (`_`), so a `match` on it here needs a catch-all arm, `_ => ..`"
+            ),
+            Self::UnsafeCall { .. } => f.write_str(
+                "this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check"
+            ),
+            Self::BoundNotMet {
+                ty, bound, param, ..
+            } => write!(
+                f,
+                "`{ty}` doesn't implement `{bound}`, which `{param}` requires here"
+            ),
+            Self::MarkerImpl { marker, .. } => write!(
+                f,
+                "`{marker}` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up with `#[not({marker})]`"
+            ),
+            Self::BadCopy { ty, why, .. } => write!(f, "`{ty}` can't be `Copy`: {why}"),
+            Self::NotOnType { .. } => f.write_str(
+                "`#[not(..)]` gives up a type's markers, and this isn't a type"
+            ),
             Self::AmbiguousMethod { name, traits, .. } => write!(
                 f,
                 "`{name}` is given by more than one trait in scope, {traits}; name the trait, as in `Trait::{name}(x)`"

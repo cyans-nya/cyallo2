@@ -3,16 +3,8 @@
 //! parameter, is structural and belongs to no module, so its fields take
 //! no marker at all.
 //!
-//! Not checked yet, since each needs the type of an expression (Q30): a
-//! hidden field (`priv` outside its module, or any field of a non-`pub`
-//! record in another component) can't be read, written, or named in a
-//! literal or a pattern; a record with one is built only by its own
-//! routines, `FromList` or `FromFields`, not by a literal, `.{ .. }` or
-//! `..base`; converting between nominal and structural records needs
-//! every field involved to be visible; and a `dynamic { .. }` view or
-//! reflection sees a hidden field as absent. In another component, a
-//! record marked `_` can't be built by a literal and its patterns need
-//! `..`, and a `match` on an enum marked `_` needs a catch-all (Q30.8).
+//! What a hidden field forbids needs the type of an expression, so type
+//! checking checks it (`types/check/hidden.rs`, Q30).
 
 use std::collections::HashSet;
 

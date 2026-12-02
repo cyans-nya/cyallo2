@@ -510,3 +510,118 @@ fn only_traits_in_scope_give_methods() {
         ]
     );
 }
+
+#[test]
+fn markers_are_computed_and_copy_is_checked() {
+    let (program, analysis) = check(
+        "use core::vec::Vec;
+         const P = record { x: i32, y: f64 };
+         const G = record { p: gc P };
+         #[not(Plain)] pub const Promise = record { x: i32 };
+         const Tree = record { kids: Vec(Tree) };
+         const H = record { v: Vec(i32) };
+         impl Copy for P {}
+         impl Copy for G {}
+         impl Copy for H {}
+         impl Plain for G {}
+         #[not(Send)] fn helper() {}
+         fn needs[T: Plain](x: T) {}
+         fn generic[T](x: T) { needs(x); }
+         fn bounded[T: Copy](x: T) { needs(x); }
+         proc main() {
+             needs(P{ x: 1, y: 2.0 });
+             needs(G{ p: gc P{ x: 1, y: 2.0 } });
+             needs(Promise{ x: 1 });
+             needs(Tree{ kids: Vec::new() });
+             let v: Vec(gc P) = Vec::new();
+             needs(v);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`Copy`: `G` can't be `Copy`: it isn't plain data",
+            "`Copy`: `H` can't be `Copy`: its field `v` is a `Vec(i32)`, which isn't `Copy`",
+            "`Plain`: `Plain` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up with `#[not(Plain)]`",
+            "`#[not(Send)]`: `#[not(..)]` gives up a type's markers, and this isn't a type",
+            "`needs`: `T` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `G` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `Promise` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `Vec(gc P)` doesn't implement `Plain`, which `T` requires here",
+        ]
+    );
+}
+
+#[test]
+fn a_fn_stays_pure() {
+    let (program, analysis) = check(
+        "use core::vec::Vec;
+         const P = record { x: i32 };
+         const Handler = record { run: proc(i32) };
+         fn read(g: gc P) -> i32 { g.x }
+         fn frozen(g: frozen gc P) -> i32 { g.x }
+         fn alloc() -> gc P { gc P{ x: 1 } }
+         proc log(x: i32) {}
+         fn calls_proc() { log(1); }
+         fn apply(f: proc(i32), x: i32) { f(x); }
+         fn via(h: &Handler) { (h.run)(1); }
+         fn pass(f: proc(i32)) { apply(f, 2); }
+         fn ignore(f: proc(i32)) {}
+         fn uses_apply() { apply(proc [] |x| {}, 1); }
+         fn uses_pass() { pass(proc [] |x| {}); }
+         fn uses_ignore() { ignore(proc [] |x| {}); }
+         fn uses_fn() { apply(fn |x| {}, 1); }
+         fn fill[T](v: &mut Vec(T), x: T) { v.push(x); }
+         fn fill_plain[T: Plain](v: &mut Vec(T), x: T) { v.push(x); }
+         fn local_mut() { let mut v: Vec(gc P) = Vec::new(); let r = &mut v; }
+         fn plain_mut() { let mut v: Vec(i32) = Vec::new(); v.push(1); }
+         unsafe proc raw() {}
+         proc safe() { unsafe { raw(); } }
+         proc unsafe_outside() { raw(); }
+         proc main() { apply(proc [] |x| {}, 1); log(2); }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`g.x`: a `fn` can't read or write through `gc P`: another pointer may change it",
+            "`gc P{ x: 1 }`: a `fn` can't allocate on the collected heap: a new object's identity can be observed",
+            "`log(1)`: a `fn` can't call the `proc` `log`",
+            "`apply(proc [] |x| {}, 1)`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
+            "`pass(proc [] |x| {})`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
+            "`v`: a `fn` can't take `&mut` to `Vec(T)`, which isn't plain data",
+            "`&mut v`: a `fn` can't take `&mut` to `Vec(gc P)`, which isn't plain data",
+            "`raw()`: this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check",
+        ]
+    );
+}
+
+#[test]
+fn hidden_fields_stay_hidden() {
+    let (program, analysis) = check(
+        "use core::text::Utf8;
+         use core::vec::Vec;
+         mod shapes {
+             pub const Secret = record { shown: i32, priv inner: i32 };
+             pub fn make() -> Secret { Secret{ shown: 1, inner: 2 } }
+             pub fn peek(s: &Secret) -> i32 { s.inner }
+             pub mod deep { pub fn look(s: &super::Secret) -> i32 { s.inner } }
+         }
+         fn outside(s: &shapes::Secret) -> i32 { s.inner + s.shown }
+         fn build() -> shapes::Secret { shapes::Secret{ shown: 1, inner: 2 } }
+         fn pat(s: shapes::Secret) -> i32 { let shapes::Secret{ shown } = s; shown }
+         fn pat_ok(s: shapes::Secret) -> i32 { let shapes::Secret{ shown, .. } = s; shown }
+         fn view(s: &shapes::Secret) { let v: &dynamic { inner: i32 } = s; }
+         fn text(u: &Utf8) { let b = u.bytes; let t = Utf8{ bytes: Vec::new() }; }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`s.inner`: `Secret`'s field `inner` is hidden here",
+            "`shapes::Secret{ shown: 1, inner: 2 }`: a literal can't build `Secret` here: its field `inner` is hidden here, so only its own routines, `FromList` or `FromFields` build it",
+            "`shapes::Secret{ shown }`: `Secret` has fields this pattern can't name here, so it needs `..`",
+            "`s`: `Secret` has no field `inner`, which the view requires",
+            "`u.bytes`: `Utf8`'s field `bytes` is hidden here",
+            "`Utf8{ bytes: Vec::new() }`: a literal can't build `Utf8` here: its field `bytes` is hidden here, so only its own routines, `FromList` or `FromFields` build it",
+        ]
+    );
+}

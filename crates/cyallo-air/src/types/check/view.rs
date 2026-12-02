@@ -54,6 +54,8 @@ impl Checker<'_, '_, '_> {
         // Not known yet, or not a record, object or view: as any other
         // mismatch.
         let (kind, fields, _) = self.shape_of(f)?;
+        // A field hidden here is absent (Q30.4).
+        let fields = self.visible_fields(f, fields);
         let mut notes = Vec::new();
         for want in &view_fields {
             let have = fields.iter().find(|f| f.name == want.name).cloned();

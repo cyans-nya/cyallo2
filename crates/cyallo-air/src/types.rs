@@ -727,6 +727,10 @@ pub fn build(
         const_values: HashMap::default(),
         written_values: HashMap::default(),
         eval_reported: HashSet::default(),
+        marker_cache: HashMap::default(),
+        marking: check::Marking::default(),
+        purity: check::Purity::default(),
+        module_map: HashMap::default(),
     };
     builder.table.intern(TyKind::Error);
     builder.unit_id = builder.table.intern(TyKind::Tuple(Vec::new()));
@@ -754,7 +758,10 @@ pub fn build(
     }
     builder.expand_all();
     builder.evaluate_consts();
-    builder.check_bodies(&check::Context { lang, jumps });
+    let cx = check::Context { lang, jumps };
+    builder.check_bodies(&cx);
+    builder.check_impure_calls(&cx);
+    builder.check_markers(&cx);
     let table = builder.table;
     // The sweep runs backwards; report in source order.
     found.sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));
@@ -799,6 +806,14 @@ struct Builder<'a> {
     written_values: HashMap<Written, Option<value::Value>>,
     /// Where evaluation problems were reported, to report each once.
     eval_reported: HashSet<(FileId, u32, u32)>,
+    /// Which types have which markers, for types with no variable.
+    marker_cache: HashMap<(TyId, check::Marker), bool>,
+    /// The markers being computed, for a type that contains itself.
+    marking: check::Marking,
+    /// What purity checking keeps between bodies.
+    purity: check::Purity,
+    /// The module each item is in, built when first needed.
+    module_map: HashMap<DefId, crate::program::ModuleId>,
 }
 
 impl Builder<'_> {

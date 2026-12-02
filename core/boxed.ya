@@ -1,5 +1,7 @@
 //! One owned value on the heap.
 
+use crate::marker::{Owned, Plain, Send, Sync};
+
 /// One owned value on the heap, which a recursive type needs. The runtime
 /// provides it (`docs/design_note.md`, "Native routines").
 #[native]
@@ -14,3 +16,9 @@ impl[T] Box(T) {
     #[native]
     pub fn get(&self) -> &T;
 }
+
+// Its markers are its value's (Q36.2).
+impl[T: Plain] Plain for Box(T) {}
+impl[T: Owned] Owned for Box(T) {}
+impl[T: Send] Send for Box(T) {}
+impl[T: Sync] Sync for Box(T) {}

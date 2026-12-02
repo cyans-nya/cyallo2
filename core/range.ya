@@ -5,13 +5,15 @@
 
 use crate::cmp::{Ord, PartialOrd};
 use crate::iter::Iterator;
+use crate::marker::Plain;
 use crate::option::Option;
 
 /// A value that can move to the next one, so a range of it can be
 /// iterated: `for i in 0..10`. The integer types implement it by built-in
-/// rules (Q23.7).
+/// rules (Q23.7). It is plain, so a `fn` can step one through `&mut`
+/// (Q29).
 #[lang = "Step"]
-pub const Step = trait: PartialOrd {
+pub const Step = trait: PartialOrd + Plain {
     /// Gives the current value and moves to the next.
     fn forward(&mut self) -> Self;
 };

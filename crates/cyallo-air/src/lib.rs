@@ -20,15 +20,17 @@
 //!    indexing, the desugared `for` and `?`, closures and initializers go
 //!    through trait `impl`s, and the value evaluator runs pure code: type
 //!    bodies that branch, array lengths, and `const` values.
+//! 8. **Types, stage 4**: the markers (`Plain`, `Owned`, `Send`, `Sync`
+//!    computed, `Copy` checked), the bounds of generic routines at each use,
+//!    purity in `fn` bodies and `const` values, calls of `unsafe proc`s,
+//!    and hidden fields.
 //!
 //! [`analyze`] checks every declaration, which is what tools want. AIR knows
 //! no entry point. A host that runs a program keeps an [`Analyzer`] and asks
 //! it for the declarations it will run, such as `main`: only what they reach
 //! is analysed, once, and goes on to the next stage.
 //!
-//! Pointers to values convert to views of them. The rest of type checking
-//! is not here yet: purity, hidden fields, `unsafe` and the computed
-//! markers.
+//! Moves and borrow checking come with MIR.
 
 pub mod analyzer;
 pub mod core_lib;

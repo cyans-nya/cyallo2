@@ -9,6 +9,7 @@
 //! Only what the design settles is here. Open points are marked `OPEN:`.
 
 pub mod cmp;
+pub mod marker;
 pub mod convert;
 pub mod option;
 pub mod result;

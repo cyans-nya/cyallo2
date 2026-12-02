@@ -38,9 +38,14 @@ use crate::lang::{LangItems, LangTarget};
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
 
+mod hidden;
 mod init;
+mod marker;
+mod purity;
 mod traits;
 mod view;
+pub(super) use marker::{Marker, Marking};
+pub(super) use purity::Purity;
 
 pub(super) use traits::Impls;
 
@@ -204,6 +209,37 @@ struct Checker<'c, 'b, 'a> {
     scope: Option<Vec<DefId>>,
     /// The traits that gave the last method looked up, when more than one.
     ambiguous: Vec<DefId>,
+    /// The bounds of generic routines used, to check once inference is
+    /// done.
+    bound_checks: Vec<BoundCheck>,
+    /// `fn` or `const` while checking a pure context (Q17, Q36).
+    pure: Option<&'static str>,
+    /// The routine's parameters by binding pattern, with their positions.
+    param_pats: HashMap<PatId, u32>,
+    /// Whether the routine has a `self` parameter, at position 0.
+    has_self: bool,
+    /// The parameters of the closures being checked, which are given too.
+    closure_pats: rustc_hash::FxHashSet<PatId>,
+    /// What a pure context did, to decide once types are inferred.
+    purity_notes: Vec<purity::Note>,
+    /// The argument types `check_args` last found.
+    arg_types: Vec<TyId>,
+    /// The calls a pure context made.
+    pending_sites: Vec<purity::Site>,
+    /// How many `unsafe` blocks are around what is being checked.
+    unsafe_depth: u32,
+}
+
+/// A generic parameter's bound to check at a use of its routine.
+struct BoundCheck {
+    /// The path that names the routine.
+    expr: ExprId,
+    /// The variable standing for the parameter.
+    ty: TyId,
+    /// Its bound, with the routine's other parameters put in.
+    bound: TyId,
+    /// The parameter's name.
+    param: Symbol,
 }
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
@@ -233,6 +269,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             view_notes: Vec::new(),
             scope: None,
             ambiguous: Vec::new(),
+            bound_checks: Vec::new(),
+            pure: None,
+            param_pats: HashMap::default(),
+            has_self: false,
+            closure_pats: rustc_hash::FxHashSet::default(),
+            purity_notes: Vec::new(),
+            arg_types: Vec::new(),
+            unsafe_depth: 0,
+            pending_sites: Vec::new(),
         }
     }
 
@@ -782,6 +827,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             .hir
             .list(routine.params)
             .to_vec();
+        for (i, param) in params.iter().enumerate() {
+            match param.kind {
+                ParamKind::Value { pat, .. } => {
+                    self.param_pats.insert(pat, crate::program::to_index(i));
+                }
+                ParamKind::SelfShort(_) | ParamKind::SelfTyped(_) => self.has_self = true,
+                _ => {}
+            }
+        }
+        if sig.kind == RoutineKind::Fn {
+            self.pure = Some("fn");
+        }
         for (param, ps) in params.iter().zip(&sig.params) {
             if let (ParamKind::Value { pat, .. }, ParamSig::Value(ty)) = (param.kind, ps) {
                 let ty = self.self_in(*ty);
@@ -799,6 +856,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     fn const_value(&mut self, value: ExprId, ty: Option<cyallo_hir::TypeId>) {
+        self.pure = Some("const");
         let expected = ty.map(|t| self.b.ty(self.file, t));
         let found = self.expr(value, expected);
         if let Some(expected) = expected {
@@ -843,6 +901,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// tell: a literal that doesn't fit, and a `let` whose type nothing
     /// fixed.
     fn finish(&mut self) {
+        self.check_bounds();
+        self.finish_purity();
         for (expr, ty) in std::mem::take(&mut self.exprs) {
             let ty = self.resolve(ty);
             let count = self.b.program.file(self.file).hir.exprs().len();
@@ -898,6 +958,42 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let span = self.b.program.file(self.file).hir.expr(expr).span;
         self.coerce(found, expected, span);
         found
+    }
+
+    /// A block's statements and tail; a labeled block is a target of
+    /// `break`.
+    fn block_body(
+        &mut self,
+        expr: ExprId,
+        stmts: cyallo_hir::hir::List<cyallo_hir::StmtId>,
+        tail: Option<ExprId>,
+        label: Option<cyallo_hir::hir::Label>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        if label.is_some() {
+            let ty = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
+            self.loops.insert(
+                expr,
+                LoopTy {
+                    ty,
+                    left: false,
+                    generated: false,
+                },
+            );
+        }
+        let diverges = self.stmts(stmts);
+        let ty = match tail {
+            Some(tail) => self.expr(tail, expected),
+            None if diverges => self.prim("never"),
+            None => self.unit(),
+        };
+        if label.is_some() {
+            let loop_ty = self.loops[&expr].ty;
+            let span = self.span(expr);
+            self.coerce(ty, loop_ty, span);
+            return loop_ty;
+        }
+        ty
     }
 
     fn span(&self, expr: ExprId) -> Span {
@@ -963,6 +1059,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::Unary { op, operand } => self.unary(expr, op, operand, expected),
             ExprKind::Alloc { kind, value } => {
+                self.note_alloc(expr);
                 let hint = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
                     Some(TyKind::Pointer { inner, .. }) => Some(inner),
                     _ => None,
@@ -1008,7 +1105,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             } => {
                 let recv = self.expr(receiver, None);
                 let args = self.list(args);
-                self.method_call(expr, recv, method.name, &args, expected)
+                self.method_call(expr, receiver, recv, method.name, &args, expected)
             }
             ExprKind::Closure(closure) => self.closure(closure, expected),
             ExprKind::ListInit {
@@ -1025,6 +1122,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Instantiate { .. } | ExprKind::Specialize { .. } => self.unknown(),
             ExprKind::Field { base, name } => {
                 let base_ty = self.expr(base, None);
+                self.note_through(expr, base_ty, None);
                 self.field(expr, base_ty, name.name)
             }
             ExprKind::TupleIndex { base, index, .. } => {
@@ -1089,6 +1187,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Match { scrutinee, arms } => {
                 let scrutinee_ty = self.expr(scrutinee, None);
                 let arms = self.b.program.file(self.file).hir.list(arms).to_vec();
+                let shapes: Vec<(PatId, bool)> =
+                    arms.iter().map(|a| (a.pat, a.guard.is_some())).collect();
+                self.check_match_grows(expr, scrutinee_ty, &shapes);
                 let result = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
                 for arm in &arms {
                     self.pattern(arm.pat, scrutinee_ty);
@@ -1103,30 +1204,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 result
             }
             ExprKind::Block {
-                stmts, tail, label, ..
+                stmts,
+                tail,
+                label,
+                safety,
             } => {
-                if label.is_some() {
-                    let ty = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
-                    self.loops.insert(
-                        expr,
-                        LoopTy {
-                            ty,
-                            left: false,
-                            generated: false,
-                        },
-                    );
+                let is_unsafe = safety == cyallo_hir::hir::Safety::Unsafe;
+                // The parser reports one in a `fn` or `const` (Q17.7).
+                if is_unsafe {
+                    self.unsafe_depth += 1;
                 }
-                let diverges = self.stmts(stmts);
-                let ty = match tail {
-                    Some(tail) => self.expr(tail, expected),
-                    None if diverges => self.prim("never"),
-                    None => self.unit(),
-                };
-                if label.is_some() {
-                    let loop_ty = self.loops[&expr].ty;
-                    let span = self.span(expr);
-                    self.coerce(ty, loop_ty, span);
-                    return loop_ty;
+                let ty = self.block_body(expr, stmts, tail, label, expected);
+                if is_unsafe {
+                    self.unsafe_depth -= 1;
                 }
                 ty
             }
@@ -1341,10 +1431,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         {
             return self.associated(expr, expected);
         }
-        self.res(res, expected)
+        self.res(Some(expr), res, expected)
     }
 
-    fn res(&mut self, res: Res, expected: Option<TyId>) -> TyId {
+    fn res(&mut self, at: Option<ExprId>, res: Res, expected: Option<TyId>) -> TyId {
         match res {
             Res::Local(Local::Binding { file, pat }) if file == self.file => {
                 match self.locals.get(&pat) {
@@ -1382,7 +1472,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             Res::SelfValue => self.self_value(),
             Res::Primitive(_) | Res::SelfType => self.prim("type"),
-            Res::Def(def) => self.def_value(def),
+            Res::Def(def) => self.def_value(at, def),
             Res::Variant { def, index } => self.variant(def, index, expected),
             _ => self.unknown(),
         }
@@ -1407,7 +1497,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// The value an item names: a routine, or a `const`.
-    fn def_value(&mut self, def: DefId) -> TyId {
+    fn def_value(&mut self, at: Option<ExprId>, def: DefId) -> TyId {
         match self.b.program.file(def.file).hir.item(def.item).kind {
             ItemKind::Routine(_) => {
                 let Some(sig) = self.b.table.routines.get(&def).cloned() else {
@@ -1416,7 +1506,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 if sig.builds_type {
                     return self.prim("type");
                 }
-                let (params, ret) = self.instantiate(def, &sig);
+                let (params, ret) = self.instantiate(at, def, &sig);
                 self.intern(TyKind::Routine {
                     kind: sig.kind,
                     params,
@@ -1444,13 +1534,37 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// A routine's parameter and return types, with each generic type
-    /// parameter replaced by a fresh variable: a new instance per use.
-    fn instantiate(&mut self, def: DefId, sig: &super::RoutineSig) -> (Vec<TyId>, TyId) {
+    /// parameter replaced by a fresh variable: a new instance per use. Its
+    /// bounds are checked at the end of the body, once inference is done.
+    fn instantiate(
+        &mut self,
+        at: Option<ExprId>,
+        def: DefId,
+        sig: &super::RoutineSig,
+    ) -> (Vec<TyId>, TyId) {
         let mut fresh: HashMap<u32, TyId> = HashMap::default();
         for (i, g) in sig.generics.iter().enumerate() {
             if let super::GenericSig::Type { is_type: true, .. } = g {
                 let var = self.fresh(VarKind::Any);
                 fresh.insert(crate::program::to_index(i), var);
+            }
+        }
+        for (i, g) in sig.generics.iter().enumerate() {
+            if let super::GenericSig::Type {
+                is_type: true,
+                bound: Some(bound),
+                name,
+            } = g
+                && let Some(&var) = fresh.get(&crate::program::to_index(i))
+                && let Some(expr) = at
+            {
+                let bound = self.generic_in(*bound, def, &fresh, 0);
+                self.bound_checks.push(BoundCheck {
+                    expr,
+                    ty: var,
+                    bound,
+                    param: *name,
+                });
             }
         }
         let mut params = Vec::new();
@@ -1601,6 +1715,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     fn field(&mut self, expr: ExprId, base: TyId, name: Symbol) -> TyId {
         let base = self.deref_all(base);
+        let span = self.span(expr);
+        self.check_field_access(span, base, name);
         match self.kind(base) {
             TyKind::Var(_)
             | TyKind::Unknown
@@ -1744,6 +1860,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             };
         };
         let target = target.expect("fields came from a target");
+        let cant_build = self.check_literal(expr, target);
         let mut given = HashSet::default();
         for init in &inits {
             let name = self.field_name(init.name);
@@ -1783,7 +1900,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     .filter(|f| !given.contains(&f.name) && !f.optional)
                     .map(|f| format!("`{}`", self.b.program.name(f.name)))
                     .collect();
-                if !missing.is_empty() && !self.is_dynamic(target) {
+                if !missing.is_empty() && !cant_build && !self.is_dynamic(target) {
                     self.b.errors.push(AirError::MissingFields {
                         file: self.file,
                         span: self.span(expr),
@@ -1863,6 +1980,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             UnaryOp::Deref => {
                 let ty = self.expr(operand, None);
+                self.note_through(expr, ty, None);
                 let t = self.shallow(ty);
                 match self.kind(t) {
                     TyKind::Ref { inner, .. }
@@ -1879,6 +1997,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     _ => None,
                 };
                 let inner = self.expr(operand, hint);
+                if op == UnaryOp::RefMut {
+                    self.note_mut_ref(expr, operand, inner);
+                }
                 // `&T` of a type is a type (S38).
                 let shown = self.shallow(inner);
                 if self.b.table.kind(shown) == &TyKind::Prim("type") {
@@ -2133,7 +2254,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let callee_ty = self.expr(callee, expected);
         let t = self.shallow(callee_ty);
         match self.kind(t) {
-            TyKind::Routine { params, ret, .. } => {
+            TyKind::Routine { kind, params, ret } => {
                 if params.len() != args.len() {
                     self.b.errors.push(AirError::ArgumentCount {
                         file: self.file,
@@ -2146,15 +2267,32 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     // The expected result helps infer the arguments.
                     self.coerces(ret, e);
                 }
+                let mut typed = Vec::with_capacity(args.len());
                 for (i, &arg) in args.iter().enumerate() {
                     match params.get(i) {
                         Some(&p) => {
-                            self.expect(arg, p);
+                            let ty = self.expect(arg, p);
+                            typed.push((arg, ty, p));
                         }
                         None => {
                             self.expr(arg, None);
                         }
                     }
+                }
+                self.check_unsafe_call(expr, kind);
+                if self.pure.is_some() {
+                    let def = match self.b.resolution.exprs.get(&(self.file, callee)) {
+                        Some(&Res::Def(d))
+                            if matches!(
+                                self.b.program.file(d.file).hir.item(d.item).kind,
+                                ItemKind::Routine(_)
+                            ) =>
+                        {
+                            Some(d)
+                        }
+                        _ => None,
+                    };
+                    self.note_call(expr, Some(callee), kind, def, &typed);
                 }
                 ret
             }
@@ -2186,6 +2324,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn method_call(
         &mut self,
         expr: ExprId,
+        receiver: ExprId,
         recv: TyId,
         name: Symbol,
         args: &[ExprId],
@@ -2212,10 +2351,79 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             return self.no_method(expr, step, name);
         };
-        let Some((_, params, ret)) = self.found_signature(&found) else {
+        let Some((self_param, params, ret)) = self.found_signature(&found) else {
             return self.unknown();
         };
-        self.check_args(expr, &params, args, ret, expected)
+        let ret = self.check_args(expr, &params, args, ret, expected);
+        let kind = self
+            .b
+            .table
+            .routines
+            .get(&found.def)
+            .map_or(RoutineKind::Fn, |s| s.kind);
+        self.check_unsafe_call(expr, kind);
+        if self.pure.is_some() {
+            // Reaching the receiver goes through what `step` was reached by.
+            self.note_through(expr, recv, Some(step));
+            let kind = self
+                .b
+                .table
+                .routines
+                .get(&found.def)
+                .map_or(RoutineKind::Fn, |s| s.kind);
+            let mut typed = Vec::with_capacity(args.len() + 1);
+            if let Some(p) = self_param {
+                typed.push((receiver, recv, p));
+            }
+            let found_args = std::mem::take(&mut self.arg_types);
+            for ((&arg, &ty), &p) in args.iter().zip(&found_args).zip(&params) {
+                typed.push((arg, ty, p));
+            }
+            self.note_call(expr, None, kind, Some(found.def), &typed);
+        }
+        ret
+    }
+
+    /// Reports a call of an `unsafe proc` outside an `unsafe { .. }` block
+    /// (S25, Q17.7), as Rust 2024 does in an unsafe routine's body too.
+    fn check_unsafe_call(&mut self, expr: ExprId, kind: RoutineKind) {
+        if kind == RoutineKind::UnsafeProc && self.unsafe_depth == 0 {
+            self.b.errors.push(AirError::UnsafeCall {
+                file: self.file,
+                span: self.span(expr),
+            });
+        }
+    }
+
+    /// Reports each bound of a generic routine used here that the type
+    /// inferred for it doesn't meet. A type not inferred meets any.
+    fn check_bounds(&mut self) {
+        for check in std::mem::take(&mut self.bound_checks) {
+            let ty = self.shallow(check.ty);
+            if matches!(
+                self.kind(ty),
+                TyKind::Var(_) | TyKind::Unknown | TyKind::Error
+            ) {
+                continue;
+            }
+            let bound = self.resolve(check.bound);
+            for trait_ty in self.bound_traits(bound) {
+                if self.implements(ty, trait_ty, 0) {
+                    continue;
+                }
+                let shown = self.resolve(ty);
+                if self.has_error(shown) {
+                    continue;
+                }
+                self.b.errors.push(AirError::BoundNotMet {
+                    file: self.file,
+                    span: self.span(check.expr),
+                    ty: self.b.table.display(self.b.program, shown),
+                    bound: self.b.table.display(self.b.program, trait_ty),
+                    param: self.b.program.name(check.param),
+                });
+            }
+        }
     }
 
     /// The traits in scope for the member `expr` names, as resolution saw
@@ -2318,16 +2526,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if let Some(e) = expected {
             self.coerces(ret, e);
         }
+        let mut found = Vec::with_capacity(args.len());
         for (i, &arg) in args.iter().enumerate() {
-            match params.get(i) {
-                Some(&p) => {
-                    self.expect(arg, p);
-                }
-                None => {
-                    self.expr(arg, None);
-                }
-            }
+            found.push(match params.get(i) {
+                Some(&p) => self.expect(arg, p),
+                None => self.expr(arg, None),
+            });
         }
+        self.arg_types = found;
         ret
     }
 
@@ -2503,7 +2709,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         };
         // `return` inside returns from the closure.
         let outer = std::mem::replace(&mut self.ret, ret);
+        // A `fn` closure's body is pure, a `proc` closure's isn't; its
+        // parameters are given to it.
+        let outer_pure = self.pure;
+        self.pure = match closure.kind {
+            cyallo_hir::hir::ClosureKind::Fn => Some("fn"),
+            _ => None,
+        };
+        for p in &params {
+            self.closure_pats.insert(p.pat);
+        }
         let found = self.expr(closure.body, Some(ret));
+        self.pure = outer_pure;
         let span = self.span(closure.body);
         self.coerce(found, ret, span);
         self.ret = outer;
@@ -2530,7 +2747,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 // A capitalised name may be a `const`, which resolution
                 // recorded as a path pattern.
                 if let Some(&res) = self.b.resolution.pats.get(&(self.file, pat)) {
-                    let found = self.res(res, Some(ty));
+                    let found = self.res(None, res, Some(ty));
                     self.coerce(found, ty, node.span);
                     return;
                 }
@@ -2651,9 +2868,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             PatKind::Path(path) => {
                 self.variant_payload(pat, path, ty, node.span);
             }
-            PatKind::Struct { fields, .. } | PatKind::AnonStruct { fields, .. } => {
+            PatKind::Struct { fields, rest, .. } | PatKind::AnonStruct { fields, rest } => {
                 let fields = self.b.program.file(self.file).hir.list(fields).to_vec();
                 let t = self.deref_pattern(ty);
+                let named: Vec<(Symbol, Span)> =
+                    fields.iter().map(|f| (f.name.name, f.name.span)).collect();
+                self.check_struct_pattern(pat, t, &named, rest);
                 let declared = self.fields_of(t);
                 for f in fields {
                     let fty = match declared
@@ -2671,7 +2891,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// A pattern looks through references to what they point to, as
     /// Rust's default binding modes do.
-    fn deref_pattern(&mut self, ty: TyId) -> TyId {
+    pub(super) fn deref_pattern(&mut self, ty: TyId) -> TyId {
         let mut t = self.shallow(ty);
         while let TyKind::Ref { inner, .. } = self.kind(t) {
             t = self.shallow(inner);
