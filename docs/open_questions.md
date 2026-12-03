@@ -369,3 +369,14 @@ What checking purity, `unsafe`, hidden fields and the markers needed beyond Q17,
 7. **Deleting through a view of a record** (found by review). A record converts to a view that lists `?` fields, so a view may name a field that a record underneath can never lose. Decided: **(a)**, deleting needs mutable access, through `&mut` or a `gc` pointer, never `&` or `frozen gc`; and when the value underneath is a record, `delete` gives `Err(Fixed)` at runtime, as for an object's declared field. Rejected: (b) rejecting a record's conversion to a `&mut` view that lists `?` fields; (c) both.
 
 *Built:* all six, with the bounds of generic routines checked at each use ([Analyzed IR](./design_note.md#analyzed-ir)).
+
+### Q37. MIR
+
+How the first MIR is built and what is checked on it. See [MIR](./design_note.md#mir) and [References and moves](./design_note.md#references-and-moves).
+
+1. **How far borrow checking goes first.** Decided: **(a) then (b)**. First moves only: a use after a move, a local read before it is set, and a move out of a borrow. Next, borrows checked NLL-style inside each body, with the lifetimes in signatures taken as written and nothing inferred across routines.
+2. **The gc-effect rule (Q34.1).** Decided: it comes with borrows, as the same machinery: a reference into a `gc` object ends at the next `proc` call, `gc` write, or drop of data that isn't plain.
+3. **Drops.** Decided: Rust's way. Drop elaboration runs on MIR, and a drop flag keeps track where whether a value was moved is only known while running.
+4. **Generic MIR.** Decided: MIR stays generic, built once per body; the interpreter and the JIT specialize per type later. Nothing is monomorphized while building MIR.
+5. **`match` exhaustiveness.** Decided: checked while building MIR, with Rust's usefulness algorithm, as rustc checks it on THIR.
+6. **The playground.** Decided: a MIR tab from the first version, as HIR and AIR have.

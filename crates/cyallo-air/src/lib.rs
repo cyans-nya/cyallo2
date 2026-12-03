@@ -30,7 +30,8 @@
 //! it for the declarations it will run, such as `main`: only what they reach
 //! is analysed, once, and goes on to the next stage.
 //!
-//! Moves and borrow checking come with MIR.
+//! Moves are checked on MIR (`cyallo-mir`), which reads what stage 3 keeps
+//! for it: each method call's routine, and which types are `Copy`.
 
 pub mod analyzer;
 pub mod core_lib;

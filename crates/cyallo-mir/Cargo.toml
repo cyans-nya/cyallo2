@@ -1,0 +1,9 @@
+[package]
+name = "cyallo-mir"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cyallo-air = { path = "../cyallo-air" }
+cyallo-hir = { path = "../cyallo-hir" }
+cyallo-lexer = { path = "../cyallo-lexer" }

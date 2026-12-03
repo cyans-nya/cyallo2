@@ -1,6 +1,7 @@
 //! The AIR part of the report: the source loaded as the entry file of a
 //! component with `core`, its names resolved, its lang items bound, its
-//! items' signatures, and what each type-building call expands to.
+//! items' signatures, and what each type-building call expands to. The
+//! MIR part ([`crate::mir`]) is built from the same analysis.
 //!
 //! Only the entry file is shown: `mod name;` finds no other file here, so
 //! it is reported as a missing module.
@@ -19,7 +20,7 @@ use crate::report::MAX_TREE_HEIGHT;
 /// The path the source is loaded under.
 const ENTRY: &str = "main.ya";
 
-/// Writes the `air` object for a whole-file source.
+/// Writes the `air` and `mir` objects for a whole-file source.
 pub fn write_air(j: &mut Json, source: &[u8]) {
     let loader = MemoryLoader::new().file(ENTRY, source.to_vec());
     let options = Options {
@@ -30,6 +31,9 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
     // On WebAssembly no thread is started, so `analyze` cannot fail there.
     let analysed = root.and_then(|root| Some((root, analyze(&program).ok()?)));
     let Some((root, analysis)) = analysed else {
+        j.key("air");
+        j.null();
+        j.key("mir");
         j.null();
         return;
     };
@@ -39,6 +43,7 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
         analysis: &analysis,
         entry,
     };
+    j.key("air");
     j.begin_object();
     j.key("errors");
     view.errors(j);
@@ -51,6 +56,8 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
     j.key("expansions");
     view.expansions(j);
     j.end_object();
+    j.key("mir");
+    crate::mir::write_mir(j, &program, &analysis, entry);
 }
 
 struct View<'a> {
@@ -252,7 +259,7 @@ fn kind(res: Res) -> &'static str {
 }
 
 /// `start` and `end`, or both `null`.
-fn write_span(j: &mut Json, span: Option<Span>) {
+pub(crate) fn write_span(j: &mut Json, span: Option<Span>) {
     match span {
         Some(span) => {
             j.field_num("start", u64::from(span.start));

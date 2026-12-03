@@ -15,6 +15,7 @@
 mod air;
 mod hir_tree;
 mod json;
+mod mir;
 mod report;
 mod tree;
 

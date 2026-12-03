@@ -565,7 +565,7 @@ This keeps old cyallo's useful split: plain data crosses isolated instances as a
 
 ### How generic code runs
 
-**Each instantiation gets its own code** (monomorphization): its own AIR, MIR and bytecode. Trace maps already belong to each instantiation ([Finding every `gc` pointer](#finding-every-gc-pointer)), and AIR runs only for reachable declarations, so the extra code stays small. **Later, possibly:** Swift-style witness tables (size, alignment, copy, trace map, methods) passed at runtime, so one body serves every instantiation, with the JIT specializing hot ones.
+**AIR and MIR are generic** ([Q37](./open_questions.md#q37-mir)): a body is checked and lowered once, whatever its generic parameters are, and a call of a trait member stays the trait's ([MIR](#mir)). Nothing is monomorphized while building MIR. **The interpreter and the JIT specialize per type later**, and how is not designed yet: for example Swift-style witness tables (size, alignment, copy, trace map, methods) passed at runtime, so one body serves every instantiation, with the JIT specializing hot ones. Trace maps still belong to each instantiation ([Finding every `gc` pointer](#finding-every-gc-pointer)).
 
 **Changes from old cyallo.** Old cyallo wrote generics Rust's way (`Result<T, E>`, `view<T>`); now they are `const` parameters, `[T: Ord]` and `::[..]`. Old anonymous records were structural even when bound to a name; now a named record is nominal.
 
@@ -1085,7 +1085,7 @@ match <lang Try::branch>(<expr>) {
 
 or **AIR**
 
-HIR together with type information. AIR keeps HIR's tree shape. Building the control-flow graph (MIR) comes after it, because MIR's decisions need types: whether an operand is `copy` or `move`, and whether `.foo` is a fixed-offset field or a dynamic property lookup.
+HIR together with type information. AIR keeps HIR's tree shape. Building the control-flow graph (MIR) comes after it, because MIR's decisions need types: whether an operand is `copy` or `move`, and whether `.foo` is a fixed-offset field or a dynamic property lookup. For MIR, AIR also keeps the routine each method call and associated path resolved to, whether each checked type is `Copy`, and the type of each method's `self`.
 
 AIR is where type errors are found. For a run it is built before running, for every declaration reachable from the one the host asks for; tools build it for every declaration ([When errors are reported](#when-errors-are-reported)).
 
@@ -1111,11 +1111,12 @@ The built-in types are Rust's primitive types without `str`, plus `utf8`, `utf16
 
 ### MIR
 
-Mid-level IR, built from AIR. *Adapted from Rust's MIR* ([rustc dev guide](https://rustc-dev-guide.rust-lang.org/mir/index.html)).
+Mid-level IR, built from AIR (`crates/cyallo-mir`). *Adapted from Rust's MIR* ([rustc dev guide](https://rustc-dev-guide.rust-lang.org/mir/index.html)).
 
-- A control-flow graph.
+- A control-flow graph, one for each routine body, `const` value and closure.
 - No nested expressions: every intermediate result lands in a local.
 - Decides storage lifetime for locals (see `StorageLive` / `StorageDead` below).
+- **Generic** (Q37.4): a body is built once, whatever its generic parameters are. A trait member is called as the trait's (`next(move _10)`), and a `const` parameter is a constant known per instantiation. The interpreter and the JIT specialize per type later; nothing is monomorphized while building MIR.
 
 *The text representation below is for humans to read. Its exact syntax is not fixed.*
 
@@ -1127,7 +1128,7 @@ Mid-level IR, built from AIR. *Adapted from Rust's MIR* ([rustc dev guide](https
 - **Locals**: memory locations allocated on the "stack" (conceptually, at least), such as function arguments, local variables, and temporaries. They are identified by an index written with a leading underscore, like `_1`.
 - **Places**: expressions that identify a location in memory, like `_1` or `_1.foo`. In Rust, `.foo` is always a field at a fixed offset. In Cyallo that holds only for statically typed values, whether owned, borrowed, `rc` or `gc`.
 
-  If `_1` is an `object { .. }` or a `dynamic` value, `.foo` is not a place. It is an explicit operation that looks the property up at runtime and records feedback for the inline cache, for example `_2 = get_prop(copy _1, "foo", feedback: #3)`. A place is a pure address calculation that a backend can fold into a single load. A dynamic lookup can miss, fail, or update its cache, and it needs a feedback slot index that a place has nowhere to keep.
+  If `_1` is an `object { .. }` or a `dynamic` value, `.foo` is not a place. It is an explicit operation that looks the property up at runtime and records feedback for the inline cache, for example `_2 = get_prop(copy _1, "foo", feedback: #3)`. A place is a pure address calculation that a backend can fold into a single load. A dynamic lookup can miss, fail, or update its cache, and it needs a feedback slot index that a place has nowhere to keep. An object's declared field is at a fixed offset, so it is a place.
 - **Rvalues**: expressions that produce a value. The "R" means they appear on the right-hand side of an assignment.
 - **Operands**: the arguments to an rvalue. Each is either a constant (like `22`) or a place (like `_1`).
 
@@ -1138,17 +1139,18 @@ Mid-level IR, built from AIR. *Adapted from Rust's MIR* ([rustc dev guide](https
 | Local | Holds |
 | --- | --- |
 | `_0` | the return value |
-| `_1` … `_argc` | the function's arguments, in order |
-| `_argc+1` … `_N` | user variables, then temporaries |
+| `_1` … `_argc` | the function's arguments, in order; `self` first in a method |
+| `_argc+1` … `_N` | user variables and temporaries, in the order they are made, then drop flags |
+
+A closure's `_1` is the closure itself, whose fields are its captures; its parameters follow. A `const` parameter is not an argument.
 
 #### Statements
 
-*Draft starting set.*
-
 ```text
-<Place> = <Rvalue>        assignment
-StorageLive(<Local>)      the local's slot comes into use
-StorageDead(<Local>)      the local's slot is free; reading it again is a bug
+<Place> = <Rvalue>                                  assignment
+StorageLive(<Local>)                                the local's slot comes into use
+StorageDead(<Local>)                                the local's slot is free; reading it again is a bug
+set_prop(<Operand>, "name", <Operand>, feedback: #n)  writes a property of an object or view
 ```
 
 `StorageLive` / `StorageDead` let the backends reuse stack slots. They also give the GC exact liveness for its stack maps. Poll sites need no statement of their own. They follow from the control-flow graph: every back edge (a jump to a loop header) and every `return` is a required poll site (see [Safepoints](#safepoints)). In bytecode, the same sites are backward jumps and return instructions.
@@ -1156,53 +1158,115 @@ StorageDead(<Local>)      the local's slot is free; reading it again is a bug
 ```text
 <Rvalue>  = <Operand>
           | & (mut)? <Place>
-          | <Operand> + <Operand>
-          | <Operand> - <Operand>
-          | ...                       (TODO: remaining binary ops, unary ops, casts, aggregates)
+          | <Operand> <op> <Operand>            arithmetic, bits and comparisons on primitive types
+          | -<Operand> | !<Operand>
+          | <Operand> as <Type> | <Operand> as? <Type>
+          | (<Operand>, ..) | [<Operand>, ..] | [<Operand>; <Operand>]
+          | Type{ f: <Operand>, .. } | Variant(<Operand>)
+          | discriminant(<Place>)
+          | gc <Operand> | frozen gc <Operand> | rc <Operand>
+          | get_prop(<Operand>, "name", feedback: #n)
+          | delete_prop(<Operand>, "name", feedback: #n)
+          | name::{closure#n} [<capture>: <Operand>, ..]
 
 <Operand> = <Constant>
           | copy <Place>
           | move <Place>              (for a `gc T`, both copy the pointer)
+
+<Place>   = _n | <Place>.field | <Place>.0 | *<Place> | <Place>[_n] | (<Place> as Variant)
 ```
 
 #### Branches
 
-*Draft starting set.*
-
 ```text
 goto -> bbN
 switch <Operand> [<value>: bbA, ..., otherwise: bbZ]
-call <Operand>(<Operand>, ...) -> <Place>, return: bbN
+<Place> = <callee>(<Operand>, ...) -> bbN
+drop(<Place>) -> bbN
 return
 unreachable
 ```
 
+A callee is a routine, a routine value (`copy _2`), an operator's trait method (`Add::add`), an object's method looked up at runtime (`call_prop(copy _1, "m", feedback: #0)`), or what an initializer calls (`<Vec(i32) as FromList>::from_list`).
+
+#### Building
+
+Expressions are lowered as rustc lowers THIR: an expression is written into a place, and `if`, `match`, `loop`, blocks, `&&` and `||`, and calls make blocks as they go. A diverging expression leaves the rest of its block unreachable, and unreachable blocks are removed.
+
+- **Operands.** Reading a place copies it if its type is `Copy` and moves out of it otherwise. A `&mut` place passed to a call, or used as a receiver, is reborrowed (`&mut *_1`) rather than moved, as Rust does where a `&mut` is expected.
+- **What HIR desugared** is lowered as AIR checked it: `for` calls `into_iter` and `next`, `?` calls `branch` and `from_residual`, and a range literal is a record of the lang item's type.
+- **Methods.** The routine a method call resolves to, and how many times its receiver was dereferenced to find it, come from AIR, which keeps both for every method call and associated path (`TypeTable::resolved`); the receiver is passed by value, `&` or `&mut` as the method takes `self`. A method AIR doesn't resolve, as on an object or view, is looked up at runtime (`call_prop`).
+- **Operators** on primitive types are rvalues; on other types they call the operator's trait method: arithmetic takes its operands by value, a comparison by reference, and a compound assignment takes `&mut` to its place.
+- **Scopes and drops.** Each block and each statement is a scope. Leaving one, normally or by `break`, `continue` or `return`, drops what it declared that isn't `Copy`, newest first, then frees each local's storage. A temporary lives to the end of its statement, as in Rust. Assigning to a place that isn't `Copy` drops what was there first. Every such `drop` is written whether or not the value was moved; drop elaboration decides.
+- **Patterns.** A pattern becomes candidates, one per alternative of its or-patterns, each a list of tests on places (a discriminant, a `bool`, an equality, a range) and a list of bindings, made only once every test passed, so a failed arm moves nothing. A `match` tries its arms in order. In a guard, a binding reads the matched place through a reference unless it is `Copy`; the arm binds for real once the guard holds, and if it doesn't, the next alternative is tried. Patterns look through references, as AIR types them: a binding under a reference is bound by value, so one that isn't `Copy` is a move out of a borrow.
+- **Closures** are bodies of their own. A `proc` closure captures what its list names, in its mode; a `fn` closure copies whatever outer variable its body reads.
+
+*Assumed:* a call never unwinds, so no block has a cleanup path yet; `match` tests arms one after another rather than through a decision tree; and a closure owns its captures and may move out of them, as a Rust `FnOnce` may.
+
+#### Checks
+
+1. **Exhaustiveness** (Q37.5), while building: each `match` with Rust's usefulness algorithm (Maranget's, as rustc runs it on THIR), with integer and `char` ranges split into the ranges the patterns name. A guarded arm covers nothing. A variant whose payload has no values (`Ok` of a `Result(never, E)`) needs no arm. A `let` pattern without `else`, and a parameter's, must match every value. The report names up to three patterns of values not covered: `` this `match` doesn't cover patterns `Some(Some(false))` and `Some(None)` ``.
+2. **Moves** (Q37.1, step a): a dataflow over **move paths** (a local, or a field or tuple element of one; never through a reference, pointer or index) of what may be set, may not be set, and may have been moved. Reported: a variable used after a move on some path (`` `v` is used after it was moved ``), one read where it may not be set yet, and a value that isn't `Copy` moved out from behind a reference, a pointer or an index. Moving out of a variant's payload moves the whole enum value. Only variables the user named, and a closure's captures, are reported.
+3. **Drop elaboration** (Q37.3), from the same dataflow: a value set on every path to its `drop` is dropped; one set on none isn't; one set on some paths gets a **drop flag**, a `bool` local set where the value is set and cleared where it is moved, and the `drop` runs if the flag says so. A record or tuple some of whose fields were moved out is dropped field by field.
+
+Borrows, NLL-style inside each body with signatures' lifetimes as written, come next, and the gc-effect rule (Q34.1) with them (Q37.1, Q37.2).
+
 #### Example
 
-Illustrative only:
+As the playground's MIR tab shows it:
 
 ```text
 // fn abs(x: i64) -> i64 { if x < 0 { -x } else { x } }
 fn abs(_1: i64) -> i64 {
+    let _2: bool;
+
     bb0: {
         StorageLive(_2);
         _2 = copy _1 < 0;
-        switch move _2 [true: bb1, otherwise: bb2];
+        switch copy _2 [0: bb1, otherwise: bb2];
     }
+
     bb1: {
-        StorageDead(_2);
-        _0 = -copy _1;
-        goto -> bb3;
-    }
-    bb2: {
         StorageDead(_2);
         _0 = copy _1;
         goto -> bb3;
     }
+
+    bb2: {
+        _0 = -copy _1;
+        StorageDead(_2);
+        goto -> bb3;
+    }
+
     bb3: {
+        StorageDead(_1);
         return;
     }
 }
+```
+
+A value moved on one path only gets a drop flag (`_4`):
+
+```text
+// proc maybe(v: Vec(i32), c: bool) { if c { let w = v; } }
+    bb0: {
+        _4 = true;
+        switch copy _2 [0: bb1, otherwise: bb2];
+    }
+    ...
+    bb2: {
+        StorageLive(_3);
+        _3 = move _1;
+        _4 = false;
+        ...
+    bb3: {
+        StorageDead(_2);
+        switch copy _4 [0: bb5, otherwise: bb6];
+    }
+    ...
+    bb6: {
+        drop(_1) -> bb5;
+    }
 ```
 
 ## Not yet designed
@@ -1214,7 +1278,7 @@ These are named in the features above or in [Ingredients](./ingredients.md), but
 - Tiering policy: when to move code from the interpreter to each JIT tier, on-stack replacement, and deoptimization back to the interpreter
 - Feedback vector and inline caches: slot kinds, shapes / hidden classes, invalidation
 - The concurrent collector's implementation: span allocator, mark loop, sweeper
-- Borrow checking. The rules are decided, Rust's ([Q32](./open_questions.md#q32-references-and-moves)): many `&T` or one `&mut T`, values that move, and named lifetimes. How the checker runs them is not: where (on MIR, as rustc does) and how far the first one goes (moves only, or borrows and lifetimes too)
+- Borrow checking past moves. The rules are decided, Rust's ([Q32](./open_questions.md#q32-references-and-moves)), and so is the order ([Q37](./open_questions.md#q37-mir)): moves are checked on MIR now; borrows, NLL-style inside each body with signatures' lifetimes as written, come next, together with the gc-effect rule
 - Type reflection: what is reflectable and how it is represented at runtime
 - Type checking past stage 4: evaluating records, enums and strings while checking ([Q26](./open_questions.md#q26-type-checking))
 - How `core::panicking::catch` and `core::panicking::panic` reach the runtime, which waits for native declarations ([Q28](./open_questions.md#q28-panics-and-cleanup))

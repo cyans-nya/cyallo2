@@ -1,0 +1,93 @@
+//! MIR, the mid-level IR: a control-flow graph for every body, built from
+//! typed AIR.
+//!
+//! 1. **Building** ([`build`](mod@build)): each routine body, `const` value
+//!    and closure becomes basic blocks of statements, with every
+//!    intermediate result in a local. Whether an operand is `copy` or
+//!    `move` comes from AIR's types, and so does whether `.f` is a field at
+//!    a fixed offset or a property looked up at runtime. MIR stays generic
+//!    (Q37.4): a trait member is called as the trait's.
+//! 2. **Exhaustiveness** ([`exhaustive`]): while building, each `match`
+//!    and each `let` pattern is checked with Rust's usefulness algorithm
+//!    (Q37.5).
+//! 3. **Moves** ([`moves`]): a use after a move, a read before a variable
+//!    is set, and a move out from behind a reference or pointer (Q37.1,
+//!    the first step).
+//! 4. **Drop elaboration** ([`drops`]): each `drop` stays, goes, or runs
+//!    only if a drop flag says the value is still there (Q37.3).
+//!
+//! [`print`] writes MIR as text, for people to read. Borrows, and the
+//! gc-effect rule with them, come next (Q37.1, Q37.2).
+
+pub mod build;
+mod dataflow;
+pub mod drops;
+pub mod error;
+pub mod exhaustive;
+pub mod mir;
+pub mod moves;
+pub mod print;
+mod ty;
+
+use cyallo_air::program::FileId;
+use cyallo_air::{Analysis, Program, ThreadError};
+
+pub use error::{Behind, MirError};
+pub use mir::{Body, BodyId, BodyOwner};
+
+/// The MIR of a program, and the problems found building and checking it.
+#[derive(Debug, Default)]
+pub struct Mir {
+    /// Every body, closures after the body they are written in.
+    pub bodies: Vec<Body>,
+    /// Problems found, in source order within each file.
+    pub errors: Vec<MirError>,
+}
+
+impl Mir {
+    /// The bodies written in `file`.
+    pub fn bodies_in(&self, file: FileId) -> impl Iterator<Item = (BodyId, &Body)> {
+        self.bodies
+            .iter()
+            .enumerate()
+            .filter(move |(_, b)| b.file == file)
+            .map(|(i, b)| (BodyId(i as u32), b))
+    }
+}
+
+/// Builds and checks the MIR of every body in `program`: every routine
+/// with a body (but type-building ones, which run while checking), every
+/// `const` value, and every closure in them.
+///
+/// Runs on a thread with the stack the program's options ask for, and
+/// fails only if that thread cannot be started.
+pub fn build(program: &Program, analysis: &Analysis) -> Result<Mir, ThreadError> {
+    program
+        .options()
+        .run(|| build_here(program, analysis, None))
+}
+
+/// [`build`], for the bodies written in `file` only.
+pub fn build_file(
+    program: &Program,
+    analysis: &Analysis,
+    file: FileId,
+) -> Result<Mir, ThreadError> {
+    program
+        .options()
+        .run(|| build_here(program, analysis, Some(file)))
+}
+
+/// [`build`], on the caller's stack.
+fn build_here(program: &Program, analysis: &Analysis, only: Option<FileId>) -> Mir {
+    let mut mir = build::build_all(program, analysis, only);
+    for index in 0..mir.bodies.len() {
+        let body = &mut mir.bodies[index];
+        moves::check(program, analysis, body, &mut mir.errors);
+        drops::elaborate(program, analysis, body);
+    }
+    mir.errors
+        .sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));
+    mir.errors.dedup();
+    mir
+}

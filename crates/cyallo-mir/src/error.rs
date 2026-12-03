@@ -1,0 +1,143 @@
+//! Typed MIR diagnostics: moves and `match` exhaustiveness.
+
+use std::fmt;
+
+use cyallo_air::program::FileId;
+use cyallo_lexer::Span;
+
+/// What a value was moved out from behind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Behind {
+    /// A reference, `&T` or `&mut T`.
+    Reference,
+    /// A `gc`, `rc` or other pointer.
+    Pointer,
+    /// An element of an array or slice.
+    Index,
+}
+
+impl Behind {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Reference => "a reference",
+            Self::Pointer => "a pointer",
+            Self::Index => "an array or slice",
+        }
+    }
+}
+
+/// A problem found while building or checking MIR.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MirError {
+    /// A value used after it was moved, on some path to the use.
+    UseAfterMove {
+        /// The file.
+        file: FileId,
+        /// The use.
+        span: Span,
+        /// The variable, as written.
+        name: String,
+        /// Where it was moved.
+        moved: Span,
+    },
+    /// A variable read where, on some path to the read, it isn't set.
+    Uninitialized {
+        /// The file.
+        file: FileId,
+        /// The read.
+        span: Span,
+        /// The variable, as written.
+        name: String,
+    },
+    /// A value that isn't `Copy` moved out from behind a reference,
+    /// pointer or index, which would leave a hole there.
+    MoveOutOfBorrow {
+        /// The file.
+        file: FileId,
+        /// The move.
+        span: Span,
+        /// What it is behind.
+        behind: Behind,
+        /// Its type, as Cyallo writes it.
+        ty: String,
+    },
+    /// A `match` that doesn't cover every value.
+    NonExhaustive {
+        /// The file.
+        file: FileId,
+        /// The value matched.
+        span: Span,
+        /// Patterns of values no arm covers, as Cyallo writes them.
+        missing: Vec<String>,
+    },
+    /// A `let` pattern, or a parameter's, that some value doesn't match.
+    RefutableLet {
+        /// The file.
+        file: FileId,
+        /// The pattern.
+        span: Span,
+        /// Patterns of values it doesn't match.
+        missing: Vec<String>,
+    },
+}
+
+impl MirError {
+    /// Whether this is a warning. None is yet.
+    pub fn is_warning(&self) -> bool {
+        false
+    }
+
+    /// The file and range the problem is about.
+    pub fn place(&self) -> Option<(FileId, Span)> {
+        match *self {
+            Self::UseAfterMove { file, span, .. }
+            | Self::Uninitialized { file, span, .. }
+            | Self::MoveOutOfBorrow { file, span, .. }
+            | Self::NonExhaustive { file, span, .. }
+            | Self::RefutableLet { file, span, .. } => Some((file, span)),
+        }
+    }
+}
+
+/// `a`, `a and b`, or `a, b, c and 2 more`, each in backticks.
+fn patterns(missing: &[String]) -> String {
+    /// How many patterns a message names before counting the rest.
+    const SHOWN: usize = 3;
+    let quoted: Vec<String> = missing
+        .iter()
+        .take(SHOWN)
+        .map(|m| format!("`{m}`"))
+        .collect();
+    let rest = missing.len().saturating_sub(SHOWN);
+    match (quoted.as_slice(), rest) {
+        ([one], 0) => format!("pattern {one}"),
+        ([init @ .., last], 0) => format!("patterns {} and {last}", init.join(", ")),
+        (shown, rest) => format!("patterns {} and {rest} more", shown.join(", ")),
+    }
+}
+
+impl fmt::Display for MirError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UseAfterMove { name, .. } => write!(f, "`{name}` is used after it was moved"),
+            Self::Uninitialized { name, .. } => {
+                write!(f, "`{name}` is read where it may not be set yet")
+            }
+            Self::MoveOutOfBorrow { behind, ty, .. } => write!(
+                f,
+                "a `{ty}` can't be moved out from behind {}: it isn't `Copy`",
+                behind.describe()
+            ),
+            Self::NonExhaustive { missing, .. } => {
+                write!(f, "this `match` doesn't cover {}", patterns(missing))
+            }
+            Self::RefutableLet { missing, .. } => write!(
+                f,
+                "this pattern must match every value, and doesn't match {}",
+                patterns(missing)
+            ),
+        }
+    }
+}
+
+impl std::error::Error for MirError {}

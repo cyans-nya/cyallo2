@@ -57,6 +57,14 @@ impl Checker<'_, '_, '_> {
             .find(|m| self.cx.lang.decls.get(m.name()) == Some(&def))
     }
 
+    /// Notes whether `ty`, resolved, is `Copy`, for MIR.
+    pub(super) fn record_copy(&mut self, ty: TyId) {
+        if !self.b.table.copy.contains_key(&ty) {
+            let copy = self.has_marker(ty, Marker::Copy);
+            self.b.table.copy.insert(ty, copy);
+        }
+    }
+
     /// True if `ty` has the marker `m`. A type not known yet has it.
     pub(super) fn has_marker(&mut self, ty: TyId, m: Marker) -> bool {
         let ty = self.shallow(ty);

@@ -1,0 +1,187 @@
+//! Closures: each is a body of its own, built when the closure expression
+//! is reached. `_1` is the closure itself, whose fields are its captures;
+//! its parameters follow.
+//!
+//! A `proc` closure captures what its list names, in that order, each in
+//! its mode (by value, `&`, `&mut`, `weak`). A `fn` closure captures by
+//! copy whatever outer variable its body reads, in the order first read.
+//!
+//! *Assumed:* the closure owns its captures and its body may move out of
+//! them, as a Rust `FnOnce` may. Whether a closure can be called more than
+//! once, and so whether that is allowed, is not decided.
+
+use cyallo_air::types::{TyId, TyKind};
+use cyallo_hir::ExprId;
+use cyallo_hir::hir::{CaptureMode, CaptureTarget, Closure, ClosureKind};
+
+use super::Builder;
+use crate::mir::{
+    BodyOwner, Capture, LocalId, LocalKind, LocalName, Operand, Place, Projection, Rvalue,
+};
+
+/// The captures of the closure whose body is being built.
+pub(crate) struct ClosureEnv {
+    /// Each capture: its name, its mode, and its type outside.
+    captures: Vec<(LocalName, CaptureMode, TyId)>,
+}
+
+impl Builder<'_, '_> {
+    /// The closure value `expr`, after building its body.
+    pub(crate) fn closure(&mut self, expr: ExprId, closure: Closure) -> Rvalue {
+        let span = self.cx.hir.expr(expr).span;
+        let listed: Vec<(LocalName, CaptureMode, TyId)> = closure
+            .captures
+            .map(|list| {
+                self.cx
+                    .hir
+                    .list(list)
+                    .iter()
+                    .map(|c| {
+                        let name = match c.target {
+                            CaptureTarget::Ident(sym) => LocalName::Ident(sym),
+                            CaptureTarget::SelfValue => LocalName::SelfValue,
+                        };
+                        (name, c.mode, TyId::NONE)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let parent = self.id;
+        let (body, captures) = {
+            let mut child = Builder::new(
+                self.cx,
+                &mut *self.mir,
+                BodyOwner::Closure { parent, expr },
+                span,
+            );
+            child.env = Some(ClosureEnv { captures: listed });
+            child.closure_body(expr, closure);
+            let captures = child.env.take().map(|e| e.captures).unwrap_or_default();
+            (child.finish(), captures)
+        };
+        let fn_closure = closure.kind == ClosureKind::Fn;
+        let mut operands = Vec::new();
+        for (name, mode, ty) in captures {
+            let place = match name {
+                LocalName::Ident(sym) => match self.names.iter().rev().find(|(s, _)| *s == sym) {
+                    Some(&(_, local)) => Some(Place::local(local)),
+                    None => self.capture(name, ty),
+                },
+                LocalName::SelfValue => match &self.self_place {
+                    Some(p) => Some(p.clone()),
+                    None => self.capture(name, ty),
+                },
+                LocalName::Generated(_) => None,
+            };
+            let operand = match place {
+                None => Operand::Constant(crate::mir::Constant::Error),
+                Some(place) => match mode {
+                    CaptureMode::Ref | CaptureMode::RefMut => {
+                        let temp = self.temp(TyId::NONE, span);
+                        self.assign(
+                            Place::local(temp),
+                            Rvalue::Ref {
+                                mutable: mode == CaptureMode::RefMut,
+                                place,
+                            },
+                            span,
+                        );
+                        Operand::Move(Place::local(temp))
+                    }
+                    CaptureMode::Weak => Operand::Copy(place),
+                    CaptureMode::Value if fn_closure => Operand::Copy(place),
+                    CaptureMode::Value => {
+                        let ty = self.place_ty(&place);
+                        self.read(place, ty)
+                    }
+                },
+            };
+            operands.push(Capture {
+                name,
+                mode,
+                operand,
+            });
+        }
+        Rvalue::Closure {
+            body,
+            captures: operands,
+        }
+    }
+
+    fn closure_body(&mut self, expr: ExprId, closure: Closure) {
+        let ty = self.cx.ty(expr);
+        let (param_tys, ret) = match self.cx.types.kind(ty) {
+            TyKind::Routine { params, ret, .. } => (params.clone(), *ret),
+            _ => (Vec::new(), self.cx.ty(closure.body)),
+        };
+        let span = self.body.span;
+        self.new_local(LocalKind::Return, ret, None, span);
+        let env = self.new_local(LocalKind::Arg, ty, None, span);
+        self.body.locals[env.index()].copy = false;
+        self.body.arg_count = 1;
+        self.push_scope(true);
+        let mut patterns = Vec::new();
+        for (i, param) in self
+            .cx
+            .hir
+            .list(closure.params)
+            .to_vec()
+            .into_iter()
+            .enumerate()
+        {
+            let pty = match self.cx.local_ty(param.pat) {
+                t if t == TyId::NONE => param_tys.get(i).copied().unwrap_or(TyId::NONE),
+                t => t,
+            };
+            let simple = self.simple_binding(param.pat);
+            let local = self.new_local(
+                LocalKind::Arg,
+                pty,
+                simple.map(LocalName::Ident),
+                param.span,
+            );
+            self.body.arg_count += 1;
+            self.scope_local(local);
+            match simple {
+                Some(sym) => {
+                    self.bindings.insert(param.pat, local);
+                    self.names.push((sym, local));
+                }
+                None => patterns.push((param.pat, local, pty)),
+            }
+        }
+        for (pat, local, ty) in patterns {
+            self.irrefutable(pat, Place::local(local), ty, None);
+        }
+        self.into(Place::local(LocalId::RETURN), closure.body);
+        let body_span = self.cx.hir.expr(closure.body).span;
+        self.pop_scope(body_span);
+        let ret = self.return_block;
+        self.goto(ret, body_span);
+    }
+
+    /// Where the closure being built keeps the capture `name`, capturing it
+    /// first if a `fn` closure reads it for the first time. `None` outside
+    /// a closure.
+    pub(crate) fn capture(&mut self, name: LocalName, ty: TyId) -> Option<Place> {
+        let env = self.env.as_mut()?;
+        let index = match env.captures.iter().position(|c| c.0 == name) {
+            Some(i) => i,
+            None => {
+                env.captures.push((name, CaptureMode::Value, ty));
+                env.captures.len() - 1
+            }
+        };
+        let mode = env.captures[index].1;
+        let field = match name {
+            LocalName::Ident(sym) => sym,
+            LocalName::SelfValue => self.cx.symbol("self")?,
+            LocalName::Generated(_) => return None,
+        };
+        let place = Place::local(LocalId(1)).project(Projection::Field(field));
+        Some(match mode {
+            CaptureMode::Ref | CaptureMode::RefMut => place.project(Projection::Deref),
+            CaptureMode::Value | CaptureMode::Weak => place,
+        })
+    }
+}

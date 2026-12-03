@@ -1,6 +1,6 @@
 # Cyallo playground
 
-A web page for looking at what the compiler makes of a piece of source, in the style of the oxc playground. Type on the left. On the right are the tokens, the AST, the HIR, AIR (names resolved), the diagnostics, and the raw report.
+A web page for looking at what the compiler makes of a piece of source, in the style of the oxc playground. Type on the left. On the right are the tokens, the AST, the HIR, AIR (names resolved), MIR, the diagnostics, and the raw report.
 
 ## Running it
 
@@ -29,6 +29,7 @@ cd playground/web && vp install && vp dev
 - **AST:** the tree, with each node's fields and properties. A folded node shows how many children it has. *Text* is the parser's own S-expression dump, and *JSON* is the tree as data.
 - **HIR:** the lowered HIR, for File, Expression and Statements. *Tree* works like the AST tree; *Text* is the HIR crate's S-expression dump, coloured; *JSON* is the tree as data. `<lang X>` is a lang item and `<_n>` a generated binding. With markers on (the switch also shows how many nodes were generated), each generated node shows which desugaring made it (`#for`, `#while`, `#while-let`, `#range`, `#question-mark`). A generated node's range is that of the construct it came from.
 - **AIR:** for a File only. The source is loaded as `main.ya`, with `core` bound as `core`. Every declaration is checked; no `main` is needed. It shows AIR's problems (such as names that don't resolve), every resolved name with what it refers to, and what `core` binds each lang item to. Each section folds. Names are coloured by kind (item, local, type, lang, module, deferred), and the kind buttons above them hide or show a kind. A name whose definition is in the source has a link to it: hovering the link highlights the definition, and clicking it selects it. AIR's problems are not counted in the problem badge: until there is a `std` and a prelude, most programs have some.
+- **MIR:** for a File only, built from the same analysis as AIR. Each routine body, `const` value and closure written in the source is a section with its MIR as text (blocks, locals and the operations coloured), and the problems MIR's checks find come first: a value used after a move, a variable read where it may not be set, a move out from behind a reference or pointer, and a `match` or `let` pattern that doesn't cover every value. Drops are shown elaborated, with drop flags where needed. Hovering a body's place highlights it in the source, and clicking selects it. Like AIR's, these problems are not counted in the problem badge.
 - **Diagnostics:** lexer, parser and HIR problems, with line and column and the line's text.
 - **JSON:** the whole report, with its size and a Copy button.
 
@@ -46,12 +47,13 @@ A syntax tree may be at most 48 levels deep here, far below the language's defau
 
 ## How it is built
 
-- **`wasm/`** is a Rust crate, built for `wasm32-unknown-unknown` with SIMD128 enabled, so the lexer's `u8x16` scans use real vector instructions, and with an 8 MiB stack, since the front end runs on it. Both are set in `wasm/.cargo/config.toml`, which Cargo reads only when run from that folder or below. It is not part of the root workspace (it has its own `[workspace]`). It depends on `cyallo-lexer`, `cyallo-highlight`, `cyallo-parser`, `cyallo-hir` and `cyallo-air` by path and has no other dependencies. It contains no `unsafe` code: it owns both buffers it shares with the page and only hands out their addresses.
+- **`wasm/`** is a Rust crate, built for `wasm32-unknown-unknown` with SIMD128 enabled, so the lexer's `u8x16` scans use real vector instructions, and with an 8 MiB stack, since the front end runs on it. Both are set in `wasm/.cargo/config.toml`, which Cargo reads only when run from that folder or below. It is not part of the root workspace (it has its own `[workspace]`). It depends on `cyallo-lexer`, `cyallo-highlight`, `cyallo-parser`, `cyallo-hir`, `cyallo-air` and `cyallo-mir` by path and has no other dependencies. It contains no `unsafe` code: it owns both buffers it shares with the page and only hands out their addresses.
   - `src/lib.rs`: the four exports. The page calls `input_buffer(len)` and writes the UTF-8 source there, calls `analyze(entry)`, then reads `output_len()` bytes of JSON at `output_ptr()`. `entry` is 0 for tokens only, 1 for an expression, 2 for a type, 3 for a pattern, 4 for statements (a block body) and 5 for a whole file.
   - `src/report.rs`: lexes, parses and lowers to HIR, and writes the report.
   - `src/tree.rs`: turns the parser's typed AST into the generic tree below, so the page needs no code per node kind. The parser crate isn't changed for this: it walks the public AST, as the parser's own printer does.
   - `src/hir_tree.rs`: turns the lowered HIR into the same generic tree. Generated nodes get a `desugaring` prop, lang items a `lang` prop, and generated bindings a `gen` prop: the binding's number, since in HIR a generated binding is a number, not a name. Only the page writes it as `<_n>`.
   - `src/air.rs`: the AIR part of the report.
+  - `src/mir.rs`: the MIR part of the report, built from the same analysis.
   - `src/json.rs`: a small JSON writer, to avoid a serialization dependency.
 - **`web/`** is the page: Svelte 5, shadcn-svelte components, Tailwind CSS and CodeMirror 6, built with Vite+.
   - `wasm-plugin.ts`: builds the WebAssembly module for `vp dev` and `vp build`.
@@ -89,6 +91,10 @@ All offsets are byte offsets into the UTF-8 source.
     lang: { item, target }[],                            // target: what core binds it to, or null
     signatures: { name, kind, text, start, end }[],      // each routine's signature, or what a const is (types, stage 1)
     expansions: { call, result, start, end }[],          // what each type-building call expands to (stage 2)
+  },
+  mir: null | {                                          // for a whole file only
+    errors: { message, start, end, warning }[],          // moves and exhaustiveness
+    bodies: { name, start, end, blocks, locals, text }[],  // each body written in the source, as text
   },
   error: string | null,                                  // the source could not be lexed at all
 }

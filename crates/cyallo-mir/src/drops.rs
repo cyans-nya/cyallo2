@@ -1,0 +1,364 @@
+//! Drop elaboration (Q37.3), as rustc does it: building writes a `drop`
+//! wherever a value's scope ends, moved or not, and this pass decides what
+//! each one does, from the initialization dataflow.
+//!
+//! - A value set on every path to the `drop` is dropped.
+//! - One set on no path isn't: the `drop` goes.
+//! - One set on some paths only is dropped if its **drop flag** says so: a
+//!   `bool` local set to `true` where the value is set and to `false`
+//!   where it is moved.
+//! - A record or tuple some of whose fields were moved out is dropped
+//!   field by field, each field as above.
+//!
+//! [`prune`] tidies a body: it skips blocks that only jump on, and removes
+//! the ones nothing reaches.
+
+use std::collections::HashMap;
+
+use cyallo_air::Analysis;
+use cyallo_air::program::Program;
+use cyallo_air::types::{TyId, TyKind};
+use cyallo_hir::hir::LitKind;
+
+use crate::dataflow::{self, Event, Flow, PathId, State};
+use crate::mir::{
+    BlockData, BlockId, Body, Constant, LocalDecl, LocalId, LocalKind, Operand, Place, Projection,
+    Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
+};
+use crate::ty::{Types, place_ty};
+
+/// What one `drop` becomes: steps run in order.
+enum Step {
+    /// Drops the place.
+    Drop(Place),
+    /// Drops the place if the drop flag of the path says it is there.
+    Flagged(Place, PathId),
+}
+
+/// Elaborates every `drop` in `body`.
+pub fn elaborate(program: &Program, analysis: &Analysis, body: &mut Body) {
+    let types = Types {
+        program,
+        table: &analysis.types,
+    };
+    let flow = dataflow::analyze(body);
+    let mut plans: Vec<(BlockId, Vec<Step>, BlockId)> = Vec::new();
+    for block in body.block_ids() {
+        let data = body.block(block);
+        let TerminatorKind::Drop { place, target } = &data.terminator.kind else {
+            continue;
+        };
+        let mut state = flow.entry[block.index()].clone();
+        for stmt in &data.statements {
+            for e in dataflow::statement_events(&stmt.kind) {
+                state.apply(&flow.paths, &e);
+            }
+        }
+        let mut steps = Vec::new();
+        match flow.paths.lookup(place) {
+            Some(l) if l.through.is_none() && l.exact => {
+                plan(types, body, &flow, &state, place, l.path, &mut steps);
+            }
+            // Through a pointer, or not a path: there to drop.
+            _ => steps.push(Step::Drop(place.clone())),
+        }
+        plans.push((block, steps, *target));
+    }
+    let mut flags: HashMap<PathId, LocalId> = HashMap::new();
+    for (_, steps, _) in &plans {
+        for step in steps {
+            if let Step::Flagged(_, path) = step
+                && !flags.contains_key(path)
+            {
+                let local = LocalId(body.locals.len() as u32);
+                body.locals.push(LocalDecl {
+                    kind: LocalKind::DropFlag,
+                    ty: TyId::NONE,
+                    name: None,
+                    mutable: true,
+                    copy: true,
+                    span: body.span,
+                });
+                flags.insert(*path, local);
+            }
+        }
+    }
+    if !flags.is_empty() {
+        maintain_flags(body, &flow, &flags);
+    }
+    for (block, steps, target) in plans {
+        let span = body.block(block).terminator.span;
+        let mut next = target;
+        for step in steps.into_iter().rev() {
+            let (place, flag) = match step {
+                Step::Drop(place) => (place, None),
+                Step::Flagged(place, path) => (place, flags.get(&path).copied()),
+            };
+            let drop = push_block(
+                body,
+                TerminatorKind::Drop {
+                    place,
+                    target: next,
+                },
+                span,
+            );
+            next = match flag {
+                Some(flag) => push_block(
+                    body,
+                    TerminatorKind::Switch {
+                        discr: Operand::Copy(Place::local(flag)),
+                        targets: vec![(0, next)],
+                        otherwise: drop,
+                    },
+                    span,
+                ),
+                None => drop,
+            };
+        }
+        body.blocks[block.index()].terminator.kind = TerminatorKind::Goto(next);
+    }
+    prune(body);
+}
+
+fn push_block(body: &mut Body, kind: TerminatorKind, span: cyallo_lexer::Span) -> BlockId {
+    let id = BlockId(body.blocks.len() as u32);
+    body.blocks.push(BlockData {
+        statements: Vec::new(),
+        terminator: Terminator { kind, span },
+    });
+    id
+}
+
+/// What dropping `place`, the move path `path`, takes in `state`.
+fn plan(
+    types: Types<'_>,
+    body: &Body,
+    flow: &Flow,
+    state: &State,
+    place: &Place,
+    path: PathId,
+    out: &mut Vec<Step>,
+) {
+    let paths = &flow.paths;
+    let all = paths.with_children(path);
+    let init = |p: PathId| state.maybe_init.contains(p);
+    let uninit = |p: PathId| state.maybe_uninit.contains(p);
+    if all.iter().all(|&p| !uninit(p)) {
+        out.push(Step::Drop(place.clone()));
+        return;
+    }
+    if all.iter().all(|&p| !init(p)) {
+        return;
+    }
+    let uniform = all
+        .iter()
+        .all(|&p| (init(p), uninit(p)) == (init(path), uninit(path)));
+    let fields = fields(types, body, place);
+    if uniform || fields.is_none() {
+        out.push(Step::Flagged(place.clone(), path));
+        return;
+    }
+    // Some fields were moved out: drop the others, one by one.
+    for (step, ty) in fields.unwrap_or_default() {
+        if types.is_copy(ty) {
+            continue;
+        }
+        let field = place.project(step);
+        match paths.lookup(&field) {
+            Some(l) if l.exact && l.path != path => {
+                plan(types, body, flow, state, &field, l.path, out);
+            }
+            _ if !uninit(path) => out.push(Step::Drop(field)),
+            _ if init(path) => out.push(Step::Flagged(field, path)),
+            _ => {}
+        }
+    }
+}
+
+/// The fields of the value at `place`, if it is a tuple or record.
+fn fields(types: Types<'_>, body: &Body, place: &Place) -> Option<Vec<(Projection, TyId)>> {
+    let ty = place_ty(types, body, place);
+    if let TyKind::Tuple(items) = types.kind(ty) {
+        return Some(
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, &t)| (Projection::TupleField(i as u32), t))
+                .collect(),
+        );
+    }
+    if types.variants(ty).is_some() || types.is_dynamic(ty) {
+        return None;
+    }
+    types.fields(ty).map(|f| {
+        f.iter()
+            .map(|f| (Projection::Field(f.name), f.ty))
+            .collect()
+    })
+}
+
+/// Sets each drop flag where its path is set or moved.
+fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>) {
+    let paths = &flow.paths;
+    let set_flag = |local: LocalId, value: bool, span| Statement {
+        kind: StatementKind::Assign(
+            Place::local(local),
+            Rvalue::Use(Operand::Constant(Constant::Lit {
+                kind: LitKind::Bool(value),
+                text: if value { "true" } else { "false" }.into(),
+            })),
+        ),
+        span,
+    };
+    // Which flags an event sets, and to what.
+    let changes = |e: &Event<'_>| -> Vec<(LocalId, bool)> {
+        let (path, value) = match e {
+            Event::Write(place) => match paths.lookup(place) {
+                Some(l) if l.exact && l.through.is_none() => (l.path, true),
+                _ => return Vec::new(),
+            },
+            Event::Read { place, moves: true } => match paths.lookup(place) {
+                Some(l) if l.through.is_none() => (l.path, false),
+                _ => return Vec::new(),
+            },
+            Event::Storage(local) => match paths.of_local(*local) {
+                Some(p) => (p, false),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        };
+        flags
+            .iter()
+            .filter(|(p, _)| paths.is_within(**p, path))
+            .map(|(_, &f)| (f, value))
+            .collect()
+    };
+    let original = body.blocks.len();
+    for b in 0..original {
+        let block = &body.blocks[b];
+        let mut statements = Vec::with_capacity(block.statements.len());
+        for stmt in &block.statements {
+            statements.push(stmt.clone());
+            for e in dataflow::statement_events(&stmt.kind) {
+                for (flag, value) in changes(&e) {
+                    statements.push(set_flag(flag, value, stmt.span));
+                }
+            }
+        }
+        // A branch's moves happen as it starts; what a call sets, once it
+        // returns, on the way to its target.
+        let span = block.terminator.span;
+        let mut after = Vec::new();
+        for e in dataflow::terminator_events(&block.terminator.kind) {
+            for (flag, value) in changes(&e) {
+                match e {
+                    Event::Write(_) => after.push(set_flag(flag, value, span)),
+                    _ => statements.push(set_flag(flag, value, span)),
+                }
+            }
+        }
+        body.blocks[b].statements = statements;
+        if !after.is_empty()
+            && let TerminatorKind::Call {
+                target: Some(target),
+                ..
+            } = body.blocks[b].terminator.kind
+        {
+            let edge = push_block(body, TerminatorKind::Goto(target), span);
+            body.blocks[edge.index()].statements = after;
+            if let TerminatorKind::Call { target: t, .. } = &mut body.blocks[b].terminator.kind {
+                *t = Some(edge);
+            }
+        }
+    }
+    // At the start, a flag says whether its path is an argument.
+    let mut start = Vec::new();
+    let entry = &flow.entry[BlockId::START.index()];
+    let mut sorted: Vec<_> = flags.iter().collect();
+    sorted.sort_by_key(|(_, l)| l.0);
+    for (&path, &flag) in sorted {
+        start.push(set_flag(
+            flag,
+            !entry.maybe_uninit.contains(path),
+            body.span,
+        ));
+    }
+    let first = &mut body.blocks[BlockId::START.index()].statements;
+    start.append(first);
+    *first = start;
+}
+
+/// Skips blocks that are empty and only jump on, then removes the blocks
+/// nothing reaches from `bb0` and numbers the rest in order.
+pub fn prune(body: &mut Body) {
+    let count = body.blocks.len();
+    // Where an empty jump-only block really leads.
+    let forward = |body: &Body, mut b: BlockId| -> BlockId {
+        for _ in 0..count {
+            let data = body.block(b);
+            match data.terminator.kind {
+                TerminatorKind::Goto(next) if data.statements.is_empty() && next != b => b = next,
+                _ => break,
+            }
+        }
+        b
+    };
+    for b in 0..count {
+        let mut kind = body.blocks[b].terminator.kind.clone();
+        for t in kind.successors_mut() {
+            *t = forward(body, *t);
+        }
+        body.blocks[b].terminator.kind = kind;
+    }
+    // A block reached only by a `goto` from one other block joins it.
+    let mut preds = vec![0u32; count];
+    for block in &body.blocks {
+        for t in block.terminator.kind.successors() {
+            preds[t.index()] += 1;
+        }
+    }
+    let mut merged = vec![false; count];
+    for b in 0..count {
+        if merged[b] {
+            continue;
+        }
+        while let TerminatorKind::Goto(next) = body.blocks[b].terminator.kind {
+            let n = next.index();
+            if n == b || n == BlockId::START.index() || preds[n] != 1 || merged[n] {
+                break;
+            }
+            merged[n] = true;
+            let taken = std::mem::take(&mut body.blocks[n].statements);
+            body.blocks[b].statements.extend(taken);
+            body.blocks[b].terminator = body.blocks[n].terminator.clone();
+        }
+    }
+    let start = forward(body, BlockId::START);
+    let mut order = vec![start];
+    let mut seen = vec![false; count];
+    seen[start.index()] = true;
+    let mut i = 0;
+    while i < order.len() {
+        for next in body.block(order[i]).terminator.kind.successors() {
+            if !seen[next.index()] {
+                seen[next.index()] = true;
+                order.push(next);
+            }
+        }
+        i += 1;
+    }
+    let mut renumber = vec![BlockId(u32::MAX); count];
+    for (new, old) in order.iter().enumerate() {
+        renumber[old.index()] = BlockId(new as u32);
+    }
+    let mut blocks: Vec<BlockData> = order
+        .iter()
+        .map(|b| body.blocks[b.index()].clone())
+        .collect();
+    for block in &mut blocks {
+        for t in block.terminator.kind.successors_mut() {
+            *t = renumber[t.index()];
+        }
+    }
+    body.blocks = blocks;
+}

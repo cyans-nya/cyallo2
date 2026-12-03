@@ -307,6 +307,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyallo-mir"
+version = "0.1.0"
+dependencies = [
+ "cyallo-air",
+ "cyallo-hir",
+ "cyallo-lexer",
+]
+
+[[package]]
 name = "cyallo-parser"
 version = "0.1.0"
 dependencies = [

@@ -214,10 +214,12 @@ pub fn analyze(source: &[u8], entry: Entry) -> String {
                 }
                 None => j.null(),
             }
-            j.key("air");
             if entry == Entry::File {
                 crate::air::write_air(&mut j, source);
             } else {
+                j.key("air");
+                j.null();
+                j.key("mir");
                 j.null();
             }
             j.key("error");
@@ -235,6 +237,8 @@ pub fn analyze(source: &[u8], entry: Entry) -> String {
             j.key("hir");
             j.null();
             j.key("air");
+            j.null();
+            j.key("mir");
             j.null();
             j.field_str("error", &error.to_string());
         }
@@ -466,6 +470,25 @@ mod tests {
         );
         let none = analyze(b"1 + 2", Entry::Expression);
         assert!(none.contains(r#""air":null"#), "{none}");
+    }
+
+    /// A whole file gets a MIR report: each body as text, and the problems
+    /// moves and exhaustiveness checks find.
+    #[test]
+    fn whole_files_get_a_mir_report() {
+        let report = analyze(
+            b"fn abs(x: i64) -> i64 { if x < 0 { -x } else { x } }
+              proc twice(o: Option(i32)) { let a = o; let b = o; }",
+            Entry::File,
+        );
+        assert!(report.contains(r#""name":"abs""#), "{report}");
+        assert!(report.contains("_2 = copy _1 < 0;"), "{report}");
+        assert!(
+            report.contains(r#""message":"`o` is used after it was moved""#),
+            "{report}"
+        );
+        let none = analyze(b"1 + 2", Entry::Expression);
+        assert!(none.contains(r#""mir":null"#), "{none}");
     }
 
     /// The playground's examples (`web/src/lib/examples`) parse and lower

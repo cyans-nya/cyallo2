@@ -4,6 +4,7 @@
   import * as Resizable from '$lib/components/ui/resizable'
   import * as Tabs from '$lib/components/ui/tabs'
   import AirView from '$lib/components/playground/AirView.svelte'
+  import MirView from '$lib/components/playground/MirView.svelte'
   import AstView from '$lib/components/playground/AstView.svelte'
   import Diagnostics from '$lib/components/playground/Diagnostics.svelte'
   import Editor from '$lib/components/playground/Editor.svelte'
@@ -88,6 +89,7 @@
             <Tabs.Content value="ast" class="min-h-0 flex-1"><AstView /></Tabs.Content>
             <Tabs.Content value="hir" class="min-h-0 flex-1"><HirView /></Tabs.Content>
             <Tabs.Content value="air" class="min-h-0 flex-1"><AirView /></Tabs.Content>
+            <Tabs.Content value="mir" class="min-h-0 flex-1"><MirView /></Tabs.Content>
             <Tabs.Content value="diagnostics" class="min-h-0 flex-1"><Diagnostics /></Tabs.Content>
             <Tabs.Content value="json" class="min-h-0 flex-1"><ReportJson /></Tabs.Content>
           {:else if playground.error?.kind === 'load'}

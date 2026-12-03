@@ -329,6 +329,24 @@ pub struct TypeTable {
     pub const_types: HashMap<DefId, TyId>,
     /// What each `const` whose value is a computed type evaluated to.
     pub computed: HashMap<DefId, TyId>,
+    /// The routine each method call (`x.m()`) and associated path
+    /// (`Point::new`) in a checked body resolved to, for MIR.
+    pub resolved: HashMap<(FileId, ExprId), Resolved>,
+    /// Whether each type a checked body's expressions and locals have is
+    /// `Copy`, for MIR. A type not known yet counts as `Copy`.
+    pub copy: HashMap<TyId, bool>,
+    /// The type of `self` in each method that takes it.
+    pub self_types: HashMap<DefId, TyId>,
+}
+
+/// What a method call or an associated path resolved to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resolved {
+    /// The routine: a member of an `impl`, or of a trait when the type is
+    /// only known through its bounds.
+    pub def: DefId,
+    /// How many times a method call's receiver was dereferenced to find it.
+    pub derefs: u32,
 }
 
 impl TypeTable {

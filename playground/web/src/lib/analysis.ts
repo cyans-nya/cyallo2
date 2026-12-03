@@ -93,6 +93,27 @@ export interface AirReport {
   expansions: { call: string; result: string; start: number; end: number }[];
 }
 
+/** One body's MIR: a routine's, a `const`'s or a closure's. */
+export interface MirBody {
+  /** `name`, or `outer::{closure#n}`. */
+  name: string;
+  start: number;
+  end: number;
+  blocks: number;
+  locals: number;
+  /** The body as text. */
+  text: string;
+}
+
+/** MIR, for a whole file: built from AIR, then moves and exhaustiveness
+ *  checked and drops elaborated. */
+export interface MirReport {
+  /** Problems in this source. */
+  errors: { message: string; start: number | null; end: number | null; warning: boolean }[];
+  /** Every body written in this source, in order. */
+  bodies: MirBody[];
+}
+
 export interface Report {
   sourceLen: number;
   tokens: Token[];
@@ -104,6 +125,8 @@ export interface Report {
   /** AIR, for a whole file only: the source is loaded as `main.ya` with
    *  `core`. */
   air: AirReport | null;
+  /** MIR, for a whole file only, from the same analysis as `air`. */
+  mir: MirReport | null;
   /** Set when the source could not be lexed at all (for example too large). */
   error: string | null;
 }

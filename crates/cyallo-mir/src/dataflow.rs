@@ -1,0 +1,482 @@
+//! Move paths and the initialization dataflow that move checking and drop
+//! elaboration share, as rustc's `MoveData` and its maybe-init and
+//! maybe-uninit analyses.
+//!
+//! A **move path** is a place that can be moved out of or set on its own:
+//! a local, or a field or tuple element of one, never through a reference
+//! or pointer (`*p`) or an index (`a[i]`), out of which nothing moves. A
+//! variant's payload counts as the whole enum value, so moving out of
+//! `(x as Some).0` moves `x`.
+//!
+//! For each path the analysis knows, at each point, whether it **may be
+//! set**, whether it **may not be set**, and whether it **may have been
+//! moved**: the last tells a use after a move from a read of a variable
+//! never set. Setting a path sets the paths inside it, and moving it moves
+//! them.
+
+use std::collections::HashMap;
+
+use crate::mir::{
+    BlockId, Body, Callee, LocalId, LocalKind, Operand, Place, Projection, Rvalue, StatementKind,
+    TerminatorKind,
+};
+
+/// A move path's index.
+pub(crate) type PathId = usize;
+
+/// One move path.
+#[derive(Debug)]
+pub(crate) struct PathData {
+    pub parent: Option<PathId>,
+    pub children: Vec<PathId>,
+}
+
+/// Every move path of a body.
+#[derive(Debug, Default)]
+pub(crate) struct MovePaths {
+    pub paths: Vec<PathData>,
+    by_place: HashMap<Place, PathId>,
+}
+
+/// Where a place is, as move paths see it.
+#[derive(Clone, Debug)]
+pub(crate) struct Lookup {
+    /// The longest move path the place starts with.
+    pub path: PathId,
+    /// True if the place is exactly that path.
+    pub exact: bool,
+    /// If the place goes through a reference, pointer or index: the
+    /// position of that step in its projection.
+    pub through: Option<usize>,
+}
+
+impl MovePaths {
+    /// The move paths of every place in `body`.
+    pub fn build(body: &Body) -> Self {
+        let mut paths = Self::default();
+        for local in 0..body.locals.len() {
+            paths.add(&Place::local(LocalId(local as u32)));
+        }
+        visit_places(body, &mut |place| {
+            paths.add(place);
+        });
+        paths
+    }
+
+    fn add(&mut self, place: &Place) -> PathId {
+        let mut current = self.root(place.local);
+        let mut prefix = Place::local(place.local);
+        for step in &place.projection {
+            match step {
+                Projection::Field(_) | Projection::TupleField(_) => {}
+                _ => break,
+            }
+            prefix = prefix.project(step.clone());
+            current = match self.by_place.get(&prefix) {
+                Some(&p) => p,
+                None => {
+                    let id = self.paths.len();
+                    self.paths.push(PathData {
+                        parent: Some(current),
+                        children: Vec::new(),
+                    });
+                    self.paths[current].children.push(id);
+                    self.by_place.insert(prefix.clone(), id);
+                    id
+                }
+            };
+        }
+        current
+    }
+
+    fn root(&mut self, local: LocalId) -> PathId {
+        let place = Place::local(local);
+        if let Some(&p) = self.by_place.get(&place) {
+            return p;
+        }
+        let id = self.paths.len();
+        self.paths.push(PathData {
+            parent: None,
+            children: Vec::new(),
+        });
+        self.by_place.insert(place, id);
+        id
+    }
+
+    /// The path of the local itself.
+    pub fn of_local(&self, local: LocalId) -> Option<PathId> {
+        self.by_place.get(&Place::local(local)).copied()
+    }
+
+    pub fn lookup(&self, place: &Place) -> Option<Lookup> {
+        let mut path = self.of_local(place.local)?;
+        let mut prefix = Place::local(place.local);
+        for (i, step) in place.projection.iter().enumerate() {
+            match step {
+                Projection::Field(_) | Projection::TupleField(_) => {
+                    prefix = prefix.project(step.clone());
+                    match self.by_place.get(&prefix) {
+                        Some(&p) => path = p,
+                        None => {
+                            return Some(Lookup {
+                                path,
+                                exact: false,
+                                through: None,
+                            });
+                        }
+                    }
+                }
+                Projection::Downcast { .. } => {
+                    let through = place.projection[i..]
+                        .iter()
+                        .position(|s| matches!(s, Projection::Deref | Projection::Index(_)))
+                        .map(|p| p + i);
+                    return Some(Lookup {
+                        path,
+                        exact: false,
+                        through,
+                    });
+                }
+                Projection::Deref | Projection::Index(_) => {
+                    return Some(Lookup {
+                        path,
+                        exact: false,
+                        through: Some(i),
+                    });
+                }
+            }
+        }
+        Some(Lookup {
+            path,
+            exact: true,
+            through: None,
+        })
+    }
+
+    /// `path` and every path inside it.
+    pub fn with_children(&self, path: PathId) -> Vec<PathId> {
+        let mut out = vec![path];
+        let mut i = 0;
+        while i < out.len() {
+            out.extend(self.paths[out[i]].children.iter().copied());
+            i += 1;
+        }
+        out
+    }
+
+    /// True if `inner` is `outer` or inside it.
+    pub fn is_within(&self, inner: PathId, outer: PathId) -> bool {
+        let mut p = Some(inner);
+        while let Some(q) = p {
+            if q == outer {
+                return true;
+            }
+            p = self.paths[q].parent;
+        }
+        false
+    }
+}
+
+/// Calls `f` on every place a body names.
+fn visit_places(body: &Body, f: &mut impl FnMut(&Place)) {
+    let operand = |op: &Operand, f: &mut dyn FnMut(&Place)| {
+        if let Operand::Copy(p) | Operand::Move(p) = op {
+            f(p);
+        }
+    };
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            match &stmt.kind {
+                StatementKind::Assign(place, value) => {
+                    f(place);
+                    for_rvalue(value, &mut |e| {
+                        if let Event::Read { place, .. } = e {
+                            f(place);
+                        }
+                    });
+                }
+                StatementKind::SetProp { object, value, .. } => {
+                    operand(object, f);
+                    operand(value, f);
+                }
+                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
+            }
+        }
+        match &block.terminator.kind {
+            TerminatorKind::Switch { discr, .. } => operand(discr, f),
+            TerminatorKind::Call {
+                callee, args, dest, ..
+            } => {
+                f(dest);
+                if let Callee::Value(op) | Callee::Prop { object: op, .. } = callee {
+                    operand(op, f);
+                }
+                for a in args {
+                    operand(a, f);
+                }
+            }
+            TerminatorKind::Drop { place, .. } => f(place),
+            _ => {}
+        }
+    }
+}
+
+/// What a statement or branch does to move paths, in order.
+#[derive(Clone, Debug)]
+pub(crate) enum Event<'a> {
+    /// Reads the place (borrows it, copies it, or moves out of it).
+    Read { place: &'a Place, moves: bool },
+    /// Sets the place.
+    Write(&'a Place),
+    /// Frees a local's storage, or gives it fresh storage.
+    Storage(LocalId),
+    /// Runs the destructor of the place, which is then not set.
+    Drop(&'a Place),
+}
+
+fn for_operand<'a>(op: &'a Operand, f: &mut impl FnMut(Event<'a>)) {
+    match op {
+        Operand::Copy(place) => f(Event::Read {
+            place,
+            moves: false,
+        }),
+        Operand::Move(place) => f(Event::Read { place, moves: true }),
+        Operand::Constant(_) => {}
+    }
+}
+
+fn for_rvalue<'a>(value: &'a Rvalue, f: &mut impl FnMut(Event<'a>)) {
+    match value {
+        Rvalue::Use(op)
+        | Rvalue::Unary(_, op)
+        | Rvalue::Cast { operand: op, .. }
+        | Rvalue::Alloc(_, op)
+        | Rvalue::Specialize(op)
+        | Rvalue::GetProp { object: op, .. }
+        | Rvalue::DeleteProp { object: op, .. } => for_operand(op, f),
+        Rvalue::Binary(_, a, b) | Rvalue::Repeat(a, b) => {
+            for_operand(a, f);
+            for_operand(b, f);
+        }
+        Rvalue::Aggregate(_, ops) => ops.iter().for_each(|o| for_operand(o, f)),
+        Rvalue::Closure { captures, .. } => {
+            captures.iter().for_each(|c| for_operand(&c.operand, f));
+        }
+        Rvalue::Ref { place, .. } | Rvalue::Discriminant(place) | Rvalue::Len(place) => {
+            f(Event::Read {
+                place,
+                moves: false,
+            });
+        }
+    }
+}
+
+/// The events of one statement, with its span.
+pub(crate) fn statement_events(kind: &StatementKind) -> Vec<Event<'_>> {
+    let mut out = Vec::new();
+    match kind {
+        StatementKind::Assign(place, value) => {
+            for_rvalue(value, &mut |e| out.push(e));
+            out.push(Event::Write(place));
+        }
+        StatementKind::SetProp { object, value, .. } => {
+            for_operand(object, &mut |e| out.push(e));
+            for_operand(value, &mut |e| out.push(e));
+        }
+        StatementKind::StorageLive(l) | StatementKind::StorageDead(l) => {
+            out.push(Event::Storage(*l));
+        }
+    }
+    out
+}
+
+/// The events of a branch, all of which happen before it goes on.
+pub(crate) fn terminator_events(kind: &TerminatorKind) -> Vec<Event<'_>> {
+    let mut out = Vec::new();
+    match kind {
+        TerminatorKind::Switch { discr, .. } => for_operand(discr, &mut |e| out.push(e)),
+        TerminatorKind::Call {
+            callee, args, dest, ..
+        } => {
+            if let Callee::Value(op) | Callee::Prop { object: op, .. } = callee {
+                for_operand(op, &mut |e| out.push(e));
+            }
+            for a in args {
+                for_operand(a, &mut |e| out.push(e));
+            }
+            out.push(Event::Write(dest));
+        }
+        TerminatorKind::Drop { place, .. } => out.push(Event::Drop(place)),
+        TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => {}
+    }
+    out
+}
+
+/// A set of move paths.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Set(Vec<u64>);
+
+impl Set {
+    fn new(len: usize) -> Self {
+        Self(vec![0; len.div_ceil(64)])
+    }
+
+    pub fn contains(&self, i: usize) -> bool {
+        self.0[i / 64] & (1 << (i % 64)) != 0
+    }
+
+    fn insert(&mut self, i: usize) {
+        self.0[i / 64] |= 1 << (i % 64);
+    }
+
+    fn remove(&mut self, i: usize) {
+        self.0[i / 64] &= !(1 << (i % 64));
+    }
+
+    /// Adds `other`; true if anything changed.
+    fn union(&mut self, other: &Self) -> bool {
+        let mut changed = false;
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            let next = *a | *b;
+            changed |= next != *a;
+            *a = next;
+        }
+        changed
+    }
+}
+
+/// What may be true of every move path at one point.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct State {
+    pub maybe_init: Set,
+    pub maybe_uninit: Set,
+    pub maybe_moved: Set,
+}
+
+impl State {
+    fn new(len: usize) -> Self {
+        Self {
+            maybe_init: Set::new(len),
+            maybe_uninit: Set::new(len),
+            maybe_moved: Set::new(len),
+        }
+    }
+
+    fn join(&mut self, other: &Self) -> bool {
+        let a = self.maybe_init.union(&other.maybe_init);
+        let b = self.maybe_uninit.union(&other.maybe_uninit);
+        let c = self.maybe_moved.union(&other.maybe_moved);
+        a || b || c
+    }
+
+    pub fn set(&mut self, paths: &MovePaths, path: PathId) {
+        for p in paths.with_children(path) {
+            self.maybe_init.insert(p);
+            self.maybe_uninit.remove(p);
+            self.maybe_moved.remove(p);
+        }
+    }
+
+    pub fn unset(&mut self, paths: &MovePaths, path: PathId, moved: bool) {
+        for p in paths.with_children(path) {
+            self.maybe_init.remove(p);
+            self.maybe_uninit.insert(p);
+            if moved {
+                self.maybe_moved.insert(p);
+            } else {
+                self.maybe_moved.remove(p);
+            }
+        }
+    }
+
+    /// Applies one event.
+    pub fn apply(&mut self, paths: &MovePaths, event: &Event<'_>) {
+        match event {
+            Event::Read { place, moves: true } => {
+                if let Some(l) = paths.lookup(place)
+                    && l.through.is_none()
+                {
+                    self.unset(paths, l.path, true);
+                }
+            }
+            Event::Read { .. } => {}
+            Event::Write(place) => {
+                if let Some(l) = paths.lookup(place)
+                    && l.through.is_none()
+                    && l.exact
+                {
+                    self.set(paths, l.path);
+                }
+            }
+            Event::Storage(local) => {
+                if let Some(p) = paths.of_local(*local) {
+                    self.unset(paths, p, false);
+                }
+            }
+            Event::Drop(place) => {
+                if let Some(l) = paths.lookup(place)
+                    && l.through.is_none()
+                {
+                    self.unset(paths, l.path, false);
+                }
+            }
+        }
+    }
+}
+
+/// The state at the start of each block.
+pub(crate) struct Flow {
+    pub paths: MovePaths,
+    pub entry: Vec<State>,
+}
+
+/// Runs the analysis to a fixed point.
+pub(crate) fn analyze(body: &Body) -> Flow {
+    let paths = MovePaths::build(body);
+    let len = paths.paths.len();
+    let mut start = State::new(len);
+    for p in 0..len {
+        start.maybe_uninit.insert(p);
+    }
+    for (i, local) in body.locals.iter().enumerate() {
+        if local.kind == LocalKind::Arg
+            && let Some(p) = paths.of_local(LocalId(i as u32))
+        {
+            start.set(&paths, p);
+        }
+    }
+    let mut entry: Vec<Option<State>> = vec![None; body.blocks.len()];
+    entry[BlockId::START.index()] = Some(start);
+    let mut work: Vec<BlockId> = vec![BlockId::START];
+    while let Some(block) = work.pop() {
+        let Some(mut state) = entry[block.index()].clone() else {
+            continue;
+        };
+        let data = body.block(block);
+        for stmt in &data.statements {
+            for e in statement_events(&stmt.kind) {
+                state.apply(&paths, &e);
+            }
+        }
+        for e in terminator_events(&data.terminator.kind) {
+            state.apply(&paths, &e);
+        }
+        for next in data.terminator.kind.successors() {
+            let changed = match &mut entry[next.index()] {
+                Some(s) => s.join(&state),
+                slot @ None => {
+                    *slot = Some(state.clone());
+                    true
+                }
+            };
+            if changed && !work.contains(&next) {
+                work.push(next);
+            }
+        }
+    }
+    let entry = entry
+        .into_iter()
+        .map(|s| s.unwrap_or_else(|| State::new(len)))
+        .collect();
+    Flow { paths, entry }
+}

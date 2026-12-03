@@ -2,7 +2,7 @@
 name = "cyallo-playground"
 version = "0.1.0"
 edition = "2024"
-description = "WebAssembly entry points for the playground: lexes and parses a source and returns JSON."
+description = "WebAssembly entry points for the playground: lexes, parses and analyses a source and returns JSON."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -12,6 +12,7 @@ cyallo-air = { path = "../../crates/cyallo-air" }
 cyallo-highlight = { path = "../../crates/cyallo-highlight" }
 cyallo-hir = { path = "../../crates/cyallo-hir" }
 cyallo-lexer = { path = "../../crates/cyallo-lexer" }
+cyallo-mir = { path = "../../crates/cyallo-mir" }
 cyallo-parser = { path = "../../crates/cyallo-parser" }
 
 [profile.release]

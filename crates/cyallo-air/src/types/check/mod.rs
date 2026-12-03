@@ -862,6 +862,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
         }
         self.ret = self.self_in(sig.ret);
+        if self.has_self {
+            let self_ty = self.self_value();
+            self.b.table.self_types.insert(self.def, self_ty);
+        }
         let ret = self.ret;
         let found = self.expr(body, Some(ret));
         let span = self.b.program.file(self.file).hir.expr(body).span;
@@ -923,10 +927,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             let ty = self.resolve(ty);
             let count = self.b.program.file(self.file).hir.exprs().len();
             self.b.table.set_expr_type(self.file, count, expr, ty);
+            self.record_copy(ty);
         }
         for (pat, ty) in self.locals.clone() {
             let ty = self.resolve(ty);
             self.b.table.local_types.insert((self.file, pat), ty);
+            self.record_copy(ty);
+        }
+        if let Some(&ty) = self.b.table.self_types.get(&self.def) {
+            let ty = self.resolve(ty);
+            self.b.table.self_types.insert(self.def, ty);
+            self.record_copy(ty);
         }
         for (expr, ty, negative) in std::mem::take(&mut self.literals) {
             let ty = self.resolve(ty);
@@ -2358,12 +2369,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     ) -> TyId {
         let mut step = self.shallow(recv);
         let mut found = None;
+        let mut derefs = 0;
         self.scope = self.member_scope(expr);
         for _ in 0..crate::types::MAX_NESTING {
             if let Some(f) = self.lookup(step, name) {
                 found = Some(f);
                 break;
             }
+            derefs += 1;
             match self.deref_step(step) {
                 Some(next) => step = self.shallow(next),
                 None => break,
@@ -2377,6 +2390,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             return self.no_method(expr, step, name);
         };
+        self.b.table.resolved.insert(
+            (self.file, expr),
+            super::Resolved {
+                def: found.def,
+                derefs,
+            },
+        );
         let Some((self_param, params, ret)) = self.found_signature(&found) else {
             return self.unknown();
         };
@@ -2574,6 +2594,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.scope = None;
         self.report_ambiguous(expr, name);
         if let Some(found) = found {
+            self.b.table.resolved.insert(
+                (self.file, expr),
+                super::Resolved {
+                    def: found.def,
+                    derefs: 0,
+                },
+            );
             let Some((receiver, params, ret)) = self.found_signature(&found) else {
                 return self.unknown();
             };

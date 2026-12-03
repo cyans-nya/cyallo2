@@ -1,0 +1,376 @@
+//! MIR: building, the text form, moves, drops and exhaustiveness.
+
+mod common;
+
+use common::{air_errors, errors, load, text};
+use cyallo_air::DefId;
+use cyallo_air::types::ConstClass;
+use cyallo_hir::hir::ItemKind;
+use cyallo_mir::BodyOwner;
+
+/// MIR problems for `source`, which must have no analysis problem.
+fn mir_errors(source: &str) -> Vec<String> {
+    let (program, analysis, mir) = load(source);
+    assert_eq!(air_errors(&program, &analysis), Vec::<String>::new());
+    errors(&program, &mir)
+}
+
+/// The text of the body named `name` in `main.ya`.
+fn body(source: &str, name: &str) -> String {
+    let (program, analysis, mir) = load(source);
+    let file = common::main_file(&program);
+    let (id, _) = mir
+        .bodies_in(file)
+        .find(|&(id, _)| cyallo_mir::print::body_name(&program, &mir, id) == name)
+        .unwrap_or_else(|| panic!("no body `{name}`"));
+    cyallo_mir::print::body(&program, &analysis, &mir, id)
+}
+
+#[test]
+fn every_body_of_core_and_the_examples_lowers() {
+    let examples = [
+        include_str!("../../../playground/web/src/lib/examples/tour.ya"),
+        include_str!("../../../playground/web/src/lib/examples/generics.ya"),
+        include_str!("../../../playground/web/src/lib/examples/worlds.ya"),
+        include_str!("../../../playground/web/src/lib/examples/desugar.ya"),
+        include_str!("../../../playground/web/src/lib/examples/memory.ya"),
+        include_str!("../../../playground/web/src/lib/examples/closures.ya"),
+        include_str!("../../../playground/web/src/lib/examples/patterns.ya"),
+        include_str!("../../../playground/web/src/lib/examples/recovery.ya"),
+    ];
+    for source in examples {
+        let (program, analysis, mir) = load(source);
+        // Every routine with a body that runs, and every `const` value, has
+        // a body, in `core` and in the example.
+        for (index, file) in program.files.iter().enumerate() {
+            let file_id = cyallo_air::FileId(index as u32);
+            for item in file.hir.item_ids() {
+                let def = DefId {
+                    file: file_id,
+                    item,
+                };
+                let wanted = match file.hir.item(item).kind {
+                    ItemKind::Routine(r) => {
+                        r.body.is_some()
+                            && analysis
+                                .types
+                                .routines
+                                .get(&def)
+                                .is_some_and(|s| !s.builds_type)
+                    }
+                    ItemKind::Const { value: Some(_), .. } => {
+                        analysis.types.consts.get(&def) == Some(&ConstClass::Value)
+                    }
+                    _ => false,
+                };
+                if wanted {
+                    assert!(
+                        mir.bodies.iter().any(|b| matches!(
+                            b.owner,
+                            BodyOwner::Routine(d) | BodyOwner::Const(d) if d == def
+                        )),
+                        "no MIR for an item of {}",
+                        file.path
+                    );
+                }
+            }
+        }
+        // Every block ends where it should, and `core` has no problem.
+        for b in &mir.bodies {
+            assert!(!b.blocks.is_empty());
+        }
+        let in_core: Vec<_> = mir
+            .errors
+            .iter()
+            .filter(|e| {
+                e.place()
+                    .is_some_and(|(f, _)| program.file(f).path != "main.ya")
+            })
+            .collect();
+        assert!(in_core.is_empty(), "{in_core:?}");
+        // The text form covers every body.
+        assert!(!text(&program, &analysis, &mir).contains("bb0: {\n    }"));
+    }
+}
+
+#[test]
+fn text_form_of_a_branch() {
+    let text = body(
+        "fn abs(x: i64) -> i64 { if x < 0 { -x } else { x } }",
+        "abs",
+    );
+    assert_eq!(
+        text,
+        "fn abs(_1: i64) -> i64 {
+    let _2: bool;
+
+    bb0: {
+        StorageLive(_2);
+        _2 = copy _1 < 0;
+        switch copy _2 [0: bb1, otherwise: bb2];
+    }
+
+    bb1: {
+        StorageDead(_2);
+        _0 = copy _1;
+        goto -> bb3;
+    }
+
+    bb2: {
+        _0 = -copy _1;
+        StorageDead(_2);
+        goto -> bb3;
+    }
+
+    bb3: {
+        StorageDead(_1);
+        return;
+    }
+}
+"
+    );
+}
+
+#[test]
+fn a_dynamic_property_is_an_operation_and_a_declared_field_a_place() {
+    let text = body(
+        "proc props(o: gc object { name: i32 }) -> i32 {
+             o.score = 1;
+             o.name
+         }",
+        "props",
+    );
+    assert!(
+        text.contains("set_prop(copy _1, \"score\", 1, feedback: #0);"),
+        "{text}"
+    );
+    assert!(text.contains("_0 = copy (*_1).name;"), "{text}");
+    let text = body(
+        "proc read(v: gc dynamic { name?: i32 }) -> Option(i32) { v.name }",
+        "read",
+    );
+    assert!(
+        text.contains("_0 = get_prop(copy _1, \"name\", feedback: #0);"),
+        "{text}"
+    );
+}
+
+#[test]
+fn desugared_loops_and_question_marks_call_trait_members() {
+    let text = body(
+        "proc sum(n: i32) -> i32 {
+             let mut total = 0;
+             for i in 0..n { total += i; }
+             total
+         }",
+        "sum",
+    );
+    assert!(
+        text.contains("= Range(i32){ start: 0, end: copy _1 };"),
+        "{text}"
+    );
+    assert!(text.contains("= into_iter(move "), "{text}");
+    assert!(text.contains("= next(move "), "{text}");
+    assert!(text.contains("_2 = copy _2 + copy _8;"), "{text}");
+    let text = body(
+        "fn first(o: Option(i32)) -> Option(i32) { let n = o?; Some(n + 1) }",
+        "first",
+    );
+    assert!(text.contains("= branch(move _1) -> bb1;"), "{text}");
+    assert!(text.contains("_0 = from_residual(move "), "{text}");
+}
+
+#[test]
+fn closures_are_bodies_of_their_own() {
+    let source = "proc clos(k: i32) -> i32 {
+                      let f = fn |a: i32| a + k;
+                      f(1)
+                  }";
+    let outer = body(source, "clos");
+    assert!(
+        outer.contains("_2 = clos::{closure#0} [k: copy _1];"),
+        "{outer}"
+    );
+    let inner = body(source, "clos::{closure#0}");
+    assert!(inner.contains("_0 = copy _2 + copy _1.k;"), "{inner}");
+}
+
+#[test]
+fn a_use_after_a_move_is_reported() {
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             proc f(v: Vec(i32)) { let a = v; let b = v; }"
+        ),
+        ["`v`: `v` is used after it was moved"]
+    );
+    // On one path only.
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             proc f(v: Vec(i32), c: bool) { if c { let a = v; } let b = v; }"
+        ),
+        ["`v`: `v` is used after it was moved"]
+    );
+    // In the next turn of a loop.
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             proc f(v: Vec(i32)) { loop { let a = v; } }"
+        ),
+        ["`v`: `v` is used after it was moved"]
+    );
+    // Into a closure that captures it by value.
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             proc f(v: Vec(i32)) { let g = proc [v] || {}; let b = v; }"
+        ),
+        ["`v`: `v` is used after it was moved"]
+    );
+}
+
+#[test]
+fn copies_reassignment_and_other_fields_are_fine() {
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             const Pair = record { a: Vec(i32), b: Vec(i32) };
+             proc copies(n: i32) { let a = n; let b = n; }
+             proc again(v: Vec(i32)) {
+                 let mut w: Vec(i32) = v;
+                 let a = w;
+                 w = Vec::[1];
+                 let b = w;
+             }
+             proc fields(p: Pair) { let x = p.a; let y = p.b; }
+             proc pointers(g: gc Pair) { let a = g; let b = g; }"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_partly_moved_value_is_not_used_whole() {
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             const Pair = record { a: Vec(i32), b: Vec(i32) };
+             proc f(p: Pair) { let x = p.a; let y = p; }"
+        ),
+        ["`p`: `p` is used after it was moved"]
+    );
+}
+
+#[test]
+fn a_read_before_a_set_is_reported() {
+    assert_eq!(
+        mir_errors("proc f(c: bool) -> i32 { let x: i32; if c { x = 1; } x }"),
+        ["`x`: `x` is read where it may not be set yet"]
+    );
+    assert_eq!(
+        mir_errors("proc f(c: bool) -> i32 { let x: i32; if c { x = 1; } else { x = 2; } x }"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn moving_out_from_behind_a_reference_pointer_or_index_is_reported() {
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             const Pair = record { a: Vec(i32), b: Vec(i32) };
+             fn by_ref(r: &Pair) -> Vec(i32) { r.a }
+             proc by_gc(p: gc Pair) -> Vec(i32) { p.a }
+             proc by_index(xs: [2]Vec(i32)) -> Vec(i32) { xs[0] }
+             fn copy_is_fine(r: &(i32, bool)) -> i32 { r.0 }"
+        ),
+        [
+            "`r.a`: a `Vec(i32)` can't be moved out from behind a reference: it isn't `Copy`",
+            "`p.a`: a `Vec(i32)` can't be moved out from behind a pointer: it isn't `Copy`",
+            "`xs[0]`: a `Vec(i32)` can't be moved out from behind an array or slice: it isn't `Copy`",
+        ]
+    );
+}
+
+#[test]
+fn drops_are_elaborated_with_flags() {
+    let source = "use core::vec::Vec;
+                  const Pair = record { a: Vec(i32), b: Vec(i32) };
+                  proc maybe(v: Vec(i32), c: bool) { if c { let w = v; } }
+                  proc always(v: Vec(i32)) { let w = v; }
+                  proc partial(p: Pair) { let x = p.a; }";
+    // Moved on one path: a flag decides.
+    let maybe = body(source, "maybe");
+    assert!(maybe.contains("let mut _4: bool; // drop flag"), "{maybe}");
+    assert!(maybe.contains("_4 = true;"), "{maybe}");
+    assert!(
+        maybe.contains("_3 = move _1;\n        _4 = false;"),
+        "{maybe}"
+    );
+    assert!(maybe.contains("switch copy _4 [0: "), "{maybe}");
+    // Moved on every path: only what it moved to is dropped.
+    let always = body(source, "always");
+    assert!(always.contains("drop(_2)"), "{always}");
+    assert!(!always.contains("drop(_1)"), "{always}");
+    assert!(!always.contains("drop flag"), "{always}");
+    // A field moved out: the other one is dropped alone.
+    let partial = body(source, "partial");
+    assert!(partial.contains("drop(_1.b)"), "{partial}");
+    assert!(!partial.contains("drop(_1)"), "{partial}");
+}
+
+#[test]
+fn a_match_must_cover_every_value() {
+    assert_eq!(
+        mir_errors(
+            "fn option(o: Option(i32)) -> i32 { match o { Some(n) => n } }
+             fn boolean(b: bool) -> i32 { match b { true => 1 } }
+             fn byte(b: u8) -> i32 { match b { 0..=127 => 0 } }
+             fn pair(p: (bool, bool)) -> i32 { match p { (true, _) => 0, (_, true) => 1 } }
+             fn nested(o: Option(Option(bool))) -> i32 {
+                 match o { Some(Some(true)) => 0, None => 1 }
+             }
+             fn guarded(o: Option(i32)) -> i32 { match o { Some(n) if n > 0 => n, None => 0 } }"
+        ),
+        [
+            "`o`: this `match` doesn't cover pattern `None`",
+            "`b`: this `match` doesn't cover pattern `false`",
+            "`b`: this `match` doesn't cover pattern `128..`",
+            "`p`: this `match` doesn't cover pattern `(false, false)`",
+            "`o`: this `match` doesn't cover patterns `Some(Some(false))` and `Some(None)`",
+            "`o`: this `match` doesn't cover pattern `Some(_)`",
+        ]
+    );
+}
+
+#[test]
+fn matches_that_cover_everything_pass() {
+    assert_eq!(
+        mir_errors(
+            "const Shape = enum { Dot, Line: (i32, i32), Box: record { w: i32, h: i32 } };
+             fn shape(s: Shape) -> i32 {
+                 match s { Shape::Dot => 0, Shape::Line(a, _) => a, Shape::Box{ w, .. } => w }
+             }
+             fn byte(b: u8) -> i32 { match b { 0..=127 => 0, 128.. => 1 } }
+             fn wild(n: i32) -> i32 { match n { 0 => 1, _ => 2 } }
+             fn alts(o: Option(bool)) -> i32 { match o { Some(true | false) | None => 0 } }
+             fn by_ref(o: &Option(i32)) -> i32 { match o { Some(n) => n, None => 0 } }
+             const Void = enum {};
+             fn empty(r: Result(i32, Void)) -> i32 { match r { Ok(n) => n } }"
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_let_pattern_must_match_every_value() {
+    assert_eq!(
+        mir_errors(
+            "fn f(o: Option(i32)) -> i32 { let Some(n) = o; n }
+             fn g(o: Option(i32)) -> i32 { let Some(n) = o else { return 0; }; n }
+             fn h(p: (i32, bool)) -> i32 { let (n, _) = p; n }"
+        ),
+        ["`Some(n)`: this pattern must match every value, and doesn't match pattern `None`"]
+    );
+}
