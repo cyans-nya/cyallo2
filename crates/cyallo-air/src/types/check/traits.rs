@@ -35,6 +35,53 @@ use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind};
 /// How deeply bounds are checked inside bounds.
 const MAX_BOUND_DEPTH: u32 = 4;
 
+/// The traits an operator calls (Q35), whose methods may be `proc`s on
+/// data that isn't plain (Q35.4).
+const OPERATOR_TRAITS: [&str; 30] = [
+    "Add",
+    "Sub",
+    "Mul",
+    "Div",
+    "Rem",
+    "BitAnd",
+    "BitOr",
+    "BitXor",
+    "Shl",
+    "Shr",
+    "Neg",
+    "Not",
+    "AddAssign",
+    "SubAssign",
+    "MulAssign",
+    "DivAssign",
+    "RemAssign",
+    "BitAndAssign",
+    "BitOrAssign",
+    "BitXorAssign",
+    "ShlAssign",
+    "ShrAssign",
+    "Index",
+    "IndexMut",
+    "PartialEq",
+    "Eq",
+    "PartialOrd",
+    "Ord",
+    "Deref",
+    "DerefMut",
+];
+
+impl Builder<'_> {
+    /// Checks every trait `impl`'s members against the trait's `fn` or
+    /// `proc`.
+    pub(in crate::types) fn check_impl_members(&mut self, cx: &super::Context<'_>) {
+        for index in 0..self.impls.all.len() {
+            let def = self.impls.all[index].def;
+            let mut checker = Checker::new(self, cx, def, None);
+            checker.check_member_kinds(index);
+        }
+    }
+}
+
 /// One `impl` block.
 #[derive(Clone, Debug)]
 pub(in crate::types) struct ImplEntry {
@@ -906,6 +953,7 @@ impl Checker<'_, '_, '_> {
                 found: crate::program::to_index(args.len()),
             });
         }
+        let mut typed = Vec::with_capacity(args.len());
         for (i, &arg) in args.iter().enumerate() {
             match call.params.get(i) {
                 Some(&p) => {
@@ -913,11 +961,21 @@ impl Checker<'_, '_, '_> {
                     let found = self.expr(arg, Some(p));
                     let span = self.span(arg);
                     self.coerce(found, p, span);
+                    typed.push((arg, found, p));
                 }
                 None => {
                     self.expr(arg, None);
                 }
             }
+        }
+        if self.pure.is_some() {
+            let kind = self
+                .b
+                .table
+                .routines
+                .get(&member)
+                .map_or(crate::types::RoutineKind::Fn, |s| s.kind);
+            self.note_call(expr, None, kind, Some(member), &typed);
         }
         let ret = call.ret;
         self.trait_call_finish(trait_def, member, &call);
@@ -1249,6 +1307,7 @@ impl Checker<'_, '_, '_> {
         left: TyId,
         right: Option<TyId>,
     ) -> Option<TyId> {
+        self.proc_operator = false;
         let trait_def = self.operator_trait(trait_name)?;
         let left = self.shallow(left);
         let output = self.intern_symbol("Output")?;
@@ -1279,10 +1338,101 @@ impl Checker<'_, '_, '_> {
             asked.const_params.insert((trait_def, 0), rhs);
         }
         let (index, inst) = self.impl_for(left, trait_def, &asked)?;
+        // An operator `impl` may be a `proc` (Q35.4); the use reports it
+        // in a pure context.
+        self.proc_operator = self.impl_has_proc(index);
         match self.impl_const(index, output, &inst) {
             Some(t) => Some(t),
             // `PartialEq` and the assignment traits have no `Output`.
             None => Some(self.unit()),
+        }
+    }
+
+    /// True if the `impl` at `index` has a member that is a `proc`.
+    pub(super) fn impl_has_proc(&self, index: usize) -> bool {
+        let entry = &self.b.impls.all[index];
+        entry.members.iter().any(|&item| {
+            self.b
+                .table
+                .routines
+                .get(&DefId {
+                    file: entry.def.file,
+                    item,
+                })
+                .is_some_and(|s| s.kind != crate::types::RoutineKind::Fn)
+        })
+    }
+
+    /// True if the `impl` of `trait_def` for `ty` has a `proc` member.
+    /// Nothing stays bound.
+    pub(super) fn operator_is_proc(&mut self, ty: TyId, trait_def: DefId) -> bool {
+        let mut found = false;
+        self.probe(|c| {
+            found = c
+                .impl_for(ty, trait_def, &Inst::default())
+                .is_some_and(|(index, _)| c.impl_has_proc(index));
+            false
+        });
+        found
+    }
+
+    /// Checks that each member of a trait `impl` keeps the trait's `fn` or
+    /// `proc`. A `fn` may implement a `proc` member, since a `fn` stands
+    /// wherever a `proc` can (Q17.4); an operator's method may be a `proc`
+    /// only on data that isn't plain (Q35.4).
+    pub(super) fn check_member_kinds(&mut self, index: usize) {
+        let entry = self.b.impls.all[index].clone();
+        let Some(trait_def) = entry.trait_def else {
+            return;
+        };
+        let operator = self
+            .cx
+            .lang
+            .decls
+            .iter()
+            .any(|(name, &d)| d == trait_def && OPERATOR_TRAITS.contains(name));
+        for &item in &entry.members {
+            let def = DefId {
+                file: entry.def.file,
+                item,
+            };
+            let ItemKind::Routine(r) = self.b.program.file(def.file).hir.item(item).kind else {
+                continue;
+            };
+            let Some(mine) = self.b.table.routines.get(&def).map(|s| s.kind) else {
+                continue;
+            };
+            let Some(declared) = self.trait_member(trait_def, r.name.name) else {
+                continue;
+            };
+            let Some(theirs) = self.b.table.routines.get(&declared).map(|s| s.kind) else {
+                continue;
+            };
+            if mine == theirs || mine == crate::types::RoutineKind::Fn {
+                continue;
+            }
+            if theirs == crate::types::RoutineKind::Fn && operator {
+                if self.has_marker(entry.self_ty, super::Marker::Plain) {
+                    let shown = self.b.table.display(self.b.program, entry.self_ty);
+                    self.b
+                        .errors
+                        .push(crate::error::AirError::ProcOperatorOnPlain {
+                            file: def.file,
+                            span: r.name.span,
+                            ty: shown,
+                        });
+                }
+                continue;
+            }
+            self.b.errors.push(crate::error::AirError::MemberKind {
+                file: def.file,
+                span: r.name.span,
+                name: self.b.program.name(r.name.name),
+                declared: match theirs {
+                    crate::types::RoutineKind::Fn => "fn",
+                    _ => "proc",
+                },
+            });
         }
     }
 

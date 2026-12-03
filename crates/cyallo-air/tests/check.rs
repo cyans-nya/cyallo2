@@ -323,14 +323,14 @@ fn what_initializers_and_delete_reject() {
              let p = Point::[1];
              let g: gc object { name: bool } = gc .{ name: true };
              delete g.name;
-             let view: &dynamic { a?: i32, b: i32 } = todo();
+             let view: &mut dynamic { a?: i32, b: i32 } = todo();
              let a = delete view.a;
              delete view.b;
              delete view.c;
              let r = Point{ x: 1 };
              delete r.x;
          }
-         proc todo() -> &dynamic { a?: i32, b: i32 } { todo() }",
+         proc todo() -> &mut dynamic { a?: i32, b: i32 } { todo() }",
     );
     assert_eq!(
         errors(&program, &analysis),
@@ -623,5 +623,151 @@ fn hidden_fields_stay_hidden() {
             "`u.bytes`: `Utf8`'s field `bytes` is hidden here",
             "`Utf8{ bytes: Vec::new() }`: a literal can't build `Utf8` here: its field `bytes` is hidden here, so only its own routines, `FromList` or `FromFields` build it",
         ]
+    );
+}
+
+#[test]
+fn frozen_objects_operator_procs_and_record_conversions() {
+    let (program, analysis) = check(
+        "use core::ops::Add;
+         use core::text::Utf8;
+         use core::vec::Vec;
+         const P = record { x: i32 };
+         const Shared = record { n: i32, inner: P };
+         const Text = record { s: gc P };
+         impl Add(Text) for Text { const Output = Text; proc add(self, o: Text) -> Text { self } }
+         impl Add(P) for P { const Output = P; proc add(self, o: P) -> P { self } }
+         const Named = trait { proc run(&self); fn calc(&self) -> i32; };
+         impl Named for P { fn run(&self) {} proc calc(&self) -> i32 { 1 } }
+         fn pure_add(a: Text, b: Text) -> Text { a + b }
+         proc any_add(a: Text, b: Text) -> Text { a + b }
+         proc frozen(f: frozen gc Shared, g: gc Shared) {
+             f.n = 1;
+             f.inner.x = 2;
+             g.n = 3;
+             let r = &mut f.n;
+         }
+         fn to_struct(p: P) -> record { x: i32 } { p }
+         fn from_struct(r: record { x: i32 }) -> P { r }
+         fn wrong(r: record { x: i64 }) -> P { r }
+         fn text(u: Utf8) -> record { bytes: Vec(u8) } { u }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`add`: `P` is plain data, so its operator methods stay `fn`s; a `proc` operator is for data that isn't plain, such as a `gc string`",
+            "`calc`: the trait declares `calc` a `fn`, so its `impl` keeps it one",
+            "`a + b`: a `fn` can't use `+` on `Text`, whose `impl` is a `proc`",
+            "`f.n`: this writes into a `frozen gc Shared` object, whose fields never change once it is made",
+            "`f.inner.x`: this writes into a `frozen gc Shared` object, whose fields never change once it is made",
+            "`f.n`: this writes into a `frozen gc Shared` object, whose fields never change once it is made",
+            "`r`: expected `P`, found `record { x: i64 }`",
+            "`u`: `Utf8` and a structural record convert only where every field is visible, and `bytes` is hidden here",
+        ]
+    );
+}
+
+#[test]
+fn the_review_findings_stay_fixed() {
+    // A `proc` isn't a `fn`, and an `unsafe proc` isn't a `proc` (Q17.4).
+    let (program, analysis) = check(
+        "proc log(x: i32) {}
+         unsafe proc raw() {}
+         fn twice(x: i32) {}
+         fn needs_fn(f: fn(i32)) { f(1); }
+         proc main() {
+             needs_fn(log);
+             let p: proc() = raw;
+             let widened: proc(i32) = twice;
+             let unsafe_ok: unsafe proc() = raw;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`log`: expected `fn(i32) -> ()`, found `proc(i32) -> ()`",
+            "`raw`: expected `proc() -> ()`, found `unsafe proc() -> ()`",
+        ]
+    );
+    // Two types that hold each other: the answer doesn't depend on which
+    // is checked first.
+    for order in [
+        "fn na(a: A) { needs(a); } fn nb(b: B) { needs(b); }",
+        "fn nb(b: B) { needs(b); } fn na(a: A) { needs(a); }",
+    ] {
+        let (program, analysis) = check(&format!(
+            "const A = record {{ b: rc B, s: &i32 }};
+             const B = record {{ a: rc A }};
+             fn needs[T: Owned](x: T) {{}}
+             {order}"
+        ));
+        let mut found = errors(&program, &analysis);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                "`needs`: `A` doesn't implement `Owned`, which `T` requires here",
+                "`needs`: `B` doesn't implement `Owned`, which `T` requires here",
+            ],
+            "{order}"
+        );
+    }
+    // A trait method may call the `proc` it is given; one handed on, by a
+    // local or in a record, stays the caller's.
+    let (program, analysis) = check(
+        "proc log(x: i32) {}
+         const Each = trait { fn each(self, f: proc(i32)); };
+         impl Each for i32 { fn each(self, f: proc(i32)) { f(self); } }
+         const Handler = record { run: proc(i32) };
+         fn bound[T: Each](t: T) { t.each(proc [] |x| { log(x) }); }
+         fn path() { Each::each(1, proc [] |x| { log(x) }); }
+         fn handed[T: Each](t: T, f: proc(i32)) { t.each(f); }
+         fn alias(f: proc(i32)) { let g = f; g(1); }
+         fn call_run(h: Handler) { (h.run)(1); }
+         fn wrap(f: proc(i32)) { call_run(Handler{ run: f }); }
+         fn fresh() { call_run(Handler{ run: proc [] |x| { log(x) } }); }
+         fn big() -> usize { let a = [[0u8; 65536]; 65536]; 1 }
+         const Huge = big();",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`t.each(proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
+            "`Each::each(1, proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
+            "`call_run(Handler{ run: proc [] |x| { log(x) } })`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
+            "`Huge`: evaluating this while checking builds more than 1048576 values",
+        ]
+    );
+}
+
+#[test]
+fn delete_needs_mutable_access() {
+    // Q36.7: through `&mut` or `gc` a view's `?` field may be deleted, and
+    // a record underneath gives `Err(Fixed)` at runtime; through `&` or
+    // `frozen gc` it can't be.
+    let (program, analysis) = check(
+        "const P = record { x: i32, y: i32 };
+         proc main() {
+             let mut p = P{ x: 1, y: 2 };
+             let w: &dynamic { x?: i32 } = &p;
+             let shared = delete w.x;
+             let v: &mut dynamic { x?: i32 } = &mut p;
+             let changed = delete v.x;
+             let o: gc object { name: bool } = gc .{ name: true };
+             let added = delete o.score;
+             let f: frozen gc dynamic { score?: i32, .. } = frozen gc .{ score: 1 };
+             let frozen = delete f.score;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`delete w.x`: `delete` changes what it deletes from, and `&dynamic { x?: i32 }` gives no mutable access; use `&mut` or a `gc` pointer",
+            "`delete f.score`: `delete` changes what it deletes from, and `frozen gc dynamic { score?: i32, .. }` gives no mutable access; use `&mut` or a `gc` pointer",
+        ]
+    );
+    assert_eq!(
+        local(&program, &analysis, "changed"),
+        "Result(Option(i32), Fixed)"
     );
 }

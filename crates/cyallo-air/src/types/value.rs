@@ -33,8 +33,10 @@ use crate::res::{DefId, Local, Res};
 /// How deeply calls may nest while evaluating.
 pub const MAX_CALL_DEPTH: u32 = 256;
 
-/// The most items an array built while evaluating may hold.
-const MAX_ARRAY: u64 = 1 << 16;
+/// The most values the arrays and tuples one evaluation builds may hold in
+/// all, counting nested ones: its memory limit (Q17.5). A placeholder, as
+/// the fuel is, for the host to set.
+pub const MAX_VALUES: u64 = 1 << 20;
 
 /// A value computed while checking.
 #[derive(Clone, Debug, PartialEq)]
@@ -77,6 +79,9 @@ pub(super) enum Stop {
     Fuel,
     /// Calls nested too deeply, reported where evaluation started.
     Depth,
+    /// It built more values than the memory limit allows, reported where
+    /// evaluation started.
+    Memory,
     /// `break`, on its way to its loop.
     Break { label: Option<String>, value: Value },
     /// `continue`, on its way to its loop.
@@ -101,6 +106,9 @@ struct Frame {
 struct Evaluator<'e, 'b> {
     b: &'e mut Builder<'b>,
     fuel: u32,
+    /// The values its arrays and tuples have held, against
+    /// [`MAX_VALUES`].
+    values: u64,
     frames: Vec<Frame>,
 }
 
@@ -214,6 +222,10 @@ impl Builder<'_> {
                 self.report_once(AirError::EvalTooDeep { file, span });
                 None
             }
+            Err(Stop::Memory) => {
+                self.report_once(AirError::EvalMemory { file, span });
+                None
+            }
             Err(Stop::Cannot | Stop::Break { .. } | Stop::Continue { .. }) => None,
         }
     }
@@ -250,6 +262,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         Self {
             b,
             fuel: FUEL,
+            values: 0,
             frames: vec![Frame {
                 def: None,
                 args: Vec::new(),
@@ -423,12 +436,14 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         {
             return Ok(Value::Type(t));
         }
+        self.alloc(items.len() as u64)?;
         Ok(Value::Tuple(self.exprs(file, &items)?))
     }
 
     #[inline(never)]
     fn array(&mut self, file: FileId, items: List<ExprId>) -> Eval {
         let items = self.b.hir(file).list(items).to_vec();
+        self.alloc(items.len() as u64)?;
         Ok(Value::Array(self.exprs(file, &items)?))
     }
 
@@ -436,10 +451,21 @@ impl<'e, 'b> Evaluator<'e, 'b> {
     fn repeat(&mut self, file: FileId, value: ExprId, count: ExprId) -> Eval {
         let value = self.expr(file, value)?;
         let n = self.int(file, count)?;
-        match u64::try_from(n) {
-            Ok(n) if n <= MAX_ARRAY => Ok(Value::Array(vec![value; n as usize])),
-            _ => Err(Stop::Cannot),
+        let Ok(n) = u64::try_from(n) else {
+            return Err(Stop::Cannot);
+        };
+        // Each copy holds as many values as the one repeated.
+        self.alloc(n.saturating_mul(value_size(&value)))?;
+        Ok(Value::Array(vec![value; n as usize]))
+    }
+
+    /// Counts `n` more values against the memory limit.
+    fn alloc(&mut self, n: u64) -> Eval<()> {
+        self.values = self.values.saturating_add(n);
+        if self.values > MAX_VALUES {
+            return Err(Stop::Memory);
         }
+        Ok(())
     }
 
     #[inline(never)]
@@ -1285,6 +1311,16 @@ fn assign_binary(op: cyallo_hir::hir::AssignOp) -> Option<BinaryOp> {
         A::Shl => BinaryOp::Shl,
         A::Shr => BinaryOp::Shr,
     })
+}
+
+/// How many values `value` holds, itself and every one inside it.
+fn value_size(value: &Value) -> u64 {
+    match value {
+        Value::Tuple(items) | Value::Array(items) => {
+            items.iter().map(value_size).fold(1, u64::saturating_add)
+        }
+        _ => 1,
+    }
 }
 
 /// A number or character as a key to order range patterns by.

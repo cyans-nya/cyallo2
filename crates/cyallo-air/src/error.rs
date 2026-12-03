@@ -358,6 +358,64 @@ pub enum AirError {
         /// The enum.
         ty: String,
     },
+    /// `delete` through `&` or `frozen gc` (Q36.7).
+    DeleteNeedsMut {
+        /// The file.
+        file: FileId,
+        /// The `delete`.
+        span: Span,
+        /// What the field is reached through.
+        ty: String,
+    },
+    /// Code run while checking built more than the memory limit allows.
+    EvalMemory {
+        /// The file.
+        file: FileId,
+        /// What was being evaluated.
+        span: Span,
+    },
+    /// A conversion between a named and a structural record where a field
+    /// of the named one is hidden (Q30.3).
+    HiddenConversion {
+        /// The file.
+        file: FileId,
+        /// The value converted.
+        span: Span,
+        /// The hidden field.
+        field: String,
+        /// The named record.
+        ty: String,
+    },
+    /// A write into a `frozen gc` object (Q34.2).
+    FrozenWrite {
+        /// The file.
+        file: FileId,
+        /// What is written to.
+        span: Span,
+        /// The frozen pointer's type.
+        ty: String,
+    },
+    /// A trait member implemented as a `fn` where the trait says `proc`,
+    /// or the other way round.
+    MemberKind {
+        /// The file.
+        file: FileId,
+        /// The member's name in the `impl`.
+        span: Span,
+        /// The member.
+        name: String,
+        /// What the trait declares: `fn` or `proc`.
+        declared: &'static str,
+    },
+    /// A `proc` operator method on plain data (Q35.4).
+    ProcOperatorOnPlain {
+        /// The file.
+        file: FileId,
+        /// The member's name in the `impl`.
+        span: Span,
+        /// The self type.
+        ty: String,
+    },
     /// A call of an `unsafe proc` outside an `unsafe` block.
     UnsafeCall {
         /// The file.
@@ -737,6 +795,12 @@ impl AirError {
             | Self::AmbiguousMethod { file, span, .. }
             | Self::Impure { file, span, .. }
             | Self::UnsafeCall { file, span }
+            | Self::FrozenWrite { file, span, .. }
+            | Self::HiddenConversion { file, span, .. }
+            | Self::EvalMemory { file, span }
+            | Self::DeleteNeedsMut { file, span, .. }
+            | Self::MemberKind { file, span, .. }
+            | Self::ProcOperatorOnPlain { file, span, .. }
             | Self::HiddenField { file, span, .. }
             | Self::CantBuild { file, span, .. }
             | Self::PatternNeedsRest { file, span, .. }
@@ -885,6 +949,31 @@ impl fmt::Display for AirError {
             Self::MatchNeedsCatchAll { ty, .. } => write!(
                 f,
                 "`{ty}` may gain variants (`_`), so a `match` on it here needs a catch-all arm, `_ => ..`"
+            ),
+            Self::DeleteNeedsMut { ty, .. } => write!(
+                f,
+                "`delete` changes what it deletes from, and `{ty}` gives no mutable access; use `&mut` or a `gc` pointer"
+            ),
+            Self::EvalMemory { .. } => write!(
+                f,
+                "evaluating this while checking builds more than {} values",
+                crate::types::MAX_VALUES
+            ),
+            Self::HiddenConversion { field, ty, .. } => write!(
+                f,
+                "`{ty}` and a structural record convert only where every field is visible, and `{field}` is hidden here"
+            ),
+            Self::FrozenWrite { ty, .. } => write!(
+                f,
+                "this writes into a `{ty}` object, whose fields never change once it is made"
+            ),
+            Self::MemberKind { name, declared, .. } => write!(
+                f,
+                "the trait declares `{name}` a `{declared}`, so its `impl` keeps it one"
+            ),
+            Self::ProcOperatorOnPlain { ty, .. } => write!(
+                f,
+                "`{ty}` is plain data, so its operator methods stay `fn`s; a `proc` operator is for data that isn't plain, such as a `gc string`"
             ),
             Self::UnsafeCall { .. } => f.write_str(
                 "this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check"

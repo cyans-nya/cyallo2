@@ -29,6 +29,9 @@ pub(super) enum ViewNote {
     MayBeMissing { field: Symbol, source: TyId },
     /// An optional field a record can never have as written.
     Never { field: Symbol, source: TyId },
+    /// A conversion between a named record and a structural one, where a
+    /// field of the named one is hidden (Q30.3).
+    Hidden { field: Symbol, named: TyId },
 }
 
 impl ViewNote {
@@ -39,6 +42,60 @@ impl ViewNote {
 }
 
 impl Checker<'_, '_, '_> {
+    /// A named record as a structural one with the same fields, or the
+    /// other way round ("Type identity" in the design note, Q26.4): `None`
+    /// if the two aren't one named and one structural record; otherwise
+    /// whether it converts. Every field must be visible here (Q30.3).
+    pub(super) fn record_conversion(&mut self, found: TyId, expected: TyId) -> Option<bool> {
+        let f = self.shallow(found);
+        let e = self.shallow(expected);
+        let structural = |c: &Self, t: TyId| {
+            matches!(
+                c.b.table.kind(t),
+                TyKind::Shape {
+                    kind: ShapeKind::Record,
+                    ..
+                }
+            )
+        };
+        let named = |c: &Self, t: TyId| {
+            matches!(c.b.table.kind(t), TyKind::Named(_) | TyKind::Apply { .. })
+        };
+        let (nominal, other) = if named(self, f) && structural(self, e) {
+            (f, e)
+        } else if structural(self, f) && named(self, e) {
+            (e, f)
+        } else {
+            return None;
+        };
+        let (ShapeKind::Record, mine, _) = self.shape_of(nominal)? else {
+            return None;
+        };
+        let (_, theirs, _) = self.shape_of(other)?;
+        if mine.len() != theirs.len() {
+            return Some(false);
+        }
+        for field in &mine {
+            let Some(match_) = theirs.iter().find(|t| t.name == field.name) else {
+                return Some(false);
+            };
+            if !self.probe(|c| c.unify(field.ty, match_.ty)) {
+                return Some(false);
+            }
+        }
+        let origin = self.origin(nominal)?;
+        for field in &mine {
+            if self.hidden(&origin, field.name) {
+                self.view_notes = vec![ViewNote::Hidden {
+                    field: field.name,
+                    named: nominal,
+                }];
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+
     /// `found` (what a pointer points to) as the view `expected`: `None`
     /// if `expected` is no view or the two are the same type; otherwise
     /// whether it converts, with what to report in `self.view_notes`.
@@ -150,6 +207,15 @@ impl Checker<'_, '_, '_> {
                         span,
                         field: self.b.program.name(field),
                         source: self.shown(source),
+                    }
+                }
+                ViewNote::Hidden { field, named } => {
+                    reported_error = true;
+                    crate::error::AirError::HiddenConversion {
+                        file: self.file,
+                        span,
+                        field: self.b.program.name(field),
+                        ty: self.shown(named),
                     }
                 }
                 ViewNote::Never { field, source } => crate::error::AirError::ViewFieldNever {

@@ -226,6 +226,11 @@ struct Checker<'c, 'b, 'a> {
     arg_types: Vec<TyId>,
     /// The calls a pure context made.
     pending_sites: Vec<purity::Site>,
+    /// True if the operator `impl` last found is a `proc` (Q35.4).
+    proc_operator: bool,
+    /// The shallowest marker computation a provisional answer assumed,
+    /// so a result that relied on an outer one isn't kept.
+    marker_low: usize,
     /// How many `unsafe` blocks are around what is being checked.
     unsafe_depth: u32,
 }
@@ -277,6 +282,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             purity_notes: Vec::new(),
             arg_types: Vec::new(),
             unsafe_depth: 0,
+            proc_operator: false,
+            marker_low: usize::MAX,
             pending_sites: Vec::new(),
         }
     }
@@ -571,19 +578,22 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         .zip(y.clone())
                         .all(|(p, q)| p.name == q.name && self.unify(p.ty, q.ty))
             }
+            // A `fn` and a `proc` are different types; `coerces` lets a `fn`
+            // stand where a `proc` goes, never the other way (Q17.4).
             (
                 TyKind::Routine {
+                    kind: k1,
                     params: p1,
                     ret: r1,
-                    ..
                 },
                 TyKind::Routine {
+                    kind: k2,
                     params: p2,
                     ret: r2,
-                    ..
                 },
             ) => {
-                p1.len() == p2.len()
+                k1 == k2
+                    && p1.len() == p2.len()
                     && p1
                         .clone()
                         .iter()
@@ -747,6 +757,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         {
             return ok;
         }
+        // A named record as a structural one, or the other way round.
+        if let Some(ok) = self.record_conversion(f, e) {
+            return ok;
+        }
         match (kf, ke) {
             (
                 TyKind::Ref {
@@ -782,18 +796,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     inner: y,
                 },
             ) => self.unify(x, y),
+            // A `fn` where a `proc` goes, and either where an `unsafe proc`
+            // goes; never the other way (Q17.4).
             (
                 TyKind::Routine {
-                    kind: RoutineKind::Fn,
+                    kind: k1,
                     params: p1,
                     ret: r1,
                 },
                 TyKind::Routine {
-                    kind: RoutineKind::Proc,
+                    kind: k2,
                     params: p2,
                     ret: r2,
                 },
-            ) => {
+            ) if routine_rank(k1) < routine_rank(k2) => {
                 p1.len() == p2.len()
                     && p1.iter().zip(p2).all(|(p, q)| self.unify(*p, q))
                     && self.unify(r1, r2)
@@ -1075,6 +1091,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Binary { first, rest } => self.binary(first, rest, expected),
             ExprKind::Assign { op, place, value } => {
                 let target = self.expr(place, None);
+                self.check_frozen_write(place);
                 if op == cyallo_hir::hir::AssignOp::Assign {
                     self.expect(value, target);
                 } else {
@@ -1153,7 +1170,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     _ => {
                         let index_ty = self.expr(index, None);
                         match self.operator_output("Index", base_ty, Some(index_ty)) {
-                            Some(out) => out,
+                            Some(out) => {
+                                let span = self.span(expr);
+                                self.note_operator(span, "[]", base_ty);
+                                out
+                            }
                             None => {
                                 let resolved = self.resolve(base_ty);
                                 let ty = self.b.table.display(self.b.program, resolved);
@@ -1323,6 +1344,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         (None, None) => self.fresh(VarKind::Any),
                     };
                     self.pattern(pat, ty);
+                    // `let g = f;` with `f` given: `g` is given too.
+                    if let Some(init) = init {
+                        self.alias_given(pat, init);
+                    }
                     // Like Zig's `var`, a mutable variable needs a type; an
                     // immutable one is a constant, and its literal may stay
                     // a literal (Q26.3).
@@ -1999,6 +2024,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let inner = self.expr(operand, hint);
                 if op == UnaryOp::RefMut {
                     self.note_mut_ref(expr, operand, inner);
+                    self.check_frozen_write(operand);
                 }
                 // `&T` of a type is a type (S38).
                 let shown = self.shallow(inner);
@@ -2583,7 +2609,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn user_operator(&mut self, span: Span, op: BinaryOp, left: TyId, right: TyId) -> TyId {
         let trait_name = operator_trait_name(op);
         match self.operator_output(trait_name, left, Some(right)) {
-            Some(out) => out,
+            Some(out) => {
+                self.note_operator(span, op_text(op), left);
+                out
+            }
             None => {
                 let l = self.shallow(left);
                 if matches!(
@@ -2614,7 +2643,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return self.unknown();
         }
         match self.operator_output(trait_name, ty, None) {
-            Some(out) => out,
+            Some(out) => {
+                let span = self.span(expr);
+                self.note_operator(span, op, ty);
+                out
+            }
             None => {
                 let resolved = self.resolve(ty);
                 let text = self.b.table.display(self.b.program, resolved);
@@ -2650,7 +2683,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return;
         };
         let trait_ty = self.intern(TyKind::Named(trait_def));
-        if !self.implements(t, trait_ty, 0) {
+        if self.implements(t, trait_ty, 0) {
+            if self.pure.is_some() {
+                self.proc_operator = self.operator_is_proc(t, trait_def);
+                self.note_operator(span, op_text(op), t);
+            }
+        } else {
             let resolved = self.resolve(t);
             let text = self.b.table.display(self.b.program, resolved);
             self.b.errors.push(AirError::BadOperand {
@@ -2951,6 +2989,16 @@ fn has_rest(c: &Checker<'_, '_, '_>, pats: &[PatId]) -> bool {
 const INTS: [&str; 12] = [
     "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
 ];
+
+/// How much a kind of routine may do: a routine converts to a kind that
+/// may do more.
+fn routine_rank(kind: RoutineKind) -> u8 {
+    match kind {
+        RoutineKind::Fn => 0,
+        RoutineKind::Proc => 1,
+        RoutineKind::UnsafeProc => 2,
+    }
+}
 
 pub(super) fn is_int(p: &str) -> bool {
     INTS.contains(&p)

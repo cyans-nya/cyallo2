@@ -56,9 +56,18 @@ pub(in crate::types) struct Site {
     context: &'static str,
     /// The routine called.
     callee: DefId,
-    /// Each argument's type, and the caller's parameter it comes from, if
-    /// one: the receiver first for a method.
-    args: Vec<(TyId, Option<u32>)>,
+    /// Each argument, the receiver first for a method, in parts: a literal,
+    /// tuple or array by its pieces, anything else whole.
+    args: Vec<Vec<Part>>,
+}
+
+/// A piece of an argument: its type, and, if what it holds was given to
+/// the caller, the caller's parameters it comes from (none for a closure's
+/// own parameter).
+#[derive(Clone)]
+pub(in crate::types) struct Part {
+    ty: TyId,
+    given: Option<Vec<u32>>,
 }
 
 /// What the purity check keeps between bodies.
@@ -226,14 +235,7 @@ impl Checker<'_, '_, '_> {
         if let Some(callee) = def {
             let args = args
                 .iter()
-                .map(|&(arg, ty, _)| {
-                    let root = self.root_param(arg).or_else(|| {
-                        // A closure's parameter is given too, but has no
-                        // position in the routine.
-                        self.given(arg).then_some(u32::MAX)
-                    });
-                    (ty, root)
-                })
+                .map(|&(arg, ty, _)| self.parts(arg, ty, 0))
                 .collect();
             self.pending_sites.push(Site {
                 file: self.file,
@@ -244,6 +246,148 @@ impl Checker<'_, '_, '_> {
                 args,
             });
         }
+    }
+
+    /// `arg`, of type `ty`, in parts: a literal, tuple or array by its
+    /// pieces, so `Handler{ run: f }` with `f` given is given too.
+    fn parts(&self, arg: ExprId, ty: TyId, depth: u32) -> Vec<Part> {
+        let whole = |c: &Self| {
+            let given = match c.root_param(arg) {
+                Some(index) => Some(vec![index]),
+                // A closure's parameter is given too, but has no position
+                // in the routine.
+                None => c.given(arg).then(Vec::new),
+            };
+            vec![Part { ty, given }]
+        };
+        if depth > crate::types::MAX_NESTING {
+            return whole(self);
+        }
+        let hir = &self.b.program.file(self.file).hir;
+        let pieces: Vec<ExprId> = match hir.expr(arg).kind {
+            ExprKind::Paren(inner) => vec![inner],
+            ExprKind::Tuple(items) | ExprKind::Array(items) => hir.list(items).to_vec(),
+            ExprKind::TypedLiteral { fields, rest, .. }
+            | ExprKind::AnonLiteral { fields, rest } => {
+                let inits = hir.list(fields);
+                // A shorthand field reads a local of its name; one that
+                // isn't a parameter is taken whole.
+                if inits.iter().any(|f| f.value.is_none()) || rest.is_some_and(|r| r.base.is_some())
+                {
+                    return whole(self);
+                }
+                inits.iter().filter_map(|f| f.value).collect()
+            }
+            _ => return whole(self),
+        };
+        let mut out = Vec::new();
+        for piece in pieces {
+            let Some(piece_ty) = self.recorded_type(piece) else {
+                return whole(self);
+            };
+            out.extend(self.parts(piece, piece_ty, depth + 1));
+        }
+        out
+    }
+
+    /// Marks the binding `pat` of `let pat = init` as given when `init` is.
+    pub(super) fn alias_given(&mut self, pat: cyallo_hir::PatId, init: ExprId) {
+        let hir = &self.b.program.file(self.file).hir;
+        if !matches!(
+            hir.pat(pat).kind,
+            cyallo_hir::hir::PatKind::Binding { sub: None, .. }
+        ) {
+            return;
+        }
+        match self.root_param(init) {
+            Some(index) => {
+                self.param_pats.insert(pat, index);
+            }
+            None if self.given(init) => {
+                self.closure_pats.insert(pat);
+            }
+            None => {}
+        }
+    }
+
+    /// Reports, in a pure context, an operator whose `impl` for `ty` is a
+    /// `proc` (Q35.4), as `operator_output` found it.
+    pub(super) fn note_operator(&mut self, span: Span, op: &str, ty: TyId) {
+        if let Some(context) = self.pure
+            && std::mem::take(&mut self.proc_operator)
+        {
+            let shown = self.resolve(ty);
+            let shown = self.b.table.display(self.b.program, shown);
+            self.impure(
+                span,
+                context,
+                format!("use `{op}` on `{shown}`, whose `impl` is a `proc`"),
+            );
+        }
+    }
+
+    /// Reports a write into a `frozen gc` object, whose fields never change
+    /// once it is made (Q34.2): `place` is what an assignment or `&mut`
+    /// writes to, and any pointer it goes through may be frozen.
+    pub(super) fn check_frozen_write(&mut self, place: ExprId) {
+        let hir = &self.b.program.file(self.file).hir;
+        let mut at = place;
+        for _ in 0..crate::types::MAX_NESTING {
+            let base = match hir.expr(at).kind {
+                ExprKind::Paren(inner) => {
+                    at = inner;
+                    continue;
+                }
+                ExprKind::Field { base, .. }
+                | ExprKind::TupleIndex { base, .. }
+                | ExprKind::Index { base, .. } => base,
+                ExprKind::Unary {
+                    op: cyallo_hir::hir::UnaryOp::Deref,
+                    operand,
+                } => operand,
+                _ => return,
+            };
+            if let Some(ty) = self.recorded_type(base)
+                && self.goes_through_frozen(ty)
+            {
+                let shown = self.resolve(ty);
+                let shown = self.b.table.display(self.b.program, shown);
+                self.b.errors.push(AirError::FrozenWrite {
+                    file: self.file,
+                    span: self.span(place),
+                    ty: shown,
+                });
+                return;
+            }
+            at = base;
+        }
+    }
+
+    /// True if reaching a field of a `ty` goes through a `frozen gc`.
+    fn goes_through_frozen(&mut self, ty: TyId) -> bool {
+        let mut t = self.shallow(ty);
+        for _ in 0..crate::types::MAX_NESTING {
+            match self.kind(t) {
+                TyKind::Pointer {
+                    kind: PointerKind::FrozenGc,
+                    ..
+                } => return true,
+                TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => {
+                    t = self.shallow(inner);
+                }
+                _ => return false,
+            }
+        }
+        false
+    }
+
+    /// The type checking gave `expr`, if it has been checked.
+    fn recorded_type(&self, expr: ExprId) -> Option<TyId> {
+        self.exprs
+            .iter()
+            .rev()
+            .find(|&&(e, _)| e == expr)
+            .map(|&(_, ty)| ty)
     }
 
     fn impure(&mut self, span: Span, context: &'static str, why: String) {
@@ -297,8 +441,8 @@ impl Checker<'_, '_, '_> {
             }
         }
         for mut site in std::mem::take(&mut self.pending_sites) {
-            for arg in &mut site.args {
-                arg.0 = self.resolve(arg.0);
+            for part in site.args.iter_mut().flatten() {
+                part.ty = self.resolve(part.ty);
             }
             self.b.purity.sites.push(site);
         }
@@ -374,10 +518,15 @@ impl Checker<'_, '_, '_> {
                     .filter_map(|(_, p)| p)
                     .any(|p| self.holds_proc(p, depth + 1)),
             },
-            TyKind::Apply { .. } => match self.expansion(ty) {
+            TyKind::Apply { args, .. } => match self.expansion(ty) {
                 Some(Expansion::Nominal { body, .. }) => self.holds_proc(body, depth + 1),
                 Some(Expansion::Alias(to)) => self.holds_proc(to, depth + 1),
-                _ => false,
+                // A native type such as `Vec(proc(i32))` holds what it is
+                // given; so may one not expanded.
+                _ => args.into_iter().any(|a| match a {
+                    crate::types::TyArg::Ty(t) => self.holds_proc(t, depth + 1),
+                    _ => false,
+                }),
             },
             _ => false,
         }
@@ -385,6 +534,39 @@ impl Checker<'_, '_, '_> {
 }
 
 impl Builder<'_> {
+    /// The arguments (by position, of `count`) a call of `callee` may call
+    /// something from, in order. A trait's member with no body may be any
+    /// `impl`'s, which may call whatever it is given.
+    fn called_by(&self, callee: DefId, count: usize) -> Vec<u32> {
+        let mut called: Vec<u32> = match self.purity.calls_given.get(&callee) {
+            Some(set) => set.iter().copied().collect(),
+            None => Vec::new(),
+        };
+        if self.trait_declaration(callee) {
+            called = (0..crate::program::to_index(count)).collect();
+        }
+        called.sort_unstable();
+        called
+    }
+
+    /// True if `def` is a trait member written without a body: neither a
+    /// native routine nor a default method.
+    fn trait_declaration(&self, def: DefId) -> bool {
+        let hir = self.hir(def.file);
+        let item = hir.item(def.item);
+        let cyallo_hir::hir::ItemKind::Routine(r) = item.kind else {
+            return false;
+        };
+        r.body.is_none()
+            && !hir.list(item.attrs).iter().any(|attr| {
+                matches!(
+                    hir.list(attr.path.segments),
+                    [segment] if matches!(segment.name, cyallo_hir::hir::SegmentName::Ident(n)
+                        if self.program.name(n) == "native")
+                )
+            })
+    }
+
     /// Decides the calls made in pure contexts, once every body is
     /// checked: which parameters each `fn` calls something from, through
     /// the `fn`s it hands them to, then which calls run a `proc`.
@@ -393,20 +575,20 @@ impl Builder<'_> {
         loop {
             let mut changed = false;
             for site in &sites {
-                let Some(called) = self.purity.calls_given.get(&site.callee).cloned() else {
-                    continue;
-                };
-                for index in called {
-                    if let Some(&(_, Some(root))) = site.args.get(index as usize)
-                        && root != u32::MAX
-                        && self
+                for index in self.called_by(site.callee, site.args.len()) {
+                    let Some(parts) = site.args.get(index as usize) else {
+                        continue;
+                    };
+                    for root in parts.iter().filter_map(|p| p.given.as_ref()).flatten() {
+                        if self
                             .purity
                             .calls_given
                             .entry(site.caller)
                             .or_default()
-                            .insert(root)
-                    {
-                        changed = true;
+                            .insert(*root)
+                        {
+                            changed = true;
+                        }
                     }
                 }
             }
@@ -415,20 +597,16 @@ impl Builder<'_> {
             }
         }
         for site in &sites {
-            let Some(called) = self.purity.calls_given.get(&site.callee).cloned() else {
-                continue;
-            };
-            let mut called: Vec<u32> = called.into_iter().collect();
-            called.sort_unstable();
-            for index in called {
-                let Some(&(ty, root)) = site.args.get(index as usize) else {
+            for index in self.called_by(site.callee, site.args.len()) {
+                let Some(parts) = site.args.get(index as usize) else {
                     continue;
                 };
-                if root.is_some() {
-                    continue;
-                }
                 let mut checker = Checker::new(self, cx, site.caller, None);
-                if checker.holds_proc(ty, 0) {
+                // A part the caller wasn't given that holds a `proc`.
+                let runs = parts
+                    .iter()
+                    .any(|p| p.given.is_none() && checker.holds_proc(p.ty, 0));
+                if runs {
                     self.errors.push(AirError::Impure {
                         file: site.file,
                         span: site.span,

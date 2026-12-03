@@ -190,20 +190,31 @@ impl Checker<'_, '_, '_> {
     /// The type of the field `name` that `delete` removes from a value of
     /// type `base`, reporting a field that can't be deleted.
     fn deleted_field(&mut self, expr: ExprId, base: TyId, name: cyallo_lexer::Symbol) -> TyId {
-        // Through references and pointers, to the object or view.
+        // Through references and pointers, to the object or view. The last
+        // of them decides whether it may be changed: `&mut` and the `gc` and
+        // `rc` pointers may, `&` and `frozen gc` may not (Q36.7).
         let mut ty = self.shallow(base);
+        let mut mutable = None;
         for _ in 0..crate::types::MAX_NESTING {
             match self.kind(ty) {
-                TyKind::Ref { inner, .. }
-                | TyKind::Pointer {
+                TyKind::Ref {
+                    inner, mutable: m, ..
+                } => {
+                    mutable = Some(m);
+                    ty = self.shallow(inner);
+                }
+                TyKind::Pointer {
                     kind:
-                        PointerKind::Gc
+                        kind @ (PointerKind::Gc
                         | PointerKind::Rc
                         | PointerKind::PinnedGc
                         | PointerKind::IndirectGc
-                        | PointerKind::FrozenGc,
+                        | PointerKind::FrozenGc),
                     inner,
-                } => ty = self.shallow(inner),
+                } => {
+                    mutable = Some(kind != PointerKind::FrozenGc);
+                    ty = self.shallow(inner);
+                }
                 _ => break,
             }
         }
@@ -237,6 +248,15 @@ impl Checker<'_, '_, '_> {
                 span: self.span(expr),
                 ty: self.b.table.display(self.b.program, resolved),
                 name: self.b.program.name(name),
+            });
+        } else if mutable == Some(false) {
+            // A record under a view is only known at runtime, where it
+            // gives `Err(Fixed)`; what the compiler sees is the access.
+            let resolved = self.resolve(base);
+            self.b.errors.push(AirError::DeleteNeedsMut {
+                file: self.file,
+                span: self.span(expr),
+                ty: self.b.table.display(self.b.program, resolved),
             });
         }
         field

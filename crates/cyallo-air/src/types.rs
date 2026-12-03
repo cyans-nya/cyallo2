@@ -35,7 +35,7 @@ mod value;
 
 use eval::children as eval_children;
 pub use eval::{Expansion, FUEL, MAX_NESTING};
-pub use value::{MAX_CALL_DEPTH, Value};
+pub use value::{MAX_CALL_DEPTH, MAX_VALUES, Value};
 
 /// A type in a [`TypeTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -731,6 +731,17 @@ pub fn build(
         marking: check::Marking::default(),
         purity: check::Purity::default(),
         module_map: HashMap::default(),
+        file_components: {
+            let mut by_file = vec![None; program.files.len()];
+            for module in &program.modules {
+                if let Some(slot) = by_file.get_mut(module.file.0 as usize)
+                    && slot.is_none()
+                {
+                    *slot = Some(module.component);
+                }
+            }
+            by_file
+        },
     };
     builder.table.intern(TyKind::Error);
     builder.unit_id = builder.table.intern(TyKind::Tuple(Vec::new()));
@@ -761,6 +772,7 @@ pub fn build(
     let cx = check::Context { lang, jumps };
     builder.check_bodies(&cx);
     builder.check_impure_calls(&cx);
+    builder.check_impl_members(&cx);
     builder.check_markers(&cx);
     let table = builder.table;
     // The sweep runs backwards; report in source order.
@@ -814,6 +826,8 @@ struct Builder<'a> {
     purity: check::Purity,
     /// The module each item is in, built when first needed.
     module_map: HashMap<DefId, crate::program::ModuleId>,
+    /// The component each file belongs to, by file.
+    file_components: Vec<Option<crate::program::ComponentId>>,
 }
 
 impl Builder<'_> {

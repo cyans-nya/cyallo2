@@ -9,7 +9,7 @@
 //! away, as Rust's auto traits are coinductive.
 
 use cyallo_hir::hir::{ItemKind, ShapeKind};
-use rustc_hash::FxHashSet as HashSet;
+use rustc_hash::FxHashMap as HashMap;
 
 use super::{Checker, Context};
 use crate::error::AirError;
@@ -65,13 +65,23 @@ impl Checker<'_, '_, '_> {
             return known;
         }
         // Coinductive: a type that contains itself has the marker unless
-        // something else in it takes it away.
-        if !self.b.marking.insert((ty, m)) {
+        // something else in it takes it away. That "yes" is provisional
+        // while the type it assumes is still being worked out.
+        if let Some(&depth) = self.b.marking.get(&(ty, m)) {
+            self.marker_low = self.marker_low.min(depth);
             return true;
         }
+        let depth = self.b.marking.len();
+        self.b.marking.insert((ty, m), depth);
+        let outer_low = std::mem::replace(&mut self.marker_low, usize::MAX);
         let found = self.compute_marker(ty, m);
         self.b.marking.remove(&(ty, m));
-        if cacheable {
+        let low = self.marker_low;
+        self.marker_low = outer_low.min(low);
+        // A "no" is final. A "yes" is final only if every assumption it
+        // made was about this type or one inside it; one about a type
+        // around it may still turn out wrong.
+        if cacheable && (!found || low >= depth) {
             self.b.marker_cache.insert((ty, m), found);
         }
         found
@@ -303,11 +313,7 @@ impl Builder<'_> {
         &self,
         file: FileId,
     ) -> Option<crate::program::ComponentId> {
-        self.program
-            .modules
-            .iter()
-            .find(|m| m.file == file)
-            .map(|m| m.component)
+        self.file_components.get(file.0 as usize).copied().flatten()
     }
 }
 
@@ -337,5 +343,6 @@ impl Checker<'_, '_, '_> {
     }
 }
 
-/// The set of (type, marker) pairs being computed, for recursive types.
-pub(in crate::types) type Marking = HashSet<(TyId, Marker)>;
+/// The (type, marker) pairs being computed, for recursive types, each with
+/// how deep it is.
+pub(in crate::types) type Marking = HashMap<(TyId, Marker), usize>;
