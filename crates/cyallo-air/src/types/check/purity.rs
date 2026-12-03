@@ -17,7 +17,7 @@
 //! generic `fn` that mutates a `T` needs `T: Plain`.
 
 use cyallo_hir::ExprId;
-use cyallo_hir::hir::{ExprKind, ShapeKind};
+use cyallo_hir::hir::{ExprKind, FieldInit, ShapeKind};
 use cyallo_lexer::Span;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -233,9 +233,15 @@ impl Checker<'_, '_, '_> {
             }
         }
         if let Some(callee) = def {
+            // Kept with the site until purity is checked, so one list per
+            // argument is a result, not a temporary.
             let args = args
                 .iter()
-                .map(|&(arg, ty, _)| self.parts(arg, ty, 0))
+                .map(|&(arg, ty, _)| {
+                    let mut parts = Vec::new();
+                    self.parts(arg, ty, 0, &mut parts);
+                    parts
+                })
                 .collect();
             self.pending_sites.push(Site {
                 file: self.file,
@@ -249,8 +255,10 @@ impl Checker<'_, '_, '_> {
     }
 
     /// `arg`, of type `ty`, in parts: a literal, tuple or array by its
-    /// pieces, so `Handler{ run: f }` with `f` given is given too.
-    fn parts(&self, arg: ExprId, ty: TyId, depth: u32) -> Vec<Part> {
+    /// pieces, so `Handler{ run: f }` with `f` given is given too. The
+    /// parts go to `out`.
+    fn parts(&self, arg: ExprId, ty: TyId, depth: u32, out: &mut impl Extend<Part>) {
+        // The argument as one part.
         let whole = |c: &Self| {
             let given = match c.root_param(arg) {
                 Some(index) => Some(vec![index]),
@@ -258,36 +266,48 @@ impl Checker<'_, '_, '_> {
                 // in the routine.
                 None => c.given(arg).then(Vec::new),
             };
-            vec![Part { ty, given }]
+            Part { ty, given }
         };
         if depth > crate::types::MAX_NESTING {
-            return whole(self);
+            return out.extend([whole(self)]);
         }
         let hir = &self.b.program.file(self.file).hir;
-        let pieces: Vec<ExprId> = match hir.expr(arg).kind {
-            ExprKind::Paren(inner) => vec![inner],
-            ExprKind::Tuple(items) | ExprKind::Array(items) => hir.list(items).to_vec(),
-            ExprKind::TypedLiteral { fields, rest, .. }
-            | ExprKind::AnonLiteral { fields, rest } => {
-                let inits = hir.list(fields);
-                // A shorthand field reads a local of its name; one that
-                // isn't a parameter is taken whole.
-                if inits.iter().any(|f| f.value.is_none()) || rest.is_some_and(|r| r.base.is_some())
-                {
-                    return whole(self);
+        // The pieces are in at most one of these.
+        let (inner, items, inits): (Option<ExprId>, &[ExprId], &[FieldInit]) =
+            match hir.expr(arg).kind {
+                ExprKind::Paren(inner) => (Some(inner), &[], &[]),
+                ExprKind::Tuple(items) | ExprKind::Array(items) => (None, hir.list(items), &[]),
+                ExprKind::TypedLiteral { fields, rest, .. }
+                | ExprKind::AnonLiteral { fields, rest } => {
+                    let inits = hir.list(fields);
+                    // A shorthand field reads a local of its name; one that
+                    // isn't a parameter is taken whole.
+                    if inits.iter().any(|f| f.value.is_none())
+                        || rest.is_some_and(|r| r.base.is_some())
+                    {
+                        return out.extend([whole(self)]);
+                    }
+                    (None, &[], inits)
                 }
-                inits.iter().filter_map(|f| f.value).collect()
-            }
-            _ => return whole(self),
-        };
-        let mut out = Vec::new();
-        for piece in pieces {
-            let Some(piece_ty) = self.recorded_type(piece) else {
-                return whole(self);
+                _ => return out.extend([whole(self)]),
             };
-            out.extend(self.parts(piece, piece_ty, depth + 1));
+        let pieces = inner
+            .into_iter()
+            .chain(items.iter().copied())
+            .chain(inits.iter().filter_map(|f| f.value));
+        // Checked first: a piece without a type makes the whole argument
+        // one part, and parts already handed to `out` can't be taken back.
+        if pieces
+            .clone()
+            .any(|piece| self.recorded_type(piece).is_none())
+        {
+            return out.extend([whole(self)]);
         }
-        out
+        for piece in pieces {
+            if let Some(piece_ty) = self.recorded_type(piece) {
+                self.parts(piece, piece_ty, depth + 1, out);
+            }
+        }
     }
 
     /// Marks the binding `pat` of `let pat = init` as given when `init` is.
@@ -606,6 +626,8 @@ impl Builder<'_> {
                 let runs = parts
                     .iter()
                     .any(|p| p.given.is_none() && checker.holds_proc(p.ty, 0));
+                // Gives its buffers back to the builder, which is used next.
+                drop(checker);
                 if runs {
                     self.errors.push(AirError::Impure {
                         file: site.file,

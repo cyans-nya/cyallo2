@@ -305,6 +305,7 @@ impl Printer<'_> {
             TypeKind::Pointer { kind, inner } => self.node_type(pointer_head(kind), &[inner]),
             TypeKind::Dyn(inner) => self.node_type("dyn", &[inner]),
             TypeKind::Bounds(bounds) => self.node_type("+", hir.list(bounds)),
+            TypeKind::Maybe(inner) => self.node_type("?", &[inner]),
             TypeKind::World(entries) => {
                 self.open("world", None);
                 for entry in hir.list(entries) {

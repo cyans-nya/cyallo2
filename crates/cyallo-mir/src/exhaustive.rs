@@ -14,6 +14,7 @@
 //! wildcard and the algorithm only asks which values a matrix misses.
 
 use cyallo_air::LangTarget;
+use cyallo_air::prim::Prim;
 use cyallo_air::res::Res;
 use cyallo_air::types::{TyId, TyKind};
 use cyallo_hir::PatId;
@@ -158,20 +159,20 @@ impl<'a> Checker<'a> {
             }
             PatKind::Path(path) => self.path(pat, Some(path), ty),
             PatKind::Tuple(items) => {
-                let items = self.cx.hir.list(items).to_vec();
+                let items = self.cx.hir.list(items);
                 let tys = match self.cx.types.kind(ty) {
                     TyKind::Tuple(tys) => tys.clone(),
                     _ => return Pat::Wild,
                 };
-                Pat::Ctor(Ctor::Single, self.positional(&items, &tys))
+                Pat::Ctor(Ctor::Single, self.positional(items, &tys))
             }
             PatKind::TupleStruct { path, elems } => {
                 let Some(index) = self.variant(pat, path, ty) else {
                     return Pat::Wild;
                 };
-                let elems = self.cx.hir.list(elems).to_vec();
+                let elems = self.cx.hir.list(elems);
                 let payload = self.cx.types.payload(ty, index);
-                let fields = match (payload, elems.as_slice()) {
+                let fields = match (payload, elems) {
                     (None, _) => Vec::new(),
                     (Some(p), [one]) if !self.is_rest(*one) => vec![self.lower(*one, p)],
                     (Some(p), many) => {
@@ -186,21 +187,21 @@ impl<'a> Checker<'a> {
                 Pat::Ctor(Ctor::Variant(index), fields)
             }
             PatKind::Struct { path, fields, .. } => {
-                let fields = self.cx.hir.list(fields).to_vec();
+                let fields = self.cx.hir.list(fields);
                 match self.variant(pat, path, ty) {
                     Some(index) => {
                         let fields = match self.cx.types.payload(ty, index) {
-                            Some(p) => vec![self.record(&fields, self.strip(p))],
+                            Some(p) => vec![self.record(fields, self.strip(p))],
                             None => Vec::new(),
                         };
                         Pat::Ctor(Ctor::Variant(index), fields)
                     }
-                    None => self.record(&fields, ty),
+                    None => self.record(fields, ty),
                 }
             }
             PatKind::AnonStruct { fields, .. } => {
-                let fields = self.cx.hir.list(fields).to_vec();
-                self.record(&fields, ty)
+                let fields = self.cx.hir.list(fields);
+                self.record(fields, ty)
             }
         }
     }
@@ -309,16 +310,14 @@ impl<'a> Checker<'a> {
     /// The smallest and largest value of an integer or `char` type.
     fn int_range(&self, ty: TyId) -> Option<(i128, i128)> {
         let prim = self.cx.types.prim(ty)?;
-        let bits = match prim {
-            "char" => return Some((0, 0x10_FFFF)),
-            "i8" | "u8" => 8,
-            "i16" | "u16" => 16,
-            "i32" | "u32" => 32,
-            "i64" | "u64" | "isize" | "usize" => 64,
-            "i128" | "u128" => 128,
-            _ => return None,
-        };
-        Some(if prim.starts_with('i') {
+        if prim == Prim::Char {
+            return Some((0, 0x10_FFFF));
+        }
+        if !prim.is_int() {
+            return None;
+        }
+        let bits = prim.bits();
+        Some(if prim.is_signed() {
             let max = if bits == 128 {
                 i128::MAX
             } else {
@@ -348,8 +347,8 @@ impl<'a> Checker<'a> {
             return Universe::Single;
         }
         match self.cx.types.kind(ty) {
-            TyKind::Prim("bool") => Universe::Bool,
-            TyKind::Prim("char") => Universe::Ranges(vec![(0, 0xD7FF), (0xE000, 0x10_FFFF)]),
+            TyKind::Prim(Prim::Bool) => Universe::Bool,
+            TyKind::Prim(Prim::Char) => Universe::Ranges(vec![(0, 0xD7FF), (0xE000, 0x10_FFFF)]),
             TyKind::Tuple(_) => Universe::Single,
             _ => match self.int_range(ty) {
                 Some(range) => Universe::Ranges(vec![range]),
@@ -374,7 +373,7 @@ impl<'a> Checker<'a> {
             return fields.iter().any(|f| self.uninhabited(f.ty, depth + 1));
         }
         match self.cx.types.kind(ty) {
-            TyKind::Prim("never") => true,
+            TyKind::Prim(Prim::Never) => true,
             TyKind::Tuple(items) => items.iter().any(|&t| self.uninhabited(t, depth + 1)),
             _ => false,
         }
@@ -590,17 +589,17 @@ impl<'a> Checker<'a> {
     }
 
     fn show_range(&self, lo: i128, hi: i128, ty: TyId) -> String {
-        let prim = self.cx.types.prim(ty).unwrap_or("");
+        let prim = self.cx.types.prim(ty);
         let (min, max) = self.int_range(ty).unwrap_or((i128::MIN, i128::MAX));
         let one = |v: i128| -> String {
-            if prim == "char" {
+            if prim == Some(Prim::Char) {
                 return char::from_u32(v as u32)
                     .map_or_else(|| format!("'\\u{{{v:x}}}'"), |c| format!("{c:?}"));
             }
             if v == min && v != 0 {
-                format!("{prim}::MIN")
+                format!("{}::MIN", prim.map_or("", Prim::name))
             } else if v == max {
-                format!("{prim}::MAX")
+                format!("{}::MAX", prim.map_or("", Prim::name))
             } else {
                 v.to_string()
             }

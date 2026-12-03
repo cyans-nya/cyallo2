@@ -1,0 +1,348 @@
+//! Cyallo programs, lowered from MIR to bytecode and run.
+
+use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
+use cyallo_bytecode::lower::{Lowered, lower};
+use cyallo_interp::{Trap, Vm};
+
+/// Loads `source` as `main.ya`, checks it, and lowers what it can.
+fn lowered(source: &str) -> (Program, Lowered) {
+    let loader = MemoryLoader::new().file("main.ya", source);
+    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
+    root.expect("the entry file loads");
+    let analysis = analyze(&program).expect("a thread starts");
+    let problems: Vec<String> = analysis
+        .errors
+        .iter()
+        .filter(|e| !e.is_warning())
+        .filter(|e| {
+            e.place()
+                .is_some_and(|(f, _)| program.file(f).path == "main.ya")
+        })
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(problems, Vec::<String>::new(), "the program checks");
+    let mir = cyallo_mir::build(&program, &analysis).expect("a thread starts");
+    let main = program
+        .files
+        .iter()
+        .position(|f| f.path == "main.ya")
+        .map(|i| cyallo_air::FileId(i as u32))
+        .expect("main.ya is loaded");
+    let lowered = lower(&program, &analysis, &mir, Some(&[main]));
+    (program, lowered)
+}
+
+/// Calls `name` in `source` with `args`.
+fn run(source: &str, name: &str, args: &[u64]) -> Result<Vec<u64>, Trap> {
+    let (_, lowered) = lowered(source);
+    assert_eq!(
+        lowered
+            .errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        Vec::<String>::new(),
+        "everything lowers"
+    );
+    let function = lowered
+        .module
+        .function(name)
+        .expect("the function is lowered");
+    let mut vm = Vm::new(&lowered.module).expect("the bytecode verifies");
+    vm.call(function, args)
+}
+
+/// An `i64` as a register holds it.
+fn i(value: i64) -> u64 {
+    value as u64
+}
+
+#[test]
+fn recursion_and_branches() {
+    let fib = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }";
+    assert_eq!(run(fib, "fib", &[20]), Ok(vec![6765]));
+    let abs = "fn abs(x: i64) -> i64 { if x < 0 { -x } else { x } }";
+    assert_eq!(run(abs, "abs", &[i(-42)]), Ok(vec![42]));
+}
+
+#[test]
+fn loops_charge_the_budget() {
+    let source = "fn sum(n: i64) -> i64 {
+                      let mut total: i64 = 0;
+                      let mut i: i64 = 0;
+                      while i < n { total += i; i += 1; }
+                      total
+                  }";
+    let (_, lowered) = lowered(source);
+    let mut vm = Vm::new(&lowered.module).expect("the bytecode verifies");
+    let sum = lowered.module.function("sum").expect("lowered");
+    assert_eq!(vm.call(sum, &[100_000]), Ok(vec![4_999_950_000]));
+    // The loop ran its budget out many times; each was a poll and a request
+    // to tier up.
+    assert!(vm.stats.interrupts > 100, "{:?}", vm.stats);
+}
+
+#[test]
+fn tuples_and_records_split_into_registers() {
+    let source = "const Point = record { x: i32, y: i32 };
+                  fn swap(p: (i64, bool)) -> (bool, i64) { (p.1, p.0) }
+                  fn add(a: Point, b: Point) -> Point { Point{ y: a.y + b.y, x: a.x + b.x } }
+                  fn length2(a: Point) -> i32 { let p = add(a, a); p.x * p.x + p.y * p.y }";
+    assert_eq!(run(source, "swap", &[7, 1]), Ok(vec![1, 7]));
+    assert_eq!(run(source, "add", &[1, 2, 10, 20]), Ok(vec![11, 22]));
+    assert_eq!(run(source, "length2", &[3, 4]), Ok(vec![100]));
+}
+
+#[test]
+fn arithmetic_traps_as_the_type_says() {
+    let source = "fn add8(a: i8, b: i8) -> i8 { a + b }
+                  fn sub_u(a: u32, b: u32) -> u32 { a - b }
+                  fn div(a: i64, b: i64) -> i64 { a / b }
+                  fn min_div(a: i32) -> i32 { a / -1 }
+                  fn shift(a: u8, b: u8) -> u8 { a << b }";
+    assert_eq!(run(source, "add8", &[100, 27]), Ok(vec![127]));
+    assert_eq!(run(source, "add8", &[100, 28]), Err(Trap::Overflow));
+    assert_eq!(run(source, "add8", &[i(-100), i(-28)]), Ok(vec![i(-128)]));
+    assert_eq!(run(source, "sub_u", &[1, 2]), Err(Trap::Overflow));
+    assert_eq!(run(source, "div", &[7, 0]), Err(Trap::DivideByZero));
+    assert_eq!(
+        run(source, "min_div", &[i(i64::from(i32::MIN))]),
+        Err(Trap::Overflow)
+    );
+    assert_eq!(run(source, "shift", &[1, 7]), Ok(vec![128]));
+    assert_eq!(run(source, "shift", &[1, 8]), Err(Trap::ShiftOverflow));
+}
+
+#[test]
+fn casts_wrap_saturate_and_convert() {
+    let source = "fn to_u8(x: i64) -> u8 { x as u8 }
+                  fn to_i8(x: u32) -> i8 { x as i8 }
+                  fn to_i32(x: f64) -> i32 { x as i32 }
+                  fn to_f64(x: i32) -> f64 { x as f64 }
+                  fn widen(x: i8) -> u64 { x as u64 }";
+    assert_eq!(run(source, "to_u8", &[i(-1)]), Ok(vec![255]));
+    assert_eq!(run(source, "to_i8", &[200]), Ok(vec![i(-56)]));
+    assert_eq!(
+        run(source, "to_i32", &[1e20f64.to_bits()]),
+        Ok(vec![i(i64::from(i32::MAX))])
+    );
+    assert_eq!(run(source, "to_i32", &[f64::NAN.to_bits()]), Ok(vec![0]));
+    assert_eq!(
+        run(source, "to_f64", &[i(-3)]),
+        Ok(vec![(-3.0f64).to_bits()])
+    );
+    assert_eq!(run(source, "widen", &[i(-1)]), Ok(vec![u64::MAX]));
+}
+
+#[test]
+fn floats_bools_and_chars() {
+    let source = "fn hyp(a: f64, b: f64) -> f64 { a * a + b * b }
+                  fn half(a: f32) -> f32 { a / 2.0 }
+                  fn xor(a: bool, b: bool) -> bool { a != b }
+                  fn either(a: bool, b: bool) -> bool { a || b }
+                  fn lower(c: char) -> bool { c >= 'a' && c <= 'z' }";
+    assert_eq!(
+        run(source, "hyp", &[3.0f64.to_bits(), 4.0f64.to_bits()]),
+        Ok(vec![25.0f64.to_bits()])
+    );
+    assert_eq!(
+        run(source, "half", &[u64::from(5.0f32.to_bits())]),
+        Ok(vec![u64::from(2.5f32.to_bits())])
+    );
+    assert_eq!(run(source, "xor", &[1, 0]), Ok(vec![1]));
+    assert_eq!(run(source, "either", &[0, 1]), Ok(vec![1]));
+    assert_eq!(run(source, "lower", &[u64::from('q')]), Ok(vec![1]));
+    assert_eq!(run(source, "lower", &[u64::from('Q')]), Ok(vec![0]));
+}
+
+#[test]
+fn a_match_on_integers() {
+    // MIR tests each value in turn; a jump table may come later.
+    let source = "fn grade(n: i32) -> i32 {
+                      match n { 0 => 10, 1 | 2 => 20, -5 => 50, _ => 0 }
+                  }";
+    let (_, lowered) = lowered(source);
+    assert_eq!(lowered.errors, Vec::new());
+    let mut vm = Vm::new(&lowered.module).expect("the bytecode verifies");
+    let grade = lowered.module.function("grade").expect("lowered");
+    for (n, want) in [(0, 10), (1, 20), (2, 20), (-5, 50), (7, 0)] {
+        assert_eq!(vm.call(grade, &[i(n)]), Ok(vec![i(want)]), "{n}");
+    }
+}
+
+#[test]
+fn what_is_not_lowered_yet_says_why() {
+    let source = "fn first(xs: [3]i32) -> i32 { xs[0] }
+                  fn uses_first(n: i32) -> i32 { first([n, n, n]) }
+                  fn fine(n: i32) -> i32 { n + 1 }";
+    let (_, lowered) = lowered(source);
+    let errors: Vec<String> = lowered.errors.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        errors,
+        [
+            "`first` isn't lowered to bytecode yet: it uses a value of type `[3]i32`",
+            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `[3]i32`",
+        ]
+    );
+    assert!(lowered.module.function("fine").is_some());
+}
+
+#[test]
+fn deep_recursion_stops_at_the_stack_limit() {
+    let source = "fn down(n: i64) -> i64 { if n == 0 { 0 } else { down(n - 1) } }";
+    let (_, lowered) = lowered(source);
+    let down = lowered.module.function("down").expect("lowered");
+    let mut vm = Vm::new(&lowered.module)
+        .expect("the bytecode verifies")
+        .with_stack_limit(1_000);
+    assert_eq!(vm.call(down, &[10]), Ok(vec![0]));
+    assert_eq!(vm.call(down, &[100_000]), Err(Trap::StackOverflow));
+}
+
+#[test]
+fn only_a_loop_s_back_edge_charges_the_budget() {
+    // `fib` jumps back to its shared `ret`, which is no loop; `sum`'s
+    // `while` closes one (Q39.9).
+    let source = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+                  fn sum(n: i64) -> i64 {
+                      let mut t: i64 = 0;
+                      let mut i: i64 = 0;
+                      while i < n { t += i; i += 1; }
+                      t
+                  }";
+    let (_, lowered) = lowered(source);
+    let text = |name: &str| {
+        let f = lowered.module.function(name).expect("lowered") as usize;
+        cyallo_bytecode::disasm::function(&lowered.module, &lowered.module.functions[f])
+    };
+    assert!(!text("fib").contains("br.loop"), "{}", text("fib"));
+    assert_eq!(text("sum").matches("br.loop").count(), 1, "{}", text("sum"));
+}
+
+#[test]
+fn enums_are_built_and_matched() {
+    let source = "fn first(o: Option(i32)) -> i32 { match o { Some(n) => n, None => 0 } }
+                  fn some(n: i32) -> i32 { first(Some(n)) }
+                  fn none() -> i32 { first(None) }";
+    assert_eq!(run(source, "some", &[i(-7)]), Ok(vec![i(-7)]));
+    assert_eq!(run(source, "none", &[]), Ok(vec![0]));
+}
+
+#[test]
+fn references_reach_a_caller_s_registers() {
+    let source = "const Point = record { x: i64, y: i64 };
+                  fn bump(n: &mut i64) { *n += 1; }
+                  fn shift(p: &mut Point) { p.x += 10; bump(&mut p.y); }
+                  fn twice(n: i64) -> i64 { let mut v = n; bump(&mut v); bump(&mut v); v }
+                  fn moved(x: i64, y: i64) -> i64 {
+                      let mut p = Point { x: x, y: y };
+                      shift(&mut p);
+                      p.x * 100 + p.y
+                  }";
+    assert_eq!(run(source, "twice", &[40]), Ok(vec![42]));
+    assert_eq!(run(source, "moved", &[1, 2]), Ok(vec![1103]));
+}
+
+#[test]
+fn generic_routines_run_once_per_type() {
+    let source = "fn max[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
+                  fn wide(a: i64, b: i64) -> i64 { max(a, b) }
+                  fn narrow(a: u8, b: u8) -> u8 { max(a, b) }";
+    let (_, lowered) = lowered(source);
+    let names: Vec<&str> = lowered
+        .module
+        .functions
+        .iter()
+        .map(|f| f.name.as_str())
+        .collect();
+    assert!(names.contains(&"max[i64]"), "{names:?}");
+    assert!(lowered.module.function("max[u8]").is_some());
+    assert_eq!(run(source, "wide", &[i(-3), 4]), Ok(vec![4]));
+    assert_eq!(run(source, "narrow", &[200, 7]), Ok(vec![200]));
+}
+
+#[test]
+fn trait_calls_pick_the_impl() {
+    let source =
+        "const Shape = trait { fn area(&self) -> i64; fn twice(&self) -> i64 { self.area() * 2 } };
+                  const Square = record { side: i64 };
+                  const Rect = record { w: i64, h: i64 };
+                  impl Shape for Square { fn area(&self) -> i64 { self.side * self.side } }
+                  impl Shape for Rect { fn area(&self) -> i64 { self.w * self.h } }
+                  fn doubled[S: Shape](s: &S) -> i64 { s.twice() }
+                  fn both(n: i64) -> i64 {
+                      let sq = Square { side: n };
+                      let r = Rect { w: n, h: 3 };
+                      doubled(&sq) + doubled(&r)
+                  }";
+    assert_eq!(run(source, "both", &[5]), Ok(vec![80]));
+}
+
+#[test]
+fn for_loops_over_ranges() {
+    let source = "fn sum(n: i64) -> i64 { let mut t = 0; for i in 0..n { t += i; } t }
+                  fn count(n: u32) -> usize { (0..n).count() }";
+    assert_eq!(run(source, "sum", &[10]), Ok(vec![45]));
+    assert_eq!(run(source, "count", &[7]), Ok(vec![7]));
+}
+
+#[test]
+fn the_question_mark_returns_early() {
+    let source = "fn inc(o: Option(i64)) -> Option(i64) { let v = o?; Some(v + 1) }
+                  fn get(o: Option(i64)) -> i64 { o.unwrap_or(-1) }
+                  fn some(n: i64) -> i64 { get(inc(Some(n))) }
+                  fn none() -> i64 { get(inc(None)) }";
+    assert_eq!(run(source, "some", &[41]), Ok(vec![42]));
+    assert_eq!(run(source, "none", &[]), Ok(vec![i(-1)]));
+}
+
+#[test]
+fn comparisons_through_ord() {
+    // A primitive's `cmp` is a built-in rule, reached through a bound.
+    let source = "use core::cmp::{Ord, Ordering};
+                  fn sign_of[T: Ord](a: T, b: T) -> i32 {
+                      match a.cmp(&b) { Ordering::Less => -1, Ordering::Equal => 0, Ordering::Greater => 1 }
+                  }
+                  fn sign(a: i32, b: i32) -> i32 { sign_of(a, b) }";
+    assert_eq!(run(source, "sign", &[i(1), i(2)]), Ok(vec![i(-1)]));
+    assert_eq!(run(source, "sign", &[i(2), i(2)]), Ok(vec![0]));
+    assert_eq!(run(source, "sign", &[i(3), i(2)]), Ok(vec![1]));
+}
+
+#[test]
+fn loads_and_stores_check_their_address() {
+    use cyallo_bytecode::encode::{Arg, Assembler};
+    use cyallo_bytecode::{Function, Module, Op};
+    // r1 = &r2; *r1 = 7 through it; r0 = *r1; then a load far outside.
+    let function = |far: bool| {
+        let mut asm = Assembler::new();
+        asm.emit(Op::Addr, &[Arg::Reg(1), Arg::Reg(2)]);
+        asm.load(3, 7);
+        asm.emit(Op::Store, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(3)]);
+        if far {
+            asm.load(1, 1 << 40);
+        }
+        asm.emit(Op::Load, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
+        asm.emit(Op::BrRet, &[]);
+        let code = asm.finish().expect("it lays out");
+        Function {
+            name: "f".to_owned(),
+            code: code.bytes.into_boxed_slice(),
+            registers: 4,
+            returns: 1,
+            params: 0,
+            constants: code.constants.into_boxed_slice(),
+            tables: code.tables.into_boxed_slice(),
+            feedback_slots: 0,
+            locations: Box::new([]),
+            locals: Box::new([]),
+            stack_maps: Box::new([]),
+        }
+    };
+    let module = Module {
+        functions: vec![function(false), function(true)],
+    };
+    let mut vm = Vm::new(&module).expect("the bytecode verifies");
+    assert_eq!(vm.call(0, &[]), Ok(vec![7]));
+    assert_eq!(vm.call(1, &[]), Err(Trap::BadAddress));
+}

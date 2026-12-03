@@ -1,0 +1,618 @@
+//! Concrete types, for lowering one instance of generic code (Q39.13).
+//!
+//! AIR's type table is closed once checking ends, and MIR is generic, so
+//! a type like `Option(T)` with `T = i32` may not exist there. Lowering
+//! keeps its own small tree of concrete types instead: a [`CTy`] is an AIR
+//! type with every generic parameter, `Self` and `Self::Item`-style
+//! projection put in from a [`Subst`].
+
+use std::collections::HashMap;
+
+use cyallo_air::prim::Prim;
+use cyallo_air::types::{LitTy, TyArg, TyId, TyKind, Written};
+use cyallo_air::{Analysis, DefId, Program};
+use cyallo_hir::hir::{
+    ExprKind, ItemKind, PointerKind, RoutineKind, SegmentName, ShapeKind, TypeKind,
+};
+use cyallo_hir::{ExprId, TypeId};
+use cyallo_lexer::Symbol;
+
+use cyallo_air::program::FileId;
+use cyallo_air::res::{Local, Res};
+
+/// A type with nothing left to fill in.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CTy {
+    /// A built-in type, such as `i32`.
+    Prim(Prim),
+    /// `(a, b)`.
+    Tuple(Vec<CTy>),
+    /// A named type, the value of a `const` item.
+    Named(DefId),
+    /// A type a call builds, with its arguments.
+    Apply(DefId, Vec<CArg>),
+    /// `&T` or `&mut T`. `sized` is whether `T` is `Sized` (Q41.2), so
+    /// the reference is an address alone.
+    Ref {
+        mutable: bool,
+        inner: Box<CTy>,
+        sized: bool,
+    },
+    /// `gc T` and the other pointers.
+    Pointer { kind: PointerKind, inner: Box<CTy> },
+    /// `[N]T`.
+    Array { elem: Box<CTy>, len: Option<u64> },
+    /// `[]T`.
+    Slice(Box<CTy>),
+    /// A structural record, object or view.
+    Shape(ShapeKind, Vec<(Symbol, CTy)>),
+    /// A structural enum, as a type-building call's body gives it.
+    Enum(Vec<(Symbol, Option<CTy>)>),
+    /// A routine value's type.
+    Routine {
+        kind: RoutineKind,
+        params: Vec<CTy>,
+        ret: Box<CTy>,
+    },
+    /// What couldn't be made concrete.
+    Unknown,
+}
+
+/// A concrete argument of a type-building call.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CArg {
+    /// A type.
+    Ty(CTy),
+    /// A number, as `16` in `Buf(16)`.
+    Value(u64),
+    /// A lifetime, which lowering ignores.
+    Region,
+}
+
+/// What fills the parameters of the code being lowered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Subst {
+    /// Each generic parameter, `[T]` of a routine or an `impl`, by its item
+    /// and position.
+    pub params: HashMap<(DefId, u32), CTy>,
+    /// Each `const` parameter of a type-building or trait-building `fn`.
+    pub consts: HashMap<(DefId, u32), CArg>,
+    /// What `Self` is.
+    pub self_ty: Option<CTy>,
+    /// The `impl` the code is in, for `Self::Item`.
+    pub impl_def: Option<DefId>,
+}
+
+/// One `impl` block, as lowering selects them.
+#[derive(Clone, Debug)]
+pub struct ImplEntry {
+    /// The `impl` item.
+    pub def: DefId,
+    /// Its self type, with its generic parameters in.
+    pub self_ty: TyId,
+    /// The trait, if any.
+    pub trait_def: Option<DefId>,
+    /// The trait as written, as `FromResidual(Option(never))`.
+    pub trait_ty: Option<TyId>,
+}
+
+/// AIR's types and the program, read only.
+#[derive(Clone, Copy)]
+pub struct Types<'a> {
+    pub program: &'a Program,
+    pub analysis: &'a Analysis,
+}
+
+/// How deeply types nest before lowering gives up.
+const MAX_DEPTH: u32 = 64;
+
+impl<'a> Types<'a> {
+    fn kind(&self, ty: TyId) -> &'a TyKind {
+        static ERROR: TyKind = TyKind::Error;
+        if ty == TyId::NONE {
+            return &ERROR;
+        }
+        self.analysis.types.kind(ty)
+    }
+
+    fn hir(&self, file: FileId) -> &'a cyallo_hir::Hir {
+        &self.program.file(file).hir
+    }
+
+    /// The name an item is written with.
+    pub fn name(&self, def: DefId) -> String {
+        cyallo_air::resolve::item_name(self.hir(def.file), def.item)
+            .map_or_else(|| "_".to_owned(), |(n, _)| self.program.name(n))
+    }
+
+    /// `ty` with `subst` put in.
+    pub fn concrete(&self, ty: TyId, subst: &Subst) -> CTy {
+        self.concrete_at(ty, subst, 0)
+    }
+
+    fn concrete_at(&self, ty: TyId, subst: &Subst, depth: u32) -> CTy {
+        if depth > MAX_DEPTH {
+            return CTy::Unknown;
+        }
+        let go = |t: TyId| self.concrete_at(t, subst, depth + 1);
+        let boxed = |t: TyId| Box::new(self.concrete_at(t, subst, depth + 1));
+        match self.kind(ty) {
+            TyKind::Prim(p) => CTy::Prim(*p),
+            TyKind::Literal(LitTy::Int) => CTy::Prim(Prim::I64),
+            TyKind::Literal(LitTy::Float) => CTy::Prim(Prim::F64),
+            TyKind::Tuple(items) => CTy::Tuple(items.iter().map(|&t| go(t)).collect()),
+            TyKind::Array { elem, len } => CTy::Array {
+                elem: boxed(*elem),
+                len: self.written(*len, subst),
+            },
+            TyKind::Slice(elem) => CTy::Slice(boxed(*elem)),
+            TyKind::Ref { mutable, inner, .. } => CTy::Ref {
+                mutable: *mutable,
+                inner: boxed(*inner),
+                // AIR answers for every reference type it made; a generic
+                // parameter is `Sized` (Q41.3), so the answer holds for
+                // every instance.
+                sized: self
+                    .analysis
+                    .types
+                    .sized
+                    .get(inner)
+                    .copied()
+                    .unwrap_or(false),
+            },
+            TyKind::Pointer { kind, inner } => CTy::Pointer {
+                kind: *kind,
+                inner: boxed(*inner),
+            },
+            TyKind::Named(def) => CTy::Named(*def),
+            TyKind::Apply { def, args } => {
+                let args = args
+                    .iter()
+                    .map(|a| match a {
+                        TyArg::Ty(t) => CArg::Ty(go(*t)),
+                        TyArg::Value(w) => {
+                            self.written(*w, subst).map_or(CArg::Region, CArg::Value)
+                        }
+                        TyArg::Region(_) => CArg::Region,
+                    })
+                    .collect();
+                CTy::Apply(*def, args)
+            }
+            TyKind::Const(def) => match self.analysis.types.computed.get(def) {
+                Some(&t) => go(t),
+                None => CTy::Unknown,
+            },
+            TyKind::Param { def, index } => subst
+                .params
+                .get(&(*def, *index))
+                .cloned()
+                .unwrap_or(CTy::Unknown),
+            TyKind::ConstParam { def, index } => match subst.consts.get(&(*def, *index)) {
+                Some(CArg::Ty(t)) => t.clone(),
+                _ => CTy::Unknown,
+            },
+            TyKind::SelfTy => subst.self_ty.clone().unwrap_or(CTy::Unknown),
+            TyKind::Deferred(file, written) => self.projection(*file, *written, subst),
+            TyKind::Constrained { base, .. } => go(*base),
+            TyKind::Shape { kind, fields, .. } => {
+                CTy::Shape(*kind, fields.iter().map(|f| (f.name, go(f.ty))).collect())
+            }
+            TyKind::Enum(variants) => CTy::Enum(
+                variants
+                    .iter()
+                    .map(|(name, payload)| (*name, payload.map(go)))
+                    .collect(),
+            ),
+            TyKind::Routine { kind, params, ret } => CTy::Routine {
+                kind: *kind,
+                params: params.iter().map(|&t| go(t)).collect(),
+                ret: boxed(*ret),
+            },
+            TyKind::Error
+            | TyKind::Inline(..)
+            | TyKind::Dyn(_)
+            | TyKind::Bounds(_)
+            | TyKind::Maybe(_)
+            | TyKind::Var(_)
+            | TyKind::Unknown => CTy::Unknown,
+        }
+    }
+
+    /// A count written in a type, as a number.
+    fn written(&self, written: Written, subst: &Subst) -> Option<u64> {
+        match written {
+            Written::Count(n) => Some(u64::from(n)),
+            Written::Expr(file, expr) => {
+                let node = self.hir(file).expr(expr);
+                if let ExprKind::Lit(cyallo_hir::hir::LitKind::Int) = node.kind {
+                    let bytes = self.program.file(file).source.bytes();
+                    let text = bytes.get(node.span.start as usize..node.span.end as usize)?;
+                    return super::ops::int_literal(std::str::from_utf8(text).ok()?)
+                        .and_then(|v| u64::try_from(v).ok());
+                }
+                match self.analysis.resolution.exprs.get(&(file, expr)) {
+                    Some(&Res::Local(Local::ConstParam { def, index })) => {
+                        match subst.consts.get(&(def, index)) {
+                            Some(CArg::Value(v)) => Some(*v),
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                }
+            }
+            Written::Path(..) => None,
+        }
+    }
+
+    /// `Self::Item` or `T::Item`, written at `ty` in `file`.
+    fn projection(&self, file: FileId, ty: TypeId, subst: &Subst) -> CTy {
+        let hir = self.hir(file);
+        let TypeKind::Path { path, .. } = hir.ty(ty).kind else {
+            return CTy::Unknown;
+        };
+        let segments = hir.list(path.segments);
+        let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+            return CTy::Unknown;
+        };
+        let SegmentName::Ident(name) = last.name else {
+            return CTy::Unknown;
+        };
+        let base = match first.name {
+            SegmentName::SelfType => subst.self_ty.clone(),
+            SegmentName::Ident(param) => self.param_named(param, subst),
+            _ => None,
+        };
+        match base {
+            Some(base) => self.project(&base, name, subst.impl_def),
+            None => CTy::Unknown,
+        }
+    }
+
+    /// The generic parameter named `name` in `subst`, by its name in HIR.
+    fn param_named(&self, name: Symbol, subst: &Subst) -> Option<CTy> {
+        subst.params.iter().find_map(|((def, index), ty)| {
+            let hir = self.hir(def.file);
+            let generics = match hir.item(def.item).kind {
+                ItemKind::Impl { generics, .. } => generics,
+                ItemKind::Routine(r) => r.generics,
+                _ => return None,
+            };
+            match hir.list(generics).get(*index as usize)?.kind {
+                cyallo_hir::hir::GenericParamKind::Type { name: n, .. } if n.name == name => {
+                    Some(ty.clone())
+                }
+                _ => None,
+            }
+        })
+    }
+
+    /// The associated `const` `name` of `base`: the value of that `const`
+    /// in the `impl` for it that has one (`prefer` first, if it is one).
+    pub fn project(&self, base: &CTy, name: Symbol, prefer: Option<DefId>) -> CTy {
+        let impls = self.impls();
+        let order = impls
+            .iter()
+            .filter(|e| Some(e.def) == prefer)
+            .chain(impls.iter().filter(|e| Some(e.def) != prefer));
+        for entry in order {
+            let Some(value) = self.impl_const(entry.def, name) else {
+                continue;
+            };
+            let mut subst = Subst {
+                impl_def: Some(entry.def),
+                ..Subst::default()
+            };
+            if self.bind(entry.self_ty, base, &mut subst) {
+                subst.self_ty = Some(base.clone());
+                return self.denoted(entry.def.file, value, &subst);
+            }
+        }
+        CTy::Unknown
+    }
+
+    /// The value of the `const` item `name` in the `impl` `def`.
+    fn impl_const(&self, def: DefId, name: Symbol) -> Option<ExprId> {
+        let hir = self.hir(def.file);
+        let ItemKind::Impl { items, .. } = hir.item(def.item).kind else {
+            return None;
+        };
+        hir.list(items)
+            .iter()
+            .find_map(|&item| match hir.item(item).kind {
+                ItemKind::Const {
+                    name: n,
+                    value: Some(v),
+                    ..
+                } if n.name == name => Some(v),
+                _ => None,
+            })
+    }
+
+    /// The type an expression written as a type denotes, as `T` or
+    /// `Option(T)` in `const Item = ..`.
+    pub fn denoted(&self, file: FileId, expr: ExprId, subst: &Subst) -> CTy {
+        let hir = self.hir(file);
+        match hir.expr(expr).kind {
+            ExprKind::Type(t) => match self.analysis.types.of(file, t) {
+                Some(ty) => self.concrete(ty, subst),
+                None => CTy::Unknown,
+            },
+            ExprKind::Paren(inner) => self.denoted(file, inner, subst),
+            ExprKind::Tuple(items) => CTy::Tuple(
+                hir.list(items)
+                    .iter()
+                    .map(|&e| self.denoted(file, e, subst))
+                    .collect(),
+            ),
+            ExprKind::Path(_) => match self.analysis.resolution.exprs.get(&(file, expr)) {
+                Some(&Res::Primitive(name)) => {
+                    Prim::from_name(&self.program.name(name)).map_or(CTy::Unknown, CTy::Prim)
+                }
+                Some(&Res::Def(def)) => CTy::Named(def),
+                Some(&Res::Local(Local::GenericParam { def, index })) => subst
+                    .params
+                    .get(&(def, index))
+                    .cloned()
+                    .unwrap_or(CTy::Unknown),
+                Some(&Res::Local(Local::ConstParam { def, index })) => {
+                    match subst.consts.get(&(def, index)) {
+                        Some(CArg::Ty(t)) => t.clone(),
+                        _ => CTy::Unknown,
+                    }
+                }
+                _ => self.path_projection(file, expr, subst),
+            },
+            ExprKind::Call { callee, args } => {
+                let Some(&Res::Def(def)) = self.analysis.resolution.exprs.get(&(file, callee))
+                else {
+                    return CTy::Unknown;
+                };
+                let args = hir
+                    .list(args)
+                    .iter()
+                    .map(|&a| CArg::Ty(self.denoted(file, a, subst)))
+                    .collect();
+                CTy::Apply(def, args)
+            }
+            _ => CTy::Unknown,
+        }
+    }
+
+    /// `I::Item` written as an expression.
+    fn path_projection(&self, file: FileId, expr: ExprId, subst: &Subst) -> CTy {
+        let hir = self.hir(file);
+        let ExprKind::Path(cyallo_hir::hir::PathRef::Written(path)) = hir.expr(expr).kind else {
+            return CTy::Unknown;
+        };
+        let segments = hir.list(path.segments);
+        let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+            return CTy::Unknown;
+        };
+        let (SegmentName::Ident(param), SegmentName::Ident(name)) = (first.name, last.name) else {
+            return CTy::Unknown;
+        };
+        match self.param_named(param, subst) {
+            Some(base) => self.project(&base, name, None),
+            None => CTy::Unknown,
+        }
+    }
+
+    /// Every `impl` in the program.
+    pub fn impls(&self) -> Vec<ImplEntry> {
+        let mut out = Vec::new();
+        for info in &self.analysis.resolution.impls {
+            let hir = self.hir(info.def.file);
+            let ItemKind::Impl {
+                self_ty, trait_ref, ..
+            } = hir.item(info.def.item).kind
+            else {
+                continue;
+            };
+            let Some(self_ty) = self.analysis.types.of(info.def.file, self_ty) else {
+                continue;
+            };
+            out.push(ImplEntry {
+                def: info.def,
+                self_ty,
+                trait_def: info.trait_def,
+                trait_ty: trait_ref.and_then(|t| self.analysis.types.of(info.def.file, t)),
+            });
+        }
+        out
+    }
+
+    /// Matches the pattern `pat` against `actual`, filling `subst` with what
+    /// its parameters must be. False if they can't match.
+    pub fn bind(&self, pat: TyId, actual: &CTy, subst: &mut Subst) -> bool {
+        self.bind_at(pat, actual, subst, 0)
+    }
+
+    fn bind_at(&self, pat: TyId, actual: &CTy, subst: &mut Subst, depth: u32) -> bool {
+        if depth > MAX_DEPTH || *actual == CTy::Unknown {
+            return true;
+        }
+        let sub = |p: TyId, a: &CTy, s: &mut Subst| self.bind_at(p, a, s, depth + 1);
+        match (self.kind(pat), actual) {
+            (TyKind::Param { def, index }, _) => match subst.params.get(&(*def, *index)) {
+                Some(known) => known == actual,
+                None => {
+                    subst.params.insert((*def, *index), actual.clone());
+                    true
+                }
+            },
+            (TyKind::ConstParam { def, index }, _) => match subst.consts.get(&(*def, *index)) {
+                Some(CArg::Ty(known)) => known == actual,
+                Some(_) => false,
+                None => {
+                    subst
+                        .consts
+                        .insert((*def, *index), CArg::Ty(actual.clone()));
+                    true
+                }
+            },
+            (TyKind::SelfTy, _) => match &subst.self_ty {
+                Some(known) => known == actual,
+                None => {
+                    subst.self_ty = Some(actual.clone());
+                    true
+                }
+            },
+            (TyKind::Prim(p), CTy::Prim(q)) => p == q,
+            (TyKind::Literal(_), CTy::Prim(_)) => true,
+            (TyKind::Tuple(items), CTy::Tuple(actuals)) => {
+                items.len() == actuals.len()
+                    && items.iter().zip(actuals).all(|(&p, a)| sub(p, a, subst))
+            }
+            (
+                TyKind::Ref { mutable, inner, .. },
+                CTy::Ref {
+                    mutable: m,
+                    inner: a,
+                    ..
+                },
+            ) => (!*mutable || *m) && sub(*inner, a, subst),
+            (TyKind::Pointer { kind, inner }, CTy::Pointer { kind: k, inner: a }) => {
+                kind == k && sub(*inner, a, subst)
+            }
+            (TyKind::Slice(e), CTy::Slice(a)) => sub(*e, a, subst),
+            (TyKind::Array { elem, .. }, CTy::Array { elem: a, .. }) => sub(*elem, a, subst),
+            (TyKind::Named(d), CTy::Named(a)) => d == a,
+            (TyKind::Apply { def, args }, CTy::Apply(a_def, a_args)) => {
+                def == a_def
+                    && args.len() == a_args.len()
+                    && args.iter().zip(a_args).all(|(p, a)| match (p, a) {
+                        (TyArg::Ty(p), CArg::Ty(a)) => sub(*p, a, subst),
+                        _ => true,
+                    })
+            }
+            (
+                TyKind::Routine { params, ret, .. },
+                CTy::Routine {
+                    params: ps, ret: r, ..
+                },
+            ) => {
+                params.len() == ps.len()
+                    && params.iter().zip(ps).all(|(&p, a)| sub(p, a, subst))
+                    && sub(*ret, r, subst)
+            }
+            (
+                TyKind::Deferred(..)
+                | TyKind::Unknown
+                | TyKind::Error
+                | TyKind::Var(_)
+                | TyKind::Constrained { .. }
+                | TyKind::Const(_)
+                | TyKind::Dyn(_)
+                | TyKind::Bounds(_)
+                | TyKind::Maybe(_)
+                | TyKind::Inline(..),
+                _,
+            ) => true,
+            _ => false,
+        }
+    }
+
+    /// `ty` as Cyallo writes it.
+    pub fn show(&self, ty: &CTy) -> String {
+        match ty {
+            CTy::Prim(p) => p.name().to_owned(),
+            CTy::Tuple(items) => {
+                let parts: Vec<String> = items.iter().map(|t| self.show(t)).collect();
+                format!("({})", parts.join(", "))
+            }
+            CTy::Named(def) => self.name(*def),
+            CTy::Apply(def, args) => {
+                let parts: Vec<String> = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        CArg::Ty(t) => Some(self.show(t)),
+                        CArg::Value(v) => Some(v.to_string()),
+                        CArg::Region => None,
+                    })
+                    .collect();
+                format!("{}({})", self.name(*def), parts.join(", "))
+            }
+            CTy::Ref { mutable, inner, .. } => {
+                format!(
+                    "&{}{}",
+                    if *mutable { "mut " } else { "" },
+                    self.show(inner)
+                )
+            }
+            CTy::Pointer { inner, .. } => format!("gc {}", self.show(inner)),
+            CTy::Array { elem, len } => match len {
+                Some(n) => format!("[{n}]{}", self.show(elem)),
+                None => format!("[_]{}", self.show(elem)),
+            },
+            CTy::Slice(elem) => format!("[]{}", self.show(elem)),
+            CTy::Shape(..) => "record { .. }".to_owned(),
+            CTy::Enum(..) => "enum { .. }".to_owned(),
+            CTy::Routine { .. } => "fn(..)".to_owned(),
+            CTy::Unknown => "_".to_owned(),
+        }
+    }
+
+    /// The structure a named type or call has: its record fields or enum
+    /// variants, with its arguments in.
+    pub fn expand(&self, ty: &CTy) -> Option<CTy> {
+        match ty {
+            CTy::Shape(..) | CTy::Enum(_) => Some(ty.clone()),
+            CTy::Named(def) => {
+                let hir = self.hir(def.file);
+                let ItemKind::Const {
+                    value: Some(value), ..
+                } = hir.item(def.item).kind
+                else {
+                    return None;
+                };
+                let ExprKind::Type(t) = hir.expr(value).kind else {
+                    return None;
+                };
+                let body = self.analysis.types.of(def.file, t)?;
+                Some(self.concrete(body, &Subst::default()))
+            }
+            CTy::Apply(def, args) => {
+                let hir = self.hir(def.file);
+                let ItemKind::Routine(r) = hir.item(def.item).kind else {
+                    return None;
+                };
+                let body = r.body?;
+                let ExprKind::Block {
+                    tail: Some(tail), ..
+                } = hir.expr(body).kind
+                else {
+                    return None;
+                };
+                let mut subst = Subst::default();
+                for (i, arg) in args.iter().enumerate() {
+                    subst.consts.insert((*def, to_u32(i)), arg.clone());
+                }
+                match hir.expr(tail).kind {
+                    ExprKind::Type(t) => {
+                        let body = self.analysis.types.of(def.file, t)?;
+                        let expanded = self.concrete(body, &subst);
+                        match expanded {
+                            CTy::Shape(..) | CTy::Enum(_) => Some(expanded),
+                            // An alias call, as `Id(i32)`: what it names.
+                            other => self.expand(&other),
+                        }
+                    }
+                    _ => {
+                        let other = self.denoted(def.file, tail, &subst);
+                        if other == CTy::Unknown {
+                            None
+                        } else {
+                            self.expand(&other)
+                        }
+                    }
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A count as `u32`.
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}

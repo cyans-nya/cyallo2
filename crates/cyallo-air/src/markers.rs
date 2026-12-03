@@ -19,7 +19,7 @@ pub const MARKERS: [&str; 4] = ["Plain", "Owned", "Send", "Sync"];
 
 /// Reports a `#[not]` with no list, and each name in one that isn't a
 /// marker.
-pub fn check(program: &Program, errors: &mut Vec<AirError>) {
+pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(to_index(index));
         let text = source.source.bytes();
@@ -28,7 +28,7 @@ pub fn check(program: &Program, errors: &mut Vec<AirError>) {
                 let is_not = matches!(
                     source.hir.list(attr.path.segments),
                     [segment] if matches!(segment.name, SegmentName::Ident(name)
-                        if program.name(name) == NOT)
+                        if program.name_is(name, NOT))
                 );
                 if !is_not {
                     continue;
@@ -38,14 +38,14 @@ pub fn check(program: &Program, errors: &mut Vec<AirError>) {
                     .map(|args| names_in(text, args))
                     .unwrap_or_default();
                 if names.is_empty() {
-                    errors.push(AirError::EmptyMarkerList {
+                    errors.extend([AirError::EmptyMarkerList {
                         file,
                         span: attr.span,
-                    });
+                    }]);
                 }
                 for (name, span) in names {
                     if !MARKERS.contains(&name.as_str()) {
-                        errors.push(AirError::UnknownMarker { file, span });
+                        errors.extend([AirError::UnknownMarker { file, span }]);
                     }
                 }
             }
@@ -62,7 +62,7 @@ pub(crate) fn given_up(program: &Program, def: crate::res::DefId) -> Vec<String>
         let is_not = matches!(
             hir.list(attr.path.segments),
             [segment] if matches!(segment.name, SegmentName::Ident(name)
-                if program.name(name) == NOT)
+                if program.name_is(name, NOT))
         );
         if is_not && let Some(args) = attr.args {
             out.extend(
@@ -84,7 +84,7 @@ pub(crate) fn not_attributes(program: &Program, def: crate::res::DefId) -> Vec<S
             matches!(
                 hir.list(attr.path.segments),
                 [segment] if matches!(segment.name, SegmentName::Ident(name)
-                    if program.name(name) == NOT)
+                    if program.name_is(name, NOT))
             )
         })
         .map(|attr| attr.span)

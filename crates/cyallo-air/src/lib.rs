@@ -45,11 +45,13 @@ pub mod loader;
 pub mod markers;
 pub mod native;
 pub mod options;
+pub mod prim;
 pub mod program;
 mod reach;
 pub mod res;
 pub mod resolve;
 pub mod scope;
+mod sink;
 pub mod types;
 
 pub use analyzer::{Analyzer, RequireError, Required};
@@ -135,7 +137,7 @@ fn core_of(program: &Program) -> Option<ComponentId> {
     program.components.iter().find_map(|c| {
         c.externs
             .iter()
-            .find(|&&(name, _)| program.name(name) == "core")
+            .find(|&&(name, _)| program.name_is(name, "core"))
             .map(|&(_, core)| core)
     })
 }

@@ -447,6 +447,35 @@ pub enum AirError {
         /// The parameter.
         param: String,
     },
+    /// A type that isn't `Sized` given for a parameter that needs it: every
+    /// generic parameter does unless its bound says `?Sized` (Q41.3).
+    NotSized {
+        /// The file.
+        file: FileId,
+        /// Where the type is given.
+        span: Span,
+        /// The type.
+        ty: String,
+        /// The parameter.
+        param: String,
+    },
+    /// A type-building `fn` whose return type doesn't say what it builds:
+    /// a trait is a `constraint`, any other type a `type` (Q42.2).
+    BuildsOtherKind {
+        /// The file.
+        file: FileId,
+        /// The return type.
+        span: Span,
+        /// True if the body builds a trait.
+        trait_built: bool,
+    },
+    /// `?` on a bound other than `Sized`, the only one that is implicit.
+    MaybeNotSized {
+        /// The file.
+        file: FileId,
+        /// The bound.
+        span: Span,
+    },
     /// An `impl` of a computed marker outside `core` (Q36.1).
     MarkerImpl {
         /// The file.
@@ -806,6 +835,9 @@ impl AirError {
             | Self::PatternNeedsRest { file, span, .. }
             | Self::MatchNeedsCatchAll { file, span, .. }
             | Self::BoundNotMet { file, span, .. }
+            | Self::NotSized { file, span, .. }
+            | Self::MaybeNotSized { file, span }
+            | Self::BuildsOtherKind { file, span, .. }
             | Self::MarkerImpl { file, span, .. }
             | Self::BadCopy { file, span, .. }
             | Self::NotOnType { file, span }
@@ -983,6 +1015,19 @@ impl fmt::Display for AirError {
             } => write!(
                 f,
                 "`{ty}` doesn't implement `{bound}`, which `{param}` requires here"
+            ),
+            Self::NotSized { ty, param, .. } => write!(
+                f,
+                "`{ty}` has no fixed size, so it can't fill `{param}`, which is `Sized` unless its bound says `?Sized`"
+            ),
+            Self::BuildsOtherKind {
+                trait_built: true, ..
+            } => f.write_str("this `fn` builds a trait, which is a `constraint`: return `constraint`"),
+            Self::BuildsOtherKind { .. } => {
+                f.write_str("this `fn` builds a type, not a `constraint`: return `type`")
+            }
+            Self::MaybeNotSized { .. } => f.write_str(
+                "only `?Sized` can be written: `Sized` is the one bound a parameter has without saying so"
             ),
             Self::MarkerImpl { marker, .. } => write!(
                 f,

@@ -38,7 +38,8 @@ pub const ALL: [LangItem; 14] = [
 ];
 
 /// The names `#[lang = ".."]` accepts.
-pub const DECLS: [&str; 53] = [
+pub const DECLS: [&str; 54] = [
+    "Sized",
     "Plain",
     "Owned",
     "Send",
@@ -168,7 +169,7 @@ pub fn bind(
     program: &Program,
     resolution: &Resolution,
     core: Option<ComponentId>,
-    errors: &mut Vec<AirError>,
+    errors: &mut impl Extend<AirError>,
 ) -> LangItems {
     let mut table = LangItems::default();
     for &(def, module) in &resolution.defs {
@@ -179,10 +180,10 @@ pub fn bind(
         for attr in file.hir.list(item.attrs) {
             let is_lang = is_lang(program, def.file, attr);
             if is_lang && !in_core {
-                errors.push(AirError::LangOutsideCore {
+                errors.extend([AirError::LangOutsideCore {
                     file: def.file,
                     span: attr.span,
-                });
+                }]);
                 continue;
             }
             let Some(value) = attr.value.filter(|_| is_lang && can_be_lang) else {
@@ -194,16 +195,16 @@ pub fn bind(
             {
                 Some(&name) => {
                     if table.decls.insert(name, def).is_some() {
-                        errors.push(AirError::DuplicateLangItem {
+                        errors.extend([AirError::DuplicateLangItem {
                             file: def.file,
                             span: attr.span,
-                        });
+                        }]);
                     }
                 }
-                None => errors.push(AirError::UnknownLangItem {
+                None => errors.extend([AirError::UnknownLangItem {
                     file: def.file,
                     span: attr.span,
-                }),
+                }]),
             }
         }
     }
@@ -230,7 +231,7 @@ pub fn bind(
     if core.is_some() {
         for item in ALL {
             if !table.items.contains_key(&item) {
-                errors.push(AirError::MissingLangItem { name: item.name() });
+                errors.extend([AirError::MissingLangItem { name: item.name() }]);
             }
         }
     }
@@ -242,7 +243,7 @@ fn is_lang(program: &Program, file: FileId, attr: &Attribute) -> bool {
     matches!(
         program.file(file).hir.list(attr.path.segments),
         [segment] if matches!(segment.name, cyallo_hir::hir::SegmentName::Ident(name)
-            if program.name(name) == "lang")
+            if program.name_is(name, "lang"))
     )
 }
 
@@ -252,7 +253,7 @@ pub(crate) fn outside_core(
     program: &Program,
     defs: &[(DefId, ModuleId)],
     core: Option<ComponentId>,
-    errors: &mut Vec<AirError>,
+    errors: &mut impl Extend<AirError>,
 ) {
     for &(def, module) in defs {
         if core == Some(program.module(module).component) {
@@ -261,10 +262,10 @@ pub(crate) fn outside_core(
         let hir = &program.file(def.file).hir;
         for attr in hir.list(hir.item(def.item).attrs) {
             if is_lang(program, def.file, attr) {
-                errors.push(AirError::LangOutsideCore {
+                errors.extend([AirError::LangOutsideCore {
                     file: def.file,
                     span: attr.span,
-                });
+                }]);
             }
         }
     }

@@ -53,7 +53,7 @@ enum Receiver {
     RefMut,
 }
 
-impl Builder<'_, '_> {
+impl<'a> Builder<'a, '_> {
     pub(crate) fn feedback(&mut self) -> FeedbackSlot {
         let slot = FeedbackSlot(self.body.feedback_slots);
         self.body.feedback_slots += 1;
@@ -381,14 +381,16 @@ impl Builder<'_, '_> {
         self.read(Place::local(temp), ty)
     }
 
-    fn list(&self, items: List<ExprId>) -> Vec<ExprId> {
-        self.cx.hir.list(items).to_vec()
+    /// The expressions of `items`, for the HIR's lifetime, so they can be
+    /// walked while the builder changes.
+    fn list(&self, items: List<ExprId>) -> &'a [ExprId] {
+        self.cx.hir.list(items)
     }
 
     fn operands(&mut self, items: List<ExprId>) -> Vec<Operand> {
         self.list(items)
-            .into_iter()
-            .map(|e| self.as_operand(e))
+            .iter()
+            .map(|&e| self.as_operand(e))
             .collect()
     }
 
@@ -726,7 +728,7 @@ impl Builder<'_, '_> {
     ) -> Rvalue {
         let mut names = Vec::new();
         let mut operands = Vec::new();
-        for (i, field) in self.cx.hir.list(fields).to_vec().into_iter().enumerate() {
+        for (i, field) in self.cx.hir.list(fields).iter().copied().enumerate() {
             let Some(name) = self.field_name(field.name) else {
                 continue;
             };
@@ -835,10 +837,7 @@ impl Builder<'_, '_> {
     }
 
     fn arguments(&mut self, args: List<ExprId>) -> Vec<Operand> {
-        self.list(args)
-            .into_iter()
-            .map(|a| self.argument(a))
-            .collect()
+        self.list(args).iter().map(|&a| self.argument(a)).collect()
     }
 
     fn call_into(&mut self, dest: Place, expr: ExprId, callee: ExprId, args: List<ExprId>) {
@@ -1004,7 +1003,7 @@ impl Builder<'_, '_> {
         rest: List<cyallo_hir::hir::BinaryTerm>,
     ) {
         let ty = self.cx.ty(expr);
-        let terms = self.cx.hir.list(rest).to_vec();
+        let terms = self.cx.hir.list(rest);
         let mut left = first;
         let mut left_value: Option<Operand> = None;
         let mut left_ty = self.cx.ty(first);
@@ -1100,7 +1099,7 @@ impl Builder<'_, '_> {
                     let ty = self.cx.ty(value);
                     let temp = self.temp(ty, span);
                     self.into(Place::local(temp), value);
-                    for (i, item) in self.list(items).into_iter().enumerate() {
+                    for (i, &item) in self.list(items).iter().enumerate() {
                         let part = Place::local(temp).project(Projection::TupleField(i as u32));
                         let part_ty = self.place_ty(&part);
                         let operand = self.read(part, part_ty);
@@ -1214,7 +1213,7 @@ impl Builder<'_, '_> {
 
     fn if_into(&mut self, dest: Place, arms: List<IfArm>, otherwise: Option<ExprId>, span: Span) {
         let join = self.new_block();
-        for arm in self.cx.hir.list(arms).to_vec() {
+        for arm in self.cx.hir.list(arms).iter().copied() {
             self.push_scope(true);
             let then = self.new_block();
             let other = self.new_block();

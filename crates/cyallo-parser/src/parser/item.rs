@@ -9,7 +9,7 @@ use cyallo_lexer::{Span, TokenKind};
 
 use super::{Parser, Pure, Restrictions};
 use crate::ast::{
-    Attribute, File, GenericParam, GenericParamKind, Item, ItemId, ItemKind, List, Param,
+    Attribute, ExprKind, File, GenericParam, GenericParamKind, Item, ItemId, ItemKind, List, Param,
     ParamKind, Routine, RoutineKind, Safety, SelfMode, TypeKind, Visibility,
 };
 use crate::error::{Delimiter, Edit, Expected, Fix, ItemContext, ParseError};
@@ -518,9 +518,11 @@ impl Parser<'_> {
         };
         // A `const` declaration is a pure context, wherever it is.
         let pure = Some(Pure::Const);
-        let ty = self
-            .eat(TokenKind::Colon)
-            .then(|| self.within(pure, Self::ty));
+        let colon = self.eat(TokenKind::Colon);
+        // `const Numerical: constraint = Add + Sub;` holds a bound, written
+        // as a bound is (Q42.2).
+        let bound = colon && self.at_word(b"constraint") && self.nth(1) == TokenKind::Eq;
+        let ty = colon.then(|| self.within(pure, Self::ty));
         let value = if ty.is_some() && self.at(TokenKind::Semi) {
             if !matches!(context, ItemContext::Trait | ItemContext::World) {
                 let span = self.span();
@@ -529,7 +531,14 @@ impl Parser<'_> {
             }
             None
         } else if self.expect(TokenKind::Eq) {
-            Some(self.within(pure, Self::expr))
+            Some(if bound {
+                let start = self.start();
+                let ty = self.within(pure, Self::bound_type);
+                let span = self.span_from(start);
+                self.ast.alloc_expr(ExprKind::Type(ty), span)
+            } else {
+                self.within(pure, Self::expr)
+            })
         } else {
             Some(self.error_expr(self.start()))
         };

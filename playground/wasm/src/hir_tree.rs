@@ -576,6 +576,7 @@ impl<'a> HirConverter<'a> {
                 .debug("kind", kind)
                 .child("inner", self.ty(inner)),
             TypeKind::Dyn(inner) => n("DynType").child("trait", self.ty(inner)),
+            TypeKind::Maybe(inner) => n("MaybeBound").child("bound", self.ty(inner)),
             TypeKind::Bounds(bounds) => {
                 n("Bounds").children("bounds", self.types(self.hir.list(bounds)))
             }

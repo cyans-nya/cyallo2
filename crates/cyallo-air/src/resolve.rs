@@ -98,7 +98,11 @@ impl Resolution {
 }
 
 /// Resolves every item of every module.
-pub fn resolve(program: &Program, scopes: &Scopes, errors: &mut Vec<AirError>) -> Resolution {
+pub fn resolve(
+    program: &Program,
+    scopes: &Scopes,
+    errors: &mut impl Extend<AirError>,
+) -> Resolution {
     let mut resolution = Resolution::default();
     let traits = traits_by_module(program, scopes);
     for (def, module) in module_items(program) {
@@ -145,7 +149,7 @@ pub(crate) fn resolve_item(
     traits: &[TraitsByMember],
     (def, module): (DefId, ModuleId),
     out: &mut Resolution,
-    errors: &mut Vec<AirError>,
+    errors: &mut impl Extend<AirError>,
 ) {
     Walker::new(program, scopes, traits, out, errors, def, module).item(def.item);
 }
@@ -170,7 +174,9 @@ pub(crate) fn impl_headers(
         else {
             continue;
         };
-        let mut errors = Vec::new();
+        // Only whether the header names nothing matters here; its errors
+        // are reported by the main pass.
+        let mut errors = NamesNothing::default();
         let mut walker = Walker::new(
             program,
             scopes,
@@ -182,17 +188,28 @@ pub(crate) fn impl_headers(
         );
         walker.push();
         walker.impl_header(def.item, generics, trait_ref, self_ty);
-        let names_nothing = errors.iter().any(|error| {
-            matches!(
-                error,
-                AirError::Unresolved { .. } | AirError::Ambiguous { .. }
-            )
-        });
+        let names_nothing = errors.0;
         if names_nothing && apart.impls.last().is_some_and(|i| i.self_def.is_none()) {
             apart.impls.pop();
         }
     }
     apart.impls
+}
+
+/// A sink that keeps no errors, and records only whether one said a name
+/// refers to nothing.
+#[derive(Default)]
+struct NamesNothing(bool);
+
+impl Extend<AirError> for NamesNothing {
+    fn extend<I: IntoIterator<Item = AirError>>(&mut self, errors: I) {
+        for error in errors {
+            self.0 |= matches!(
+                error,
+                AirError::Unresolved { .. } | AirError::Ambiguous { .. }
+            );
+        }
+    }
 }
 
 /// The traits a module's names reach, by the names of their members.
@@ -201,7 +218,7 @@ pub(crate) type TraitsByMember = HashMap<Symbol, Vec<DefId>>;
 fn traits_in_scope(program: &Program, scopes: &Scopes, module: ModuleId) -> TraitsByMember {
     let mut names: Vec<(Symbol, Res)> = scopes.module(module).names().collect();
     // So that what is reached is reached in the same order every time.
-    names.sort_by_cached_key(|&(name, _)| program.name(name));
+    names.sort_by_cached_key(|&(name, _)| program.name_str(name));
     let mut traits = TraitsByMember::new();
     for (_, res) in names {
         if let Res::Def(def) = res {
@@ -277,13 +294,13 @@ enum Lookup {
 }
 
 /// Walks one item, with a stack of local scopes.
-struct Walker<'a> {
+struct Walker<'a, E: Extend<AirError>> {
     program: &'a Program,
     scopes: &'a Scopes,
     /// For each module, the traits in scope there.
     traits: &'a [TraitsByMember],
     out: &'a mut Resolution,
-    errors: &'a mut Vec<AirError>,
+    errors: &'a mut E,
     hir: &'a Hir,
     file: FileId,
     module: ModuleId,
@@ -299,13 +316,13 @@ struct Walker<'a> {
     member_at: Option<ExprId>,
 }
 
-impl<'a> Walker<'a> {
+impl<'a, E: Extend<AirError>> Walker<'a, E> {
     fn new(
         program: &'a Program,
         scopes: &'a Scopes,
         traits: &'a [TraitsByMember],
         out: &'a mut Resolution,
-        errors: &'a mut Vec<AirError>,
+        errors: &'a mut E,
         owner: DefId,
         module: ModuleId,
     ) -> Self {
@@ -390,10 +407,10 @@ impl<'a> Walker<'a> {
     }
 
     fn ambiguous(&mut self, span: Span) {
-        self.errors.push(AirError::Ambiguous {
+        self.errors.extend([AirError::Ambiguous {
             file: self.file,
             span,
-        });
+        }]);
     }
 
     /// A method or associated item named `member` may come from any trait
@@ -464,10 +481,10 @@ impl<'a> Walker<'a> {
     /// thing of that name.
     fn declare(&mut self, name: Symbol, span: Span, res: Res, declared: &mut HashMap<Symbol, Res>) {
         if declared.insert(name, res).is_some_and(|old| old != res) {
-            self.errors.push(AirError::DuplicateName {
+            self.errors.extend([AirError::DuplicateName {
                 file: self.file,
                 span,
-            });
+            }]);
         }
     }
 
@@ -499,10 +516,10 @@ impl<'a> Walker<'a> {
                     }
                     None => match (glob_source(program, res), import.path.last()) {
                         (Some(source), _) => globs.push(source),
-                        (None, Some(segment)) => self.errors.push(AirError::Unresolved {
+                        (None, Some(segment)) => self.errors.extend([AirError::Unresolved {
                             file: import.file,
                             span: segment.span,
-                        }),
+                        }]),
                         (None, None) => {}
                     },
                 }
@@ -532,15 +549,15 @@ impl<'a> Walker<'a> {
             if self.starts_ambiguous(&import.path)
                 && let Some(first) = import.path.first()
             {
-                self.errors.push(AirError::Ambiguous {
+                self.errors.extend([AirError::Ambiguous {
                     file,
                     span: first.span,
-                });
+                }]);
                 continue;
             }
             let local = |name| self.item_named(name);
             let result = scopes.resolve_import(program, import.module, &import.path, &local);
-            self.errors.push(match result {
+            self.errors.extend([match result {
                 Err(PathError::Ambiguous(span)) => AirError::Ambiguous { file, span },
                 Err(PathError::NotFound(span) | PathError::SuperAtRoot(span)) => {
                     AirError::Unresolved { file, span }
@@ -548,7 +565,7 @@ impl<'a> Walker<'a> {
                 Err(PathError::Private(span)) => AirError::Private { file, span },
                 Err(PathError::NotExported(span)) => AirError::NotExported { file, span },
                 Ok(_) => continue,
-            });
+            }]);
         }
     }
 
@@ -566,17 +583,17 @@ impl<'a> Walker<'a> {
     }
 
     fn no_self(&mut self, span: Span) {
-        self.errors.push(AirError::NoSelf {
+        self.errors.extend([AirError::NoSelf {
             file: self.file,
             span,
-        });
+        }]);
     }
 
     fn not_captured(&mut self, span: Span) {
-        self.errors.push(AirError::NotCaptured {
+        self.errors.extend([AirError::NotCaptured {
             file: self.file,
             span,
-        });
+        }]);
     }
 
     /// Records that the current item refers to `res`.
@@ -636,10 +653,10 @@ impl<'a> Walker<'a> {
                 Some(res)
             }
             Err(PathError::NotFound(span)) => {
-                self.errors.push(AirError::Unresolved {
+                self.errors.extend([AirError::Unresolved {
                     file: self.file,
                     span,
-                });
+                }]);
                 None
             }
             Err(PathError::Ambiguous(span)) => {
@@ -647,24 +664,24 @@ impl<'a> Walker<'a> {
                 None
             }
             Err(PathError::Private(span)) => {
-                self.errors.push(AirError::Private {
+                self.errors.extend([AirError::Private {
                     file: self.file,
                     span,
-                });
+                }]);
                 None
             }
             Err(PathError::NotExported(span)) => {
-                self.errors.push(AirError::NotExported {
+                self.errors.extend([AirError::NotExported {
                     file: self.file,
                     span,
-                });
+                }]);
                 None
             }
             Err(PathError::SuperAtRoot(span)) => {
-                self.errors.push(AirError::SuperAtRoot {
+                self.errors.extend([AirError::SuperAtRoot {
                     file: self.file,
                     span,
-                });
+                }]);
                 None
             }
         }
@@ -673,8 +690,8 @@ impl<'a> Walker<'a> {
     fn path_ref(&mut self, path: PathRef) -> Option<Res> {
         match path {
             PathRef::Written(path) => {
-                let segments = self.hir.list(path.segments).to_vec();
-                self.path(&segments)
+                let segments = self.hir.list(path.segments);
+                self.path(segments)
             }
             PathRef::Lang(item) => {
                 let res = Res::Lang(item);
@@ -763,7 +780,7 @@ impl<'a> Walker<'a> {
             file: self.file,
             item: def_item,
         };
-        let params: Vec<GenericParam> = self.hir.list(generics).to_vec();
+        let params = self.hir.list(generics);
         // Lifetimes are checked with the borrow rules (Q32), not here.
         for (index, param) in params.iter().enumerate() {
             let GenericParamKind::Type { name, .. } = param.kind else {
@@ -778,7 +795,7 @@ impl<'a> Walker<'a> {
                 }),
             );
         }
-        for param in &params {
+        for param in params {
             if let GenericParamKind::Type { bound, .. } = param.kind {
                 self.opt_ty(bound);
             }
@@ -794,7 +811,7 @@ impl<'a> Walker<'a> {
         // The names of all the parameters, which may not repeat.
         let mut taken = HashSet::new();
         self.generics(id, routine.generics, &mut taken);
-        let params = self.hir.list(routine.params).to_vec();
+        let params = self.hir.list(routine.params);
         let around = self.has_self;
         self.has_self = params
             .iter()
@@ -832,7 +849,7 @@ impl<'a> Walker<'a> {
     // ---- Expressions ----
 
     fn exprs(&mut self, list: cyallo_hir::hir::List<ExprId>) {
-        for &expr in self.hir.list(list).to_vec().iter() {
+        for &expr in self.hir.list(list).iter() {
             self.expr(expr);
         }
     }
@@ -870,7 +887,7 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Binary { first, rest } => {
                 self.expr(first);
-                for term in self.hir.list(rest).to_vec() {
+                for term in self.hir.list(rest).iter().copied() {
                     self.expr(term.operand);
                 }
             }
@@ -936,7 +953,7 @@ impl<'a> Walker<'a> {
             ExprKind::Closure(closure) => self.closure(closure),
             ExprKind::If { arms, otherwise } => {
                 // A condition's `let` bindings are seen by its own block only.
-                for arm in self.hir.list(arms).to_vec() {
+                for arm in self.hir.list(arms).iter().copied() {
                     self.push();
                     self.expr(arm.cond);
                     self.expr(arm.then);
@@ -952,7 +969,7 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
-                for arm in self.hir.list(arms).to_vec() {
+                for arm in self.hir.list(arms).iter().copied() {
                     self.push();
                     self.bind_pat(arm.pat);
                     if let Some(guard) = arm.guard {
@@ -979,7 +996,7 @@ impl<'a> Walker<'a> {
         fields: cyallo_hir::hir::List<cyallo_hir::hir::FieldInit>,
         rest: Option<LiteralRest>,
     ) {
-        for (index, field) in self.hir.list(fields).to_vec().iter().enumerate() {
+        for (index, field) in self.hir.list(fields).iter().enumerate() {
             match (field.value, field.name) {
                 (Some(value), _) => self.expr(value),
                 (None, FieldName::Ident(name)) => {
@@ -1002,7 +1019,7 @@ impl<'a> Walker<'a> {
     }
 
     fn const_args(&mut self, args: cyallo_hir::hir::List<ConstArg>) {
-        for arg in self.hir.list(args).to_vec() {
+        for arg in self.hir.list(args).iter().copied() {
             match arg {
                 ConstArg::Type(ty) => self.ty(ty),
                 ConstArg::Expr(expr) => self.expr(expr),
@@ -1018,16 +1035,16 @@ impl<'a> Walker<'a> {
         if let Some(captures) = closure.captures {
             // One entry per variable, whatever its mode; `None` is `self`.
             let mut captured = HashSet::new();
-            for capture in self.hir.list(captures).to_vec() {
+            for capture in self.hir.list(captures).iter().copied() {
                 let name = match capture.target {
                     CaptureTarget::Ident(name) => Some(name),
                     CaptureTarget::SelfValue => None,
                 };
                 if !captured.insert(name) {
-                    self.errors.push(AirError::DuplicateCapture {
+                    self.errors.extend([AirError::DuplicateCapture {
                         file: self.file,
                         span: capture.span,
-                    });
+                    }]);
                     continue;
                 }
                 let Some(name) = name else {
@@ -1046,10 +1063,10 @@ impl<'a> Walker<'a> {
                         // Listed all the same, to report it only once.
                         listed.push((name, entry));
                     }
-                    Lookup::Missing => self.errors.push(AirError::Unresolved {
+                    Lookup::Missing => self.errors.extend([AirError::Unresolved {
                         file: self.file,
                         span: capture.span,
-                    }),
+                    }]),
                 }
             }
         }
@@ -1065,7 +1082,7 @@ impl<'a> Walker<'a> {
             self.bind(name, entry);
         }
         let mut taken = HashSet::new();
-        for param in self.hir.list(closure.params).to_vec() {
+        for param in self.hir.list(closure.params).iter().copied() {
             if let Some(ty) = param.ty {
                 self.ty(ty);
             }
@@ -1081,11 +1098,11 @@ impl<'a> Walker<'a> {
     /// then its statements in order.
     fn block(&mut self, stmts: cyallo_hir::hir::List<StmtId>, tail: Option<ExprId>) {
         self.push();
-        let stmts = self.hir.list(stmts).to_vec();
+        let stmts = self.hir.list(stmts);
         let mut items = Vec::new();
         let mut declared = HashMap::new();
         let mut imports = Vec::new();
-        for &stmt in &stmts {
+        for &stmt in stmts {
             if let StmtKind::Item(item) = self.hir.stmt(stmt).kind {
                 let def = DefId {
                     file: self.file,
@@ -1099,10 +1116,10 @@ impl<'a> Walker<'a> {
                         None
                     }
                     ItemKind::Mod { name, .. } => {
-                        self.errors.push(AirError::ModuleInBlock {
+                        self.errors.extend([AirError::ModuleInBlock {
                             file: self.file,
                             span: name.span,
-                        });
+                        }]);
                         None
                     }
                     ItemKind::Impl { .. } | ItemKind::Error => None,
@@ -1131,7 +1148,7 @@ impl<'a> Walker<'a> {
             walker.item(def.item);
             self.out.add_def(def, self.module);
         }
-        for stmt in stmts {
+        for &stmt in stmts {
             match self.hir.stmt(stmt).kind {
                 StmtKind::Let {
                     pat,
@@ -1193,10 +1210,10 @@ impl<'a> Walker<'a> {
     }
 
     fn duplicate_binding(&mut self, span: Span) {
-        self.errors.push(AirError::DuplicateBinding {
+        self.errors.extend([AirError::DuplicateBinding {
             file: self.file,
             span,
-        });
+        }]);
     }
 
     /// Adds `bound` to the names of a pattern, which may not repeat one.
@@ -1239,10 +1256,10 @@ impl<'a> Walker<'a> {
                                 .name(ident.name)
                                 .starts_with(|c: char| c.is_uppercase())
                         {
-                            self.errors.push(AirError::CapitalBinding {
+                            self.errors.extend([AirError::CapitalBinding {
                                 file: self.file,
                                 span: ident.span,
-                            });
+                            }]);
                         }
                         self.add_bound(
                             names,
@@ -1274,11 +1291,11 @@ impl<'a> Walker<'a> {
                 }
             }
             PatKind::Or(list) => {
-                let alternatives = self.hir.list(list).to_vec();
-                self.or_pattern(&alternatives, names);
+                let alternatives = self.hir.list(list);
+                self.or_pattern(alternatives, names);
             }
             PatKind::Tuple(list) => {
-                for pat in self.hir.list(list).to_vec() {
+                for pat in self.hir.list(list).iter().copied() {
                     self.pattern(pat, names);
                 }
             }
@@ -1287,7 +1304,7 @@ impl<'a> Walker<'a> {
                 if let Some(res) = self.path_ref(path) {
                     self.out.pats.insert((self.file, id), res);
                 }
-                for pat in self.hir.list(elems).to_vec() {
+                for pat in self.hir.list(elems).iter().copied() {
                     self.pattern(pat, names);
                 }
             }
@@ -1295,12 +1312,12 @@ impl<'a> Walker<'a> {
                 if let Some(res) = self.path_ref(path) {
                     self.out.pats.insert((self.file, id), res);
                 }
-                for field in self.hir.list(fields).to_vec() {
+                for field in self.hir.list(fields).iter().copied() {
                     self.pattern(field.pat, names);
                 }
             }
             PatKind::AnonStruct { fields, .. } => {
-                for field in self.hir.list(fields).to_vec() {
+                for field in self.hir.list(fields).iter().copied() {
                     self.pattern(field.pat, names);
                 }
             }
@@ -1323,10 +1340,10 @@ impl<'a> Walker<'a> {
                 match all.get_mut(bound.name) {
                     Some(first) => {
                         if first.mode != bound.mode {
-                            self.errors.push(AirError::BoundDifferently {
+                            self.errors.extend([AirError::BoundDifferently {
                                 file: self.file,
                                 span: bound.span,
-                            });
+                            }]);
                         }
                         first.others.push(bound.pat);
                         first.others.extend(bound.others);
@@ -1338,10 +1355,10 @@ impl<'a> Walker<'a> {
         for bound in all.found {
             // A syntax error may have taken a binding with it.
             if !broken && count.get(&bound.name) != Some(&alternatives.len()) {
-                self.errors.push(AirError::NotInEveryAlternative {
+                self.errors.extend([AirError::NotInEveryAlternative {
                     file: self.file,
                     span: bound.span,
-                });
+                }]);
             }
             self.add_bound(names, bound);
         }
@@ -1378,7 +1395,7 @@ impl<'a> Walker<'a> {
     }
 
     fn types(&mut self, list: cyallo_hir::hir::List<TypeId>) {
-        for ty in self.hir.list(list).to_vec() {
+        for ty in self.hir.list(list).iter().copied() {
             self.ty(ty);
         }
     }
@@ -1392,8 +1409,8 @@ impl<'a> Walker<'a> {
                 args,
                 constraints,
             } => {
-                let segments = self.hir.list(path.segments).to_vec();
-                if let Some(res) = self.path(&segments) {
+                let segments = self.hir.list(path.segments);
+                if let Some(res) = self.path(segments) {
                     self.out.types.insert((self.file, id), res);
                 }
                 if let Some(args) = args {
@@ -1401,13 +1418,14 @@ impl<'a> Walker<'a> {
                 }
                 // A constraint's name is the trait's associated `const`:
                 // finding it needs the trait, which type checking resolves.
-                for constraint in self.hir.list(constraints).to_vec() {
+                for constraint in self.hir.list(constraints).iter().copied() {
                     self.ty(constraint.ty);
                 }
             }
             TypeKind::Paren(inner)
             | TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
+            | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => self.ty(inner),
             TypeKind::Tuple(list) | TypeKind::Bounds(list) => self.types(list),
@@ -1416,18 +1434,18 @@ impl<'a> Walker<'a> {
                 self.expr(len);
             }
             TypeKind::Shape { fields, .. } => {
-                for field in self.hir.list(fields).to_vec() {
+                for field in self.hir.list(fields).iter().copied() {
                     self.ty(field.ty);
                 }
             }
             TypeKind::Enum { variants, .. } => {
-                for variant in self.hir.list(variants).to_vec() {
+                for variant in self.hir.list(variants).iter().copied() {
                     self.opt_ty(variant.payload);
                 }
             }
             TypeKind::Trait { supertraits, items } => {
                 self.types(supertraits);
-                for member in self.hir.list(items).to_vec() {
+                for member in self.hir.list(items).iter().copied() {
                     self.item(member);
                 }
             }

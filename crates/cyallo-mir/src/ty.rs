@@ -2,6 +2,7 @@
 //! reference or pointer points to, and whether a type is `Copy`.
 
 use cyallo_air::DefId;
+use cyallo_air::prim::Prim;
 use cyallo_air::program::Program;
 use cyallo_air::types::{ConstClass, Expansion, FieldTy, NominalKind, TyId, TyKind, TypeTable};
 use cyallo_hir::hir::{ExprKind, ItemKind, PointerKind, ShapeKind};
@@ -131,9 +132,9 @@ impl<'a> Types<'a> {
     }
 
     /// The built-in type `ty` is, if it is one.
-    pub fn prim(&self, ty: TyId) -> Option<&'static str> {
+    pub fn prim(&self, ty: TyId) -> Option<Prim> {
         match self.kind(ty) {
-            TyKind::Prim(p) => Some(p),
+            TyKind::Prim(p) => Some(*p),
             _ => None,
         }
     }
@@ -211,7 +212,7 @@ impl<'a> Types<'a> {
             return copy;
         }
         match self.kind(ty) {
-            TyKind::Prim(p) => !matches!(*p, "utf8" | "utf16" | "string"),
+            TyKind::Prim(p) => !p.is_text(),
             TyKind::Tuple(items) => items.iter().all(|&t| self.is_copy(t)),
             TyKind::Array { elem, .. } => self.is_copy(*elem),
             TyKind::Slice(_) => false,

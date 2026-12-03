@@ -3,17 +3,24 @@
 //! `match` exhaustiveness finds there.
 
 use cyallo_air::{Analysis, FileId, Program};
-use cyallo_mir::print;
+use cyallo_mir::{BuildError, print};
 
 use crate::air::write_span;
 use crate::json::Json;
 
 /// Writes the `mir` object: `{ errors, bodies }`.
 pub fn write_mir(j: &mut Json, program: &Program, analysis: &Analysis, entry: FileId) {
-    // On WebAssembly no thread is started, so building cannot fail there.
-    let Ok(mir) = cyallo_mir::build_file(program, analysis, entry) else {
-        j.null();
-        return;
+    let mir = match cyallo_mir::build_file(program, analysis, entry) {
+        Ok(mir) => mir,
+        Err(error @ BuildError::Unchecked { .. }) => {
+            write_not_built(j, &error, "bodies");
+            return;
+        }
+        // On WebAssembly no thread is started, so this cannot happen there.
+        Err(BuildError::Thread(_)) => {
+            j.null();
+            return;
+        }
     };
     j.begin_object();
     j.key("errors");
@@ -42,6 +49,25 @@ pub fn write_mir(j: &mut Json, program: &Program, analysis: &Analysis, entry: Fi
         j.field_str("text", &print::body(program, analysis, &mir, id));
         j.end_object();
     }
+    j.end_array();
+    j.end_object();
+}
+
+/// Writes `{ errors: [why], <list>: [] }` for a stage that wasn't run
+/// because the program has errors.
+pub(crate) fn write_not_built(j: &mut Json, error: &BuildError, list: &str) {
+    j.begin_object();
+    j.key("errors");
+    j.begin_array();
+    j.begin_object();
+    j.field_str("message", &error.to_string());
+    write_span(j, None);
+    j.key("warning");
+    j.bool(false);
+    j.end_object();
+    j.end_array();
+    j.key(list);
+    j.begin_array();
     j.end_array();
     j.end_object();
 }

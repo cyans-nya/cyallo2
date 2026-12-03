@@ -25,7 +25,7 @@ use cyallo_hir::hir::{
     AllocKind, BinaryOp, BindingName, CastKind, ExprKind, FieldName, ItemKind, LitKind, ParamKind,
     PatKind, PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
 };
-use cyallo_hir::{ExprId, ItemId, PatId};
+use cyallo_hir::{ExprId, PatId};
 use cyallo_lexer::{Span, Symbol};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -35,6 +35,7 @@ use super::{
 use crate::error::AirError;
 use crate::flow::Jumps;
 use crate::lang::{LangItems, LangTarget};
+use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
 
@@ -93,8 +94,8 @@ impl Builder<'_> {
         let mut trait_of = HashMap::default();
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
-            let items: Vec<ItemId> = self.program.file(file).hir.item_ids().collect();
-            for item in items {
+            let program = self.program;
+            for item in program.file(file).hir.item_ids() {
                 let def = DefId { file, item };
                 let is_trait = match self.program.file(file).hir.item(item).kind {
                     ItemKind::Const { .. } => {
@@ -127,8 +128,8 @@ impl Builder<'_> {
         }
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
-            let items: Vec<ItemId> = self.program.file(file).hir.item_ids().collect();
-            for item in items {
+            let program = self.program;
+            for item in program.file(file).hir.item_ids() {
                 let def = DefId { file, item };
                 let trait_def = trait_of.get(&(file, item)).copied();
                 let self_ty = match impl_self.get(&(file, item)) {
@@ -209,6 +210,9 @@ struct Checker<'c, 'b, 'a> {
     scope: Option<Vec<DefId>>,
     /// The traits that gave the last method looked up, when more than one.
     ambiguous: Vec<DefId>,
+    /// Set while the field an assignment writes is checked: writing an
+    /// optional field takes a `T`, where reading it gives an `Option(T)`.
+    writing_field: bool,
     /// The bounds of generic routines used, to check once inference is
     /// done.
     bound_checks: Vec<BoundCheck>,
@@ -241,16 +245,89 @@ struct BoundCheck {
     expr: ExprId,
     /// The variable standing for the parameter.
     ty: TyId,
-    /// Its bound, with the routine's other parameters put in.
-    bound: TyId,
+    /// Its bound, with the routine's other parameters put in. With none,
+    /// only the implicit `Sized` is checked.
+    bound: Option<TyId>,
     /// The parameter's name.
     param: Symbol,
+}
+
+/// The working lists of a [`Checker`], kept in the builder between
+/// bodies: each checker takes them, and gives them back cleared when it is
+/// dropped, so checking a body allocates only when it needs more room than
+/// any body before it.
+#[derive(Default)]
+pub(in crate::types) struct Buffers {
+    vars: Vec<Var>,
+    trail: Vec<usize>,
+    locals: HashMap<PatId, TyId>,
+    generated: HashMap<u32, TyId>,
+    loops: HashMap<ExprId, LoopTy>,
+    literals: Vec<(ExprId, TyId, bool)>,
+    lets: Vec<(PatId, Span)>,
+    exprs: Vec<(ExprId, TyId)>,
+    view_notes: Vec<view::ViewNote>,
+    ambiguous: Vec<DefId>,
+    bound_checks: Vec<BoundCheck>,
+    param_pats: HashMap<PatId, u32>,
+    closure_pats: rustc_hash::FxHashSet<PatId>,
+    purity_notes: Vec<purity::Note>,
+    arg_types: Vec<TyId>,
+    pending_sites: Vec<purity::Site>,
+}
+
+impl Buffers {
+    /// Empties every list, keeping its capacity.
+    fn clear(&mut self) {
+        self.vars.clear();
+        self.trail.clear();
+        self.locals.clear();
+        self.generated.clear();
+        self.loops.clear();
+        self.literals.clear();
+        self.lets.clear();
+        self.exprs.clear();
+        self.view_notes.clear();
+        self.ambiguous.clear();
+        self.bound_checks.clear();
+        self.param_pats.clear();
+        self.closure_pats.clear();
+        self.purity_notes.clear();
+        self.arg_types.clear();
+        self.pending_sites.clear();
+    }
+}
+
+impl Drop for Checker<'_, '_, '_> {
+    fn drop(&mut self) {
+        let mut buffers = Buffers {
+            vars: std::mem::take(&mut self.vars),
+            trail: std::mem::take(&mut self.trail),
+            locals: std::mem::take(&mut self.locals),
+            generated: std::mem::take(&mut self.generated),
+            loops: std::mem::take(&mut self.loops),
+            literals: std::mem::take(&mut self.literals),
+            lets: std::mem::take(&mut self.lets),
+            exprs: std::mem::take(&mut self.exprs),
+            view_notes: std::mem::take(&mut self.view_notes),
+            ambiguous: std::mem::take(&mut self.ambiguous),
+            bound_checks: std::mem::take(&mut self.bound_checks),
+            param_pats: std::mem::take(&mut self.param_pats),
+            closure_pats: std::mem::take(&mut self.closure_pats),
+            purity_notes: std::mem::take(&mut self.purity_notes),
+            arg_types: std::mem::take(&mut self.arg_types),
+            pending_sites: std::mem::take(&mut self.pending_sites),
+        };
+        buffers.clear();
+        self.b.checker_buffers = buffers;
+    }
 }
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn new(b: &'c mut Builder<'b>, cx: &'c Context<'a>, def: DefId, self_ty: Option<TyId>) -> Self {
         let base = 0;
-        let ret = b.table.intern(TyKind::Tuple(Vec::new()));
+        let ret = b.unit_id;
+        let buffers = std::mem::take(&mut b.checker_buffers);
         Self {
             b,
             cx,
@@ -258,33 +335,34 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             def,
             self_ty,
             base,
-            vars: Vec::new(),
-            trail: Vec::new(),
+            vars: buffers.vars,
+            trail: buffers.trail,
             probing: 0,
             ret,
-            locals: HashMap::default(),
-            generated: HashMap::default(),
-            loops: HashMap::default(),
-            literals: Vec::new(),
-            lets: Vec::new(),
-            exprs: Vec::new(),
+            locals: buffers.locals,
+            generated: buffers.generated,
+            loops: buffers.loops,
+            literals: buffers.literals,
+            lets: buffers.lets,
+            exprs: buffers.exprs,
             incomplete: false,
             trait_def: None,
             projecting: 0,
-            view_notes: Vec::new(),
+            view_notes: buffers.view_notes,
             scope: None,
-            ambiguous: Vec::new(),
-            bound_checks: Vec::new(),
+            ambiguous: buffers.ambiguous,
+            writing_field: false,
+            bound_checks: buffers.bound_checks,
             pure: None,
-            param_pats: HashMap::default(),
+            param_pats: buffers.param_pats,
             has_self: false,
-            closure_pats: rustc_hash::FxHashSet::default(),
-            purity_notes: Vec::new(),
-            arg_types: Vec::new(),
+            closure_pats: buffers.closure_pats,
+            purity_notes: buffers.purity_notes,
+            arg_types: buffers.arg_types,
             unsafe_depth: 0,
             proc_operator: false,
             marker_low: usize::MAX,
-            pending_sites: Vec::new(),
+            pending_sites: buffers.pending_sites,
         }
     }
 
@@ -302,12 +380,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.b.unit_id
     }
 
-    fn prim(&mut self, name: &'static str) -> TyId {
-        match self.b.prim_ids.get(name) {
+    fn prim(&mut self, p: Prim) -> TyId {
+        match self.b.prim_ids.get(&p) {
             Some(&id) => id,
             None => {
-                let id = self.intern(TyKind::Prim(name));
-                self.b.prim_ids.insert(name, id);
+                let id = self.intern(TyKind::Prim(p));
+                self.b.prim_ids.insert(p, id);
                 id
             }
         }
@@ -406,7 +484,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 } => self.intern(TyKind::Literal(LitTy::Float)),
                 Var {
                     kind: VarKind::Str, ..
-                } => self.text_ref("utf8"),
+                } => self.text_ref(Prim::Utf8),
                 Var {
                     kind: VarKind::Any, ..
                 } => self.intern(TyKind::Unknown),
@@ -416,8 +494,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// `&utf8` or `&utf16`.
-    fn text_ref(&mut self, name: &'static str) -> TyId {
-        let inner = self.prim(name);
+    fn text_ref(&mut self, text: Prim) -> TyId {
+        let inner = self.prim(text);
         self.intern(TyKind::Ref {
             region: Region::Elided,
             mutable: false,
@@ -505,7 +583,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 (TyKind::Error | TyKind::Unknown, _) | (_, TyKind::Error | TyKind::Unknown) => {
                     return true;
                 }
-                (TyKind::Prim("never"), _) | (_, TyKind::Prim("never")) => return true,
+                (TyKind::Prim(Prim::Never), _) | (_, TyKind::Prim(Prim::Never)) => return true,
                 // Two distinct primitives, or a primitive and a named type.
                 (TyKind::Prim(_) | TyKind::Named(_), TyKind::Prim(_) | TyKind::Named(_)) => {
                     return false;
@@ -521,7 +599,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             // Already reported, or for stage 3b: never a new error.
             (TyKind::Error | TyKind::Unknown, _) | (_, TyKind::Error | TyKind::Unknown) => true,
             // `never` fits anywhere.
-            (TyKind::Prim("never"), _) | (_, TyKind::Prim("never")) => true,
+            (TyKind::Prim(Prim::Never), _) | (_, TyKind::Prim(Prim::Never)) => true,
             (TyKind::Var(x), TyKind::Var(y)) => self.join_vars(*x, a, *y, b),
             (TyKind::Var(x), _) => self.bind(*x, b),
             (_, TyKind::Var(y)) => self.bind(*y, a),
@@ -701,11 +779,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     fn is_numeric(&mut self, ty: TyId) -> bool {
-        matches!(*self.b.table.kind(ty), TyKind::Prim(p) if is_int(p) || is_float(p))
+        matches!(*self.b.table.kind(ty), TyKind::Prim(p) if p.is_int() || p.is_float())
     }
 
     fn is_float(&mut self, ty: TyId) -> bool {
-        matches!(*self.b.table.kind(ty), TyKind::Prim(p) if is_float(p))
+        matches!(*self.b.table.kind(ty), TyKind::Prim(p) if p.is_float())
     }
 
     fn is_text_ref(&mut self, ty: TyId) -> bool {
@@ -714,7 +792,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 mutable: false,
                 inner,
                 ..
-            } => matches!(self.kind(inner), TyKind::Prim("utf8" | "utf16")),
+            } => matches!(self.kind(inner), TyKind::Prim(Prim::Utf8 | Prim::Utf16)),
             _ => false,
         }
     }
@@ -836,13 +914,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return;
         };
         let sig = self.b.table.routines[&self.def].clone();
-        let params = self
-            .b
-            .program
-            .file(self.file)
-            .hir
-            .list(routine.params)
-            .to_vec();
+        let params = self.b.program.file(self.file).hir.list(routine.params);
         for (i, param) in params.iter().enumerate() {
             match param.kind {
                 ParamKind::Value { pat, .. } => {
@@ -948,7 +1020,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.b.errors.push(AirError::LiteralTooLarge {
                         file: self.file,
                         span,
-                        ty: name.to_owned(),
+                        ty: name.to_string(),
                     });
                 }
             }
@@ -1011,7 +1083,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let diverges = self.stmts(stmts);
         let ty = match tail {
             Some(tail) => self.expr(tail, expected),
-            None if diverges => self.prim("never"),
+            None if diverges => self.prim(Prim::Never),
             None => self.unit(),
         };
         if label.is_some() {
@@ -1058,7 +1130,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     Some(TyKind::Array { elem, .. } | TyKind::Slice(elem)) => elem,
                     _ => self.fresh(VarKind::Any),
                 };
-                for &item in &items {
+                for &item in items {
                     self.expect(item, elem);
                 }
                 let len = super::Written::Count(crate::program::to_index(items.len()));
@@ -1070,7 +1142,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     _ => self.fresh(VarKind::Any),
                 };
                 self.expect(value, elem);
-                let usize = self.prim("usize");
+                let usize = self.prim(Prim::Usize);
                 self.expect(count, usize);
                 self.intern(TyKind::Array {
                     elem,
@@ -1101,6 +1173,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::Binary { first, rest } => self.binary(first, rest, expected),
             ExprKind::Assign { op, place, value } => {
+                self.writing_field = matches!(
+                    self.b.program.file(self.file).hir.expr(place).kind,
+                    ExprKind::Field { .. }
+                );
                 let target = self.expr(place, None);
                 self.check_frozen_write(place);
                 if op == cyallo_hir::hir::AssignOp::Assign {
@@ -1133,7 +1209,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             } => {
                 let recv = self.expr(receiver, None);
                 let args = self.list(args);
-                self.method_call(expr, receiver, recv, method.name, &args, expected)
+                self.method_call(expr, receiver, recv, method.name, args, expected)
             }
             ExprKind::Closure(closure) => self.closure(closure, expected),
             ExprKind::ListInit {
@@ -1149,9 +1225,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Delete(place) => self.delete(expr, place),
             ExprKind::Instantiate { .. } | ExprKind::Specialize { .. } => self.unknown(),
             ExprKind::Field { base, name } => {
+                // Taken first, so a field read in `base` isn't a write.
+                let writing = std::mem::take(&mut self.writing_field);
                 let base_ty = self.expr(base, None);
                 self.note_through(expr, base_ty, None);
-                self.field(expr, base_ty, name.name)
+                self.field(expr, base_ty, name.name, writing)
             }
             ExprKind::TupleIndex { base, index, .. } => {
                 let base_ty = self.expr(base, None);
@@ -1170,7 +1248,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let base_ty = self.deref_all(base_ty);
                 match self.kind(base_ty) {
                     TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
-                        let usize = self.prim("usize");
+                        let usize = self.prim(Prim::Usize);
                         self.expect(index, usize);
                         elem
                     }
@@ -1196,13 +1274,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             ExprKind::If { arms, otherwise } => {
-                let arms = self.b.program.file(self.file).hir.list(arms).to_vec();
+                let arms = self.b.program.file(self.file).hir.list(arms);
                 let result = match (otherwise, expected) {
                     (None, _) => self.unit(),
                     (Some(_), Some(e)) => e,
                     (Some(_), None) => self.fresh(VarKind::Any),
                 };
-                for arm in &arms {
+                for arm in arms {
                     self.condition(arm.cond);
                     self.expect(arm.then, result);
                 }
@@ -1214,16 +1292,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Let { pat, scrutinee } => {
                 let ty = self.expr(scrutinee, None);
                 self.pattern(pat, ty);
-                self.prim("bool")
+                self.prim(Prim::Bool)
             }
             ExprKind::Match { scrutinee, arms } => {
                 let scrutinee_ty = self.expr(scrutinee, None);
-                let arms = self.b.program.file(self.file).hir.list(arms).to_vec();
+                let arms = self.b.program.file(self.file).hir.list(arms);
                 let shapes: Vec<(PatId, bool)> =
                     arms.iter().map(|a| (a.pat, a.guard.is_some())).collect();
                 self.check_match_grows(expr, scrutinee_ty, &shapes);
                 let result = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
-                for arm in &arms {
+                for arm in arms {
                     self.pattern(arm.pat, scrutinee_ty);
                     if let Some(guard) = arm.guard {
                         self.condition(guard);
@@ -1231,7 +1309,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.expect(arm.body, result);
                 }
                 if arms.is_empty() {
-                    return self.prim("never");
+                    return self.prim(Prim::Never);
                 }
                 result
             }
@@ -1272,7 +1350,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 if generated || self.loops[&expr].left {
                     ty
                 } else {
-                    self.prim("never")
+                    self.prim(Prim::Never)
                 }
             }
             ExprKind::Break { value, .. } => {
@@ -1300,9 +1378,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         }
                     }
                 }
-                self.prim("never")
+                self.prim(Prim::Never)
             }
-            ExprKind::Continue { .. } => self.prim("never"),
+            ExprKind::Continue { .. } => self.prim(Prim::Never),
             ExprKind::Return(value) => {
                 let ret = self.ret;
                 match value {
@@ -1315,27 +1393,33 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         self.coerce(unit, ret, span);
                     }
                 }
-                self.prim("never")
+                self.prim(Prim::Never)
             }
-            ExprKind::Type(_) => self.prim("type"),
+            ExprKind::Type(t) => {
+                let ty = self.b.ty(self.file, t);
+                let prim = self.type_or_constraint(ty);
+                self.prim(prim)
+            }
         }
     }
 
-    fn list(&self, list: cyallo_hir::hir::List<ExprId>) -> Vec<ExprId> {
-        self.b.program.file(self.file).hir.list(list).to_vec()
+    /// The expressions of `list`, for the program's lifetime, so they can
+    /// be walked while the checker changes.
+    fn list(&self, list: cyallo_hir::hir::List<ExprId>) -> &'b [ExprId] {
+        self.b.program.file(self.file).hir.list(list)
     }
 
     /// An `if` condition or a guard: `bool`, or a `let` chain.
     fn condition(&mut self, cond: ExprId) {
-        let bool_ = self.prim("bool");
+        let bool_ = self.prim(Prim::Bool);
         self.expect(cond, bool_);
     }
 
     /// The statements of a block. True if one of them always diverges.
     fn stmts(&mut self, stmts: cyallo_hir::hir::List<cyallo_hir::StmtId>) -> bool {
-        let ids = self.b.program.file(self.file).hir.list(stmts).to_vec();
+        let ids = self.b.program.file(self.file).hir.list(stmts);
         let mut diverges = false;
-        for id in ids {
+        for &id in ids {
             let stmt = *self.b.program.file(self.file).hir.stmt(id);
             match stmt.kind {
                 StmtKind::Let {
@@ -1375,18 +1459,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         self.lets.push((pat, node.span));
                     }
                     if let Some(otherwise) = otherwise {
-                        let never = self.prim("never");
+                        let never = self.prim(Prim::Never);
                         self.expect(otherwise, never);
                     }
                 }
                 StmtKind::Expr { expr, semi } => {
                     let ty = self.expr(expr, None);
                     let ty = self.shallow(ty);
-                    if self.kind(ty) == TyKind::Prim("never") {
+                    if self.kind(ty) == TyKind::Prim(Prim::Never) {
                         diverges = true;
                     }
                     // A block-like expression without `;` must give `()`.
-                    if !semi && !matches!(self.kind(ty), TyKind::Prim("never")) {
+                    if !semi && !matches!(self.kind(ty), TyKind::Prim(Prim::Never)) {
                         let unit = self.unit();
                         let span = self.span(expr);
                         self.coerce(ty, unit, span);
@@ -1407,11 +1491,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         expected: Option<TyId>,
     ) -> TyId {
         match kind {
-            LitKind::Bool(_) => self.prim("bool"),
-            LitKind::Char => self.prim("char"),
-            LitKind::Byte => self.prim("u8"),
+            LitKind::Bool(_) => self.prim(Prim::Bool),
+            LitKind::Char => self.prim(Prim::Char),
+            LitKind::Byte => self.prim(Prim::U8),
             LitKind::ByteStr => {
-                let u8_ = self.prim("u8");
+                let u8_ = self.prim(Prim::U8);
                 let slice = self.intern(TyKind::Slice(u8_));
                 self.intern(TyKind::Ref {
                     region: Region::Elided,
@@ -1482,7 +1566,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 match self.b.table.routines[&def].params.get(index as usize) {
                     Some(ParamSig::Const { ty, is_type, .. }) => {
                         if *is_type {
-                            self.prim("type")
+                            self.prim(Prim::Type)
                         } else {
                             *ty
                         }
@@ -1492,7 +1576,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             Res::Local(Local::GenericParam { def, index }) => {
                 if self.b.generic_is_type(def, index) {
-                    self.prim("type")
+                    self.prim(Prim::Type)
                 } else {
                     match self
                         .b
@@ -1507,7 +1591,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             Res::SelfValue => self.self_value(),
-            Res::Primitive(_) | Res::SelfType => self.prim("type"),
+            Res::Primitive(_) | Res::SelfType => self.prim(Prim::Type),
             Res::Def(def) => self.def_value(at, def),
             Res::Variant { def, index } => self.variant(def, index, expected),
             _ => self.unknown(),
@@ -1540,7 +1624,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     return self.unknown();
                 };
                 if sig.builds_type {
-                    return self.prim("type");
+                    return sig.ret;
                 }
                 let (params, ret) = self.instantiate(at, def, &sig);
                 self.intern(TyKind::Routine {
@@ -1563,9 +1647,47 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         None => self.unknown(),
                     },
                 },
-                _ => self.prim("type"),
+                ConstClass::Nominal(_) => {
+                    let named = self.intern(TyKind::Named(def));
+                    let prim = self.type_or_constraint(named);
+                    self.prim(prim)
+                }
+                ConstClass::Alias(ty) => {
+                    let prim = self.type_or_constraint(ty);
+                    self.prim(prim)
+                }
+                ConstClass::Computed => self.prim(Prim::Type),
             },
             _ => self.unknown(),
+        }
+    }
+
+    /// `constraint` if the type value `ty` is a bound: a trait, a sum of
+    /// them, `?Sized`, or what a `fn` returning `constraint` builds
+    /// (Q42.2); `type` otherwise.
+    fn type_or_constraint(&mut self, ty: TyId) -> Prim {
+        let constraint = match self.kind(ty) {
+            TyKind::Bounds(_) | TyKind::Maybe(_) => true,
+            TyKind::Named(def) => {
+                self.b.const_class(def) == ConstClass::Nominal(super::NominalKind::Trait)
+            }
+            TyKind::Inline(file, t) => matches!(
+                self.b.program.file(file).hir.ty(t).kind,
+                cyallo_hir::hir::TypeKind::Trait { .. }
+            ),
+            TyKind::Apply { def, .. } => self
+                .b
+                .table
+                .routines
+                .get(&def)
+                .is_some_and(|s| self.b.table.kind(s.ret) == &TyKind::Prim(Prim::Constraint)),
+            TyKind::Constrained { base, .. } => self.type_or_constraint(base) == Prim::Constraint,
+            _ => false,
+        };
+        if constraint {
+            Prim::Constraint
+        } else {
+            Prim::Type
         }
     }
 
@@ -1588,13 +1710,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         for (i, g) in sig.generics.iter().enumerate() {
             if let super::GenericSig::Type {
                 is_type: true,
-                bound: Some(bound),
+                bound,
                 name,
             } = g
                 && let Some(&var) = fresh.get(&crate::program::to_index(i))
                 && let Some(expr) = at
             {
-                let bound = self.generic_in(*bound, def, &fresh, 0);
+                let bound = bound.map(|b| self.generic_in(b, def, &fresh, 0));
                 self.bound_checks.push(BoundCheck {
                     expr,
                     ty: var,
@@ -1609,7 +1731,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 ParamSig::Value(t) => *t,
                 ParamSig::Const { ty, is_type, .. } => {
                     if *is_type {
-                        self.prim("type")
+                        self.prim(Prim::Type)
                     } else {
                         *ty
                     }
@@ -1749,7 +1871,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         ty
     }
 
-    fn field(&mut self, expr: ExprId, base: TyId, name: Symbol) -> TyId {
+    /// The type of `base.name`. Reading an optional field (`name?: T`)
+    /// gives an `Option(T)`; `writing` it takes a `T`.
+    fn field(&mut self, expr: ExprId, base: TyId, name: Symbol, writing: bool) -> TyId {
         let base = self.deref_all(base);
         let span = self.span(expr);
         self.check_field_access(span, base, name);
@@ -1772,6 +1896,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         match self.fields_of(base) {
             Some(fields) => match fields.iter().find(|f| f.name == name) {
+                Some(f) if f.optional && !writing => self.option_of(f.ty),
                 Some(f) => f.ty,
                 None if self.is_dynamic(base) => self.unknown(),
                 None => {
@@ -1862,13 +1987,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         rest: Option<cyallo_hir::hir::LiteralRest>,
         expected: Option<TyId>,
     ) -> TyId {
-        let inits = self.b.program.file(self.file).hir.list(fields).to_vec();
+        let inits = self.b.program.file(self.file).hir.list(fields);
         let target = ty.or(expected);
         let declared = target.and_then(|t| self.fields_of(t));
         let Some(declared) = declared else {
             // No type to check against.
             let mut tys = Vec::new();
-            for init in &inits {
+            for init in inits {
                 let name = self.field_name(init.name);
                 let value_ty = match init.value {
                     Some(v) => self.expr(v, None),
@@ -1898,7 +2023,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let target = target.expect("fields came from a target");
         let cant_build = self.check_literal(expr, target);
         let mut given = HashSet::default();
-        for init in &inits {
+        for init in inits {
             let name = self.field_name(init.name);
             given.insert(name);
             let want = declared.iter().find(|f| f.name == name).map(|f| f.ty);
@@ -1998,7 +2123,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 };
                 let t = self.shallow(ty);
                 match self.kind(t) {
-                    TyKind::Prim(p) if is_signed(p) || is_float(p) => ty,
+                    TyKind::Prim(p) if p.is_signed() || p.is_float() => ty,
                     TyKind::Var(_) => ty,
                     TyKind::Prim(p) => self.bad_operand(expr, "-", p),
                     _ => self.unary_trait(expr, "Neg", "-", t),
@@ -2008,7 +2133,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let ty = self.expr(operand, expected);
                 let t = self.shallow(ty);
                 match self.kind(t) {
-                    TyKind::Prim(p) if p == "bool" || is_int(p) => ty,
+                    TyKind::Prim(p) if p == Prim::Bool || p.is_int() => ty,
                     TyKind::Var(_) => ty,
                     TyKind::Prim(p) => self.bad_operand(expr, "!", p),
                     _ => self.unary_trait(expr, "Not", "!", t),
@@ -2039,7 +2164,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 // `&T` of a type is a type (S38).
                 let shown = self.shallow(inner);
-                if self.b.table.kind(shown) == &TyKind::Prim("type") {
+                if self.b.table.kind(shown) == &TyKind::Prim(Prim::Type) {
                     return inner;
                 }
                 self.intern(TyKind::Ref {
@@ -2051,12 +2176,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
-    fn bad_operand(&mut self, expr: ExprId, op: &str, ty: &str) -> TyId {
+    fn bad_operand(&mut self, expr: ExprId, op: &str, ty: Prim) -> TyId {
         self.b.errors.push(AirError::BadOperand {
             file: self.file,
             span: self.span(expr),
             op: op.to_owned(),
-            ty: ty.to_owned(),
+            ty: ty.to_string(),
         });
         self.intern(TyKind::Error)
     }
@@ -2068,7 +2193,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         rest: cyallo_hir::hir::List<cyallo_hir::hir::BinaryTerm>,
         expected: Option<TyId>,
     ) -> TyId {
-        let terms = self.b.program.file(self.file).hir.list(rest).to_vec();
+        let terms = self.b.program.file(self.file).hir.list(rest);
         let operand_hint = match terms.first().map(|t| t.op) {
             Some(op) if is_arithmetic(op) => expected,
             _ => None,
@@ -2082,7 +2207,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             };
             left = match term.op {
                 BinaryOp::And | BinaryOp::Or => {
-                    let bool_ = self.prim("bool");
+                    let bool_ = self.prim(Prim::Bool);
                     self.coerce(left, bool_, first_span);
                     self.expect(term.operand, bool_);
                     bool_
@@ -2103,7 +2228,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         "PartialOrd"
                     };
                     self.comparable(span, term.op, left, trait_name);
-                    self.prim("bool")
+                    self.prim(Prim::Bool)
                 }
                 BinaryOp::Shl | BinaryOp::Shr => {
                     let right = self.expr(term.operand, None);
@@ -2157,8 +2282,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let t = self.shallow(l);
         let ok = match self.kind(t) {
             TyKind::Prim(p) => match op {
-                BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => p == "bool" || is_int(p),
-                _ => is_int(p) || is_float(p),
+                BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                    p == Prim::Bool || p.is_int()
+                }
+                _ => p.is_int() || p.is_float(),
             },
             _ => true,
         };
@@ -2170,7 +2297,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 file: self.file,
                 span,
                 op: op_text(op).to_owned(),
-                ty: p.to_owned(),
+                ty: p.to_string(),
             });
             return self.intern(TyKind::Error);
         }
@@ -2180,13 +2307,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn integer_operand(&mut self, span: Span, op: &str, ty: TyId) {
         let t = self.shallow(ty);
         if let TyKind::Prim(p) = self.kind(t)
-            && !is_int(p)
+            && !p.is_int()
         {
             self.b.errors.push(AirError::BadOperand {
                 file: self.file,
                 span,
                 op: op.to_owned(),
-                ty: p.to_owned(),
+                ty: p.to_string(),
             });
         }
     }
@@ -2205,7 +2332,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             // literal is text, which `as` doesn't convert.
             let kind = self.var(id).map(|i| self.vars[i].kind);
             let target_numeric =
-                matches!(self.kind(t), TyKind::Prim(p) if is_int(p) || is_float(p));
+                matches!(self.kind(t), TyKind::Prim(p) if p.is_int() || p.is_float());
             let ok = match kind {
                 Some(VarKind::Int | VarKind::Float) => target_numeric,
                 Some(VarKind::Str) => false,
@@ -2227,10 +2354,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         let ok = match (self.kind(f), self.kind(t)) {
             (TyKind::Prim(a), TyKind::Prim(b)) => {
-                let numeric = |p: &str| is_int(p) || is_float(p);
-                (numeric(a) && numeric(b))
-                    || ((a == "bool" || a == "char") && is_int(b))
-                    || (a == "u8" && b == "char")
+                (a.is_number() && b.is_number())
+                    || (matches!(a.class(), PrimClass::Bool | PrimClass::Char) && b.is_int())
+                    || (a == Prim::U8 && b == Prim::Char)
                     || a == b
             }
             _ => {
@@ -2278,15 +2404,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 .get(&def)
                 .is_some_and(|s| s.builds_type)
         {
+            let ret = self.b.table.routines[&def].ret;
             self.exprs
-                .push((callee, self.b.table.intern(TyKind::Prim("type"))));
-            return self.prim("type");
+                .push((callee, self.b.table.intern(TyKind::Prim(Prim::Type))));
+            return ret;
         }
         // A trait member: its `impl` comes from the arguments' types.
         if let Some((trait_def, member)) = self.trait_member_callee(callee) {
             let unknown = self.intern(TyKind::Unknown);
             self.exprs.push((callee, unknown));
-            return self.trait_member_call(expr, trait_def, member, &args, expected);
+            return self.trait_member_call(expr, trait_def, member, args, expected);
         }
         let callee_ty = self.expr(callee, expected);
         let t = self.shallow(callee_ty);
@@ -2334,13 +2461,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 ret
             }
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error => {
-                for arg in args {
+                for &arg in args {
                     self.expr(arg, None);
                 }
                 self.unknown()
             }
             _ => {
-                for arg in args {
+                for &arg in args {
                     self.expr(arg, None);
                 }
                 let resolved = self.resolve(t);
@@ -2452,7 +2579,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ) {
                 continue;
             }
-            let bound = self.resolve(check.bound);
+            let bound = check.bound.map(|b| self.resolve(b));
+            let lifted = bound.is_some_and(|b| self.lifts_sized(b));
+            if !lifted && !self.has_marker(ty, marker::Marker::Sized) {
+                let shown = self.resolve(ty);
+                if !self.has_error(shown) {
+                    self.b.errors.push(AirError::NotSized {
+                        file: self.file,
+                        span: self.span(check.expr),
+                        ty: self.b.table.display(self.b.program, shown),
+                        param: self.b.program.name(check.param),
+                    });
+                }
+            }
+            let Some(bound) = bound else { continue };
             for trait_ty in self.bound_traits(bound) {
                 if self.implements(ty, trait_ty, 0) {
                     continue;
@@ -2732,7 +2872,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             file: self.file,
             span: self.span(expr),
             op: op.to_owned(),
-            ty: ty.to_owned(),
+            ty: ty.to_string(),
         });
         self.intern(TyKind::Error)
     }
@@ -2742,13 +2882,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `fn |x| e` or `proc [..] |x| e`: a routine value. Its parameter
     /// types come from what is written or from the routine type expected.
     fn closure(&mut self, closure: cyallo_hir::hir::Closure, expected: Option<TyId>) -> TyId {
-        let params = self
-            .b
-            .program
-            .file(self.file)
-            .hir
-            .list(closure.params)
-            .to_vec();
+        let params = self.b.program.file(self.file).hir.list(closure.params);
         let hint = expected.map(|e| self.shallow(e)).map(|e| self.kind(e));
         let (hint_params, hint_ret) = match hint {
             Some(TyKind::Routine {
@@ -2781,7 +2915,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             cyallo_hir::hir::ClosureKind::Fn => Some("fn"),
             _ => None,
         };
-        for p in &params {
+        for p in params {
             self.closure_pats.insert(p.pat);
         }
         let found = self.expr(closure.body, Some(ret));
@@ -2842,9 +2976,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let lit_ty = match kind {
                     LitKind::Int => self.fresh(VarKind::Int),
                     LitKind::Float => self.fresh(VarKind::Float),
-                    LitKind::Bool(_) => self.prim("bool"),
-                    LitKind::Char => self.prim("char"),
-                    LitKind::Byte => self.prim("u8"),
+                    LitKind::Bool(_) => self.prim(Prim::Bool),
+                    LitKind::Char => self.prim(Prim::Char),
+                    LitKind::Byte => self.prim(Prim::U8),
                     LitKind::Str => self.fresh(VarKind::Str),
                     LitKind::ByteStr => return,
                 };
@@ -2858,15 +2992,23 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             PatKind::Paren(inner) => self.pattern(inner, ty),
             PatKind::Or(alts) => {
-                for alt in self.b.program.file(self.file).hir.list(alts).to_vec() {
+                for alt in self
+                    .b
+                    .program
+                    .file(self.file)
+                    .hir
+                    .list(alts)
+                    .iter()
+                    .copied()
+                {
                     self.pattern(alt, ty);
                 }
             }
             PatKind::Tuple(items) => {
-                let items = self.b.program.file(self.file).hir.list(items).to_vec();
+                let items = self.b.program.file(self.file).hir.list(items);
                 let t = self.deref_pattern(ty);
                 match self.kind(t) {
-                    TyKind::Tuple(tys) if !has_rest(self, &items) && tys.len() != items.len() => {
+                    TyKind::Tuple(tys) if !has_rest(self, items) && tys.len() != items.len() => {
                         self.pattern_mismatch(node.span, t, &format!("a tuple of {}", items.len()));
                     }
                     TyKind::Tuple(tys) => {
@@ -2885,17 +3027,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             }
                         }
                     }
-                    TyKind::Var(_) if !has_rest(self, &items) => {
+                    TyKind::Var(_) if !has_rest(self, items) => {
                         let tys: Vec<TyId> =
                             items.iter().map(|_| self.fresh(VarKind::Any)).collect();
                         let tuple = self.intern(TyKind::Tuple(tys.clone()));
                         self.unify(t, tuple);
-                        for (p, ty) in items.into_iter().zip(tys) {
+                        for (&p, ty) in items.iter().zip(tys) {
                             self.pattern(p, ty);
                         }
                     }
                     _ => {
-                        for p in items {
+                        for &p in items {
                             let u = self.unknown();
                             self.pattern(p, u);
                         }
@@ -2903,9 +3045,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             PatKind::TupleStruct { path, elems } => {
-                let elems = self.b.program.file(self.file).hir.list(elems).to_vec();
+                let elems = self.b.program.file(self.file).hir.list(elems);
                 let payload = self.variant_payload(pat, path, ty, node.span);
-                match (payload, elems.as_slice()) {
+                match (payload, elems) {
                     (Some(Some(payload)), [one]) => self.pattern(*one, payload),
                     (Some(Some(payload)), many) => {
                         // A tuple payload, written as several elements.
@@ -2934,7 +3076,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.variant_payload(pat, path, ty, node.span);
             }
             PatKind::Struct { fields, rest, .. } | PatKind::AnonStruct { fields, rest } => {
-                let fields = self.b.program.file(self.file).hir.list(fields).to_vec();
+                let fields = self.b.program.file(self.file).hir.list(fields);
                 let t = self.deref_pattern(ty);
                 let named: Vec<(Symbol, Span)> =
                     fields.iter().map(|f| (f.name.name, f.name.span)).collect();
@@ -3013,10 +3155,6 @@ fn has_rest(c: &Checker<'_, '_, '_>, pats: &[PatId]) -> bool {
     pats.iter().any(|&p| is_rest(c, p))
 }
 
-const INTS: [&str; 12] = [
-    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize",
-];
-
 /// How much a kind of routine may do: a routine converts to a kind that
 /// may do more.
 fn routine_rank(kind: RoutineKind) -> u8 {
@@ -3025,18 +3163,6 @@ fn routine_rank(kind: RoutineKind) -> u8 {
         RoutineKind::Proc => 1,
         RoutineKind::UnsafeProc => 2,
     }
-}
-
-pub(super) fn is_int(p: &str) -> bool {
-    INTS.contains(&p)
-}
-
-pub(super) fn is_signed(p: &str) -> bool {
-    p.starts_with('i')
-}
-
-pub(super) fn is_float(p: &str) -> bool {
-    p == "f32" || p == "f64"
 }
 
 fn is_arithmetic(op: BinaryOp) -> bool {
@@ -3121,7 +3247,7 @@ fn literal_text(program: &crate::program::Program, file: FileId, span: Span) -> 
 }
 
 /// The type a numeric literal's suffix names, as `u8` in `42u8`.
-pub(super) fn suffix(text: &str) -> Option<&'static str> {
+pub(super) fn suffix(text: &str) -> Option<Prim> {
     // Most literals have no suffix, and every suffix has an `i`, `u` or
     // `f` in it.
     if !text.bytes().any(|b| matches!(b, b'i' | b'u' | b'f')) {
@@ -3132,25 +3258,25 @@ pub(super) fn suffix(text: &str) -> Option<&'static str> {
         .trim_start_matches("0o")
         .trim_start_matches("0b");
     let hex = text.starts_with("0x");
-    super::PRIMITIVES.iter().copied().find(|p| {
-        (is_int(p) || is_float(p))
-            && digits.ends_with(p)
+    Prim::ALL.iter().copied().find(|p| {
+        p.is_number()
+            && digits.ends_with(p.name())
             // In hex, `f32` could be digits; Rust allows no float suffix
             // there, and neither does Cyallo.
-            && !(hex && is_float(p))
+            && !(hex && p.is_float())
     })
 }
 
 /// True if the integer literal `text` (with a `-` before it if
 /// `negative`) fits the integer type `ty`. A non-integer type always
 /// fits: the literal converts to a float.
-fn int_fits(text: &str, negative: bool, ty: &str) -> bool {
-    if !is_int(ty) {
+fn int_fits(text: &str, negative: bool, ty: Prim) -> bool {
+    if !ty.is_int() {
         return true;
     }
     let mut body = text.replace('_', "");
     if let Some(s) = suffix(&body) {
-        body.truncate(body.len() - s.len());
+        body.truncate(body.len() - s.name().len());
     }
     let (radix, digits) = if let Some(d) = body.strip_prefix("0x") {
         (16, d)
@@ -3164,14 +3290,8 @@ fn int_fits(text: &str, negative: bool, ty: &str) -> bool {
     let Ok(value) = u128::from_str_radix(digits, radix) else {
         return false;
     };
-    let bits: u32 = match ty {
-        "i8" | "u8" => 8,
-        "i16" | "u16" => 16,
-        "i32" | "u32" => 32,
-        "i64" | "u64" | "isize" | "usize" => 64,
-        _ => 128,
-    };
-    if is_signed(ty) {
+    let bits = ty.bits();
+    if ty.is_signed() {
         let limit = 1u128 << (bits - 1);
         if negative {
             value <= limit

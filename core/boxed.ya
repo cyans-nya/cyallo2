@@ -1,24 +1,28 @@
 //! One owned value on the heap.
 
-use crate::marker::{Owned, Plain, Send, Sync};
+use crate::marker::{Owned, Plain, Send, Sized, Sync};
 
-/// One owned value on the heap, which a recursive type needs. The runtime
-/// provides it (`docs/design_note.md`, "Native routines").
+/// One owned value on the heap, which a recursive type needs. The value
+/// may be unsized, as `Box(utf8)` is (Q41.3). The runtime provides it
+/// (`docs/design_note.md`, "Native routines").
 #[native]
-pub fn Box(const T: type) -> type;
+pub fn Box(const T: ?Sized) -> type;
 
 impl[T] Box(T) {
     /// Moves `value` onto the heap.
     #[native]
     pub fn new(value: T) -> Self;
+}
 
+impl[T: ?Sized] Box(T) {
     /// The value.
     #[native]
     pub fn get(&self) -> &T;
 }
 
-// Its markers are its value's (Q36.2).
-impl[T: Plain] Plain for Box(T) {}
-impl[T: Owned] Owned for Box(T) {}
-impl[T: Send] Send for Box(T) {}
-impl[T: Sync] Sync for Box(T) {}
+// Its markers are its value's (Q36.2); a box is sized whatever it holds.
+impl[T: ?Sized] Sized for Box(T) {}
+impl[T: Plain + ?Sized] Plain for Box(T) {}
+impl[T: Owned + ?Sized] Owned for Box(T) {}
+impl[T: Send + ?Sized] Send for Box(T) {}
+impl[T: Sync + ?Sized] Sync for Box(T) {}

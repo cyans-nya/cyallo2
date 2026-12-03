@@ -9,4 +9,4 @@ pub use crate::result::Result;
 pub use crate::result::Result::{Ok, Err};
 pub use crate::cmp::{PartialEq, Eq, PartialOrd, Ord};
 pub use crate::iter::{Iterator, IntoIterator};
-pub use crate::marker::{Plain, Owned, Send, Sync, Copy};
+pub use crate::marker::{Plain, Owned, Send, Sync, Copy, Sized};

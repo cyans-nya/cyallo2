@@ -1,0 +1,503 @@
+//! What a call runs for the types at hand (Q39.13): a body with its
+//! generic parameters filled in, or a built-in rule on a primitive.
+//!
+//! MIR keeps a trait member's call as the trait's (Q37.4). Here the
+//! receiver's type picks the `impl`, as Rust's monomorphization resolves a
+//! trait call: the `impl`'s member if it has one, else the trait's default
+//! body with `Self` filled in. A primitive has no `impl` of the operator
+//! and comparison traits, only built-in rules (Q23.7); those become
+//! instructions.
+
+use std::collections::HashMap;
+
+use cyallo_air::DefId;
+use cyallo_air::types::{GenericSig, ParamSig, TyArg, TyId, TyKind};
+use cyallo_hir::hir::{BinaryOp, GenericParamKind, ItemKind, SelfMode, TypeKind, UnaryOp};
+use cyallo_mir::Mir;
+use cyallo_mir::mir::BodyOwner;
+
+use super::Unlowered;
+use super::cty::{CArg, CTy, ImplEntry, Subst, Types};
+
+/// What a built-in rule computes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Builtin {
+    /// `PartialEq::eq` and the others: both operands by reference.
+    Compare(BinaryOp),
+    /// `Ord::cmp`, giving an `Ordering`.
+    Cmp,
+    /// `Add::add` and the others, by value.
+    Arith(BinaryOp),
+    /// `AddAssign::add_assign` and the others: the first through `&mut`.
+    Assign(BinaryOp),
+    /// `Neg::neg` and `Not::not`.
+    Unary(UnaryOp),
+    /// `Step::forward`: gives the value and moves it to the next.
+    Forward,
+}
+
+/// The built-in rules, by the lang name of the trait and the member.
+const BUILTINS: &[(&str, &str, Builtin)] = &[
+    ("PartialEq", "eq", Builtin::Compare(BinaryOp::Eq)),
+    ("PartialEq", "ne", Builtin::Compare(BinaryOp::Ne)),
+    ("PartialOrd", "lt", Builtin::Compare(BinaryOp::Lt)),
+    ("PartialOrd", "le", Builtin::Compare(BinaryOp::Le)),
+    ("PartialOrd", "gt", Builtin::Compare(BinaryOp::Gt)),
+    ("PartialOrd", "ge", Builtin::Compare(BinaryOp::Ge)),
+    ("Ord", "cmp", Builtin::Cmp),
+    ("Add", "add", Builtin::Arith(BinaryOp::Add)),
+    ("Sub", "sub", Builtin::Arith(BinaryOp::Sub)),
+    ("Mul", "mul", Builtin::Arith(BinaryOp::Mul)),
+    ("Div", "div", Builtin::Arith(BinaryOp::Div)),
+    ("Rem", "rem", Builtin::Arith(BinaryOp::Rem)),
+    ("BitAnd", "bitand", Builtin::Arith(BinaryOp::BitAnd)),
+    ("BitOr", "bitor", Builtin::Arith(BinaryOp::BitOr)),
+    ("BitXor", "bitxor", Builtin::Arith(BinaryOp::BitXor)),
+    ("Shl", "shl", Builtin::Arith(BinaryOp::Shl)),
+    ("Shr", "shr", Builtin::Arith(BinaryOp::Shr)),
+    ("AddAssign", "add_assign", Builtin::Assign(BinaryOp::Add)),
+    ("SubAssign", "sub_assign", Builtin::Assign(BinaryOp::Sub)),
+    ("MulAssign", "mul_assign", Builtin::Assign(BinaryOp::Mul)),
+    ("DivAssign", "div_assign", Builtin::Assign(BinaryOp::Div)),
+    ("RemAssign", "rem_assign", Builtin::Assign(BinaryOp::Rem)),
+    (
+        "BitAndAssign",
+        "bitand_assign",
+        Builtin::Assign(BinaryOp::BitAnd),
+    ),
+    (
+        "BitOrAssign",
+        "bitor_assign",
+        Builtin::Assign(BinaryOp::BitOr),
+    ),
+    (
+        "BitXorAssign",
+        "bitxor_assign",
+        Builtin::Assign(BinaryOp::BitXor),
+    ),
+    ("ShlAssign", "shl_assign", Builtin::Assign(BinaryOp::Shl)),
+    ("ShrAssign", "shr_assign", Builtin::Assign(BinaryOp::Shr)),
+    ("Neg", "neg", Builtin::Unary(UnaryOp::Neg)),
+    ("Not", "not", Builtin::Unary(UnaryOp::Not)),
+    ("Step", "forward", Builtin::Forward),
+];
+
+/// What a call runs.
+#[derive(Clone, Debug)]
+pub(super) enum Target {
+    /// A body, with what fills its parameters.
+    Body { def: DefId, subst: Subst },
+    /// A built-in rule on the primitive `Self`.
+    Builtin(Builtin),
+}
+
+/// A call, resolved.
+#[derive(Clone, Debug)]
+pub(super) struct Resolved {
+    pub target: Target,
+    /// What `Self` is, for a member.
+    pub self_ty: Option<CTy>,
+    /// What it gives.
+    pub ret: CTy,
+}
+
+/// Where each routine's body is, and which trait or `impl` a member is
+/// in.
+pub(super) struct Index {
+    /// Each routine's MIR body.
+    pub body_of: HashMap<DefId, usize>,
+    trait_of: HashMap<DefId, DefId>,
+    impl_of: HashMap<DefId, DefId>,
+    impls: Vec<ImplEntry>,
+    lang_of: HashMap<DefId, &'static str>,
+}
+
+impl Index {
+    pub fn new(types: Types<'_>, mir: &Mir) -> Self {
+        let body_of = mir
+            .bodies
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| match b.owner {
+                BodyOwner::Routine(def) => Some((def, i)),
+                _ => None,
+            })
+            .collect();
+        let mut trait_of = HashMap::new();
+        for &(def, _) in &types.analysis.resolution.defs {
+            let hir = &types.program.file(def.file).hir;
+            let Some(ty) = cyallo_air::scope::defined_type(types.program, def) else {
+                continue;
+            };
+            if let TypeKind::Trait { items, .. } = hir.ty(ty).kind {
+                for &item in hir.list(items) {
+                    if matches!(hir.item(item).kind, ItemKind::Routine(_)) {
+                        trait_of.insert(
+                            DefId {
+                                file: def.file,
+                                item,
+                            },
+                            def,
+                        );
+                    }
+                }
+            }
+        }
+        let mut impl_of = HashMap::new();
+        for info in &types.analysis.resolution.impls {
+            let hir = &types.program.file(info.def.file).hir;
+            if let ItemKind::Impl { items, .. } = hir.item(info.def.item).kind {
+                for &item in hir.list(items) {
+                    impl_of.insert(
+                        DefId {
+                            file: info.def.file,
+                            item,
+                        },
+                        info.def,
+                    );
+                }
+            }
+        }
+        let lang_of = types
+            .analysis
+            .lang
+            .decls
+            .iter()
+            .map(|(&name, &def)| (def, name))
+            .collect();
+        Self {
+            body_of,
+            trait_of,
+            impl_of,
+            impls: types.impls(),
+            lang_of,
+        }
+    }
+
+    /// True if `def` is a member of a trait or a generic `impl`, or has
+    /// generic parameters of its own: it runs only as an instance.
+    pub fn is_generic(&self, types: Types<'_>, def: DefId) -> bool {
+        if self.trait_of.contains_key(&def) {
+            return true;
+        }
+        if let Some(&imp) = self.impl_of.get(&def)
+            && !type_generics(types, imp).is_empty()
+        {
+            return true;
+        }
+        !type_generics(types, def).is_empty()
+    }
+
+    /// The `impl` a member is in, if any.
+    pub fn impl_of(&self, def: DefId) -> Option<DefId> {
+        self.impl_of.get(&def).copied()
+    }
+
+    /// True if `def` is a member of a trait or an `impl`.
+    pub fn is_member(&self, def: DefId) -> bool {
+        self.trait_of.contains_key(&def) || self.impl_of.contains_key(&def)
+    }
+
+    /// The trait `name` names in the lang table, and its member `method`.
+    pub fn operator(&self, types: Types<'_>, name: &str, method: &str) -> Option<DefId> {
+        let &trait_def = types.analysis.lang.decls.get(name)?;
+        let method = types.program.intern(method)?;
+        let item = cyallo_air::scope::trait_member(types.program, trait_def, method)?;
+        Some(DefId {
+            file: trait_def.file,
+            item,
+        })
+    }
+
+    /// The `impl` of the lang trait `name` for `ty`, if it has one.
+    pub fn has_impl(&self, types: Types<'_>, name: &str, ty: &CTy) -> bool {
+        let Some(&trait_def) = types.analysis.lang.decls.get(name) else {
+            return false;
+        };
+        self.select(types, trait_def, ty, &Subst::default())
+            .is_some()
+    }
+
+    /// What calling `def` with arguments of types `args` and a result of
+    /// type `dest` runs. A type not known is [`CTy::Unknown`].
+    pub fn resolve(
+        &self,
+        types: Types<'_>,
+        def: DefId,
+        args: &[CTy],
+        dest: &CTy,
+    ) -> Result<Resolved, Unlowered> {
+        let mut subst = Subst::default();
+        bind_signature(types, def, args, dest, &mut subst)?;
+        if let Some(&trait_def) = self.trait_of.get(&def) {
+            return self.resolve_member(types, def, trait_def, args, dest, subst);
+        }
+        if let Some(&imp) = self.impl_of.get(&def) {
+            subst.impl_def = Some(imp);
+            let entry = self.impls.iter().find(|e| e.def == imp);
+            if let Some(entry) = entry {
+                match subst.self_ty.clone() {
+                    Some(self_ty) => {
+                        types.bind(entry.self_ty, &self_ty, &mut subst);
+                    }
+                    None => {
+                        let self_ty = types.concrete(entry.self_ty, &subst);
+                        subst.self_ty = Some(self_ty);
+                    }
+                }
+            }
+        }
+        self.finish(types, def, subst)
+    }
+
+    /// A trait member's call: through the `impl` for `Self`.
+    fn resolve_member(
+        &self,
+        types: Types<'_>,
+        def: DefId,
+        trait_def: DefId,
+        args: &[CTy],
+        dest: &CTy,
+        subst: Subst,
+    ) -> Result<Resolved, Unlowered> {
+        let name = types.name(def);
+        let self_ty = match subst.self_ty.clone() {
+            Some(t) if t != CTy::Unknown => t,
+            _ => return Err(Unlowered::Generic),
+        };
+        if let Some((entry, mut found)) = self.select(types, trait_def, &self_ty, &subst) {
+            found.self_ty = Some(self_ty);
+            found.impl_def = Some(entry.def);
+            // The trait's own parameters, as `Rhs` of `Add(Rhs)`.
+            found.consts.extend(subst.consts.clone());
+            let member = self.member_named(types, entry.def, &name);
+            let callee = member.unwrap_or(def);
+            if member.is_some() {
+                bind_signature(types, callee, args, dest, &mut found)?;
+            } else {
+                // The trait's default body: its own generic parameters.
+                for (k, v) in &subst.params {
+                    found.params.entry(*k).or_insert_with(|| v.clone());
+                }
+            }
+            return self.finish(types, callee, found);
+        }
+        let builtin = self.lang_of.get(&trait_def).and_then(|t| {
+            BUILTINS
+                .iter()
+                .find(|(tr, m, _)| tr == t && *m == name)
+                .map(|&(_, _, b)| b)
+        });
+        match (builtin, &self_ty) {
+            (Some(b), CTy::Prim(_)) => {
+                let ret = match b {
+                    Builtin::Compare(_) => CTy::Prim(cyallo_air::prim::Prim::Bool),
+                    Builtin::Cmp => types.concrete(signature_ret(types, def), &subst),
+                    Builtin::Arith(_) | Builtin::Unary(_) | Builtin::Forward => self_ty.clone(),
+                    Builtin::Assign(_) => CTy::Tuple(Vec::new()),
+                };
+                Ok(Resolved {
+                    target: Target::Builtin(b),
+                    self_ty: Some(self_ty),
+                    ret,
+                })
+            }
+            _ => Err(Unlowered::NoImpl {
+                member: format!("{}::{name}", types.name(trait_def)),
+                ty: types.show(&self_ty),
+            }),
+        }
+    }
+
+    /// The `impl` of `trait_def` for `self_ty`, with what fills its
+    /// parameters: the most specific, so a blanket `impl[T] .. for T`
+    /// comes last.
+    fn select(
+        &self,
+        types: Types<'_>,
+        trait_def: DefId,
+        self_ty: &CTy,
+        call: &Subst,
+    ) -> Option<(&ImplEntry, Subst)> {
+        let mut found: Vec<(&ImplEntry, Subst)> = Vec::new();
+        for entry in self.impls.iter().filter(|e| e.trait_def == Some(trait_def)) {
+            let mut s = Subst::default();
+            if !types.bind(entry.self_ty, self_ty, &mut s) {
+                continue;
+            }
+            // The trait's arguments, as `Option(never)` in
+            // `FromResidual(Option(never))`, against the call's.
+            let args_match = match entry.trait_ty.map(|t| types.analysis.types.kind(t)) {
+                Some(TyKind::Apply { args, .. }) => args.iter().enumerate().all(|(i, a)| {
+                    match (a, call.consts.get(&(trait_def, to_u32(i)))) {
+                        (TyArg::Ty(p), Some(CArg::Ty(actual))) => types.bind(*p, actual, &mut s),
+                        _ => true,
+                    }
+                }),
+                _ => true,
+            };
+            if args_match {
+                found.push((entry, s));
+            }
+        }
+        found.sort_by_key(|(e, _)| {
+            matches!(types.analysis.types.kind(e.self_ty), TyKind::Param { .. })
+        });
+        found.into_iter().next()
+    }
+
+    /// The routine `name` in the `impl` `imp`.
+    fn member_named(&self, types: Types<'_>, imp: DefId, name: &str) -> Option<DefId> {
+        let hir = &types.program.file(imp.file).hir;
+        let ItemKind::Impl { items, .. } = hir.item(imp.item).kind else {
+            return None;
+        };
+        hir.list(items)
+            .iter()
+            .find_map(|&item| match hir.item(item).kind {
+                ItemKind::Routine(r) if types.program.name(r.name.name) == name => Some(DefId {
+                    file: imp.file,
+                    item,
+                }),
+                _ => None,
+            })
+    }
+
+    /// Checks every generic parameter of `def`, and of its `impl`, is
+    /// filled, and gives the call.
+    fn finish(&self, types: Types<'_>, def: DefId, subst: Subst) -> Result<Resolved, Unlowered> {
+        let owners = std::iter::once(def).chain(self.impl_of.get(&def).copied());
+        for owner in owners {
+            for index in type_generics(types, owner) {
+                if !subst.params.contains_key(&(owner, index)) {
+                    return Err(Unlowered::Generic);
+                }
+            }
+        }
+        let ret = types.concrete(signature_ret(types, def), &subst);
+        Ok(Resolved {
+            self_ty: subst.self_ty.clone(),
+            target: Target::Body { def, subst },
+            ret,
+        })
+    }
+}
+
+/// The positions of the type parameters of the routine or `impl` `def`.
+pub(super) fn type_generics(types: Types<'_>, def: DefId) -> Vec<u32> {
+    if let Some(sig) = types.analysis.types.routines.get(&def) {
+        return sig
+            .generics
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| matches!(g, GenericSig::Type { is_type: true, .. }))
+            .map(|(i, _)| to_u32(i))
+            .collect();
+    }
+    let hir = &types.program.file(def.file).hir;
+    match hir.item(def.item).kind {
+        ItemKind::Impl { generics, .. } => hir
+            .list(generics)
+            .iter()
+            .enumerate()
+            .filter(|(_, g)| matches!(g.kind, GenericParamKind::Type { .. }))
+            .map(|(i, _)| to_u32(i))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// One parameter in parentheses, as a signature gives it.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum SigParam {
+    /// Its type.
+    Ty(TyId),
+    /// `self`, `&self` or `&mut self` of a member AIR checked no body of,
+    /// so it recorded no type for it.
+    SelfShort(SelfMode),
+}
+
+/// `def`'s parameters in parentheses, `self` first.
+pub(super) fn signature_params(types: Types<'_>, def: DefId) -> Vec<SigParam> {
+    let Some(sig) = types.analysis.types.routines.get(&def) else {
+        return Vec::new();
+    };
+    sig.params
+        .iter()
+        .filter_map(|p| match p {
+            ParamSig::Value(t) | ParamSig::SelfTyped(t) => Some(SigParam::Ty(*t)),
+            ParamSig::SelfShort(mode) => Some(match types.analysis.types.self_types.get(&def) {
+                Some(&t) => SigParam::Ty(t),
+                None => SigParam::SelfShort(*mode),
+            }),
+            ParamSig::Const { .. } | ParamSig::Lifetime(_) => None,
+        })
+        .collect()
+}
+
+/// A parameter's type for an instance; `self` is `Self` behind the
+/// reference its mode says.
+pub(super) fn param_ty(types: Types<'_>, param: SigParam, subst: &Subst) -> CTy {
+    match param {
+        SigParam::Ty(t) => types.concrete(t, subst),
+        SigParam::SelfShort(mode) => {
+            let self_ty = subst.self_ty.clone().unwrap_or(CTy::Unknown);
+            match mode {
+                SelfMode::Value => self_ty,
+                mode => CTy::Ref {
+                    mutable: mode == SelfMode::RefMut,
+                    inner: Box::new(self_ty),
+                    // A generic `Self` is `Sized` (Q41.3).
+                    sized: true,
+                },
+            }
+        }
+    }
+}
+
+/// `def`'s return type.
+fn signature_ret(types: Types<'_>, def: DefId) -> TyId {
+    types
+        .analysis
+        .types
+        .routines
+        .get(&def)
+        .map_or(TyId::NONE, |s| s.ret)
+}
+
+/// Fills `subst` from `def`'s signature against the call's types.
+fn bind_signature(
+    types: Types<'_>,
+    def: DefId,
+    args: &[CTy],
+    dest: &CTy,
+    subst: &mut Subst,
+) -> Result<(), Unlowered> {
+    let ok = types.bind(signature_ret(types, def), dest, subst)
+        && signature_params(types, def)
+            .iter()
+            .zip(args)
+            .all(|(&p, a)| match p {
+                SigParam::Ty(t) => types.bind(t, a, subst),
+                SigParam::SelfShort(mode) => {
+                    let actual = match (mode, a) {
+                        (SelfMode::Value, a) => a.clone(),
+                        (_, CTy::Ref { inner, .. }) => (**inner).clone(),
+                        _ => CTy::Unknown,
+                    };
+                    match &subst.self_ty {
+                        _ if actual == CTy::Unknown => true,
+                        Some(known) => *known == actual,
+                        None => {
+                            subst.self_ty = Some(actual);
+                            true
+                        }
+                    }
+                }
+            });
+    if ok { Ok(()) } else { Err(Unlowered::Generic) }
+}
+
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}

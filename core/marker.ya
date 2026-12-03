@@ -2,11 +2,19 @@
 //! (`docs/design_note.md`, "Mutation through `gc` and sharing between
 //! tasks", Q36).
 //!
-//! `Plain`, `Owned`, `Send` and `Sync` are computed from a type's fields,
-//! as Rust computes `Send`; nothing outside `core` writes an `impl` of one,
-//! and a `pub` type gives one up with `#[not(..)]`. `core` writes them for
+//! `Sized`, `Plain`, `Owned`, `Send` and `Sync` are computed from a type's
+//! fields, as Rust computes `Send`; nothing outside `core` writes an `impl`
+//! of one, and a `pub` type gives one up with `#[not(..)]`, all but
+//! `Sized`, which follows from the fields alone. `core` writes them for
 //! native types, which have no fields to compute from. `Copy` is declared
 //! with `impl Copy for T {}`, and checked.
+
+/// A value whose size its type gives (Q41.2). Text (`utf8`, `utf16`,
+/// `string`), slices, objects, views and `dyn` values are not: a
+/// reference to one carries a length or lives behind a pointer. Every
+/// generic parameter is `Sized` for now (*Assumed*, Q41.3).
+#[lang = "Sized"]
+pub const Sized = trait {};
 
 /// Data with no `gc`, `rc`, `weak`, `dynamic`, `object`, cells or raw
 /// pointers at any depth: a `fn` may take `&mut` to it (Q17.2, Q29).

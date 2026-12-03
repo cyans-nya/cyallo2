@@ -26,17 +26,9 @@ use cyallo_hir::{Hir, ItemId, TypeId};
 use cyallo_lexer::{Span, Symbol};
 
 use crate::error::AirError;
+use crate::prim::Prim;
 use crate::program::{FileId, ModuleId, Program};
 use crate::res::{DefId, Res};
-
-/// Built-in type names: Rust's primitive types without `str`, the text
-/// types `utf8` and `utf16`, `string`, `type`, the type of types (Q17.6,
-/// Q23.8), and `never`, the type of expressions that don't finish (Q28).
-/// `Utf8` and `Utf16` are named types, not built in.
-pub const PRIMITIVES: [&str; 21] = [
-    "bool", "char", "string", "utf8", "utf16", "type", "never", "i8", "i16", "i32", "i64", "i128",
-    "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32", "f64",
-];
 
 /// The name `core` is bound under.
 const CORE: &str = "core";
@@ -190,10 +182,10 @@ impl Scopes {
     }
 
     /// Builds every module's scope: its items, then its imports.
-    pub fn build(program: &Program, errors: &mut Vec<AirError>) -> Self {
-        let primitives = PRIMITIVES
+    pub fn build(program: &Program, errors: &mut impl Extend<AirError>) -> Self {
+        let primitives = Prim::ALL
             .iter()
-            .filter_map(|name| program.intern(name))
+            .filter_map(|p| program.intern(p.name()))
             .collect();
         let mut scopes = Self {
             modules: vec![ModuleScope::default(); program.modules.len()],
@@ -285,14 +277,14 @@ impl Scopes {
         res: Res,
         file: FileId,
         span: Span,
-        errors: &mut Vec<AirError>,
+        errors: &mut impl Extend<AirError>,
     ) {
         let scope = &mut self.modules[module.0 as usize];
         let from_glob = scope.from_glob.remove(&name);
         scope.ambiguous.remove(&name);
         match scope.names.insert(name, res) {
             Some(old) if old != res && !from_glob => {
-                errors.push(AirError::DuplicateName { file, span });
+                errors.extend([AirError::DuplicateName { file, span }]);
             }
             _ => {}
         }
@@ -303,7 +295,7 @@ impl Scopes {
         &mut self,
         program: &Program,
         imports: Vec<Import>,
-        errors: &mut Vec<AirError>,
+        errors: &mut impl Extend<AirError>,
     ) {
         let mut pending: Vec<Import> = imports;
         let mut globs: Vec<Glob> = Vec::new();
@@ -327,10 +319,10 @@ impl Scopes {
                                     from: source,
                                     level: import.level,
                                 }),
-                                (None, Some(segment)) => errors.push(AirError::Unresolved {
+                                (None, Some(segment)) => errors.extend([AirError::Unresolved {
                                     file: import.file,
                                     span: segment.span,
-                                }),
+                                }]),
                                 (None, None) => {}
                             },
                         }
@@ -346,7 +338,7 @@ impl Scopes {
         }
         for import in pending {
             let file = import.file;
-            errors.push(
+            errors.extend([
                 match self.resolve_import(program, import.module, &import.path, &|_| None) {
                     Err(PathError::Ambiguous(span)) => AirError::Ambiguous { file, span },
                     Err(PathError::NotFound(span) | PathError::SuperAtRoot(span)) => {
@@ -356,7 +348,7 @@ impl Scopes {
                     Err(PathError::NotExported(span)) => AirError::NotExported { file, span },
                     Ok(_) => continue,
                 },
-            );
+            ]);
         }
     }
 
@@ -578,7 +570,7 @@ pub(crate) fn flatten(
     file: FileId,
     tree: UseTree,
     prefix: &[PathSegment],
-    out: &mut Vec<Import>,
+    out: &mut impl Extend<Import>,
 ) {
     let with = |path: Option<cyallo_hir::hir::Path>| -> Vec<PathSegment> {
         let mut segments = prefix.to_vec();
@@ -608,22 +600,22 @@ pub(crate) fn flatten(
                 (None, None) => None,
             };
             if binds.is_some() {
-                out.push(Import {
+                out.extend([Import {
                     module,
                     file,
                     path: segments,
                     binds,
                     level: Level::Component,
-                });
+                }]);
             }
         }
-        UseTreeKind::Glob { prefix: path } => out.push(Import {
+        UseTreeKind::Glob { prefix: path } => out.extend([Import {
             module,
             file,
             path: with(path),
             binds: None,
             level: Level::Component,
-        }),
+        }]),
         UseTreeKind::Group {
             prefix: path,
             trees,

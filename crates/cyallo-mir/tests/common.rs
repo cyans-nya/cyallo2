@@ -9,7 +9,7 @@ pub fn load(source: &str) -> (Program, Analysis, Mir) {
     let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     root.expect("the entry file loads");
     let analysis = analyze(&program).expect("a thread starts");
-    let mir = build(&program, &analysis).expect("a thread starts");
+    let mir = build(&program, &analysis).unwrap_or_else(|e| panic!("{e}: {:#?}", analysis.errors));
     (program, analysis, mir)
 }
 

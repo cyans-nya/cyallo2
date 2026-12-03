@@ -1,7 +1,7 @@
 //! Lists that grow, on the heap.
 
 use crate::init::FromList;
-use crate::marker::{Owned, Plain, Send, Sync};
+use crate::marker::{Owned, Plain, Send, Sized, Sync};
 use crate::option::Option;
 
 /// A list that grows, on the heap. The runtime provides it, knowing the
@@ -50,6 +50,7 @@ impl[T] FromList for Vec(T) {
 }
 
 // Its markers are its items' (Q36.2).
+impl[T] Sized for Vec(T) {}
 impl[T: Plain] Plain for Vec(T) {}
 impl[T: Owned] Owned for Vec(T) {}
 impl[T: Send] Send for Vec(T) {}

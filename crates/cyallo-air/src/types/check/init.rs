@@ -9,6 +9,7 @@ use cyallo_hir::hir::{ExprKind, FieldInit, ItemKind, List, LiteralRest, ShapeKin
 
 use super::Checker;
 use crate::error::AirError;
+use crate::prim::Prim;
 use crate::res::Res;
 use crate::types::{PointerKind, TyArg, TyId, TyKind};
 
@@ -28,7 +29,7 @@ impl Checker<'_, '_, '_> {
             Some(ty) => self.init_member(expr, ty, "FromList", "Item", true),
             None => None,
         };
-        for &element in &elements {
+        for &element in elements {
             match item {
                 Some(item) => {
                     self.expect(element, item);
@@ -39,7 +40,7 @@ impl Checker<'_, '_, '_> {
             }
         }
         if let Some(count) = count {
-            let usize_ty = self.prim("usize");
+            let usize_ty = self.prim(Prim::Usize);
             self.expect(count, usize_ty);
         }
         ty.unwrap_or_else(|| self.unknown())
@@ -87,7 +88,7 @@ impl Checker<'_, '_, '_> {
             },
         };
         let shown = ty.unwrap_or_else(|| self.unknown());
-        let type_ty = self.prim("type");
+        let type_ty = self.prim(Prim::Type);
         self.exprs.push((target, type_ty));
         let _ = shown;
         ty

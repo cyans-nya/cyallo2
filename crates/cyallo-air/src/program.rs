@@ -153,9 +153,23 @@ impl Program {
 
     /// The text of `name`, or `?` if the interner doesn't know it.
     pub fn name(&self, name: Symbol) -> String {
+        // An owned copy: for messages and output. To compare a name, use
+        // `name_is`, which allocates nothing.
         self.interner
             .resolve(name)
             .map_or_else(|| "?".to_owned(), |s| s.to_string())
+    }
+
+    /// True if `name` is spelled `text`. Compares the interner's copy, so
+    /// it allocates nothing.
+    pub fn name_is(&self, name: Symbol, text: &str) -> bool {
+        self.interner.resolve(name).is_some_and(|s| *s == *text)
+    }
+
+    /// The interner's copy of `name`: shared, so taking it allocates
+    /// nothing.
+    pub fn name_str(&self, name: Symbol) -> Option<std::sync::Arc<str>> {
+        self.interner.resolve(name)
     }
 
     /// Interns `name`. The interner only fails when it is full.

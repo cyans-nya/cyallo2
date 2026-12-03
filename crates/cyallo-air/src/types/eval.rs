@@ -117,9 +117,10 @@ impl Builder<'_> {
             self.table.expansions.insert(ty, expansion);
             // The calls inside, which have the same origin to report at.
             if let Some(inside) = inside {
-                let mut found = Vec::new();
-                self.calls_in(inside, &mut found);
-                work.extend(found.into_iter().map(|call| (call, file, span)));
+                self.calls_in(
+                    inside,
+                    &mut crate::sink::Map::new(&mut work, |call| (call, file, span)),
+                );
             }
         }
     }
@@ -137,14 +138,11 @@ impl Builder<'_> {
                         TyArg::Ty(t) => Some(*t),
                         _ => None,
                     })
-                    .collect::<Vec<_>>()
-                    .into_iter()
                     .map(|t| self.nesting(t, memo))
                     .max()
                     .unwrap_or(0)
             }
             kind => children(kind)
-                .into_iter()
                 .map(|t| self.nesting(t, memo))
                 .max()
                 .unwrap_or(0),
@@ -154,10 +152,10 @@ impl Builder<'_> {
     }
 
     /// Every call inside `ty`, itself included.
-    fn calls_in(&self, ty: TyId, out: &mut Vec<TyId>) {
+    fn calls_in(&self, ty: TyId, out: &mut impl Extend<TyId>) {
         let kind = self.table.kind(ty);
         if matches!(kind, TyKind::Apply { .. }) {
-            out.push(ty);
+            out.extend([ty]);
         }
         for child in children(kind) {
             self.calls_in(child, out);
@@ -383,7 +381,7 @@ impl Subst {
     pub(super) fn new(builder: &mut Builder<'_>, def: DefId, args: &[TyArg]) -> Self {
         let mut lifetimes = Vec::new();
         if let ItemKind::Routine(routine) = builder.hir(def.file).item(def.item).kind {
-            let params = builder.hir(def.file).list(routine.params).to_vec();
+            let params = builder.hir(def.file).list(routine.params);
             for (i, param) in params.iter().enumerate() {
                 if let ParamKind::Lifetime(l) = param.kind {
                     lifetimes.push((builder.region_name(def.file, l.span), i));
@@ -425,29 +423,38 @@ impl Subst {
     }
 }
 
-/// The types directly inside a type, not through calls' arguments.
-pub(super) fn children(kind: &TyKind) -> Vec<TyId> {
+/// The types directly inside a type, not through calls' arguments, in
+/// order. An iterator over the type's own lists, so walking a type
+/// allocates nothing.
+pub(super) fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
+    // Each kind keeps its children in at most these places; the others
+    // stay empty.
+    let mut ids: &[TyId] = &[];
+    let mut one: Option<TyId> = None;
+    let mut args: &[TyArg] = &[];
+    let mut constraints: &[(Symbol, TyId)] = &[];
+    let mut fields: &[FieldTy] = &[];
+    let mut variants: &[(Symbol, Option<TyId>)] = &[];
     match kind {
-        TyKind::Tuple(items) | TyKind::Dyn(items) | TyKind::Bounds(items) => items.clone(),
-        TyKind::Array { elem, .. } | TyKind::Slice(elem) => vec![*elem],
-        TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => vec![*inner],
-        TyKind::Apply { args, .. } => args
-            .iter()
-            .filter_map(|a| match a {
-                TyArg::Ty(t) => Some(*t),
-                _ => None,
-            })
-            .collect(),
-        TyKind::Constrained { base, constraints } => std::iter::once(*base)
-            .chain(constraints.iter().map(|(_, t)| *t))
-            .collect(),
-        TyKind::Shape { fields, .. } => fields.iter().map(|f| f.ty).collect(),
-        TyKind::Enum(variants) => variants.iter().filter_map(|(_, p)| *p).collect(),
-        TyKind::Routine { params, ret, .. } => params
-            .iter()
-            .copied()
-            .chain(std::iter::once(*ret))
-            .collect(),
+        TyKind::Tuple(items) | TyKind::Dyn(items) | TyKind::Bounds(items) => ids = items,
+        TyKind::Array { elem, .. } | TyKind::Slice(elem) => one = Some(*elem),
+        TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } | TyKind::Maybe(inner) => {
+            one = Some(*inner)
+        }
+        TyKind::Apply { args: list, .. } => args = list,
+        TyKind::Constrained {
+            base,
+            constraints: list,
+        } => {
+            one = Some(*base);
+            constraints = list;
+        }
+        TyKind::Shape { fields: list, .. } => fields = list,
+        TyKind::Enum(list) => variants = list,
+        TyKind::Routine { params, ret, .. } => {
+            ids = params;
+            one = Some(*ret);
+        }
         TyKind::Error
         | TyKind::Prim(_)
         | TyKind::Named(_)
@@ -459,6 +466,16 @@ pub(super) fn children(kind: &TyKind) -> Vec<TyId> {
         | TyKind::Inline(..)
         | TyKind::Var(_)
         | TyKind::Literal(_)
-        | TyKind::Unknown => Vec::new(),
+        | TyKind::Unknown => {}
     }
+    ids.iter()
+        .copied()
+        .chain(one)
+        .chain(args.iter().filter_map(|a| match a {
+            TyArg::Ty(t) => Some(*t),
+            _ => None,
+        }))
+        .chain(constraints.iter().map(|&(_, t)| t))
+        .chain(fields.iter().map(|f| f.ty))
+        .chain(variants.iter().filter_map(|&(_, p)| p))
 }

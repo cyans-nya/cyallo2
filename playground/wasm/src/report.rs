@@ -221,6 +221,8 @@ pub fn analyze(source: &[u8], entry: Entry) -> String {
                 j.null();
                 j.key("mir");
                 j.null();
+                j.key("bytecode");
+                j.null();
             }
             j.key("error");
             j.null();
@@ -239,6 +241,8 @@ pub fn analyze(source: &[u8], entry: Entry) -> String {
             j.key("air");
             j.null();
             j.key("mir");
+            j.null();
+            j.key("bytecode");
             j.null();
             j.field_str("error", &error.to_string());
         }
@@ -489,6 +493,45 @@ mod tests {
         );
         let none = analyze(b"1 + 2", Entry::Expression);
         assert!(none.contains(r#""mir":null"#), "{none}");
+    }
+
+    /// A whole file gets a bytecode report: each routine that lowers, as
+    /// text, and why each other one doesn't yet.
+    #[test]
+    fn whole_files_get_a_bytecode_report() {
+        let report = analyze(
+            b"fn abs(x: i64) -> i64 { if x < 0 { -x } else { x } }
+              fn first(o: Option(i32)) -> i32 { match o { Some(n) => n, None => 0 } }
+              fn top[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
+              fn use_top(n: i64) -> i64 { top(n, 3) }
+              fn listed(xs: [2]i32) -> i32 { xs[0] }",
+            Entry::File,
+        );
+        assert!(report.contains("neg.i64"), "{report}");
+        // An enum's tag is switched on; a generic routine runs per type.
+        assert!(report.contains("br.case"), "{report}");
+        assert!(report.contains(r#""name":"top[i64]""#), "{report}");
+        assert!(
+            report.contains("`listed` isn't lowered to bytecode yet"),
+            "{report}"
+        );
+        let none = analyze(b"1 + 2", Entry::Expression);
+        assert!(none.contains(r#""bytecode":null"#), "{none}");
+    }
+
+    #[test]
+    fn a_program_with_type_errors_gets_no_mir_or_bytecode() {
+        let report = analyze(
+            b"proc main() { let res = max(1, 2); }
+              fn max(a: i64, b: i32) -> i64 { if a > b { a } else { b as i64 } }",
+            Entry::File,
+        );
+        assert!(report.contains(r#""bodies":[]"#), "{report}");
+        assert!(report.contains(r#""functions":[]"#), "{report}");
+        assert!(
+            report.contains("not built: the program has an error to fix first"),
+            "{report}"
+        );
     }
 
     /// The playground's examples (`web/src/lib/examples`) parse and lower

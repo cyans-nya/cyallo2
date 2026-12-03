@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use cyallo_air::ThreadError;
 use cyallo_air::program::FileId;
 use cyallo_lexer::Span;
 
@@ -141,3 +142,36 @@ impl fmt::Display for MirError {
 }
 
 impl std::error::Error for MirError {}
+
+/// Why a program's MIR wasn't built.
+#[derive(Debug)]
+pub enum BuildError {
+    /// The analysis found errors; MIR is built only from a checked
+    /// program.
+    Unchecked {
+        /// How many.
+        errors: usize,
+    },
+    /// The thread to build on couldn't be started.
+    Thread(ThreadError),
+}
+
+impl From<ThreadError> for BuildError {
+    fn from(e: ThreadError) -> Self {
+        Self::Thread(e)
+    }
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unchecked { errors: 1 } => {
+                f.write_str("not built: the program has an error to fix first")
+            }
+            Self::Unchecked { errors } => {
+                write!(f, "not built: the program has {errors} errors to fix first")
+            }
+            Self::Thread(e) => write!(f, "{e}"),
+        }
+    }
+}

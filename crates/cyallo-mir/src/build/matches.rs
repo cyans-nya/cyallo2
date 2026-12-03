@@ -10,6 +10,7 @@
 //! through a reference, as in Rust, and the arm binds for real once the
 //! guard holds.
 
+use cyallo_air::prim::Prim;
 use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
 use cyallo_hir::hir::{BindingMode, List, LitKind, MatchArm, PatKind, PathRef, RangeKind};
@@ -66,9 +67,9 @@ struct Bind {
 /// How many alternatives one pattern's or-patterns may expand into.
 const MAX_CANDIDATES: usize = 256;
 
-impl Builder<'_, '_> {
-    fn match_arms(&self, arms: List<MatchArm>) -> Vec<MatchArm> {
-        self.cx.hir.list(arms).to_vec()
+impl<'a> Builder<'a, '_> {
+    fn match_arms(&self, arms: List<MatchArm>) -> &'a [MatchArm] {
+        self.cx.hir.list(arms)
     }
 
     pub(crate) fn match_into(
@@ -143,12 +144,12 @@ impl Builder<'_, '_> {
             PatKind::Tuple(items)
             | PatKind::Or(items)
             | PatKind::TupleStruct { elems: items, .. } => {
-                for p in self.cx.hir.list(items).to_vec() {
+                for p in self.cx.hir.list(items).iter().copied() {
                     self.declare_bindings(p);
                 }
             }
             PatKind::Struct { fields, .. } | PatKind::AnonStruct { fields, .. } => {
-                for f in self.cx.hir.list(fields).to_vec() {
+                for f in self.cx.hir.list(fields).iter().copied() {
                     self.declare_bindings(f.pat);
                 }
             }
@@ -362,7 +363,14 @@ impl Builder<'_, '_> {
         yes: BlockId,
         no: BlockId,
     ) {
-        let temp = self.new_local(LocalKind::Temp, TyId::NONE, None, test.span);
+        // A comparison gives a `bool`, which checking has always interned.
+        let bool_ty = self
+            .cx
+            .types
+            .table
+            .find(&cyallo_air::types::TyKind::Prim(Prim::Bool))
+            .unwrap_or(TyId::NONE);
+        let temp = self.new_local(LocalKind::Temp, bool_ty, None, test.span);
         self.body.locals[temp.index()].copy = true;
         self.assign(
             Place::local(temp),
@@ -477,8 +485,8 @@ impl Builder<'_, '_> {
             PatKind::Path(path) => self.path_test(pat, Some(path), place, ty, span, out),
             PatKind::Tuple(items) => {
                 let (place, ty) = self.under_refs(place, ty);
-                let items = self.cx.hir.list(items).to_vec();
-                self.positional(&items, place, ty, out);
+                let items = self.cx.hir.list(items);
+                self.positional(items, place, ty, out);
             }
             PatKind::TupleStruct { path, elems } => {
                 let (place, ty) = self.under_refs(place, ty);
@@ -486,9 +494,9 @@ impl Builder<'_, '_> {
                     return;
                 };
                 let payload = self.downcast(&place, ty, index, span, out);
-                let elems = self.cx.hir.list(elems).to_vec();
+                let elems = self.cx.hir.list(elems);
                 let payload_ty = self.cx.types.payload(ty, index).unwrap_or(TyId::NONE);
-                match elems.as_slice() {
+                match elems {
                     [one] if !matches!(self.cx.hir.pat(*one).kind, PatKind::Rest) => {
                         self.expand(*one, payload, payload_ty, out);
                     }
@@ -500,7 +508,7 @@ impl Builder<'_, '_> {
             }
             PatKind::Struct { path, fields, .. } => {
                 let (place, ty) = self.under_refs(place, ty);
-                let fields = self.cx.hir.list(fields).to_vec();
+                let fields = self.cx.hir.list(fields);
                 let (place, ty) = match variant_index(&self.cx, pat, path, ty) {
                     Some(index) => {
                         let payload = self.downcast(&place, ty, index, span, out);
@@ -521,7 +529,7 @@ impl Builder<'_, '_> {
             }
             PatKind::AnonStruct { fields, .. } => {
                 let (place, ty) = self.under_refs(place, ty);
-                for f in self.cx.hir.list(fields).to_vec() {
+                for f in self.cx.hir.list(fields).iter().copied() {
                     let fty = self.cx.types.field(ty, f.name.name).unwrap_or(TyId::NONE);
                     self.expand(
                         f.pat,
@@ -533,7 +541,7 @@ impl Builder<'_, '_> {
             }
             PatKind::Or(alts) => {
                 let before = std::mem::take(out);
-                for alt in self.cx.hir.list(alts).to_vec() {
+                for alt in self.cx.hir.list(alts).iter().copied() {
                     let mut branch = before.clone();
                     self.expand(alt, place.clone(), ty, &mut branch);
                     out.extend(branch);

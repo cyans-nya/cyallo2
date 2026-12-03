@@ -367,3 +367,106 @@ fn core_binds_every_declared_lang_item() {
         .collect();
     assert_eq!(missing, Vec::<&str>::new());
 }
+
+#[test]
+fn reading_an_optional_field_gives_an_option_and_writing_it_takes_the_value() {
+    let (program, analysis) = check(
+        "proc read(v: gc dynamic { name?: i32 }) -> Option(i32) { v.name }
+         proc write(v: gc dynamic { name?: i32 }) { v.name = 1; }
+         proc wrong(v: gc dynamic { name?: i32 }) -> i32 { v.name }",
+    );
+    let errors = errors(&program, &analysis);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert!(
+        errors[0].contains("`v.name`") && errors[0].contains("Option(i32)"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn parameters_are_sized_unless_their_bound_says_otherwise() {
+    let (program, analysis) = check(
+        "use core::vec::Vec;
+         use core::boxed::Box;
+         pub const Num = trait {};
+         impl Num for f64 {}
+         pub fn Complex(const T: Num) -> type { record { re: T, im: T } }
+         fn first[T](x: &T) -> &T { x }
+         fn shown[T: ?Sized](x: &T) -> &T { x }
+         fn odd[T: ?Ord](x: &T) {}
+         proc main(s: &utf8, v: &Vec(utf8), b: &Box(utf8), c: &Complex(f64), d: &Complex(bool)) {
+             let a = first(s);
+             let e = shown(s);
+         }",
+    );
+    let errors = errors(&program, &analysis);
+    let expected = [
+        "`?Ord`: only `?Sized` can be written",
+        "`utf8`: `utf8` has no fixed size, so it can't fill `T`",
+        "`bool`: `bool` doesn't implement `Num`, which `T` requires here",
+        "`first`: `utf8` has no fixed size, so it can't fill `T`",
+    ];
+    assert_eq!(errors.len(), expected.len(), "{errors:#?}");
+    for (found, want) in errors.iter().zip(expected) {
+        assert!(found.starts_with(want), "{errors:#?}");
+    }
+}
+
+#[test]
+fn a_named_constraint_bounds_parameters() {
+    let (program, analysis) = check(
+        "use core::ops::Add;
+         pub const Summable: constraint = Add(i32) + Copy;
+         pub const Named = trait {};
+         impl Named for utf8 {}
+         pub const Loose: constraint = Named + ?Sized;
+         pub fn Pair(const T: Summable) -> type { record { a: T, b: T } }
+         fn twice[T: Summable](x: T) -> T { x }
+         fn less[T: Loose](x: &T) -> bool { true }
+         pub fn Same(const T: type) -> constraint { trait { fn same(self, other: T) -> bool; } }
+         pub fn Wrong(const T: type) -> type { trait { fn w(self); } }
+         proc main(s: &utf8) {
+             let p: Pair(i32) = .{ a: 1, b: 2 };
+             let q: Pair(bool) = .{ a: true, b: false };
+             let n = twice(3);
+             let l = less(s);
+         }",
+    );
+    let errors = errors(&program, &analysis);
+    let expected = [
+        "`type`: this `fn` builds a trait, which is a `constraint`: return `constraint`",
+        "`bool`: `bool` doesn't implement `Add(i32)`, which `T` requires here",
+    ];
+    assert_eq!(errors.len(), expected.len(), "{errors:#?}");
+    for (found, want) in errors.iter().zip(expected) {
+        assert!(found.starts_with(want), "{errors:#?}");
+    }
+}
+
+#[test]
+fn references_know_whether_their_target_is_sized() {
+    let (program, analysis) = check(
+        "const Point = record { x: i32, y: i32 };
+         const Shown = record { name: &utf8 };
+         use core::vec::Vec;
+         fn f(a: &i32, b: &utf8, c: &[]i32, d: &Point, e: &Shown, g: &Vec(i32), h: &[4]u8) {}",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let sized = |text: &str| {
+        let (&ty, &sized) = analysis
+            .types
+            .sized
+            .iter()
+            .find(|(ty, _)| analysis.types.display(&program, **ty) == text)
+            .unwrap_or_else(|| panic!("no reference to `{text}`"));
+        let _ = ty;
+        sized
+    };
+    assert!(sized("i32"));
+    assert!(!sized("utf8"));
+    assert!(!sized("[]i32"));
+    assert!(sized("Point"));
+    assert!(sized("Shown"));
+    assert!(sized("Vec(i32)"));
+    assert!(sized("[4]u8"));
+}

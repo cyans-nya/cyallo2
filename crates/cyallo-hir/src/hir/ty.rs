@@ -65,6 +65,8 @@ pub enum TypeKind {
     Dyn(TypeId),
     /// `A + B`: several bounds, where a bound goes.
     Bounds(List<TypeId>),
+    /// `?Sized`, where a bound goes: lifts the implicit `Sized` (Q41.3).
+    Maybe(TypeId),
     /// `world { .. }`.
     World(List<WorldEntry>),
     /// `record { .. }`, `object { .. }` or `dynamic { .. }`.

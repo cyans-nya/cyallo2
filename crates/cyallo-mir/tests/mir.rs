@@ -27,21 +27,17 @@ fn body(source: &str, name: &str) -> String {
 }
 
 #[test]
-fn every_body_of_core_and_the_examples_lowers() {
-    let examples = [
-        include_str!("../../../playground/web/src/lib/examples/tour.ya"),
-        include_str!("../../../playground/web/src/lib/examples/generics.ya"),
-        include_str!("../../../playground/web/src/lib/examples/worlds.ya"),
-        include_str!("../../../playground/web/src/lib/examples/desugar.ya"),
-        include_str!("../../../playground/web/src/lib/examples/memory.ya"),
-        include_str!("../../../playground/web/src/lib/examples/closures.ya"),
-        include_str!("../../../playground/web/src/lib/examples/patterns.ya"),
-        include_str!("../../../playground/web/src/lib/examples/recovery.ya"),
-    ];
+fn every_body_of_core_lowers() {
+    // MIR is built only from a checked program, and the playground's
+    // examples aren't yet: they use `std` and adapters not written.
+    let examples = ["const Point = record { x: f64, y: f64 };
+         const ORIGIN: Point = .{ x: 0.0, y: 0.0 };
+         fn norm(p: &Point) -> f64 { p.x * p.x + p.y * p.y }
+         proc main() { let n = norm(&ORIGIN); }"];
     for source in examples {
         let (program, analysis, mir) = load(source);
         // Every routine with a body that runs, and every `const` value, has
-        // a body, in `core` and in the example.
+        // a body, in `core` and in the program.
         for (index, file) in program.files.iter().enumerate() {
             let file_id = cyallo_air::FileId(index as u32);
             for item in file.hir.item_ids() {

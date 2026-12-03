@@ -1,6 +1,6 @@
-//! Marker traits (Q34, Q36): `Plain`, `Owned`, `Send` and `Sync` computed
-//! from a type's fields, as Rust computes `Send`, and `Copy` declared and
-//! checked.
+//! Marker traits (Q34, Q36, Q41.2): `Sized`, `Plain`, `Owned`, `Send` and
+//! `Sync` computed from a type's fields, as Rust computes `Send`, and
+//! `Copy` declared and checked.
 //!
 //! A type gives up a computed marker with `#[not(..)]`. A native type,
 //! which has no fields, gets them from `core`'s `impl`s, as
@@ -22,6 +22,7 @@ use crate::types::{
 /// A marker trait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::types) enum Marker {
+    Sized,
     Plain,
     Owned,
     Send,
@@ -30,7 +31,8 @@ pub(in crate::types) enum Marker {
 }
 
 impl Marker {
-    const ALL: [Marker; 5] = [
+    const ALL: [Marker; 6] = [
+        Marker::Sized,
         Marker::Plain,
         Marker::Owned,
         Marker::Send,
@@ -40,6 +42,7 @@ impl Marker {
 
     fn name(self) -> &'static str {
         match self {
+            Marker::Sized => "Sized",
             Marker::Plain => "Plain",
             Marker::Owned => "Owned",
             Marker::Send => "Send",
@@ -98,11 +101,19 @@ impl Checker<'_, '_, '_> {
     fn compute_marker(&mut self, ty: TyId, m: Marker) -> bool {
         use Marker as M;
         match self.kind(ty) {
-            TyKind::Prim(p) => m != M::Copy || !matches!(p, "utf8" | "utf16" | "string"),
+            TyKind::Prim(p) => match m {
+                M::Sized => p.is_sized(),
+                M::Copy => !p.is_text(),
+                _ => true,
+            },
             TyKind::Tuple(items) => items.into_iter().all(|t| self.has_marker(t, m)),
             TyKind::Array { elem, .. } => self.has_marker(elem, m),
-            TyKind::Slice(elem) => m != M::Copy && self.has_marker(elem, m),
+            TyKind::Slice(elem) => !matches!(m, M::Copy | M::Sized) && self.has_marker(elem, m),
+            // A reference or pointer is sized whatever it points to: a
+            // reference to something unsized carries its length.
+            TyKind::Ref { .. } | TyKind::Pointer { .. } if m == M::Sized => true,
             TyKind::Ref { mutable, inner, .. } => match m {
+                M::Sized => true,
                 M::Plain => self.has_marker(inner, M::Plain),
                 M::Owned => false,
                 M::Send if mutable => self.has_marker(inner, M::Send),
@@ -117,12 +128,16 @@ impl Checker<'_, '_, '_> {
                 // and `indirect` ones are registrations, moved.
                 (PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc, M::Copy) => true,
                 (_, M::Copy) => false,
+                (_, M::Sized) => true,
             },
             // A `fn` value captures only plain data; a `proc` value may
             // hold anything but a reference.
-            TyKind::Routine { kind, .. } => kind == RoutineKind::Fn || m == M::Owned,
+            TyKind::Routine { kind, .. } => {
+                kind == RoutineKind::Fn || matches!(m, M::Owned | M::Sized)
+            }
             TyKind::Shape { kind, fields, .. } => match kind {
                 ShapeKind::Record => fields.into_iter().all(|f| self.has_marker(f.ty, m)),
+                // An object may gain properties, so it lives behind `gc`.
                 ShapeKind::Object | ShapeKind::Dynamic => m == M::Owned,
             },
             TyKind::Enum(variants) => variants
@@ -130,13 +145,95 @@ impl Checker<'_, '_, '_> {
                 .filter_map(|(_, p)| p)
                 .all(|p| self.has_marker(p, m)),
             TyKind::Named(def) | TyKind::Apply { def, .. } => self.named_marker(ty, def, m),
+            // A generic parameter is `Sized` unless its bound says
+            // `?Sized` (Q41.3).
+            TyKind::Param { def, index } if m == M::Sized => {
+                let bounds = self.bounds_of(def, index);
+                !bounds.into_iter().any(|b| self.lifts_sized(b))
+            }
+            TyKind::ConstParam { def, index } if m == M::Sized => self
+                .const_bound_of(def, index)
+                .is_none_or(|b| !self.lifts_sized(b)),
             TyKind::Param { def, index } => {
                 let bounds = self.bounds_of(def, index);
                 bounds.into_iter().any(|b| self.bound_gives(b, m))
             }
+            TyKind::Dyn(_) if m == M::Sized => false,
             TyKind::Dyn(bounds) => bounds.into_iter().any(|b| self.bound_gives(b, m)),
             _ => true,
         }
+    }
+
+    /// Checks one type given to a type-building `fn`.
+    fn check_type_arg(&mut self, u: &crate::types::TypeArgUse) {
+        if self.b.table.has_var(u.ty) || self.has_error(u.ty) {
+            return;
+        }
+        let bound = self.const_bound_of(u.def, u.index);
+        let param = self.const_param_name(u.def, u.index);
+        let shown = self.b.table.display(self.b.program, u.ty);
+        let lifted = bound.is_some_and(|b| self.lifts_sized(b));
+        if !lifted && !self.has_marker(u.ty, Marker::Sized) {
+            self.b.errors.push(AirError::NotSized {
+                file: u.file,
+                span: u.span,
+                ty: shown.clone(),
+                param: param.clone(),
+            });
+        }
+        let Some(bound) = bound else { return };
+        for trait_ty in self.bound_traits(bound) {
+            // A bound naming another parameter, as `From(T)`, waits for
+            // the call's other arguments; not checked yet.
+            if self.names_const_param(trait_ty) || self.implements(u.ty, trait_ty, 0) {
+                continue;
+            }
+            self.b.errors.push(AirError::BoundNotMet {
+                file: u.file,
+                span: u.span,
+                ty: shown.clone(),
+                bound: self.b.table.display(self.b.program, trait_ty),
+                param: param.clone(),
+            });
+        }
+    }
+
+    /// True if a trait-building call's arguments name a `const` parameter.
+    fn names_const_param(&self, trait_ty: TyId) -> bool {
+        let TyKind::Apply { args, .. } = self.b.table.kind(trait_ty) else {
+            return false;
+        };
+        args.iter().any(|a| {
+            matches!(a, crate::types::TyArg::Ty(t)
+                if matches!(self.b.table.kind(*t), TyKind::ConstParam { .. } | TyKind::Param { .. }))
+        })
+    }
+
+    /// The name of the routine `def`'s parameter `index`.
+    fn const_param_name(&self, def: DefId, index: u32) -> String {
+        let hir = &self.b.program.file(def.file).hir;
+        let ItemKind::Routine(r) = hir.item(def.item).kind else {
+            return String::new();
+        };
+        match hir.list(r.params).get(index as usize).map(|p| p.kind) {
+            Some(cyallo_hir::hir::ParamKind::Const { name, .. }) => self.b.program.name(name.name),
+            _ => String::new(),
+        }
+    }
+
+    /// True if `bound` is or includes `?Sized`.
+    pub(super) fn lifts_sized(&mut self, bound: TyId) -> bool {
+        match self.kind(bound) {
+            TyKind::Maybe(inner) => self.is_sized_trait(inner),
+            TyKind::Bounds(list) => list.into_iter().any(|b| self.lifts_sized(b)),
+            _ => false,
+        }
+    }
+
+    /// True if `ty` names the `Sized` marker.
+    pub(super) fn is_sized_trait(&self, ty: TyId) -> bool {
+        matches!(self.b.table.kind(ty), TyKind::Named(d)
+            if self.cx.lang.decls.get(Marker::Sized.name()) == Some(d))
     }
 
     /// True if the bound `bound` is the marker `m`, requires it, or is
@@ -188,7 +285,8 @@ impl Checker<'_, '_, '_> {
 
     /// The marker `m` of the named type or call `ty`, whose item is `def`.
     fn named_marker(&mut self, ty: TyId, def: DefId, m: Marker) -> bool {
-        if m != Marker::Copy
+        // A type can't give up `Sized`: its size follows from its fields.
+        if !matches!(m, Marker::Copy | Marker::Sized)
             && crate::markers::given_up(self.b.program, def)
                 .iter()
                 .any(|n| n == m.name())
@@ -228,6 +326,69 @@ impl Checker<'_, '_, '_> {
 }
 
 impl Builder<'_> {
+    /// Notes, for every reference type in the table, whether what it
+    /// points to is `Sized`, for lowering to lay references out (Q41.2).
+    pub(in crate::types) fn record_sized(&mut self, cx: &Context<'_>) {
+        let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
+            return;
+        };
+        let inners: Vec<(TyId, TyId)> = self
+            .table
+            .ids()
+            .filter_map(|ty| match self.table.kind(ty) {
+                TyKind::Ref { inner, .. } if !self.table.has_var(*inner) => Some((ty, *inner)),
+                _ => None,
+            })
+            .collect();
+        let mut checker = Checker::new(self, cx, entry, None);
+        let found: Vec<(TyId, bool)> = inners
+            .into_iter()
+            .map(|(_, inner)| (inner, checker.has_marker(inner, Marker::Sized)))
+            .collect();
+        drop(checker);
+        self.table.sized.extend(found);
+    }
+
+    /// Checks each type given to a type-building `fn` against the
+    /// parameter's bound and the implicit `Sized` (Q41.3, Q42.1), and that
+    /// no bound lifts anything but `Sized`.
+    pub(in crate::types) fn check_type_args(&mut self, cx: &Context<'_>) {
+        let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
+            return;
+        };
+        let uses = std::mem::take(&mut self.type_args);
+        let maybes: Vec<(FileId, cyallo_lexer::Span, TyId)> = self
+            .program
+            .files
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| {
+                let file = FileId(crate::program::to_index(i));
+                f.hir
+                    .type_ids()
+                    .filter_map(move |t| match f.hir.ty(t).kind {
+                        cyallo_hir::hir::TypeKind::Maybe(inner) => {
+                            Some((file, f.hir.ty(t).span, inner))
+                        }
+                        _ => None,
+                    })
+            })
+            .filter_map(|(file, span, inner)| Some((file, span, self.table.of(file, inner)?)))
+            .collect();
+        let mut checker = Checker::new(self, cx, entry, None);
+        for (file, span, inner) in maybes {
+            if !checker.is_sized_trait(inner) && !checker.has_error(inner) {
+                checker
+                    .b
+                    .errors
+                    .push(AirError::MaybeNotSized { file, span });
+            }
+        }
+        for u in &uses {
+            checker.check_type_arg(u);
+        }
+    }
+
     /// Checks every `impl` of a marker and every `#[not(..)]`: a computed
     /// marker's `impl` only in `core`, a `Copy` type plain, without a
     /// destructor and with `Copy` fields, and `#[not(..)]` only on a type.
@@ -261,6 +422,8 @@ impl Builder<'_> {
             }
             let mut checker = Checker::new(self, cx, entry.def, None);
             let why = checker.copy_problem(entry.self_ty);
+            // Gives its buffers back to the builder, which is used next.
+            drop(checker);
             if let Some(why) = why {
                 let shown = self.table.display(self.program, entry.self_ty);
                 self.errors.push(AirError::BadCopy {
@@ -273,8 +436,8 @@ impl Builder<'_> {
         }
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
-            let items: Vec<_> = self.program.file(file).hir.item_ids().collect();
-            for item in items {
+            let program = self.program;
+            for item in program.file(file).hir.item_ids() {
                 let def = DefId { file, item };
                 let spans = crate::markers::not_attributes(self.program, def);
                 if spans.is_empty() || self.is_type_item(def) {

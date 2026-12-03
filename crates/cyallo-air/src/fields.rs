@@ -17,7 +17,7 @@ use crate::program::{FileId, Program, to_index};
 /// Reports `priv` on a field of a record that no item names, and `_` on
 /// such a record: only a named record can grow without breaking other
 /// components (Q30.8), since a structural one is its fields.
-pub fn check(program: &Program, errors: &mut Vec<AirError>) {
+pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(to_index(index));
         let hir = &source.hir;
@@ -35,17 +35,17 @@ pub fn check(program: &Program, errors: &mut Vec<AirError>) {
                 continue;
             }
             if non_exhaustive {
-                errors.push(AirError::InlineNonExhaustive {
+                errors.extend([AirError::InlineNonExhaustive {
                     file,
                     span: ty.span,
-                });
+                }]);
             }
             for field in hir.list(fields) {
                 if field.visibility == Visibility::Priv {
-                    errors.push(AirError::InlineFieldVisibility {
+                    errors.extend([AirError::InlineFieldVisibility {
                         file,
                         span: field.span,
-                    });
+                    }]);
                 }
             }
         }

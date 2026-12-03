@@ -28,6 +28,7 @@ use cyallo_lexer::Symbol;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::{Checker, VarKind};
+use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
 use crate::res::{DefId, Res};
 use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind};
@@ -103,7 +104,7 @@ pub(in crate::types) enum Head {
     /// A named type or a call: its item.
     Def(DefId),
     /// A primitive type.
-    Prim(&'static str),
+    Prim(Prim),
     /// A slice, `[]T`.
     Slice,
     /// An array, `[N]T`.
@@ -127,8 +128,8 @@ impl Builder<'_> {
         let mut impls = Impls::default();
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
-            let ids: Vec<ItemId> = self.program.file(file).hir.item_ids().collect();
-            for item in ids {
+            let program = self.program;
+            for item in program.file(file).hir.item_ids() {
                 let ItemKind::Impl {
                     generics,
                     trait_ref,
@@ -192,9 +193,13 @@ impl Builder<'_> {
         let TypeKind::Trait { supertraits, items } = hir.ty(ty).kind else {
             return (Vec::new(), Vec::new());
         };
+        // The members are kept in the trait table, which outlives this call.
         let members = hir.list(items).to_vec();
-        let supers = hir.list(supertraits).to_vec();
-        let supers = supers.into_iter().map(|t| self.ty(def.file, t)).collect();
+        let supers = hir
+            .list(supertraits)
+            .iter()
+            .map(|&t| self.ty(def.file, t))
+            .collect();
         (members, supers)
     }
 }
@@ -203,7 +208,7 @@ impl Builder<'_> {
 pub(in crate::types) fn head(kind: &TyKind) -> Option<Head> {
     match kind {
         TyKind::Named(def) | TyKind::Apply { def, .. } => Some(Head::Def(*def)),
-        TyKind::Prim(p) => Some(Head::Prim(p)),
+        TyKind::Prim(p) => Some(Head::Prim(*p)),
         TyKind::Slice(_) => Some(Head::Slice),
         TyKind::Array { .. } => Some(Head::Array),
         TyKind::Pointer { kind, .. } => Some(Head::Pointer(*kind)),
@@ -336,8 +341,8 @@ impl Checker<'_, '_, '_> {
         let TypeKind::Path { path, .. } = hir.ty(ty).kind else {
             return None;
         };
-        let segments = hir.list(path.segments).to_vec();
-        let [first, .., last] = segments.as_slice() else {
+        let segments = hir.list(path.segments);
+        let [first, .., last] = segments else {
             return None;
         };
         let SegmentName::Ident(name) = last.name else {
@@ -472,8 +477,8 @@ impl Checker<'_, '_, '_> {
         let ExprKind::Path(cyallo_hir::hir::PathRef::Written(path)) = hir.expr(value).kind else {
             return None;
         };
-        let segments = hir.list(path.segments).to_vec();
-        let [first, .., last] = segments.as_slice() else {
+        let segments = hir.list(path.segments);
+        let [first, .., last] = segments else {
             return None;
         };
         let (SegmentName::Ident(param), SegmentName::Ident(name)) = (first.name, last.name) else {
@@ -520,7 +525,7 @@ impl Checker<'_, '_, '_> {
             ItemKind::Impl { generics, .. } => generics,
             _ => return true,
         };
-        let params = hir.list(generics).to_vec();
+        let params = hir.list(generics);
         for (i, p) in params.iter().enumerate() {
             let cyallo_hir::hir::GenericParamKind::Type {
                 bound: Some(bound), ..
@@ -555,7 +560,8 @@ impl Checker<'_, '_, '_> {
                 .flat_map(|b| self.bound_traits(b))
                 .collect(),
             TyKind::Constrained { base, .. } => vec![base],
-            TyKind::Prim("type") => Vec::new(),
+            // `?Sized` lifts a requirement; it adds none.
+            TyKind::Prim(Prim::Type) | TyKind::Maybe(_) => Vec::new(),
             _ => vec![bound],
         }
     }
@@ -581,7 +587,9 @@ impl Checker<'_, '_, '_> {
         }
         let ty = self.shallow(ty);
         match self.kind(ty) {
-            TyKind::Prim(p) => return self.builtin(trait_def, p),
+            // A primitive has the built-in rules, and the `impl`s written
+            // for it, as `impl Num for f64`.
+            TyKind::Prim(p) if self.builtin(trait_def, p) => return true,
             TyKind::Param { def, index } => {
                 return self
                     .bounds_of(def, index)
@@ -658,8 +666,21 @@ impl Checker<'_, '_, '_> {
         }
     }
 
+    /// The bound of the type-building routine `def`'s `const` parameter
+    /// `index`: `Num` in `const T: Num`.
+    pub(super) fn const_bound_of(&mut self, def: DefId, index: u32) -> Option<TyId> {
+        let hir = &self.b.program.file(def.file).hir;
+        let ItemKind::Routine(r) = hir.item(def.item).kind else {
+            return None;
+        };
+        match hir.list(r.params).get(index as usize).map(|p| p.kind) {
+            Some(cyallo_hir::hir::ParamKind::Const { ty, .. }) => Some(self.b.ty(def.file, ty)),
+            _ => None,
+        }
+    }
+
     /// The traits a primitive type implements by built-in rules (Q23.7).
-    fn builtin(&mut self, trait_def: DefId, prim: &str) -> bool {
+    fn builtin(&mut self, trait_def: DefId, prim: Prim) -> bool {
         let Some(name) = self
             .cx
             .lang
@@ -670,16 +691,17 @@ impl Checker<'_, '_, '_> {
         else {
             return false;
         };
-        let int = super::is_int(prim);
-        let float = super::is_float(prim);
+        let int = prim.is_int();
+        let float = prim.is_float();
+        let scalar = matches!(prim.class(), PrimClass::Bool | PrimClass::Char);
         match name {
-            "PartialEq" | "PartialOrd" => int || float || matches!(prim, "bool" | "char"),
-            "Eq" | "Ord" => int || matches!(prim, "bool" | "char"),
+            "PartialEq" | "PartialOrd" => int || float || scalar,
+            "Eq" | "Ord" => int || scalar,
             "Step" => int,
             "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "AddAssign" | "SubAssign"
             | "MulAssign" | "DivAssign" | "RemAssign" => int || float,
             "BitAnd" | "BitOr" | "BitXor" | "Not" | "BitAndAssign" | "BitOrAssign"
-            | "BitXorAssign" => int || prim == "bool",
+            | "BitXorAssign" => int || prim == Prim::Bool,
             "Shl" | "Shr" | "ShlAssign" | "ShrAssign" => int,
             _ => false,
         }
@@ -1187,7 +1209,7 @@ impl Checker<'_, '_, '_> {
         let ExprKind::Path(cyallo_hir::hir::PathRef::Written(path)) = hir.expr(expr).kind else {
             return None;
         };
-        let segments = hir.list(path.segments).to_vec();
+        let segments = hir.list(path.segments);
         let (last, rest) = segments.split_last()?;
         let SegmentName::Ident(name) = last.name else {
             return None;
@@ -1198,8 +1220,7 @@ impl Checker<'_, '_, '_> {
         let base = match rest[0].name {
             SegmentName::SelfType => self.self_ty?,
             SegmentName::Ident(sym) => {
-                let text = self.b.program.name(sym);
-                if let Some(&p) = self.b.primitives.values().find(|p| **p == text) {
+                if let Some(&p) = self.b.primitives.get(&sym) {
                     self.prim(p)
                 } else {
                     // A named type, or a generic parameter of this routine.
@@ -1254,7 +1275,7 @@ impl Checker<'_, '_, '_> {
         match hir.expr(callee).kind {
             ExprKind::Path(cyallo_hir::hir::PathRef::Lang(item)) => self.lang_member(item),
             ExprKind::Path(cyallo_hir::hir::PathRef::Written(path)) => {
-                let segments = hir.list(path.segments).to_vec();
+                let segments = hir.list(path.segments);
                 let SegmentName::Ident(name) = segments.last()?.name else {
                     return None;
                 };

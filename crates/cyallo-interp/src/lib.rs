@@ -1,0 +1,152 @@
+//! Cyallo's interpreter, the first execution tier (Q39).
+//!
+//! It runs verified bytecode on a register stack of its own, not on Rust's
+//! stack: a frame is a window of 64-bit registers, and a call's frame starts
+//! at the caller's call window, so results and arguments never move twice.
+//! Each function has a tier-up budget, as V8's: entering a function charges
+//! its size and each `br.loop` the loop's, and when the budget runs out its
+//! slow path is where the safepoint poll, the stack check and a request to
+//! tier up go (Q39.9). There is no JIT yet, so a request only counts.
+//!
+//! **Shape** (after V8's Ignition and JavaScriptCore's LLInt, see the
+//! [interpreter reference](../../docs/interpreter_reference.md)). Every
+//! handler takes the same three things: the run's state ([`cx::Cx`]), a
+//! pointer to the code past the opcode, and a pointer to the frame's
+//! register 0. The two pointers are what changes on every instruction, so
+//! they travel as arguments, which keeps them in machine registers, as
+//! V8 and LLInt pin theirs. A jump is pointer arithmetic, a call moves the
+//! frame pointer to the call window, and the stack is reached through the
+//! frame pointer alone; positions are kept as indices only where the stack
+//! may move: in a waiting caller's frame, and across a call that grows it.
+//!
+//! **Dispatch** (Q39.6). Each instruction's body is written once
+//! ([`exec`]), generic over the operand width so it is generated per width
+//! (Q39.3), and three backends run it ([`dispatch`]): a `match` loop, and a
+//! table of handlers that tail-call each other, either trusting LLVM or
+//! with `become`. Optimized builds for x86-64 and ARM64 take the table with
+//! `become`, and every other build the loop, unless a feature names one.
+
+#![cfg_attr(dispatch = "become", feature(explicit_tail_calls))]
+#![cfg_attr(dispatch = "become", expect(incomplete_features))]
+
+mod cx;
+mod dispatch;
+mod exec;
+mod int;
+
+use std::fmt;
+
+use cyallo_bytecode::{Module, VerifyError, verify};
+
+use cx::{Cx, Parts, full_budget};
+
+pub use cx::BUDGET_FACTOR;
+
+/// Why running stopped before returning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trap {
+    /// Integer arithmetic overflowed (Q17.3).
+    Overflow,
+    /// An integer was divided by zero.
+    DivideByZero,
+    /// A shift by at least the width of its type.
+    ShiftOverflow,
+    /// Code MIR says can't be reached was reached.
+    Unreachable,
+    /// A call that never returns returned.
+    NoReturn,
+    /// The register stack would grow past its limit.
+    StackOverflow,
+    /// A call from the host with the wrong number of arguments.
+    Arguments,
+    /// A `load` or `store` through an address outside the stack.
+    BadAddress,
+}
+
+impl fmt::Display for Trap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Overflow => "integer arithmetic overflowed",
+            Self::DivideByZero => "an integer was divided by zero",
+            Self::ShiftOverflow => "a shift by at least the width of its type",
+            Self::Unreachable => "unreachable code was reached",
+            Self::NoReturn => "a call that never returns returned",
+            Self::StackOverflow => "the register stack overflowed",
+            Self::Arguments => "the call was given the wrong number of arguments",
+            Self::BadAddress => "a load or store went outside the stack",
+        })
+    }
+}
+
+/// The most registers the stack holds by default: 8 MiB of them.
+pub const DEFAULT_STACK_REGISTERS: usize = 1 << 20;
+
+/// What the VM counted while running.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// How many times a function's budget ran out: each a request to tier
+    /// up, a safepoint poll and a stack check.
+    pub interrupts: u64,
+}
+
+/// Runs a module's bytecode.
+pub struct Vm<'m> {
+    module: &'m Module,
+    /// The register stack, the frames and the budgets, lent to each run.
+    parts: Parts,
+    limit: usize,
+    /// What it counted.
+    pub stats: Stats,
+}
+
+impl<'m> Vm<'m> {
+    /// A VM for `module`, once its bytecode is verified.
+    pub fn new(module: &'m Module) -> Result<Self, VerifyError> {
+        verify(module)?;
+        Ok(Self {
+            module,
+            parts: Parts {
+                stack: Vec::new(),
+                frames: Vec::new(),
+                budgets: module.functions.iter().map(full_budget).collect(),
+            },
+            limit: DEFAULT_STACK_REGISTERS,
+            stats: Stats::default(),
+        })
+    }
+
+    /// Sets how many registers the stack may hold.
+    pub fn with_stack_limit(mut self, registers: usize) -> Self {
+        self.limit = registers;
+        self
+    }
+
+    /// Calls function `function` with `args`, one value per parameter
+    /// register, and gives its result registers.
+    pub fn call(&mut self, function: u32, args: &[u64]) -> Result<Vec<u64>, Trap> {
+        let f = &self.module.functions[function as usize];
+        if args.len() != f.params as usize {
+            return Err(Trap::Arguments);
+        }
+        let returns = f.returns as usize;
+        let parts = std::mem::take(&mut self.parts);
+        let mut cx = Cx::new(self.module, function, parts, self.limit);
+        let result = run(&mut cx, args);
+        let out = cx.stack[..returns].to_vec();
+        self.stats.interrupts += cx.interrupts;
+        self.parts = cx.into_parts();
+        result.map(|()| out)
+    }
+}
+
+/// Runs the function `cx` starts in, with `args`, in a frame at the
+/// bottom of the stack.
+fn run(cx: &mut Cx<'_>, args: &[u64]) -> Result<(), Trap> {
+    let f = cx.function;
+    cx.reserve(f.registers as usize)?;
+    let returns = f.returns as usize;
+    cx.stack[returns..returns + args.len()].copy_from_slice(args);
+    cx.charge(f.code.len())?;
+    let fp = cx.frame(0);
+    dispatch::run(cx, f.code.as_ptr(), fp)
+}

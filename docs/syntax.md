@@ -65,7 +65,7 @@ impl Logger for Console {
 
 **There is one mechanism: `const` parameters** (S4). A routine that is generic over a type takes it as a `const` parameter. There is no `<..>`, so no `>>` to split.
 
-- **A bound is written as the parameter's type:** `const T: Ord`, or `const T: Eq + Hash` for several. `type` is the bound with no requirements. No `where` clause.
+- **A bound is written as the parameter's type:** `const T: Ord`, or `const T: Eq + Hash` for several. `type` is the bound with no requirements. No `where` clause. A bound is a `constraint` value, so a `const` item can name one (`const Numerical: constraint = Add + Sub;`), and `?Sized` lifts the implicit `Sized` (`[T: Display + ?Sized]`, Q41.3, Q42).
 - **Inferred parameters go in brackets** after the name, explicit ones in the parentheses. `[T: Ord]` is shorthand for an inferred `const T: Ord`.
 - **Explicit instantiation is `::[..]`**, Rust's turbofish with brackets, on a path or a method name. `::` means "resolved statically", and instantiation is. After a path in an expression it instantiates only when `(` follows the `]`; otherwise it is a [list initializer](#initializers) (S31).
 - **Rust's `::<..>` is an error** that says to write `::[..]`. After a type, `<..>`, `::<..>` and `::[..]` are errors that say its arguments go in parentheses: `List(i32)`.

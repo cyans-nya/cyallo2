@@ -24,10 +24,10 @@ use cyallo_hir::{ExprId, Hir, ItemId, TypeId};
 use cyallo_lexer::{Span, Symbol};
 
 use crate::error::{AirError, ArgKind};
+use crate::prim::Prim;
 use crate::program::{FileId, Program, to_index};
 use crate::res::{DefId, Local, Res};
 use crate::resolve::Resolution;
-use crate::scope::PRIMITIVES;
 
 mod check;
 mod eval;
@@ -100,7 +100,7 @@ pub enum TyKind {
     /// A type that was already reported, or that no name resolves.
     Error,
     /// A built-in type, such as `i32`, `utf8` or `type`.
-    Prim(&'static str),
+    Prim(Prim),
     /// `()`, `(T,)` or `(A, B)`.
     Tuple(Vec<TyId>),
     /// `[N]T`.
@@ -183,6 +183,8 @@ pub enum TyKind {
     Dyn(Vec<TyId>),
     /// `A + B`, where a bound goes.
     Bounds(Vec<TyId>),
+    /// `?Sized`, where a bound goes: the parameter may be unsized (Q41.3).
+    Maybe(TyId),
     /// An inference variable, while a body is checked (stage 3).
     Var(u32),
     /// A literal whose type nothing fixed: `{integer}` or `{float}`.
@@ -337,6 +339,10 @@ pub struct TypeTable {
     pub copy: HashMap<TyId, bool>,
     /// The type of `self` in each method that takes it.
     pub self_types: HashMap<DefId, TyId>,
+    /// Whether each type a reference points to is `Sized` (Q41.2), so the
+    /// reference is an address alone rather than an address and a length.
+    /// The target of every reference type in the table is here.
+    pub sized: HashMap<TyId, bool>,
 }
 
 /// What a method call or an associated path resolved to.
@@ -350,6 +356,12 @@ pub struct Resolved {
 }
 
 impl TypeTable {
+    /// The id of `kind` if it is in the table, without adding it: for a
+    /// later stage, such as MIR, to name a type checking already made.
+    pub fn find(&self, kind: &TyKind) -> Option<TyId> {
+        self.ids.get(kind).copied()
+    }
+
     /// What `ty` is.
     pub fn kind(&self, ty: TyId) -> &TyKind {
         if ty.0 & VAR_FLAG != 0 {
@@ -403,6 +415,11 @@ impl TypeTable {
         self.kinds.push(kind.clone());
         self.ids.insert(kind, id);
         id
+    }
+
+    /// Every type in the table, in the order made.
+    pub fn ids(&self) -> impl Iterator<Item = TyId> + use<> {
+        (0..to_index(self.kinds.len())).map(TyId)
     }
 
     /// True if an inference variable is inside `ty`.
@@ -501,7 +518,7 @@ impl Show<'_> {
     fn ty(&self, out: &mut String, ty: TyId) {
         match self.table.kind(ty) {
             TyKind::Error => out.push_str("{error}"),
-            TyKind::Prim(name) => out.push_str(name),
+            TyKind::Prim(p) => out.push_str(p.name()),
             TyKind::Tuple(items) => {
                 out.push('(');
                 self.list(out, items, ", ");
@@ -625,6 +642,10 @@ impl Show<'_> {
                 self.list(out, bounds, " + ");
             }
             TyKind::Bounds(bounds) => self.list(out, bounds, " + "),
+            TyKind::Maybe(inner) => {
+                out.push('?');
+                self.ty(out, *inner);
+            }
             TyKind::Var(_) | TyKind::Unknown => out.push('_'),
             TyKind::Literal(LitTy::Int) => out.push_str("{integer}"),
             TyKind::Literal(LitTy::Float) => out.push_str("{float}"),
@@ -723,7 +744,7 @@ pub fn build(
     resolution: &Resolution,
     lang: &crate::lang::LangItems,
     jumps: &crate::flow::Jumps,
-    errors: &mut Vec<AirError>,
+    errors: &mut impl Extend<AirError>,
 ) -> TypeTable {
     let mut found = Vec::new();
     let mut builder = Builder {
@@ -733,9 +754,9 @@ pub fn build(
         errors: &mut found,
         classifying: HashSet::default(),
         values: HashSet::default(),
-        primitives: PRIMITIVES
+        primitives: Prim::ALL
             .iter()
-            .filter_map(|&p| program.intern(p).map(|sym| (sym, p)))
+            .filter_map(|&p| program.intern(p.name()).map(|sym| (sym, p)))
             .collect(),
         bad_bodies: HashSet::default(),
         prim_ids: HashMap::default(),
@@ -748,6 +769,8 @@ pub fn build(
         marker_cache: HashMap::default(),
         marking: check::Marking::default(),
         purity: check::Purity::default(),
+        checker_buffers: check::Buffers::default(),
+        type_args: Vec::new(),
         module_map: HashMap::default(),
         file_components: {
             let mut by_file = vec![None; program.files.len()];
@@ -768,8 +791,7 @@ pub fn build(
         // A type is built after the types inside it, so going backwards
         // meets each call before its arguments, and a path the call took
         // as a value (`N` in `Buf(N)`) is skipped rather than reported.
-        let ids: Vec<TypeId> = source.hir.type_ids().collect();
-        for ty in ids.into_iter().rev() {
+        for ty in source.hir.type_ids().rev() {
             if !builder.values.contains(&(file, ty)) {
                 builder.ty(file, ty);
             }
@@ -792,6 +814,8 @@ pub fn build(
     builder.check_impure_calls(&cx);
     builder.check_impl_members(&cx);
     builder.check_markers(&cx);
+    builder.record_sized(&cx);
+    builder.check_type_args(&cx);
     let table = builder.table;
     // The sweep runs backwards; report in source order.
     found.sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));
@@ -807,21 +831,36 @@ enum Wanted {
     Lifetime,
 }
 
+/// A type given to a type-building `fn`'s `const` parameter, to check
+/// against the parameter's bound once `impl`s are known (Q42.1).
+struct TypeArgUse {
+    file: FileId,
+    /// The argument.
+    span: Span,
+    /// The type-building `fn`.
+    def: DefId,
+    /// Which parameter.
+    index: u32,
+    ty: TyId,
+}
+
 struct Builder<'a> {
     program: &'a Program,
     resolution: &'a Resolution,
     table: TypeTable,
     errors: &'a mut Vec<AirError>,
+    /// Every type given to a type-building `fn`, to check its bound.
+    type_args: Vec<TypeArgUse>,
     /// The `const`s being classified, to catch an alias of itself.
     classifying: HashSet<DefId>,
     /// Paths written where a type could be that a call took as values.
     values: HashSet<(FileId, TypeId)>,
     /// Each built-in type's name, by symbol, so no lookup builds a string.
-    primitives: HashMap<Symbol, &'static str>,
+    primitives: HashMap<Symbol, Prim>,
     /// Type-building `fn`s whose body was reported as giving no type.
     bad_bodies: HashSet<DefId>,
     /// Each built-in type's id, looked up once.
-    prim_ids: HashMap<&'static str, TyId>,
+    prim_ids: HashMap<Prim, TyId>,
     /// The id of `()`.
     unit_id: TyId,
     /// Every `impl` (stage 3b).
@@ -842,14 +881,19 @@ struct Builder<'a> {
     marking: check::Marking,
     /// What purity checking keeps between bodies.
     purity: check::Purity,
+    /// Working lists that each body's checker borrows.
+    checker_buffers: check::Buffers,
     /// The module each item is in, built when first needed.
     module_map: HashMap<DefId, crate::program::ModuleId>,
     /// The component each file belongs to, by file.
     file_components: Vec<Option<crate::program::ComponentId>>,
 }
 
-impl Builder<'_> {
-    fn hir(&self, file: FileId) -> &Hir {
+impl<'a> Builder<'a> {
+    /// The HIR of `file`, for the program's lifetime rather than this
+    /// borrow of the builder, so lists in it can be walked while the
+    /// builder is changed.
+    fn hir(&self, file: FileId) -> &'a Hir {
         &self.program.file(file).hir
     }
 
@@ -876,8 +920,8 @@ impl Builder<'_> {
     }
 
     fn types(&mut self, file: FileId, list: List<TypeId>) -> Vec<TyId> {
-        let ids = self.hir(file).list(list).to_vec();
-        ids.into_iter().map(|t| self.ty(file, t)).collect()
+        let ids = self.hir(file).list(list);
+        ids.iter().map(|&t| self.ty(file, t)).collect()
     }
 
     fn opt_ty(&mut self, file: FileId, ty: Option<TypeId>) -> TyId {
@@ -895,13 +939,13 @@ impl Builder<'_> {
                 args, constraints, ..
             } => {
                 let base = self.path_type(file, id, args, ty.span)?;
-                let constraints = self.hir(file).list(constraints).to_vec();
+                let constraints = self.hir(file).list(constraints);
                 if constraints.is_empty() {
                     return Some(base);
                 }
                 let base = self.table.intern(base);
                 let constraints = constraints
-                    .into_iter()
+                    .iter()
                     .map(|c| (c.name.name, self.ty(file, c.ty)))
                     .collect();
                 TyKind::Constrained { base, constraints }
@@ -937,14 +981,15 @@ impl Builder<'_> {
                 }
             }
             TypeKind::Bounds(list) => TyKind::Bounds(self.types(file, list)),
+            TypeKind::Maybe(inner) => TyKind::Maybe(self.ty(file, inner)),
             TypeKind::Shape {
                 kind, fields, open, ..
             } => {
-                let fields = self.hir(file).list(fields).to_vec();
+                let fields = self.hir(file).list(fields);
                 TyKind::Shape {
                     kind,
                     fields: fields
-                        .into_iter()
+                        .iter()
                         .map(|f| FieldTy {
                             name: f.name.name,
                             ty: self.ty(file, f.ty),
@@ -955,10 +1000,10 @@ impl Builder<'_> {
                 }
             }
             TypeKind::Enum { variants, .. } => {
-                let variants = self.hir(file).list(variants).to_vec();
+                let variants = self.hir(file).list(variants);
                 TyKind::Enum(
                     variants
-                        .into_iter()
+                        .iter()
                         .map(|v| (v.name.name, v.payload.map(|p| self.ty(file, p))))
                         .collect(),
                 )
@@ -1037,13 +1082,14 @@ impl Builder<'_> {
             | Res::Component(_) => return self.not_a_type(file, span),
         };
         if args.is_some() {
-            self.errors.push(AirError::ArgumentsOnType { file, span });
+            self.errors
+                .extend([AirError::ArgumentsOnType { file, span }]);
         }
         Some(kind)
     }
 
     fn not_a_type(&mut self, file: FileId, span: Span) -> Option<TyKind> {
-        self.errors.push(AirError::NotAType { file, span });
+        self.errors.extend([AirError::NotAType { file, span }]);
         None
     }
 
@@ -1057,27 +1103,32 @@ impl Builder<'_> {
         span: Span,
     ) -> Vec<TyArg> {
         let wanted = self.wanted(def);
-        let args = args
-            .map(|a| self.hir(file).list(a).to_vec())
-            .unwrap_or_default();
+        let args = args.map(|a| self.hir(file).list(a)).unwrap_or_default();
         if args.len() != wanted.len() {
-            self.errors.push(AirError::TypeArgumentCount {
+            self.errors.extend([AirError::TypeArgumentCount {
                 file,
                 span,
                 expected: to_index(wanted.len()),
                 found: to_index(args.len()),
-            });
+            }]);
         }
         args.iter()
             .enumerate()
             .map(|(i, &arg)| {
                 let want = wanted.get(i).copied();
-                self.arg(file, arg, want)
+                self.arg(file, (def, to_index(i)), arg, want)
             })
             .collect()
     }
 
-    fn arg(&mut self, file: FileId, arg: ConstArg, want: Option<Wanted>) -> TyArg {
+    /// Argument `param` of a type-building call, as written.
+    fn arg(
+        &mut self,
+        file: FileId,
+        param: (DefId, u32),
+        arg: ConstArg,
+        want: Option<Wanted>,
+    ) -> TyArg {
         let found = match arg {
             ConstArg::Lifetime(lifetime) => {
                 let region = self.region(file, lifetime.span);
@@ -1100,10 +1151,20 @@ impl Builder<'_> {
             }
         };
         let (kind, arg, span) = found;
+        if let (Some(Wanted::Type), TyArg::Ty(ty)) = (want, &arg) {
+            let (def, index) = param;
+            self.type_args.push(TypeArgUse {
+                file,
+                span,
+                def,
+                index,
+                ty: *ty,
+            });
+        }
         if let Some(want) = want
             && want != kind
         {
-            self.errors.push(AirError::TypeArgumentKind {
+            self.errors.extend([AirError::TypeArgumentKind {
                 file,
                 span,
                 expected: match want {
@@ -1111,7 +1172,7 @@ impl Builder<'_> {
                     Wanted::Value => ArgKind::Value,
                     Wanted::Lifetime => ArgKind::Lifetime,
                 },
-            });
+            }]);
         }
         arg
     }
@@ -1142,7 +1203,7 @@ impl Builder<'_> {
         let ItemKind::Routine(routine) = self.hir(def.file).item(def.item).kind else {
             return Vec::new();
         };
-        let params = self.hir(def.file).list(routine.params).to_vec();
+        let params = self.hir(def.file).list(routine.params);
         params
             .iter()
             .enumerate()
@@ -1165,16 +1226,24 @@ impl Builder<'_> {
         let ItemKind::Routine(routine) = hir.item(def.item).kind else {
             return false;
         };
-        routine
-            .ret
-            .is_some_and(|ret| self.is_type_type(def.file, ret))
+        routine.ret.is_some_and(|ret| {
+            self.is_type_type(def.file, ret) || self.is_prim(def.file, ret, Prim::Constraint)
+        })
+    }
+
+    /// True if `ty` is the path naming the primitive `prim`.
+    fn is_prim(&self, file: FileId, ty: TypeId, prim: Prim) -> bool {
+        matches!(
+            self.resolution.types.get(&(file, ty)),
+            Some(&Res::Primitive(name)) if self.primitives.get(&name) == Some(&prim)
+        )
     }
 
     /// True if `ty` is the path `type`.
     fn is_type_type(&self, file: FileId, ty: TypeId) -> bool {
         matches!(
             self.resolution.types.get(&(file, ty)),
-            Some(&Res::Primitive(name)) if self.primitives.get(&name) == Some(&"type")
+            Some(&Res::Primitive(name)) if self.primitives.get(&name) == Some(&Prim::Type)
         )
     }
 
@@ -1183,16 +1252,21 @@ impl Builder<'_> {
     /// bounds. Anything else, such as `usize`, makes it a value.
     fn ranges_over_types(&mut self, file: FileId, ty: TypeId) -> bool {
         match self.hir(file).ty(ty).kind {
-            TypeKind::Bounds(_) => true,
+            TypeKind::Bounds(_) | TypeKind::Maybe(_) => true,
             TypeKind::Paren(inner) => self.ranges_over_types(file, inner),
             TypeKind::Path { .. } => match self.resolution.types.get(&(file, ty)).copied() {
-                Some(Res::Primitive(name)) => self.primitives.get(&name) == Some(&"type"),
+                Some(Res::Primitive(name)) => self.primitives.get(&name) == Some(&Prim::Type),
                 Some(Res::Def(def)) => match self.hir(def.file).item(def.item).kind {
-                    ItemKind::Const { .. } => {
+                    // A trait, or a `constraint` naming bounds (Q42.2).
+                    ItemKind::Const { ty, .. } => {
                         self.const_class(def) == ConstClass::Nominal(NominalKind::Trait)
+                            || ty.is_some_and(|t| self.is_prim(def.file, t, Prim::Constraint))
                     }
                     ItemKind::Routine(routine) => {
-                        self.builds_type(def) && self.tail_is_trait(def.file, routine.body)
+                        routine
+                            .ret
+                            .is_some_and(|r| self.is_prim(def.file, r, Prim::Constraint))
+                            || self.builds_type(def) && self.tail_is_trait(def.file, routine.body)
                     }
                     _ => false,
                 },
@@ -1200,6 +1274,21 @@ impl Builder<'_> {
             },
             _ => false,
         }
+    }
+
+    /// True if a type-building routine's body ends with a type that isn't
+    /// a trait: a record, object, view, enum or world.
+    fn tail_is_type(&self, file: FileId, body: Option<ExprId>) -> bool {
+        let hir = self.hir(file);
+        let Some(body) = body else { return false };
+        let ExprKind::Block {
+            tail: Some(tail), ..
+        } = hir.expr(body).kind
+        else {
+            return false;
+        };
+        matches!(hir.expr(tail).kind, ExprKind::Type(t)
+            if matches!(hir.ty(t).kind, TypeKind::Shape { .. } | TypeKind::Enum { .. } | TypeKind::World(_)))
     }
 
     /// True if a type-building routine's body ends with a trait.
@@ -1256,10 +1345,10 @@ impl Builder<'_> {
             return ConstClass::Value;
         };
         if !self.classifying.insert(def) {
-            self.errors.push(AirError::TypeAliasCycle {
+            self.errors.extend([AirError::TypeAliasCycle {
                 file: def.file,
                 span: name.span,
-            });
+            }]);
             let error = self.error();
             self.table.consts.insert(def, ConstClass::Alias(error));
             return ConstClass::Alias(error);
@@ -1350,10 +1439,10 @@ impl Builder<'_> {
             }
             // `(i32, i32)`: a tuple of types, or `()`.
             ExprKind::Tuple(items) => {
-                let items = self.hir(file).list(items).to_vec();
+                let items = self.hir(file).list(items);
                 let items = items
-                    .into_iter()
-                    .map(|item| self.expr_type(file, item))
+                    .iter()
+                    .map(|&item| self.expr_type(file, item))
                     .collect::<Option<Vec<_>>>()?;
                 Some(self.table.intern(TyKind::Tuple(items)))
             }
@@ -1365,7 +1454,7 @@ impl Builder<'_> {
                     return None;
                 }
                 let wanted = self.wanted(def);
-                let args = self.hir(file).list(args).to_vec();
+                let args = self.hir(file).list(args);
                 let args = args
                     .iter()
                     .enumerate()
@@ -1389,7 +1478,25 @@ impl Builder<'_> {
             return;
         };
         let file = def.file;
-        let generics = self.hir(file).list(routine.generics).to_vec();
+        // A `fn` that builds a trait returns `constraint`, and one that
+        // builds any other type returns `type` (Q42.2).
+        if let Some(ret) = routine.ret
+            && routine.body.is_some()
+            && self.builds_type(def)
+        {
+            let says_constraint = self.is_prim(file, ret, Prim::Constraint);
+            let builds_trait = self.tail_is_trait(file, routine.body);
+            if says_constraint != builds_trait
+                && (builds_trait || self.tail_is_type(file, routine.body))
+            {
+                self.errors.extend([AirError::BuildsOtherKind {
+                    file,
+                    span: self.hir(file).ty(ret).span,
+                    trait_built: builds_trait,
+                }]);
+            }
+        }
+        let generics = self.hir(file).list(routine.generics);
         let generics = generics
             .iter()
             .enumerate()
@@ -1400,7 +1507,7 @@ impl Builder<'_> {
                     is_type: self.generic_is_type(def, to_index(i)),
                 },
                 GenericParamKind::Lifetime { lifetime, outlives } => {
-                    let outlives = self.hir(file).list(outlives).to_vec();
+                    let outlives = self.hir(file).list(outlives);
                     GenericSig::Lifetime {
                         name: self.region_name(file, lifetime.span),
                         outlives: outlives
@@ -1411,7 +1518,7 @@ impl Builder<'_> {
                 }
             })
             .collect();
-        let params = self.hir(file).list(routine.params).to_vec();
+        let params = self.hir(file).list(routine.params);
         let params = params
             .iter()
             .enumerate()

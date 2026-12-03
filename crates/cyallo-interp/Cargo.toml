@@ -1,0 +1,27 @@
+[package]
+name = "cyallo-interp"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Bounds-check every operand and register read, for fuzzing and Miri
+# (Q39.11). Verified bytecode needs none.
+checked = []
+# The dispatch backend (Q39.6); `build.rs` picks one when none is named:
+# `dispatch-become` in optimized builds for x86-64 and ARM64, and
+# `dispatch-match` everywhere else.
+#
+# A `match` loop: portable, the playground's WebAssembly included.
+dispatch-match = []
+# A table of handlers that tail-call each other, trusting LLVM to make each
+# call a jump: optimized builds only.
+dispatch-tail = []
+# The same table, with `become`, which guarantees the jump.
+dispatch-become = []
+
+[dependencies]
+cyallo-bytecode = { path = "../cyallo-bytecode" }
+
+[dev-dependencies]
+cyallo-air = { path = "../cyallo-air" }
+cyallo-mir = { path = "../cyallo-mir" }

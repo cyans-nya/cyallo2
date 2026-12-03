@@ -28,22 +28,35 @@ impl Parser<'_> {
     }
 
     /// A type where a bound goes: the type of a `const` or generic
-    /// parameter (S4). `A + B` is several bounds at once.
+    /// parameter (S4). `A + B` is several bounds at once, and `?Sized`
+    /// lifts the implicit `Sized` (Q41.3).
     pub(crate) fn bound_type(&mut self) -> TypeId {
         let start = self.start();
-        let first = self.ty();
+        let first = self.bound_term();
         if !self.at(TokenKind::Plus) {
             return first;
         }
         let bounds = self.ast.list_mark();
         self.ast.list_push(first);
         while self.eat(TokenKind::Plus) {
-            let bound = self.ty();
+            let bound = self.bound_term();
             self.ast.list_push(bound);
         }
         let span = self.span_from(start);
         let bounds = self.ast.list_finish(bounds);
         self.ast.alloc_type(TypeKind::Bounds(bounds), span)
+    }
+
+    /// One bound: a type, or `?` and one.
+    fn bound_term(&mut self) -> TypeId {
+        if !self.at(TokenKind::Question) {
+            return self.ty();
+        }
+        let start = self.start();
+        self.bump();
+        let inner = self.ty();
+        let span = self.span_from(start);
+        self.ast.alloc_type(TypeKind::Maybe(inner), span)
     }
 
     /// See [`Self::ty`].

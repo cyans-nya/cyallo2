@@ -64,6 +64,9 @@ pub enum TypeKind {
     /// `A + B`: several bounds at once. Only where a bound goes: the type
     /// of a `const` or generic parameter, and after `dyn` (S4).
     Bounds(List<TypeId>),
+    /// `?Sized`: a bound that lifts the implicit `Sized` (Q41.3). Only
+    /// where a bound goes.
+    Maybe(TypeId),
     /// `record { .. }`, `object { .. }` or `dynamic { .. }`.
     Shape {
         /// Which kind of shape.

@@ -30,9 +30,9 @@ pub mod print;
 mod ty;
 
 use cyallo_air::program::FileId;
-use cyallo_air::{Analysis, Program, ThreadError};
+use cyallo_air::{Analysis, Program};
 
-pub use error::{Behind, MirError};
+pub use error::{Behind, BuildError, MirError};
 pub use mir::{Body, BodyId, BodyOwner};
 
 /// The MIR of a program, and the problems found building and checking it.
@@ -59,23 +59,33 @@ impl Mir {
 /// with a body (but type-building ones, which run while checking), every
 /// `const` value, and every closure in them.
 ///
-/// Runs on a thread with the stack the program's options ask for, and
-/// fails only if that thread cannot be started.
-pub fn build(program: &Program, analysis: &Analysis) -> Result<Mir, ThreadError> {
-    program
+/// MIR is built only from a checked program: if the analysis found an
+/// error (a warning doesn't count), nothing is built, as Rust stops after
+/// type checking. Runs on a thread with the stack the program's options
+/// ask for.
+pub fn build(program: &Program, analysis: &Analysis) -> Result<Mir, BuildError> {
+    checked(analysis)?;
+    Ok(program
         .options()
-        .run(|| build_here(program, analysis, None))
+        .run(|| build_here(program, analysis, None))?)
 }
 
 /// [`build`], for the bodies written in `file` only.
-pub fn build_file(
-    program: &Program,
-    analysis: &Analysis,
-    file: FileId,
-) -> Result<Mir, ThreadError> {
-    program
+pub fn build_file(program: &Program, analysis: &Analysis, file: FileId) -> Result<Mir, BuildError> {
+    checked(analysis)?;
+    Ok(program
         .options()
-        .run(|| build_here(program, analysis, Some(file)))
+        .run(|| build_here(program, analysis, Some(file)))?)
+}
+
+/// Fails if the analysis found an error.
+fn checked(analysis: &Analysis) -> Result<(), BuildError> {
+    let errors = analysis.errors.iter().filter(|e| !e.is_warning()).count();
+    if errors == 0 {
+        Ok(())
+    } else {
+        Err(BuildError::Unchecked { errors })
+    }
 }
 
 /// [`build`], on the caller's stack.

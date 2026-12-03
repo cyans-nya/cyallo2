@@ -20,7 +20,7 @@ use crate::report::MAX_TREE_HEIGHT;
 /// The path the source is loaded under.
 const ENTRY: &str = "main.ya";
 
-/// Writes the `air` and `mir` objects for a whole-file source.
+/// Writes the `air`, `mir` and `bytecode` objects for a whole-file source.
 pub fn write_air(j: &mut Json, source: &[u8]) {
     let loader = MemoryLoader::new().file(ENTRY, source.to_vec());
     let options = Options {
@@ -34,6 +34,8 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
         j.key("air");
         j.null();
         j.key("mir");
+        j.null();
+        j.key("bytecode");
         j.null();
         return;
     };
@@ -58,6 +60,8 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
     j.end_object();
     j.key("mir");
     crate::mir::write_mir(j, &program, &analysis, entry);
+    j.key("bytecode");
+    crate::bytecode::write_bytecode(j, &program, &analysis, entry);
 }
 
 struct View<'a> {

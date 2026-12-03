@@ -114,6 +114,28 @@ export interface MirReport {
   bodies: MirBody[];
 }
 
+/** One function lowered to bytecode. */
+export interface BytecodeFunction {
+  name: string;
+  /** The routine it is the code of, when known. */
+  start: number | null;
+  end: number | null;
+  /** Its code's size in bytes. */
+  size: number;
+  /** How many registers its frame has. */
+  registers: number;
+  /** The disassembly. */
+  text: string;
+}
+
+/** Bytecode, for a whole file: each routine lowered from its MIR. */
+export interface BytecodeReport {
+  /** Why each routine that isn't lowered yet wasn't. */
+  errors: { message: string; start: number | null; end: number | null }[];
+  /** Every function lowered, in order. */
+  functions: BytecodeFunction[];
+}
+
 export interface Report {
   sourceLen: number;
   tokens: Token[];
@@ -127,6 +149,8 @@ export interface Report {
   air: AirReport | null;
   /** MIR, for a whole file only, from the same analysis as `air`. */
   mir: MirReport | null;
+  /** Bytecode, for a whole file only, lowered from `mir`. */
+  bytecode: BytecodeReport | null;
   /** Set when the source could not be lexed at all (for example too large). */
   error: string | null;
 }

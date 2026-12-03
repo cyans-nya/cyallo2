@@ -27,6 +27,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::eval::{FUEL, Subst};
 use super::{Builder, TyArg, TyId, TyKind, Written};
 use crate::error::AirError;
+use crate::prim::Prim;
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
 
@@ -50,7 +51,7 @@ pub enum Value {
         /// The value.
         value: i128,
         /// Its integer type, or `None` while it is a literal's.
-        ty: Option<&'static str>,
+        ty: Option<Prim>,
     },
     /// A float.
     Float(f64),
@@ -135,7 +136,7 @@ impl Builder<'_> {
         if let Written::Count(n) = written {
             return Some(Value::Int {
                 value: i128::from(n),
-                ty: Some("usize"),
+                ty: Some(Prim::Usize),
             });
         }
         if let Some(known) = self.written_values.get(&written) {
@@ -176,8 +177,7 @@ impl Builder<'_> {
     pub(super) fn evaluate_consts(&mut self) {
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
-            let ids: Vec<_> = self.hir(file).item_ids().collect();
-            for item in ids {
+            for item in self.hir(file).item_ids() {
                 let def = DefId { file, item };
                 if matches!(
                     self.hir(file).item(item).kind,
@@ -339,7 +339,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         if self.frames.len() > MAX_CALL_DEPTH as usize {
             return Err(Stop::Depth);
         }
-        let params = self.b.hir(def.file).list(routine.params).to_vec();
+        let params = self.b.hir(def.file).list(routine.params);
         if params.len() != args.len() {
             return Err(Stop::Cannot);
         }
@@ -426,7 +426,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
 
     #[inline(never)]
     fn tuple(&mut self, file: FileId, expr: ExprId, items: List<ExprId>) -> Eval {
-        let items = self.b.hir(file).list(items).to_vec();
+        let items = self.b.hir(file).list(items);
         if items.is_empty() {
             return Ok(Value::Unit);
         }
@@ -437,14 +437,14 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             return Ok(Value::Type(t));
         }
         self.alloc(items.len() as u64)?;
-        Ok(Value::Tuple(self.exprs(file, &items)?))
+        Ok(Value::Tuple(self.exprs(file, items)?))
     }
 
     #[inline(never)]
     fn array(&mut self, file: FileId, items: List<ExprId>) -> Eval {
-        let items = self.b.hir(file).list(items).to_vec();
+        let items = self.b.hir(file).list(items);
         self.alloc(items.len() as u64)?;
-        Ok(Value::Array(self.exprs(file, &items)?))
+        Ok(Value::Array(self.exprs(file, items)?))
     }
 
     #[inline(never)]
@@ -482,7 +482,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         first: ExprId,
         rest: List<cyallo_hir::hir::BinaryTerm>,
     ) -> Eval {
-        let rest = self.b.hir(file).list(rest).to_vec();
+        let rest = self.b.hir(file).list(rest);
         let mut acc = self.expr(file, first)?;
         for term in rest {
             // `&&` and `||` stop early.
@@ -670,7 +670,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 let ty = super::check::suffix(&text);
                 let mut body = text.as_str();
                 if let Some(s) = ty {
-                    body = &body[..body.len() - s.len()];
+                    body = &body[..body.len() - s.name().len()];
                 }
                 let (radix, digits) = if let Some(d) = body.strip_prefix("0x") {
                     (16, d)
@@ -684,7 +684,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 let value = i128::from_str_radix(digits, radix).map_err(|_| Stop::Cannot)?;
                 let value = value * sign;
                 if let Some(t) = ty
-                    && super::check::is_float(t)
+                    && t.is_float()
                 {
                     return Ok(Value::Float(value as f64));
                 }
@@ -693,7 +693,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             LitKind::Float => {
                 let ty = super::check::suffix(&text);
                 let body = match ty {
-                    Some(s) => &text[..text.len() - s.len()],
+                    Some(s) => &text[..text.len() - s.name().len()],
                     None => text.as_str(),
                 };
                 let value: f64 = body.parse().map_err(|_| Stop::Cannot)?;
@@ -791,8 +791,8 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         ) {
             return Err(Stop::Cannot);
         }
-        let args = self.b.hir(file).list(args).to_vec();
-        let values = self.exprs(file, &args)?;
+        let args = self.b.hir(file).list(args);
+        let values = self.exprs(file, args)?;
         // A type-building call is a type, which the type table expands.
         if self.b.builds_type(def) {
             let mut ty_args = Vec::with_capacity(values.len());
@@ -846,8 +846,8 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         stmts: cyallo_hir::hir::List<cyallo_hir::StmtId>,
         tail: Option<ExprId>,
     ) -> Eval {
-        let stmts = self.b.hir(file).list(stmts).to_vec();
-        for stmt in stmts {
+        let stmts = self.b.hir(file).list(stmts);
+        for &stmt in stmts {
             match self.b.hir(file).stmt(stmt).kind {
                 StmtKind::Empty | StmtKind::Item(_) => {}
                 StmtKind::Expr { expr, .. } => {
@@ -884,7 +884,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
 
     #[inline(never)]
     fn if_expr(&mut self, file: FileId, arms: List<IfArm>, otherwise: Option<ExprId>) -> Eval {
-        let arms = self.b.hir(file).list(arms).to_vec();
+        let arms = self.b.hir(file).list(arms);
         for arm in arms {
             if self.cond(file, arm.cond)? {
                 return self.expr(file, arm.then);
@@ -911,7 +911,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
     #[inline(never)]
     fn match_expr(&mut self, file: FileId, scrutinee: ExprId, arms: List<MatchArm>) -> Eval {
         let value = self.expr(file, scrutinee)?;
-        let arms = self.b.hir(file).list(arms).to_vec();
+        let arms = self.b.hir(file).list(arms);
         for arm in arms {
             if !self.bind(file, arm.pat, value.clone())? {
                 continue;
@@ -971,7 +971,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 Ok(above && below)
             }
             PatKind::Tuple(elems) => {
-                let elems = self.b.hir(file).list(elems).to_vec();
+                let elems = self.b.hir(file).list(elems);
                 let Value::Tuple(items) = value else {
                     return Err(Stop::Cannot);
                 };
@@ -982,7 +982,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 {
                     return Err(Stop::Cannot);
                 }
-                for (p, v) in elems.into_iter().zip(items) {
+                for (&p, v) in elems.iter().zip(items) {
                     if !self.bind(file, p, v)? {
                         return Ok(false);
                     }
@@ -990,8 +990,8 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 Ok(true)
             }
             PatKind::Or(alternatives) => {
-                let alternatives = self.b.hir(file).list(alternatives).to_vec();
-                for p in alternatives {
+                let alternatives = self.b.hir(file).list(alternatives);
+                for &p in alternatives {
                     if self.bind(file, p, value.clone())? {
                         return Ok(true);
                     }
@@ -1031,8 +1031,8 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 })))
             }
             (UnaryOp::Not, Value::Int { value, ty: Some(t) }) => {
-                let bits = int_bits(t);
-                let flipped = if super::check::is_signed(t) {
+                let bits = t.bits();
+                let flipped = if t.is_signed() {
                     !value
                 } else {
                     !value & ((1i128 << bits.min(127)) - 1)
@@ -1077,7 +1077,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                     B::Div => (a.checked_div(b), "divide"),
                     B::Rem => (a.checked_rem(b), "calculate the remainder"),
                     B::Shl | B::Shr => {
-                        let bits = ty.map_or(128, int_bits);
+                        let bits = ty.map_or(128, Prim::bits);
                         let Ok(shift) = u32::try_from(b) else {
                             return self.overflow(file, span, "shift");
                         };
@@ -1149,7 +1149,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         file: FileId,
         span: Span,
         value: i128,
-        ty: Option<&'static str>,
+        ty: Option<Prim>,
         verb: &str,
     ) -> Eval {
         match ty {
@@ -1204,13 +1204,9 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             | TyKind::Error => true,
             TyKind::Apply { args, .. } => {
                 args.iter().any(|a| !matches!(a, TyArg::Ty(_)))
-                    || super::eval::children(kind)
-                        .into_iter()
-                        .any(|t| self.open(t))
+                    || super::eval::children(kind).any(|t| self.open(t))
             }
-            other => super::eval::children(other)
-                .into_iter()
-                .any(|t| self.open(t)),
+            other => super::eval::children(other).any(|t| self.open(t)),
         }
     }
 
@@ -1221,13 +1217,13 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             return Err(Stop::Cannot);
         };
         match value {
-            Value::Int { value, .. } if super::check::is_int(p) => Ok(Value::Int {
+            Value::Int { value, .. } if p.is_int() => Ok(Value::Int {
                 value: wrap(value, p),
                 ty: Some(p),
             }),
-            Value::Int { value, .. } if super::check::is_float(p) => Ok(Value::Float(value as f64)),
+            Value::Int { value, .. } if p.is_float() => Ok(Value::Float(value as f64)),
             // Rust's `as` from a float saturates, and `NaN` gives 0.
-            Value::Float(f) if super::check::is_int(p) => {
+            Value::Float(f) if p.is_int() => {
                 let (lo, hi) = int_range(p);
                 let v = if f.is_nan() {
                     0
@@ -1239,16 +1235,16 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                     ty: Some(p),
                 })
             }
-            Value::Float(f) if super::check::is_float(p) => Ok(Value::Float(if p == "f32" {
+            Value::Float(f) if p.is_float() => Ok(Value::Float(if p == Prim::F32 {
                 f64::from(f as f32)
             } else {
                 f
             })),
-            Value::Bool(b) if super::check::is_int(p) => Ok(Value::Int {
+            Value::Bool(b) if p.is_int() => Ok(Value::Int {
                 value: i128::from(b),
                 ty: Some(p),
             }),
-            Value::Char(c) if super::check::is_int(p) => Ok(Value::Int {
+            Value::Char(c) if p.is_int() => Ok(Value::Int {
                 value: wrap(i128::from(u32::from(c)), p),
                 ty: Some(p),
             }),
@@ -1278,7 +1274,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             return Ok(value);
         };
         match value {
-            Value::Int { value, .. } if super::check::is_int(p) => {
+            Value::Int { value, .. } if p.is_int() => {
                 if int_fits(value, p) {
                     Ok(Value::Int { value, ty: Some(p) })
                 } else {
@@ -1289,7 +1285,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                     })
                 }
             }
-            Value::Int { value, .. } if super::check::is_float(p) => Ok(Value::Float(value as f64)),
+            Value::Int { value, .. } if p.is_float() => Ok(Value::Float(value as f64)),
             other => Ok(other),
         }
     }
@@ -1371,22 +1367,11 @@ fn float_op(op: BinaryOp, a: f64, b: f64) -> Eval {
     })
 }
 
-/// The width of an integer type.
-fn int_bits(ty: &str) -> u32 {
-    match ty {
-        "i8" | "u8" => 8,
-        "i16" | "u16" => 16,
-        "i32" | "u32" => 32,
-        "i64" | "u64" | "isize" | "usize" => 64,
-        _ => 128,
-    }
-}
-
 /// The smallest and largest value of an integer type. `u128`'s top half
 /// is beyond `i128`, which holds every value here.
-fn int_range(ty: &str) -> (i128, i128) {
-    let bits = int_bits(ty);
-    if super::check::is_signed(ty) {
+fn int_range(ty: Prim) -> (i128, i128) {
+    let bits = ty.bits();
+    if ty.is_signed() {
         if bits == 128 {
             (i128::MIN, i128::MAX)
         } else {
@@ -1399,20 +1384,20 @@ fn int_range(ty: &str) -> (i128, i128) {
     }
 }
 
-fn int_fits(value: i128, ty: &str) -> bool {
+fn int_fits(value: i128, ty: Prim) -> bool {
     let (lo, hi) = int_range(ty);
     (lo..=hi).contains(&value)
 }
 
 /// `value` cut to `ty`'s width, as `as` does.
-fn wrap(value: i128, ty: &str) -> i128 {
-    let bits = int_bits(ty);
+fn wrap(value: i128, ty: Prim) -> i128 {
+    let bits = ty.bits();
     if bits >= 128 {
         return value;
     }
     let mask = (1i128 << bits) - 1;
     let low = value & mask;
-    if super::check::is_signed(ty) && low >= 1i128 << (bits - 1) {
+    if ty.is_signed() && low >= 1i128 << (bits - 1) {
         low - (1i128 << bits)
     } else {
         low

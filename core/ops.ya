@@ -48,7 +48,7 @@ pub const Try = trait {
 /// A trait built by a `fn`: the residual type is chosen by the user of the
 /// trait, as `From(T)` is. A trait value has type `type` (Q23.4).
 #[lang = "FromResidual"]
-pub fn FromResidual(const R: type) -> type {
+pub fn FromResidual(const R: type) -> constraint {
     trait {
         fn from_residual(residual: R) -> Self;
     }
@@ -67,7 +67,7 @@ pub const Drop = trait {
 
 /// `a + b`: addition.
 #[lang = "Add"]
-pub fn Add(const Rhs: type) -> type {
+pub fn Add(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -78,7 +78,7 @@ pub fn Add(const Rhs: type) -> type {
 
 /// `a - b`: subtraction.
 #[lang = "Sub"]
-pub fn Sub(const Rhs: type) -> type {
+pub fn Sub(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -89,7 +89,7 @@ pub fn Sub(const Rhs: type) -> type {
 
 /// `a * b`: multiplication.
 #[lang = "Mul"]
-pub fn Mul(const Rhs: type) -> type {
+pub fn Mul(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -100,7 +100,7 @@ pub fn Mul(const Rhs: type) -> type {
 
 /// `a / b`: division.
 #[lang = "Div"]
-pub fn Div(const Rhs: type) -> type {
+pub fn Div(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -111,7 +111,7 @@ pub fn Div(const Rhs: type) -> type {
 
 /// `a % b`: the remainder.
 #[lang = "Rem"]
-pub fn Rem(const Rhs: type) -> type {
+pub fn Rem(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -122,7 +122,7 @@ pub fn Rem(const Rhs: type) -> type {
 
 /// `a & b`: bitwise and.
 #[lang = "BitAnd"]
-pub fn BitAnd(const Rhs: type) -> type {
+pub fn BitAnd(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -133,7 +133,7 @@ pub fn BitAnd(const Rhs: type) -> type {
 
 /// `a | b`: bitwise or.
 #[lang = "BitOr"]
-pub fn BitOr(const Rhs: type) -> type {
+pub fn BitOr(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -144,7 +144,7 @@ pub fn BitOr(const Rhs: type) -> type {
 
 /// `a ^ b`: bitwise exclusive or.
 #[lang = "BitXor"]
-pub fn BitXor(const Rhs: type) -> type {
+pub fn BitXor(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -155,7 +155,7 @@ pub fn BitXor(const Rhs: type) -> type {
 
 /// `a << b`: shift left.
 #[lang = "Shl"]
-pub fn Shl(const Rhs: type) -> type {
+pub fn Shl(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -166,7 +166,7 @@ pub fn Shl(const Rhs: type) -> type {
 
 /// `a >> b`: shift right.
 #[lang = "Shr"]
-pub fn Shr(const Rhs: type) -> type {
+pub fn Shr(const Rhs: type) -> constraint {
     trait {
         /// The result.
         const Output: type;
@@ -195,7 +195,7 @@ pub const Not = trait {
 
 /// `a += b`, changing `a` in place.
 #[lang = "AddAssign"]
-pub fn AddAssign(const Rhs: type) -> type {
+pub fn AddAssign(const Rhs: type) -> constraint {
     trait {
         /// `self += rhs`.
         fn add_assign(&mut self, rhs: Rhs);
@@ -204,7 +204,7 @@ pub fn AddAssign(const Rhs: type) -> type {
 
 /// `a -= b`, changing `a` in place.
 #[lang = "SubAssign"]
-pub fn SubAssign(const Rhs: type) -> type {
+pub fn SubAssign(const Rhs: type) -> constraint {
     trait {
         /// `self -= rhs`.
         fn sub_assign(&mut self, rhs: Rhs);
@@ -213,7 +213,7 @@ pub fn SubAssign(const Rhs: type) -> type {
 
 /// `a *= b`, changing `a` in place.
 #[lang = "MulAssign"]
-pub fn MulAssign(const Rhs: type) -> type {
+pub fn MulAssign(const Rhs: type) -> constraint {
     trait {
         /// `self *= rhs`.
         fn mul_assign(&mut self, rhs: Rhs);
@@ -222,7 +222,7 @@ pub fn MulAssign(const Rhs: type) -> type {
 
 /// `a /= b`, changing `a` in place.
 #[lang = "DivAssign"]
-pub fn DivAssign(const Rhs: type) -> type {
+pub fn DivAssign(const Rhs: type) -> constraint {
     trait {
         /// `self /= rhs`.
         fn div_assign(&mut self, rhs: Rhs);
@@ -231,7 +231,7 @@ pub fn DivAssign(const Rhs: type) -> type {
 
 /// `a %= b`, changing `a` in place.
 #[lang = "RemAssign"]
-pub fn RemAssign(const Rhs: type) -> type {
+pub fn RemAssign(const Rhs: type) -> constraint {
     trait {
         /// `self %= rhs`.
         fn rem_assign(&mut self, rhs: Rhs);
@@ -240,7 +240,7 @@ pub fn RemAssign(const Rhs: type) -> type {
 
 /// `a &= b`, changing `a` in place.
 #[lang = "BitAndAssign"]
-pub fn BitAndAssign(const Rhs: type) -> type {
+pub fn BitAndAssign(const Rhs: type) -> constraint {
     trait {
         /// `self &= rhs`.
         fn bitand_assign(&mut self, rhs: Rhs);
@@ -249,7 +249,7 @@ pub fn BitAndAssign(const Rhs: type) -> type {
 
 /// `a |= b`, changing `a` in place.
 #[lang = "BitOrAssign"]
-pub fn BitOrAssign(const Rhs: type) -> type {
+pub fn BitOrAssign(const Rhs: type) -> constraint {
     trait {
         /// `self |= rhs`.
         fn bitor_assign(&mut self, rhs: Rhs);
@@ -258,7 +258,7 @@ pub fn BitOrAssign(const Rhs: type) -> type {
 
 /// `a ^= b`, changing `a` in place.
 #[lang = "BitXorAssign"]
-pub fn BitXorAssign(const Rhs: type) -> type {
+pub fn BitXorAssign(const Rhs: type) -> constraint {
     trait {
         /// `self ^= rhs`.
         fn bitxor_assign(&mut self, rhs: Rhs);
@@ -267,7 +267,7 @@ pub fn BitXorAssign(const Rhs: type) -> type {
 
 /// `a <<= b`, changing `a` in place.
 #[lang = "ShlAssign"]
-pub fn ShlAssign(const Rhs: type) -> type {
+pub fn ShlAssign(const Rhs: type) -> constraint {
     trait {
         /// `self <<= rhs`.
         fn shl_assign(&mut self, rhs: Rhs);
@@ -276,7 +276,7 @@ pub fn ShlAssign(const Rhs: type) -> type {
 
 /// `a >>= b`, changing `a` in place.
 #[lang = "ShrAssign"]
-pub fn ShrAssign(const Rhs: type) -> type {
+pub fn ShrAssign(const Rhs: type) -> constraint {
     trait {
         /// `self >>= rhs`.
         fn shr_assign(&mut self, rhs: Rhs);
@@ -285,7 +285,7 @@ pub fn ShrAssign(const Rhs: type) -> type {
 
 /// `a[i]`, reading: the element at `idx`.
 #[lang = "Index"]
-pub fn Index(const Idx: type) -> type {
+pub fn Index(const Idx: type) -> constraint {
     trait {
         /// The element type.
         const Output: type;
@@ -296,7 +296,7 @@ pub fn Index(const Idx: type) -> type {
 
 /// `a[i]`, writing: the element at `idx`, to change.
 #[lang = "IndexMut"]
-pub fn IndexMut(const Idx: type) -> type {
+pub fn IndexMut(const Idx: type) -> constraint {
     trait: Index(Idx) {
         /// A mutable reference to the element at `idx`.
         fn index_mut(&mut self, idx: Idx) -> &mut Self::Output;

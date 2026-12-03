@@ -13,6 +13,7 @@
 //! offsets into the UTF-8 source.
 
 mod air;
+mod bytecode;
 mod hir_tree;
 mod json;
 mod mir;

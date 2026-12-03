@@ -64,7 +64,7 @@ enum Frame {
 }
 
 /// Checks every jump in every file.
-pub fn check(program: &Program, errors: &mut Vec<AirError>) -> Jumps {
+pub fn check(program: &Program, errors: &mut impl Extend<AirError>) -> Jumps {
     let mut jumps = Jumps::default();
     for (index, file) in program.files.iter().enumerate() {
         let id = FileId(to_index(index));
@@ -79,7 +79,7 @@ pub(crate) fn check_item(
     program: &Program,
     def: DefId,
     jumps: &mut Jumps,
-    errors: &mut Vec<AirError>,
+    errors: &mut impl Extend<AirError>,
 ) {
     let kind = program.file(def.file).hir.item(def.item).kind;
     if !matches!(kind, ItemKind::Mod { .. }) {
@@ -87,22 +87,17 @@ pub(crate) fn check_item(
     }
 }
 
-struct Walker<'a> {
+struct Walker<'a, E: Extend<AirError>> {
     hir: &'a Hir,
     source: &'a [u8],
     file: FileId,
     frames: Vec<Frame>,
     jumps: &'a mut Jumps,
-    errors: &'a mut Vec<AirError>,
+    errors: &'a mut E,
 }
 
-impl<'a> Walker<'a> {
-    fn new(
-        program: &'a Program,
-        file: FileId,
-        jumps: &'a mut Jumps,
-        errors: &'a mut Vec<AirError>,
-    ) -> Self {
+impl<'a, E: Extend<AirError>> Walker<'a, E> {
+    fn new(program: &'a Program, file: FileId, jumps: &'a mut Jumps, errors: &'a mut E) -> Self {
         let source = program.file(file);
         Self {
             hir: &source.hir,
@@ -121,20 +116,20 @@ impl<'a> Walker<'a> {
         self.frames.pop();
     }
 
-    fn label_text(&self, span: Span) -> &[u8] {
+    fn label_text(&self, span: Span) -> &'a [u8] {
         self.source
             .get(span.start as usize..span.end as usize)
             .unwrap_or_default()
     }
 
     fn error(&mut self, error: AirError) {
-        self.errors.push(error);
+        self.errors.extend([error]);
     }
 
     // ---- Items and types: each is a barrier ----
 
     fn items(&mut self, list: List<ItemId>) {
-        for &item in self.hir.list(list).to_vec().iter() {
+        for &item in self.hir.list(list).iter() {
             self.item(item);
         }
     }
@@ -149,7 +144,7 @@ impl<'a> Walker<'a> {
                 }
             }
             ItemKind::Routine(routine) => {
-                for param in w.hir.list(routine.params).to_vec() {
+                for param in w.hir.list(routine.params).iter().copied() {
                     match param.kind {
                         cyallo_hir::hir::ParamKind::Value { ty, .. }
                         | cyallo_hir::hir::ParamKind::Const { ty, .. }
@@ -196,17 +191,18 @@ impl<'a> Walker<'a> {
                 if let Some(args) = args {
                     w.const_args(args);
                 }
-                for constraint in w.hir.list(constraints).to_vec() {
+                for constraint in w.hir.list(constraints).iter().copied() {
                     w.ty(constraint.ty);
                 }
             }
             TypeKind::Paren(inner)
             | TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
+            | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => w.ty(inner),
             TypeKind::Tuple(list) | TypeKind::Bounds(list) => {
-                for ty in w.hir.list(list).to_vec() {
+                for ty in w.hir.list(list).iter().copied() {
                     w.ty(ty);
                 }
             }
@@ -215,18 +211,18 @@ impl<'a> Walker<'a> {
                 w.expr(len);
             }
             TypeKind::Shape { fields, .. } => {
-                for field in w.hir.list(fields).to_vec() {
+                for field in w.hir.list(fields).iter().copied() {
                     w.ty(field.ty);
                 }
             }
             TypeKind::Enum { variants, .. } => {
-                for variant in w.hir.list(variants).to_vec() {
+                for variant in w.hir.list(variants).iter().copied() {
                     w.opt_ty(variant.payload);
                 }
             }
             TypeKind::Trait { items, .. } => w.items(items),
             TypeKind::World(entries) => {
-                for entry in w.hir.list(entries).to_vec() {
+                for entry in w.hir.list(entries).iter().copied() {
                     match entry.kind {
                         WorldEntryKind::Import {
                             members: Some(members),
@@ -238,7 +234,7 @@ impl<'a> Walker<'a> {
                 }
             }
             TypeKind::Routine { params, ret, .. } => {
-                for ty in w.hir.list(params).to_vec() {
+                for ty in w.hir.list(params).iter().copied() {
                     w.ty(ty);
                 }
                 w.opt_ty(ret);
@@ -247,7 +243,7 @@ impl<'a> Walker<'a> {
     }
 
     fn const_args(&mut self, args: List<ConstArg>) {
-        for arg in self.hir.list(args).to_vec() {
+        for arg in self.hir.list(args).iter().copied() {
             match arg {
                 ConstArg::Type(ty) => self.ty(ty),
                 ConstArg::Expr(expr) => self.with(Frame::Barrier, |w| w.expr(expr)),
@@ -259,7 +255,7 @@ impl<'a> Walker<'a> {
     // ---- Expressions ----
 
     fn exprs(&mut self, list: List<ExprId>) {
-        for expr in self.hir.list(list).to_vec() {
+        for expr in self.hir.list(list).iter().copied() {
             self.expr(expr);
         }
     }
@@ -284,7 +280,7 @@ impl<'a> Walker<'a> {
             ExprKind::AnonLiteral { fields, rest }
             | ExprKind::TypedLiteral { fields, rest, .. }
             | ExprKind::ObjectInit { fields, rest, .. } => {
-                for field in self.hir.list(fields).to_vec() {
+                for field in self.hir.list(fields).iter().copied() {
                     if let Some(value) = field.value {
                         self.expr(value);
                     }
@@ -295,7 +291,7 @@ impl<'a> Walker<'a> {
             }
             ExprKind::Binary { first, rest } => {
                 self.expr(first);
-                for term in self.hir.list(rest).to_vec() {
+                for term in self.hir.list(rest).iter().copied() {
                     self.expr(term.operand);
                 }
             }
@@ -348,7 +344,7 @@ impl<'a> Walker<'a> {
                 self.expr(index);
             }
             ExprKind::Closure(closure) => self.with(Frame::Body, |w| {
-                for param in w.hir.list(closure.params).to_vec() {
+                for param in w.hir.list(closure.params).iter().copied() {
                     w.opt_ty(param.ty);
                 }
                 w.opt_ty(closure.ret);
@@ -359,7 +355,7 @@ impl<'a> Walker<'a> {
                     expr.desugaring,
                     Some(Desugaring::WhileLoop | Desugaring::WhileLet)
                 );
-                for arm in self.hir.list(arms).to_vec() {
+                for arm in self.hir.list(arms).iter().copied() {
                     if while_condition {
                         self.with(Frame::WhileCondition, |w| w.expr(arm.cond));
                     } else {
@@ -374,7 +370,7 @@ impl<'a> Walker<'a> {
             ExprKind::Let { scrutinee, .. } => self.expr(scrutinee),
             ExprKind::Match { scrutinee, arms } => {
                 self.expr(scrutinee);
-                for arm in self.hir.list(arms).to_vec() {
+                for arm in self.hir.list(arms).iter().copied() {
                     if let Some(guard) = arm.guard {
                         self.expr(guard);
                     }
@@ -385,7 +381,7 @@ impl<'a> Walker<'a> {
                 label, stmts, tail, ..
             } => {
                 let walk = |w: &mut Self| {
-                    for stmt in w.hir.list(stmts).to_vec() {
+                    for stmt in w.hir.list(stmts).iter().copied() {
                         match w.hir.stmt(stmt).kind {
                             StmtKind::Let {
                                 ty,
@@ -503,7 +499,7 @@ impl<'a> Walker<'a> {
         jump: Jump,
     ) -> Option<(ExprId, Option<LoopKind>)> {
         let file = self.file;
-        let name = self.label_text(label.span).to_vec();
+        let name = self.label_text(label.span);
         for frame in self.frames.iter().rev() {
             match *frame {
                 Frame::Barrier | Frame::Body => break,
