@@ -89,9 +89,7 @@ impl Lowerer<'_> {
 
     /// Lowers a list of types, in order.
     fn types(&mut self, list: ast::List<ast::TypeId>) -> List<TypeId> {
-        let ast = self.ast;
-        let ids = ast.list(list).iter().map(|&id| self.ty(id)).collect();
-        self.list(ids)
+        self.lower_list(list, |l, id| l.ty(id))
     }
 
     /// Lowers an expression that is part of a type.
@@ -104,91 +102,61 @@ impl Lowerer<'_> {
         &mut self,
         list: ast::List<ast::AssocConstraint>,
     ) -> List<AssocConstraint> {
-        let ast = self.ast;
-        let constraints = ast
-            .list(list)
-            .iter()
-            .map(|c| AssocConstraint {
-                name: c.name,
-                ty: self.ty(c.ty),
-                span: c.span,
-            })
-            .collect();
-        self.list(constraints)
+        self.lower_list(list, |l, c| AssocConstraint {
+            name: c.name,
+            ty: l.ty(c.ty),
+            span: c.span,
+        })
     }
 
     /// Lowers the entries of a world, unresolved.
     fn world_entries(&mut self, list: ast::List<ast::WorldEntry>) -> List<WorldEntry> {
-        let ast = self.ast;
-        let entries = ast
-            .list(list)
-            .iter()
-            .map(|entry| WorldEntry {
-                kind: match entry.kind {
-                    ast::WorldEntryKind::Error => WorldEntryKind::Error,
-                    ast::WorldEntryKind::Import {
-                        path,
-                        alias,
-                        members,
-                    } => WorldEntryKind::Import {
-                        path: self.path(path),
-                        alias,
-                        members: members.map(|members| self.items(members)),
-                    },
-                    ast::WorldEntryKind::Export(item) => WorldEntryKind::Export(self.item(item)),
-                    ast::WorldEntryKind::Include(path) => WorldEntryKind::Include(self.path(path)),
+        self.lower_list(list, |l, entry| WorldEntry {
+            kind: match entry.kind {
+                ast::WorldEntryKind::Error => WorldEntryKind::Error,
+                ast::WorldEntryKind::Import {
+                    path,
+                    alias,
+                    members,
+                } => WorldEntryKind::Import {
+                    path: l.path(path),
+                    alias,
+                    members: members.map(|members| l.items(members)),
                 },
-                span: entry.span,
-            })
-            .collect();
-        self.list(entries)
+                ast::WorldEntryKind::Export(item) => WorldEntryKind::Export(l.item(item)),
+                ast::WorldEntryKind::Include(path) => WorldEntryKind::Include(l.path(path)),
+            },
+            span: entry.span,
+        })
     }
 
     /// Lowers `const` arguments: of a type-building call, `::[..]` or
     /// `.[..]`. Each is lowered behind a jump barrier.
     pub(crate) fn const_args(&mut self, list: ast::List<ast::ConstArg>) -> List<ConstArg> {
-        let ast = self.ast;
-        let args = ast
-            .list(list)
-            .iter()
-            .map(|&arg| match arg {
-                ast::ConstArg::Type(ty) => ConstArg::Type(self.ty(ty)),
-                ast::ConstArg::Expr(expr) => ConstArg::Expr(self.type_expr(expr)),
-                ast::ConstArg::Lifetime(lifetime) => ConstArg::Lifetime(lifetime),
-            })
-            .collect();
-        self.list(args)
+        self.lower_list(list, |l, arg| match arg {
+            ast::ConstArg::Type(ty) => ConstArg::Type(l.ty(ty)),
+            ast::ConstArg::Expr(expr) => ConstArg::Expr(l.type_expr(expr)),
+            ast::ConstArg::Lifetime(lifetime) => ConstArg::Lifetime(lifetime),
+        })
     }
 
     /// Lowers the fields of a shape type.
     fn shape_fields(&mut self, list: ast::List<ast::ShapeField>) -> List<ShapeField> {
-        let ast = self.ast;
-        let fields = ast
-            .list(list)
-            .iter()
-            .map(|field| ShapeField {
-                name: field.name,
-                visibility: field.visibility,
-                optional: field.optional,
-                ty: self.ty(field.ty),
-                span: field.span,
-            })
-            .collect();
-        self.list(fields)
+        self.lower_list(list, |l, field| ShapeField {
+            name: field.name,
+            visibility: field.visibility,
+            optional: field.optional,
+            ty: l.ty(field.ty),
+            span: field.span,
+        })
     }
 
     /// Lowers the variants of an enum type.
     fn variants(&mut self, list: ast::List<ast::Variant>) -> List<Variant> {
-        let ast = self.ast;
-        let variants = ast
-            .list(list)
-            .iter()
-            .map(|variant| Variant {
-                name: variant.name,
-                payload: self.opt_ty(variant.payload),
-                span: variant.span,
-            })
-            .collect();
-        self.list(variants)
+        self.lower_list(list, |l, variant| Variant {
+            name: variant.name,
+            payload: l.opt_ty(variant.payload),
+            span: variant.span,
+        })
     }
 }

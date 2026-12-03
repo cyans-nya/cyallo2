@@ -53,24 +53,16 @@ impl Lowerer<'_> {
 
     /// Lowers a list of patterns, in order.
     fn pats(&mut self, list: ast::List<ast::PatId>) -> List<PatId> {
-        let ast = self.ast;
-        let ids = ast.list(list).iter().map(|&id| self.pat(id)).collect();
-        self.list(ids)
+        self.lower_list(list, |l, id| l.pat(id))
     }
 
     /// Lowers the fields of a struct pattern.
     fn field_pats(&mut self, list: ast::List<ast::FieldPat>) -> List<FieldPat> {
-        let ast = self.ast;
-        let fields = ast
-            .list(list)
-            .iter()
-            .map(|field| FieldPat {
-                name: field.name,
-                pat: self.pat(field.pat),
-                shorthand: field.shorthand,
-                span: field.span,
-            })
-            .collect();
-        self.list(fields)
+        self.lower_list(list, |l, field| FieldPat {
+            name: field.name,
+            pat: l.pat(field.pat),
+            shorthand: field.shorthand,
+            span: field.span,
+        })
     }
 }

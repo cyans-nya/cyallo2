@@ -121,14 +121,7 @@ impl Builder<'_, '_> {
         self.body.arg_count = 1;
         self.push_scope(true);
         let mut patterns = Vec::new();
-        for (i, param) in self
-            .cx
-            .hir
-            .list(closure.params)
-            .to_vec()
-            .into_iter()
-            .enumerate()
-        {
+        for (i, param) in self.cx.hir.list(closure.params).iter().copied().enumerate() {
             let pty = match self.cx.local_ty(param.pat) {
                 t if t == TyId::NONE => param_tys.get(i).copied().unwrap_or(TyId::NONE),
                 t => t,

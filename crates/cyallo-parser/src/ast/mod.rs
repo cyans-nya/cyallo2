@@ -254,8 +254,12 @@ pub trait ListItem: Sized {
 
 /// The mutable side of [`ListItem`], for the parser only.
 pub(crate) trait ListStore: ListItem {
-    /// The pool to append to.
-    fn pool_mut(ast: &mut Ast) -> &mut Vec<Self>;
+    /// The stack for lists of `Self` being built.
+    fn scratch(ast: &Ast) -> &Vec<Self>;
+    /// The same, to push on.
+    fn scratch_mut(ast: &mut Ast) -> &mut Vec<Self>;
+    /// The pool and the stack together, to move finished items across.
+    fn pool_and_scratch(ast: &mut Ast) -> (&mut Vec<Self>, &mut Vec<Self>);
 }
 
 /// A shared node for ids that do not belong to the `Ast` they are read from.
@@ -322,6 +326,47 @@ pub struct Ast {
     captures: Vec<Capture>,
     params: Vec<ClosureParam>,
     heights: Heights,
+    /// The lists being built, while parsing. See [`Ast::list_mark`].
+    scratch: Scratch,
+}
+
+/// One stack per list type, for the lists being built. A list's items are
+/// pushed on its type's stack, and moved into the pool when the list is
+/// finished. Lists nest, but a nested list is always finished before the
+/// list around it gets its next item, so one stack per type is enough, and
+/// it is reused for the whole file instead of a new `Vec` per list.
+#[derive(Clone, Debug, Default)]
+struct Scratch {
+    expr_ids: Vec<ExprId>,
+    type_ids: Vec<TypeId>,
+    pat_ids: Vec<PatId>,
+    stmt_ids: Vec<StmtId>,
+    item_ids: Vec<ItemId>,
+    item_params: Vec<Param>,
+    attributes: Vec<Attribute>,
+    use_trees: Vec<UseTree>,
+    variants: Vec<Variant>,
+    segments: Vec<PathSegment>,
+    field_inits: Vec<FieldInit>,
+    field_pats: Vec<FieldPat>,
+    shape_fields: Vec<ShapeField>,
+    const_args: Vec<ConstArg>,
+    assoc_constraints: Vec<AssocConstraint>,
+    generic_params: Vec<GenericParam>,
+    lifetimes: Vec<Lifetime>,
+    world_entries: Vec<WorldEntry>,
+    arms: Vec<MatchArm>,
+    binary_terms: Vec<BinaryTerm>,
+    if_arms: Vec<IfArm>,
+    captures: Vec<Capture>,
+    params: Vec<ClosureParam>,
+}
+
+/// Where a list being built starts on its type's scratch stack.
+#[must_use = "a list that is started must be finished or discarded"]
+pub(crate) struct ListMark<T> {
+    top: usize,
+    marker: PhantomData<fn() -> T>,
 }
 
 impl Ast {
@@ -432,20 +477,53 @@ impl Ast {
         self.heights.finish()
     }
 
-    /// Moves `items` into the pool for `T`, contiguously.
-    pub(crate) fn alloc_list<T: ListStore>(&mut self, items: Vec<T>) -> List<T> {
-        if items.is_empty() {
-            return List::EMPTY;
-        }
-        let pool = T::pool_mut(self);
-        let start = to_index(pool.len());
-        let len = to_index(items.len());
-        pool.extend(items);
-        List {
-            start,
-            len,
+    /// Starts a list of `T`: its items are the ones pushed with
+    /// [`Self::list_push`] until [`Self::list_finish`].
+    pub(crate) fn list_mark<T: ListStore>(&self) -> ListMark<T> {
+        ListMark {
+            top: T::scratch(self).len(),
             marker: PhantomData,
         }
+    }
+
+    /// Adds an item to the innermost list of `T` being built.
+    pub(crate) fn list_push<T: ListStore>(&mut self, item: T) {
+        T::scratch_mut(self).push(item);
+    }
+
+    /// How many items the list started at `mark` has so far.
+    pub(crate) fn list_len<T: ListStore>(&self, mark: &ListMark<T>) -> usize {
+        T::scratch(self).len() - mark.top
+    }
+
+    /// Finishes the list started at `mark`: moves its items into the pool
+    /// for `T`, contiguously.
+    pub(crate) fn list_finish<T: ListStore>(&mut self, mark: ListMark<T>) -> List<T> {
+        let (pool, scratch) = T::pool_and_scratch(self);
+        let len = scratch.len() - mark.top;
+        if len == 0 {
+            return List::EMPTY;
+        }
+        let start = to_index(pool.len());
+        pool.extend(scratch.drain(mark.top..));
+        List {
+            start,
+            len: to_index(len),
+            marker: PhantomData,
+        }
+    }
+
+    /// Drops the list started at `mark`, for one that is parsed but not
+    /// kept.
+    pub(crate) fn list_discard<T: ListStore>(&mut self, mark: ListMark<T>) {
+        T::scratch_mut(self).truncate(mark.top);
+    }
+
+    /// Makes a list of a single item.
+    pub(crate) fn list_one<T: ListStore>(&mut self, item: T) -> List<T> {
+        let mark = self.list_mark();
+        self.list_push(item);
+        self.list_finish(mark)
     }
 }
 
@@ -459,8 +537,16 @@ macro_rules! list_item {
         }
 
         impl ListStore for $item {
-            fn pool_mut(ast: &mut Ast) -> &mut Vec<Self> {
-                &mut ast.$field
+            fn scratch(ast: &Ast) -> &Vec<Self> {
+                &ast.scratch.$field
+            }
+
+            fn scratch_mut(ast: &mut Ast) -> &mut Vec<Self> {
+                &mut ast.scratch.$field
+            }
+
+            fn pool_and_scratch(ast: &mut Ast) -> (&mut Vec<Self>, &mut Vec<Self>) {
+                (&mut ast.$field, &mut ast.scratch.$field)
             }
         }
     };

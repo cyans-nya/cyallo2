@@ -204,8 +204,12 @@ pub trait ListItem: Sized {
 
 /// The mutable side of [`ListItem`], for lowering only.
 pub(crate) trait ListStore: ListItem {
-    /// The pool to append to.
-    fn pool_mut(hir: &mut Hir) -> &mut Vec<Self>;
+    /// The stack for lists of `Self` being built.
+    fn scratch(hir: &Hir) -> &Vec<Self>;
+    /// The same, to push on.
+    fn scratch_mut(hir: &mut Hir) -> &mut Vec<Self>;
+    /// The pool and the stack together, to move finished items across.
+    fn pool_and_scratch(hir: &mut Hir) -> (&mut Vec<Self>, &mut Vec<Self>);
 }
 
 /// No span, for the shared foreign nodes.
@@ -277,6 +281,47 @@ pub struct Hir {
     generic_params: Vec<GenericParam>,
     lifetimes: Vec<Lifetime>,
     world_entries: Vec<WorldEntry>,
+    /// The lists being built, while lowering. See [`Hir::list_mark`].
+    scratch: Scratch,
+}
+
+/// One stack per list type, for the lists being built. A list's items are
+/// pushed on its type's stack and moved into the pool when the list is
+/// finished. A nested list is always finished before the list around it
+/// gets its next item, so one stack per type is enough, and it is reused
+/// for the whole file instead of a new `Vec` per list.
+#[derive(Clone, Debug, Default)]
+struct Scratch {
+    expr_ids: Vec<ExprId>,
+    type_ids: Vec<TypeId>,
+    pat_ids: Vec<PatId>,
+    stmt_ids: Vec<StmtId>,
+    item_ids: Vec<ItemId>,
+    segments: Vec<PathSegment>,
+    field_inits: Vec<FieldInit>,
+    field_pats: Vec<FieldPat>,
+    arms: Vec<MatchArm>,
+    binary_terms: Vec<BinaryTerm>,
+    if_arms: Vec<IfArm>,
+    captures: Vec<Capture>,
+    closure_params: Vec<ClosureParam>,
+    item_params: Vec<Param>,
+    attributes: Vec<Attribute>,
+    use_trees: Vec<UseTree>,
+    variants: Vec<Variant>,
+    shape_fields: Vec<ShapeField>,
+    const_args: Vec<ConstArg>,
+    assoc_constraints: Vec<AssocConstraint>,
+    generic_params: Vec<GenericParam>,
+    lifetimes: Vec<Lifetime>,
+    world_entries: Vec<WorldEntry>,
+}
+
+/// Where a list being built starts on its type's scratch stack.
+#[must_use = "a list that is started must be finished"]
+pub(crate) struct ListMark<T> {
+    top: usize,
+    marker: PhantomData<fn() -> T>,
 }
 
 impl Hir {
@@ -339,13 +384,13 @@ impl Hir {
     }
 
     /// The id of every type, in the order they were added.
-    pub fn type_ids(&self) -> impl Iterator<Item = TypeId> + use<> {
+    pub fn type_ids(&self) -> impl DoubleEndedIterator<Item = TypeId> + ExactSizeIterator + use<> {
         (0..to_index(self.types.len())).map(TypeId)
     }
 
     /// The id of every item, nested ones included, in the order they were
     /// added.
-    pub fn item_ids(&self) -> impl Iterator<Item = ItemId> + use<> {
+    pub fn item_ids(&self) -> impl DoubleEndedIterator<Item = ItemId> + ExactSizeIterator + use<> {
         (0..to_index(self.items.len())).map(ItemId)
     }
 
@@ -394,18 +439,52 @@ impl Hir {
         id
     }
 
-    /// Moves `items` into the pool for `T`, contiguously.
-    pub(crate) fn alloc_list<T: ListStore>(&mut self, items: Vec<T>) -> List<T> {
-        if items.is_empty() {
+    /// Starts a list of `T`: its items are the ones pushed with
+    /// [`Self::list_push`] until [`Self::list_finish`].
+    pub(crate) fn list_mark<T: ListStore>(&self) -> ListMark<T> {
+        ListMark {
+            top: T::scratch(self).len(),
+            marker: PhantomData,
+        }
+    }
+
+    /// Adds an item to the innermost list of `T` being built.
+    pub(crate) fn list_push<T: ListStore>(&mut self, item: T) {
+        T::scratch_mut(self).push(item);
+    }
+
+    /// Finishes the list started at `mark`: moves its items into the pool
+    /// for `T`, contiguously.
+    pub(crate) fn list_finish<T: ListStore>(&mut self, mark: ListMark<T>) -> List<T> {
+        let (pool, scratch) = T::pool_and_scratch(self);
+        let len = scratch.len() - mark.top;
+        if len == 0 {
             return List::EMPTY;
         }
-        let pool = T::pool_mut(self);
         let start = to_index(pool.len());
-        let len = to_index(items.len());
-        pool.extend(items);
+        pool.extend(scratch.drain(mark.top..));
         List {
             start,
-            len,
+            len: to_index(len),
+            marker: PhantomData,
+        }
+    }
+
+    /// A list of items that are already built, such as the fixed arms a
+    /// desugaring makes. They go straight into the pool, which is safe even
+    /// while a list of `T` is being built: its items are on the scratch
+    /// stack, not in the pool, until it is finished.
+    pub(crate) fn list_of<T: ListStore>(&mut self, items: impl IntoIterator<Item = T>) -> List<T> {
+        let (pool, _) = T::pool_and_scratch(self);
+        let start = pool.len();
+        pool.extend(items);
+        let len = pool.len() - start;
+        if len == 0 {
+            return List::EMPTY;
+        }
+        List {
+            start: to_index(start),
+            len: to_index(len),
             marker: PhantomData,
         }
     }
@@ -421,8 +500,16 @@ macro_rules! list_item {
         }
 
         impl ListStore for $item {
-            fn pool_mut(hir: &mut Hir) -> &mut Vec<Self> {
-                &mut hir.$field
+            fn scratch(hir: &Hir) -> &Vec<Self> {
+                &hir.scratch.$field
+            }
+
+            fn scratch_mut(hir: &mut Hir) -> &mut Vec<Self> {
+                &mut hir.scratch.$field
+            }
+
+            fn pool_and_scratch(hir: &mut Hir) -> (&mut Vec<Self>, &mut Vec<Self>) {
+                (&mut hir.$field, &mut hir.scratch.$field)
             }
         }
     };

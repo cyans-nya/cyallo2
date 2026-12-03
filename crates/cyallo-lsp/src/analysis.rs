@@ -60,13 +60,14 @@ pub struct Problem {
 
 /// A place in a file on disk.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Place {
+pub struct Place<'a> {
     /// The file.
     pub path: PathBuf,
     /// The range in it.
     pub span: Span,
-    /// The file's text, to turn the range into lines and columns.
-    pub text: Vec<u8>,
+    /// The file's text, to turn the range into lines and columns. Borrowed
+    /// from the analysis, not copied.
+    pub text: &'a [u8],
 }
 
 /// Files on disk, with the editor's text first for open ones.
@@ -206,7 +207,7 @@ impl DocumentAnalysis {
 
     /// Where the name under `offset` is defined, if that is in a file on
     /// disk (not in `core`, which is built in).
-    pub fn definition(&self, offset: u32) -> Option<Place> {
+    pub fn definition(&self, offset: u32) -> Option<Place<'_>> {
         let name = self.name_at(offset)?;
         let (file, span) = describe::definition(&self.program, &self.analysis, name.res)?;
         let dir = self.dir_of(file)?;
@@ -214,7 +215,7 @@ impl DocumentAnalysis {
         Some(Place {
             path: dir.join(&source.path),
             span,
-            text: source.source.bytes().to_vec(),
+            text: source.source.bytes(),
         })
     }
 

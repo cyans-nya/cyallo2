@@ -24,7 +24,7 @@ use crate::resolve::Resolution;
 
 /// Warns about each path in a `pub` interface that names an item that
 /// isn't `pub`.
-pub fn check(program: &Program, resolution: &Resolution, errors: &mut Vec<AirError>) {
+pub fn check(program: &Program, resolution: &Resolution, errors: &mut impl Extend<AirError>) {
     for (index, source) in program.files.iter().enumerate() {
         let mut walk = Walk {
             program,
@@ -41,15 +41,15 @@ pub fn check(program: &Program, resolution: &Resolution, errors: &mut Vec<AirErr
     }
 }
 
-struct Walk<'a> {
+struct Walk<'a, E: Extend<AirError>> {
     program: &'a Program,
     resolution: &'a Resolution,
     file: FileId,
     hir: &'a Hir,
-    errors: &'a mut Vec<AirError>,
+    errors: &'a mut E,
 }
 
-impl Walk<'_> {
+impl<E: Extend<AirError>> Walk<'_, E> {
     fn item_kind(&mut self, kind: ItemKind) {
         match kind {
             ItemKind::Const { ty, value, .. } => {
@@ -195,10 +195,10 @@ impl Walk<'_> {
             _ => return,
         };
         if self.visibility(def) != Visibility::Pub {
-            self.errors.push(AirError::PrivateInPublic {
+            self.errors.extend([AirError::PrivateInPublic {
                 file: self.file,
                 span,
-            });
+            }]);
         }
     }
 

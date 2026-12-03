@@ -107,6 +107,6 @@ impl Parser<'_> {
         let open = self.bump().span;
         let trees = self.comma_list(TokenKind::RBrace, |p| Some(p.use_tree(prefix)));
         self.close(Delimiter::Brace, open);
-        self.ast.alloc_list(trees)
+        trees
     }
 }

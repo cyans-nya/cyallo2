@@ -142,12 +142,17 @@ fn check_unicode_escape(b: &[u8], at: usize) -> (usize, Option<EscapeProblem>) {
 }
 
 /// Records a bad escape as a diagnostic.
-fn report_escape(at: usize, len: usize, problem: Option<EscapeProblem>, out: &mut Vec<LexError>) {
+fn report_escape(
+    at: usize,
+    len: usize,
+    problem: Option<EscapeProblem>,
+    out: &mut impl Extend<LexError>,
+) {
     if let Some(problem) = problem {
-        out.push(LexError::BadEscape {
+        out.extend([LexError::BadEscape {
             span: Span::new(at, at + len),
             problem,
-        });
+        }]);
     }
 }
 
@@ -158,7 +163,7 @@ fn scan_string(
     start: usize,
     quote: usize,
     bytes_mode: bool,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> (TokenKind, usize) {
     let kind = if bytes_mode {
         TokenKind::ByteStr
@@ -171,9 +176,9 @@ fn scan_string(
     loop {
         at = find_string_special::<true, true>(src, at);
         if at >= len || matches!(padded[at], b'\n' | b'\r') {
-            diagnostics.push(LexError::UnterminatedString {
+            diagnostics.extend([LexError::UnterminatedString {
                 span: Span::new(start, at),
-            });
+            }]);
             return (kind, at);
         }
         if padded[at] == b'"' {
@@ -191,7 +196,7 @@ fn scan_string(
 pub fn scan_text_string(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> (TokenKind, usize) {
     scan_string(src, start, start, false, diagnostics)
 }
@@ -202,7 +207,7 @@ fn check_text(
     start: usize,
     end: usize,
     bytes_mode: bool,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) {
     if !bytes_mode {
         check_utf8(&src.bytes()[start..end], start, diagnostics);
@@ -226,7 +231,7 @@ fn scan_raw_string(
     quote: usize,
     hashes: usize,
     bytes_mode: bool,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> (TokenKind, usize) {
     let kind = if bytes_mode {
         TokenKind::ByteStr
@@ -239,9 +244,9 @@ fn scan_raw_string(
     loop {
         at = find_string_special::<false, false>(src, at);
         if at >= len {
-            diagnostics.push(LexError::UnterminatedString {
+            diagnostics.extend([LexError::UnterminatedString {
                 span: Span::new(start, len),
-            });
+            }]);
             return (kind, len);
         }
         // The closing hashes must be real source, not padding.
@@ -260,7 +265,7 @@ fn scan_raw_string(
 pub fn scan_prefixed(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> Option<(TokenKind, usize)> {
     let b = src.padded();
     let bytes_mode = b[start] == b'b';
@@ -314,18 +319,18 @@ fn char_len(b: &[u8], at: usize) -> usize {
 pub fn scan_quote(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> (TokenKind, usize) {
     scan_char(src, start, start, false, diagnostics)
 }
 
 /// Scans `'x'` (or `b'x'`), or a lifetime `'name` when `bytes_mode` is off.
-fn scan_char(
+fn scan_char<D: Extend<LexError>>(
     src: &SourceBuffer,
     start: usize,
     quote: usize,
     bytes_mode: bool,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut D,
 ) -> (TokenKind, usize) {
     let b = src.padded();
     let len = src.len();
@@ -335,10 +340,10 @@ fn scan_char(
         TokenKind::Char
     };
     let first = quote + 1;
-    let bad = |end: usize, diagnostics: &mut Vec<LexError>| {
-        diagnostics.push(LexError::BadCharLiteral {
+    let bad = |end: usize, diagnostics: &mut D| {
+        diagnostics.extend([LexError::BadCharLiteral {
             span: Span::new(start, end),
-        });
+        }]);
         (kind, end)
     };
     if first >= len {

@@ -21,9 +21,7 @@ impl Lowerer<'_> {
 
     /// Lowers a list of items, in order.
     pub(crate) fn items(&mut self, list: ast::List<ast::ItemId>) -> List<ItemId> {
-        let ast = self.ast;
-        let ids = ast.list(list).iter().map(|&id| self.item(id)).collect();
-        self.list(ids)
+        self.lower_list(list, |l, id| l.item(id))
     }
 
     /// Lowers the item `id`.
@@ -70,28 +68,19 @@ impl Lowerer<'_> {
 
     /// Lowers a routine's signature and body.
     fn routine(&mut self, routine: ast::Routine) -> Routine {
-        let ast = self.ast;
-        let params = ast
-            .list(routine.params)
-            .iter()
-            .map(|param| Param {
-                kind: match param.kind {
-                    ast::ParamKind::Value { pat, ty } => ParamKind::Value {
-                        pat: self.pat(pat),
-                        ty: self.ty(ty),
-                    },
-                    ast::ParamKind::Const { name, ty } => ParamKind::Const {
-                        name,
-                        ty: self.ty(ty),
-                    },
-                    ast::ParamKind::SelfShort(mode) => ParamKind::SelfShort(mode),
-                    ast::ParamKind::SelfTyped(ty) => ParamKind::SelfTyped(self.ty(ty)),
-                    ast::ParamKind::Lifetime(lifetime) => ParamKind::Lifetime(lifetime),
+        let params = self.lower_list(routine.params, |l, param| Param {
+            kind: match param.kind {
+                ast::ParamKind::Value { pat, ty } => ParamKind::Value {
+                    pat: l.pat(pat),
+                    ty: l.ty(ty),
                 },
-                span: param.span,
-            })
-            .collect();
-        let params = self.list(params);
+                ast::ParamKind::Const { name, ty } => ParamKind::Const { name, ty: l.ty(ty) },
+                ast::ParamKind::SelfShort(mode) => ParamKind::SelfShort(mode),
+                ast::ParamKind::SelfTyped(ty) => ParamKind::SelfTyped(l.ty(ty)),
+                ast::ParamKind::Lifetime(lifetime) => ParamKind::Lifetime(lifetime),
+            },
+            span: param.span,
+        });
         Routine {
             kind: routine.kind,
             name: routine.name,
@@ -105,43 +94,32 @@ impl Lowerer<'_> {
     /// Lowers generic parameters, unresolved.
     fn generics(&mut self, list: ast::List<ast::GenericParam>) -> List<GenericParam> {
         let ast = self.ast;
-        let params = ast
-            .list(list)
-            .iter()
-            .map(|param| GenericParam {
-                kind: match param.kind {
-                    ast::GenericParamKind::Type { name, bound } => GenericParamKind::Type {
-                        name,
-                        bound: self.opt_ty(bound),
-                    },
-                    ast::GenericParamKind::Lifetime { lifetime, outlives } => {
-                        let outlives = ast.list(outlives).to_vec();
-                        GenericParamKind::Lifetime {
-                            lifetime,
-                            outlives: self.list(outlives),
-                        }
-                    }
+
+        self.lower_list(list, |l, param| GenericParam {
+            kind: match param.kind {
+                ast::GenericParamKind::Type { name, bound } => GenericParamKind::Type {
+                    name,
+                    bound: l.opt_ty(bound),
                 },
-                span: param.span,
-            })
-            .collect();
-        self.list(params)
+                ast::GenericParamKind::Lifetime { lifetime, outlives } => {
+                    GenericParamKind::Lifetime {
+                        lifetime,
+                        outlives: l.list(ast.list(outlives).iter().copied()),
+                    }
+                }
+            },
+            span: param.span,
+        })
     }
 
     /// Lowers attributes, uninterpreted.
     fn attributes(&mut self, list: ast::List<ast::Attribute>) -> List<Attribute> {
-        let ast = self.ast;
-        let attrs = ast
-            .list(list)
-            .iter()
-            .map(|attr| Attribute {
-                path: self.path(attr.path),
-                args: attr.args,
-                value: attr.value,
-                span: attr.span,
-            })
-            .collect();
-        self.list(attrs)
+        self.lower_list(list, |l, attr| Attribute {
+            path: l.path(attr.path),
+            args: attr.args,
+            value: attr.value,
+            span: attr.span,
+        })
     }
 
     /// Lowers a use tree, unresolved.
@@ -157,16 +135,8 @@ impl Lowerer<'_> {
             },
             ast::UseTreeKind::Group { prefix, trees } => {
                 let prefix = self.opt_path(prefix);
-                let ast = self.ast;
-                let trees = ast
-                    .list(trees)
-                    .iter()
-                    .map(|&tree| self.use_tree(tree))
-                    .collect();
-                UseTreeKind::Group {
-                    prefix,
-                    trees: self.list(trees),
-                }
+                let trees = self.lower_list(trees, |l, tree| l.use_tree(tree));
+                UseTreeKind::Group { prefix, trees }
             }
         };
         UseTree {

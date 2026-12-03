@@ -28,7 +28,7 @@ mod use_tree;
 use cyallo_lexer::{Lexed, SourceBuffer, Span, Symbol, TokenKind};
 
 use crate::ParseOptions;
-use crate::ast::{Ast, ExprId, ExprKind, Ident};
+use crate::ast::{Ast, ExprId, ExprKind, Ident, List, ListStore};
 use crate::error::{Delimiter, Edit, Expected, Fix, ParseError};
 
 /// Deepest nesting of expressions, types and patterns together.
@@ -279,13 +279,17 @@ impl<'a> Parser<'a> {
         self.toks.get(prev).map(|tok| tok.span)
     }
 
-    /// The source text at `span`.
-    fn text_of(&self, span: Span) -> String {
-        let bytes = self
-            .source
+    /// The source bytes at `span`, to compare without allocating.
+    fn bytes_of(&self, span: Span) -> &[u8] {
+        self.source
             .get(span.start as usize..span.end as usize)
-            .unwrap_or_default();
-        String::from_utf8_lossy(bytes).into_owned()
+            .unwrap_or_default()
+    }
+
+    /// The source text at `span`, as an owned string: for fixes and
+    /// messages only, which are off the hot path.
+    fn text_of(&self, span: Span) -> String {
+        String::from_utf8_lossy(self.bytes_of(span)).into_owned()
     }
 
     /// The kind of the last consumed token, if any.
@@ -556,16 +560,28 @@ impl<'a> Parser<'a> {
         self.eat(closer);
     }
 
-    /// Parses `item (, item)* ,?` up to, not including, `close`.
-    fn comma_list<T>(
+    /// Items separated by commas up to `close` (not consumed), as a new
+    /// list. `item` parses one, or returns `None` for one that is skipped.
+    fn comma_list<T: ListStore>(
+        &mut self,
+        close: TokenKind,
+        item: impl FnMut(&mut Self) -> Option<T>,
+    ) -> List<T> {
+        let mark = self.ast.list_mark();
+        self.comma_items(close, item);
+        self.ast.list_finish(mark)
+    }
+
+    /// Like [`Self::comma_list`], but pushes the items on the list of `T`
+    /// the caller is building, after any it already pushed.
+    fn comma_items<T: ListStore>(
         &mut self,
         close: TokenKind,
         mut item: impl FnMut(&mut Self) -> Option<T>,
-    ) -> Vec<T> {
-        let mut items = Vec::new();
+    ) {
         while !self.at(close) && !self.at(TokenKind::Eof) {
             if let Some(value) = item(self) {
-                items.push(value);
+                self.ast.list_push(value);
             }
             if self.eat(TokenKind::Comma) {
                 continue;
@@ -580,7 +596,6 @@ impl<'a> Parser<'a> {
             }
             break;
         }
-        items
     }
 
     /// Enters one nesting level. Returns `false`, after reporting it once

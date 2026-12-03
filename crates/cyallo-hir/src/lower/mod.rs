@@ -144,18 +144,35 @@ impl<'a> Lowerer<'a> {
         })
     }
 
-    /// Stores `items` as a list.
-    fn list<T: ListStore>(&mut self, items: Vec<T>) -> List<T> {
-        self.hir.alloc_list(items)
+    /// Stores items that are already built as a list.
+    fn list<T: ListStore>(&mut self, items: impl IntoIterator<Item = T>) -> List<T> {
+        self.hir.list_of(items)
+    }
+
+    /// Lowers each item of an AST list with `lower`, into a new HIR list.
+    /// The items go on the scratch stack, since lowering one may build
+    /// lists of the same type.
+    fn lower_list<A: ast::ListItem + Copy, T: ListStore>(
+        &mut self,
+        list: ast::List<A>,
+        mut lower: impl FnMut(&mut Self, A) -> T,
+    ) -> List<T> {
+        let ast = self.ast;
+        let mark = self.hir.list_mark();
+        for &item in ast.list(list) {
+            let lowered = lower(self, item);
+            self.hir.list_push(lowered);
+        }
+        self.hir.list_finish(mark)
     }
 
     // ---- Shared pieces ----
 
     /// Copies a path. Paths are never resolved in HIR.
     fn path(&mut self, path: ast::Path) -> Path {
-        let segments = self.ast.list(path.segments).to_vec();
+        let ast = self.ast;
         Path {
-            segments: self.list(segments),
+            segments: self.list(ast.list(path.segments).iter().copied()),
             span: path.span,
         }
     }
@@ -167,9 +184,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lowers a list of expressions, in order.
     fn exprs(&mut self, list: ast::List<ast::ExprId>) -> List<ExprId> {
-        let ast = self.ast;
-        let ids = ast.list(list).iter().map(|&id| self.expr(id)).collect();
-        self.list(ids)
+        self.lower_list(list, Self::expr)
     }
 
     /// Lowers an optional expression.
@@ -181,9 +196,7 @@ impl<'a> Lowerer<'a> {
 
     /// Lowers a list of statements, in order.
     fn stmts(&mut self, list: ast::List<ast::StmtId>) -> List<StmtId> {
-        let ast = self.ast;
-        let ids = ast.list(list).iter().map(|&id| self.stmt(id)).collect();
-        self.list(ids)
+        self.lower_list(list, Self::stmt)
     }
 
     /// Lowers one statement, one to one.

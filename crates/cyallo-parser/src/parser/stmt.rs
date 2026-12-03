@@ -71,12 +71,12 @@ impl Parser<'_> {
 
     /// Statements and the tail, up to [`Self::at_body_end`].
     fn block_contents(&mut self) -> (List<StmtId>, Option<ExprId>) {
-        let mut stmts = Vec::new();
+        let stmts = self.ast.list_mark();
         let mut tail = None;
         while !self.at_body_end() {
             let before = self.pos;
             match self.stmt() {
-                Piece::Stmt(id) => stmts.push(id),
+                Piece::Stmt(id) => self.ast.list_push(id),
                 Piece::Tail(expr) => {
                     tail = Some(expr);
                     break;
@@ -86,7 +86,7 @@ impl Parser<'_> {
                 break;
             }
         }
-        (self.ast.alloc_list(stmts), tail)
+        (self.ast.list_finish(stmts), tail)
     }
 
     /// One statement, or the tail.

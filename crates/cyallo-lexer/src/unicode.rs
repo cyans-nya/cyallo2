@@ -5,7 +5,7 @@ use crate::error::{LexError, Span};
 
 /// Reports the first invalid UTF-8 sequence in `bytes`, if any.
 /// `base` is the source offset of `bytes[0]`.
-pub fn check_utf8(bytes: &[u8], base: usize, diagnostics: &mut Vec<LexError>) {
+pub fn check_utf8(bytes: &[u8], base: usize, diagnostics: &mut impl Extend<LexError>) {
     if bytes.is_ascii() {
         return;
     }
@@ -14,9 +14,9 @@ pub fn check_utf8(bytes: &[u8], base: usize, diagnostics: &mut Vec<LexError>) {
         let bad_len = error
             .error_len()
             .unwrap_or(bytes.len() - error.valid_up_to());
-        diagnostics.push(LexError::InvalidUtf8 {
+        diagnostics.extend([LexError::InvalidUtf8 {
             span: Span::new(start, start + bad_len),
-        });
+        }]);
     }
 }
 
@@ -38,7 +38,7 @@ fn is_ident_continue(c: char) -> bool {
 pub fn check_unicode_ident<'a>(
     bytes: &'a [u8],
     base: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> Option<&'a str> {
     let text = match std::str::from_utf8(bytes) {
         Ok(text) => text,
@@ -55,10 +55,10 @@ pub fn check_unicode_ident<'a>(
         };
         if !allowed {
             let start = base + offset;
-            diagnostics.push(LexError::NonXidIdentifier {
+            diagnostics.extend([LexError::NonXidIdentifier {
                 span: Span::new(start, start + c.len_utf8()),
                 found: c,
-            });
+            }]);
             return None;
         }
     }
@@ -71,7 +71,7 @@ pub fn check_unicode_ident<'a>(
 pub fn check_ascii_ident<'a>(
     bytes: &'a [u8],
     base: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> Option<&'a str> {
     let text = std::str::from_utf8(bytes).ok();
     if text.is_none() {

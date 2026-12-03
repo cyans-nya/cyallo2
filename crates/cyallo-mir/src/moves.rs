@@ -22,7 +22,12 @@ use crate::mir::{Body, BodyOwner, LocalId, LocalKind, LocalName, Place, Projecti
 use crate::ty::{Types, place_ty};
 
 /// Checks the moves of `body`, adding what it finds to `errors`.
-pub fn check(program: &Program, analysis: &Analysis, body: &Body, errors: &mut Vec<MirError>) {
+pub fn check(
+    program: &Program,
+    analysis: &Analysis,
+    body: &Body,
+    errors: &mut impl Extend<MirError>,
+) {
     let flow = dataflow::analyze(body);
     let types = Types {
         program,
@@ -79,17 +84,17 @@ fn first_moves(body: &Body, paths: &MovePaths) -> HashMap<PathId, Span> {
     out
 }
 
-struct Checker<'a, 'e> {
+struct Checker<'a, 'e, E: Extend<MirError>> {
     program: &'a Program,
     types: Types<'a>,
     body: &'a Body,
     paths: &'a MovePaths,
     moved_at: HashMap<PathId, Span>,
     reported: HashSet<(u32, u32)>,
-    errors: &'e mut Vec<MirError>,
+    errors: &'e mut E,
 }
 
-impl Checker<'_, '_> {
+impl<E: Extend<MirError>> Checker<'_, '_, E> {
     fn event(&mut self, state: &State, event: &Event<'_>, span: Span) {
         match event {
             Event::Read { place, moves } => {
@@ -159,7 +164,7 @@ impl Checker<'_, '_> {
         let file = self.body.file;
         let moved = state.maybe_moved.contains(missing);
         self.errors
-            .push(match (moved, self.moved_at.get(&missing)) {
+            .extend([match (moved, self.moved_at.get(&missing)) {
                 (true, Some(&at)) => MirError::UseAfterMove {
                     file,
                     span,
@@ -167,7 +172,7 @@ impl Checker<'_, '_> {
                     moved: at,
                 },
                 _ => MirError::Uninitialized { file, span, name },
-            });
+            }]);
     }
 
     /// Reports a move out of `place`, which goes through a reference,
@@ -187,7 +192,7 @@ impl Checker<'_, '_> {
             return;
         }
         let ty = place_ty(self.types, self.body, place);
-        self.errors.push(MirError::MoveOutOfBorrow {
+        self.errors.extend([MirError::MoveOutOfBorrow {
             file: self.body.file,
             span,
             behind,
@@ -196,7 +201,7 @@ impl Checker<'_, '_> {
             } else {
                 self.types.table.display(self.program, ty)
             },
-        });
+        }]);
     }
 
     /// The variable a place is part of, as written, if the user named it:

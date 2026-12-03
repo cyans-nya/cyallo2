@@ -188,18 +188,12 @@ impl Lowerer<'_> {
     /// Lowers the fields of a literal the user wrote. Shorthand fields stay
     /// shorthand.
     fn field_inits(&mut self, list: ast::List<ast::FieldInit>) -> List<FieldInit> {
-        let ast = self.ast;
-        let fields = ast
-            .list(list)
-            .iter()
-            .map(|field| FieldInit {
-                name: FieldName::Ident(field.name),
-                value: self.opt_expr(field.value),
-                span: field.span,
-                desugaring: None,
-            })
-            .collect();
-        self.list(fields)
+        self.lower_list(list, |l, field| FieldInit {
+            name: FieldName::Ident(field.name),
+            value: l.opt_expr(field.value),
+            span: field.span,
+            desugaring: None,
+        })
     }
 
     /// Lowers a trailing `..` or `..base`.
@@ -215,18 +209,12 @@ impl Lowerer<'_> {
         let ast = self.ast;
         let captures = closure
             .captures
-            .map(|list| ast.list(list).to_vec())
-            .map(|captures| self.list(captures));
-        let params = ast
-            .list(closure.params)
-            .iter()
-            .map(|param| ClosureParam {
-                pat: self.pat(param.pat),
-                ty: self.opt_ty(param.ty),
-                span: param.span,
-            })
-            .collect();
-        let params = self.list(params);
+            .map(|list| self.list(ast.list(list).iter().copied()));
+        let params = self.lower_list(closure.params, |l, param| ClosureParam {
+            pat: l.pat(param.pat),
+            ty: l.opt_ty(param.ty),
+            span: param.span,
+        });
         Closure {
             kind: closure.kind,
             captures,
@@ -238,46 +226,28 @@ impl Lowerer<'_> {
 
     /// Lowers the arms of a `match` the user wrote.
     fn binary_terms(&mut self, list: ast::List<ast::BinaryTerm>) -> List<BinaryTerm> {
-        let ast = self.ast;
-        let terms = ast
-            .list(list)
-            .iter()
-            .map(|term| BinaryTerm {
-                op: term.op,
-                operand: self.expr(term.operand),
-                span: term.span,
-            })
-            .collect();
-        self.list(terms)
+        self.lower_list(list, |l, term| BinaryTerm {
+            op: term.op,
+            operand: l.expr(term.operand),
+            span: term.span,
+        })
     }
 
     fn if_arms(&mut self, list: ast::List<ast::IfArm>) -> List<IfArm> {
-        let ast = self.ast;
-        let arms = ast
-            .list(list)
-            .iter()
-            .map(|arm| IfArm {
-                cond: self.expr(arm.cond),
-                then: self.expr(arm.then),
-                span: arm.span,
-            })
-            .collect();
-        self.list(arms)
+        self.lower_list(list, |l, arm| IfArm {
+            cond: l.expr(arm.cond),
+            then: l.expr(arm.then),
+            span: arm.span,
+        })
     }
 
     fn arms(&mut self, list: ast::List<ast::MatchArm>) -> List<MatchArm> {
-        let ast = self.ast;
-        let arms = ast
-            .list(list)
-            .iter()
-            .map(|arm| MatchArm {
-                pat: self.pat(arm.pat),
-                guard: self.opt_expr(arm.guard),
-                body: self.expr(arm.body),
-                span: arm.span,
-                desugaring: None,
-            })
-            .collect();
-        self.list(arms)
+        self.lower_list(list, |l, arm| MatchArm {
+            pat: l.pat(arm.pat),
+            guard: l.opt_expr(arm.guard),
+            body: l.expr(arm.body),
+            span: arm.span,
+            desugaring: None,
+        })
     }
 }

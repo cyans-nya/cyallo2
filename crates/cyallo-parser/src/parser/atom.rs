@@ -180,11 +180,11 @@ impl Parser<'_> {
     /// See [`Self::path`] and [`Self::use_path`].
     fn path_with(&mut self, place: PathPlace) -> Path {
         let start = self.start();
-        let mut segments = Vec::new();
+        let segments = self.ast.list_mark();
         let mut may_take_super = true;
         loop {
             let tok = self.nth_tok(0);
-            let first = segments.is_empty();
+            let first = self.ast.list_len(&segments) == 0;
             let name = match tok.kind {
                 TokenKind::Ident => tok.symbol.map(SegmentName::Ident),
                 TokenKind::KwSuper if may_take_super => Some(SegmentName::Super),
@@ -202,7 +202,7 @@ impl Parser<'_> {
             };
             self.bump();
             may_take_super = matches!(name, SegmentName::Super | SegmentName::SelfValue);
-            segments.push(PathSegment {
+            self.ast.list_push(PathSegment {
                 name,
                 span: tok.span,
             });
@@ -235,7 +235,7 @@ impl Parser<'_> {
         }
         let span = self.span_from(start);
         Path {
-            segments: self.ast.alloc_list(segments),
+            segments: self.ast.list_finish(segments),
             span,
         }
     }
@@ -456,22 +456,22 @@ impl Parser<'_> {
         let open = self.bump().span;
         let mut count = None;
         let elements = if self.at(TokenKind::RBracket) {
-            Vec::new()
+            crate::ast::List::EMPTY
         } else {
             let first = self.expr();
             if self.eat(TokenKind::Semi) {
                 count = Some(self.expr());
-                vec![first]
+                self.ast.list_one(first)
             } else {
-                let mut elements = vec![first];
+                let elements = self.ast.list_mark();
+                self.ast.list_push(first);
                 if self.eat(TokenKind::Comma) {
-                    elements.extend(self.comma_list(TokenKind::RBracket, |p| Some(p.expr())));
+                    self.comma_items(TokenKind::RBracket, |p| Some(p.expr()));
                 }
-                elements
+                self.ast.list_finish(elements)
             }
         };
         self.close(Delimiter::Bracket, open);
-        let elements = self.ast.alloc_list(elements);
         let span = self.span_from(start);
         self.ast.alloc_expr(
             ExprKind::ListInit {
@@ -526,7 +526,7 @@ impl Parser<'_> {
             })
         });
         self.close(delimiter, open);
-        (self.ast.alloc_list(fields), rest)
+        (fields, rest)
     }
 
     /// `()`, `(e)`, `(a,)` or `(a, b)`.
@@ -544,13 +544,14 @@ impl Parser<'_> {
             let span = self.span_from(start);
             return self.ast.alloc_expr(ExprKind::Paren(first), span);
         }
-        let mut elems = vec![first];
+        let elems = self.ast.list_mark();
+        self.ast.list_push(first);
         if self.eat(TokenKind::Comma) {
-            elems.extend(self.comma_list(TokenKind::RParen, |p| Some(p.expr())));
+            self.comma_items(TokenKind::RParen, |p| Some(p.expr()));
         }
         self.close(Delimiter::Paren, open);
         let span = self.span_from(start);
-        let elems = self.ast.alloc_list(elems);
+        let elems = self.ast.list_finish(elems);
         self.ast.alloc_expr(ExprKind::Tuple(elems), span)
     }
 
@@ -577,13 +578,14 @@ impl Parser<'_> {
                 span,
             );
         }
-        let mut elems = vec![first];
+        let elems = self.ast.list_mark();
+        self.ast.list_push(first);
         if self.eat(TokenKind::Comma) {
-            elems.extend(self.comma_list(TokenKind::RBracket, |p| Some(p.expr())));
+            self.comma_items(TokenKind::RBracket, |p| Some(p.expr()));
         }
         self.close(Delimiter::Bracket, open);
         let span = self.span_from(start);
-        let elems = self.ast.alloc_list(elems);
+        let elems = self.ast.list_finish(elems);
         self.ast.alloc_expr(ExprKind::Array(elems), span)
     }
 

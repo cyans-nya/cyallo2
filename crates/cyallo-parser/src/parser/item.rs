@@ -58,23 +58,23 @@ impl Parser<'_> {
     /// A whole file: `#![..]` attributes, then items up to the end of
     /// input.
     pub(crate) fn file(&mut self) -> File {
-        let mut attrs = Vec::new();
+        let attrs = self.ast.list_mark();
         while self.at(TokenKind::Pound) && self.nth(1) == TokenKind::Bang {
             match self.attribute() {
                 Some(attr) => {
                     // A component's world is declared in its manifest (Q31).
-                    if self.text_of(attr.path.span) == "world" {
+                    if self.bytes_of(attr.path.span) == b"world" {
                         self.diagnostics.push(ParseError::WorldAttribute {
                             span: attr.span,
                             fix: Fix::one(Edit::delete(attr.span)),
                         });
                     }
-                    attrs.push(attr);
+                    self.ast.list_push(attr);
                 }
                 None => break,
             }
         }
-        let attrs = self.ast.alloc_list(attrs);
+        let attrs = self.ast.list_finish(attrs);
         let items = self.item_list(ItemContext::File);
         let end = self.span().end;
         File {
@@ -99,7 +99,7 @@ impl Parser<'_> {
 
     /// Items up to the end of input, or up to the `}` of a braced list.
     fn item_list(&mut self, context: ItemContext) -> List<ItemId> {
-        let mut items = Vec::new();
+        let items = self.ast.list_mark();
         loop {
             let at_end = match self.kind() {
                 TokenKind::Eof => true,
@@ -111,7 +111,8 @@ impl Parser<'_> {
             }
             let before = self.pos;
             if self.at_item_start() {
-                items.push(self.item(context));
+                let item = self.item(context);
+                self.ast.list_push(item);
             } else if self.at_struct() {
                 self.rust_struct();
             } else {
@@ -121,7 +122,7 @@ impl Parser<'_> {
                 self.bump();
             }
         }
-        self.ast.alloc_list(items)
+        self.ast.list_finish(items)
     }
 
     /// At `struct Name`, as Rust declares a record. `struct` is an ordinary
@@ -402,7 +403,7 @@ impl Parser<'_> {
     /// is reported, since file attributes go only at the start of a file,
     /// and dropped.
     fn attributes(&mut self) -> List<Attribute> {
-        let mut attrs = Vec::new();
+        let attrs = self.ast.list_mark();
         while self.at(TokenKind::Pound) {
             let start = self.start();
             let inner = self.nth(1) == TokenKind::Bang;
@@ -418,10 +419,10 @@ impl Parser<'_> {
                 self.diagnostics
                     .push(ParseError::InnerAttributeNotAtStart { span });
             } else {
-                attrs.push(attr);
+                self.ast.list_push(attr);
             }
         }
-        self.ast.alloc_list(attrs)
+        self.ast.list_finish(attrs)
     }
 
     /// One attribute, `#[path(args)]` or `#![path(args)]`, at the `#`. The
@@ -544,11 +545,11 @@ impl Parser<'_> {
             let start = p.start();
             if let Some(lifetime) = p.lifetime() {
                 // `'b: 'a + 'c`: the lifetimes it outlives.
-                let mut outlives = Vec::new();
+                let outlives = p.ast.list_mark();
                 if p.eat(TokenKind::Colon) {
                     loop {
                         match p.lifetime() {
-                            Some(other) => outlives.push(other),
+                            Some(other) => p.ast.list_push(other),
                             None => {
                                 p.expected(Expected::Token(TokenKind::Lifetime));
                                 break;
@@ -559,7 +560,7 @@ impl Parser<'_> {
                         }
                     }
                 }
-                let outlives = p.ast.alloc_list(outlives);
+                let outlives = p.ast.list_finish(outlives);
                 return Some(GenericParam {
                     kind: GenericParamKind::Lifetime { lifetime, outlives },
                     span: p.span_from(start),
@@ -576,7 +577,7 @@ impl Parser<'_> {
             })
         });
         self.close(Delimiter::Bracket, open);
-        self.ast.alloc_list(params)
+        params
     }
 
     /// `fn name(params) -> T { .. }` or the same with `proc`. In a trait
@@ -652,13 +653,15 @@ impl Parser<'_> {
     /// unclosed list does not swallow the body.
     fn params(&mut self) -> List<Param> {
         let open = self.bump().span;
-        let mut params = Vec::new();
+        let params = self.ast.list_mark();
         let mut index = 0_usize;
         while !matches!(
             self.kind(),
             TokenKind::RParen | TokenKind::LBrace | TokenKind::Eof
         ) {
-            params.extend(self.param(index));
+            if let Some(param) = self.param(index) {
+                self.ast.list_push(param);
+            }
             index += 1;
             if !self.eat(TokenKind::Comma) {
                 break;
@@ -674,7 +677,7 @@ impl Parser<'_> {
         } else {
             self.close(Delimiter::Paren, open);
         }
-        self.ast.alloc_list(params)
+        self.ast.list_finish(params)
     }
 
     /// One parameter, the `index`-th: `pat: T`, `const N: T`, or a `self`

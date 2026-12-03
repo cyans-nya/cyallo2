@@ -131,7 +131,7 @@ impl Lowerer<'_> {
         };
 
         // let pat = match .. { .. };
-        let arms = self.list(vec![some_arm, none_arm]);
+        let arms = self.list([some_arm, none_arm]);
         let next_match = self.gen_expr(
             ExprKind::Match {
                 scrutinee: next,
@@ -154,7 +154,7 @@ impl Lowerer<'_> {
 
         // 'label: loop { let pat = ..; body }
         let body = self.with_scope(JumpScope::For { span }, |l| l.expr(body));
-        let loop_stmts = self.list(vec![item_let]);
+        let loop_stmts = self.list([item_let]);
         let loop_body = self.gen_block(loop_stmts, body, span, MARK);
         let generated_loop = self.gen_expr(
             ExprKind::Loop {
@@ -166,7 +166,7 @@ impl Lowerer<'_> {
         );
 
         // { let mut <_1> = ..; 'label: loop { .. } }
-        let outer_stmts = self.list(vec![iterator_let]);
+        let outer_stmts = self.list([iterator_let]);
         self.gen_block(outer_stmts, generated_loop, span, MARK)
     }
 
@@ -197,7 +197,7 @@ impl Lowerer<'_> {
             mark,
         );
         let otherwise = self.gen_block(List::EMPTY, stop, span, mark);
-        let arms = self.list(vec![IfArm {
+        let arms = self.list([IfArm {
             cond,
             then: body,
             span,
@@ -252,19 +252,22 @@ impl Lowerer<'_> {
             (RangeKind::Inclusive, Some(_), Some(_)) => (LangItem::RangeInclusive, LangField::Last),
             (RangeKind::Inclusive, None, Some(_)) => (LangItem::RangeToInclusive, LangField::Last),
         };
-        let mut fields = Vec::new();
+        // An operand may itself hold a literal, so the fields go on the
+        // scratch stack.
+        let fields = self.hir.list_mark();
         for (name, operand) in [(LangField::Start, start), (end_field, end)] {
             if let Some(operand) = operand {
                 let operand_span = self.ast.expr(operand).span;
-                fields.push(FieldInit {
+                let value = Some(self.expr(operand));
+                self.hir.list_push(FieldInit {
                     name: FieldName::Lang(name),
-                    value: Some(self.expr(operand)),
+                    value,
                     span: operand_span,
                     desugaring: Some(MARK),
                 });
             }
         }
-        let fields = self.list(fields);
+        let fields = self.hir.list_finish(fields);
         self.gen_expr(
             ExprKind::TypedLiteral {
                 path: PathRef::Lang(item),
@@ -324,7 +327,7 @@ impl Lowerer<'_> {
             desugaring: Some(MARK),
         };
 
-        let arms = self.list(vec![continue_arm, break_arm]);
+        let arms = self.list([continue_arm, break_arm]);
         self.gen_expr(
             ExprKind::Match {
                 scrutinee: branch,
@@ -350,7 +353,7 @@ impl Lowerer<'_> {
 
     /// A generated pattern `<lang Variant>(inner)`.
     fn gen_variant(&mut self, item: LangItem, inner: PatId, span: Span, mark: Desugaring) -> PatId {
-        let elems = self.list(vec![inner]);
+        let elems = self.list([inner]);
         self.gen_pat(
             PatKind::TupleStruct {
                 path: PathRef::Lang(item),
@@ -378,7 +381,7 @@ impl Lowerer<'_> {
     /// A generated call of a lang routine with one argument.
     fn lang_call(&mut self, item: LangItem, arg: ExprId, span: Span, mark: Desugaring) -> ExprId {
         let callee = self.gen_expr(ExprKind::Path(PathRef::Lang(item)), span, mark);
-        let args = self.list(vec![arg]);
+        let args = self.list([arg]);
         self.gen_expr(ExprKind::Call { callee, args }, span, mark)
     }
 

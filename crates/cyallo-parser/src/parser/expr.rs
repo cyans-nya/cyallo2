@@ -100,12 +100,12 @@ impl Parser<'_> {
     /// Every binary operator of level `prec` after `first`, which started
     /// at `start`, as one node. Called at the first of them.
     fn binary_run(&mut self, first: ExprId, start: u32, prec: Prec, r: Restrictions) -> ExprId {
-        let mut terms = Vec::new();
+        let terms = self.ast.list_mark();
         while let Some((Infix::Binary(op), level)) = infix(self.kind()) {
             if level != prec {
                 break;
             }
-            if prec == Prec::Compare && !terms.is_empty() {
+            if prec == Prec::Compare && self.ast.list_len(&terms) > 0 {
                 self.error(ParseError::ChainedComparison { span: self.span() });
             }
             let term_start = self.start();
@@ -117,13 +117,10 @@ impl Parser<'_> {
                 r.without_let()
             };
             let operand = self.expr_bp(prec.tighter(), operand_r);
-            terms.push(BinaryTerm {
-                op,
-                operand,
-                span: self.span_from(term_start),
-            });
+            let span = self.span_from(term_start);
+            self.ast.list_push(BinaryTerm { op, operand, span });
         }
-        let rest = self.ast.alloc_list(terms);
+        let rest = self.ast.list_finish(terms);
         let span = self.span_from(start);
         self.ast.alloc_expr(ExprKind::Binary { first, rest }, span)
     }
@@ -448,7 +445,7 @@ impl Parser<'_> {
         let open = self.bump().span;
         let args = self.comma_list(TokenKind::RParen, |p| Some(p.expr()));
         self.close(Delimiter::Paren, open);
-        self.ast.alloc_list(args)
+        args
     }
 
     /// What follows a `.`: a field, a method call (with `::[..]` after its

@@ -281,7 +281,7 @@ fn definition(
     let text = documents.texts.get(uri)?;
     let offset = LineIndex::new(text.as_bytes()).offset(at.position);
     let place = documents.analyses.get(uri)?.definition(offset)?;
-    let range = LineIndex::new(&place.text).range(place.span);
+    let range = LineIndex::new(place.text).range(place.span);
     Some(GotoDefinitionResponse::Scalar(Location {
         uri: uri_of(&place.path)?,
         range,

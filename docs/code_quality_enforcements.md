@@ -16,6 +16,7 @@ Rules marked **(GPT)** apply only to GPT models.
   - macros based on text replacement (C macros)
   - modules that work like `#include`
   - toxic implicit type conversions
+- **No on-demand allocation, and general outputs.** Allocate only for results that must outlive the call, or once per file or run, and reuse buffers otherwise. A function that produces items hands them to whatever its caller chooses, not to one fixed container type. See [Allocation and generic outputs](#allocation-and-generic-outputs) for how, in Rust.
 - **(GPT)** Before you start, have a subagent independently review your design choices, implementation plan, and methodology.
 
 ## Rust
@@ -43,6 +44,30 @@ Rules marked **(GPT)** apply only to GPT models.
   ```
 
 - **Split independent parts into their own files or crates.** This speeds up compilation, reduces complexity, and keeps the project modular. As a rule of thumb, split a file once it grows past about 1000 lines.
+
+### Allocation and generic outputs
+
+- **Don't allocate on demand.** An allocation inside a loop, or in a function called once per token, node or name, is a bug in this project, even when it is small. Allocate where a result must outlive the call (an arena, the final output), or once per file, run or session, and reuse it.
+- **Take outputs as `&mut impl Extend<T>`, never `&mut Vec<T>`.** `Extend` is the standard library's general "something items can be added to". A caller can pass a `Vec`, a reused buffer, a set, or an adapter that counts items, keeps only the first, or forwards each one as it comes (to print a diagnostic at once, say). Push one item with `out.extend([item])`: the one-element array is on the stack, so it costs nothing.
+
+  ```rust
+  // Not: fn report_escape(.., out: &mut Vec<LexError>)
+  fn report_escape(at: usize, len: usize, problem: Option<EscapeProblem>, out: &mut impl Extend<LexError>) {
+      if let Some(problem) = problem {
+          out.extend([LexError::BadEscape { span: Span::new(at, at + len), problem }]);
+      }
+  }
+  ```
+
+  Return `impl Iterator<Item = T>` instead when the caller only walks the results once: nothing is stored.
+
+  A sink can do more than collect. `cyallo-air`'s `sink::Map` turns each item before handing it on, so calls found in a type go straight into a work list of `(call, file, span)`. A sink that keeps only a fact replaces a throwaway list: `NamesNothing` in `resolve.rs` records whether any error said "unresolved", where a `Vec` of errors used to be built and dropped for every `impl` block. A producer that may give up halfway must check before it pushes, since a sink can't take items back.
+- **Pool what a pass needs per item.** State that a checker or walker builds for every body is borrowed from its owner and given back cleared, as the type checker's `Buffers` are: taken in `Checker::new`, returned in `Drop`.
+- **Don't copy to get around the borrow checker.** `.to_vec()`, `.clone()` or `collect()` just to iterate while `self` is borrowed mutably allocates for nothing. Copy the shared reference instead: in a walker holding `hir: &'a Hir`, `let hir = self.hir; for &e in hir.list(list) { self.expr(e) }` borrows the arena for `'a`, not through `self`.
+- **Build arena lists on one scratch stack.** A builder that collects a list before moving it into an arena pool keeps one `scratch: Vec<T>` for the whole file. It notes `let top = scratch.len()`, pushes the items (nested lists push and pop above it), then moves `scratch.drain(top..)` into the pool. This is Zig's `AstGen` scratch buffer, and it replaces a new `Vec` per list.
+- **Reuse buffers.** A temporary that a struct needs again and again is a field: `clear()` it and refill it, which keeps its capacity. Size a buffer with `with_capacity` when the size is known.
+- **No owned strings on hot paths.** Pass `&str`, `Arc<str>` or a `Symbol`, and format into a `fmt::Write` or `io::Write` at the edge. `format!` and `to_string()` belong in error messages, output and tests.
+- **Where allocating is fine:** the final results (arenas, the report, the tree), once per file or run, cold paths (error messages, the CLI's output), and tests. Anywhere else, say why in a comment.
 
 ## Proposed additions
 

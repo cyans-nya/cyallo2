@@ -16,7 +16,7 @@ use crate::program::{ComponentId, FileId, Program, to_index};
 const NATIVE: &str = "native";
 
 /// Reports every `#[native]` item outside the built-in components.
-pub fn check(program: &Program, builtin: Option<ComponentId>, errors: &mut Vec<AirError>) {
+pub fn check(program: &Program, builtin: Option<ComponentId>, errors: &mut impl Extend<AirError>) {
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(to_index(index));
         let in_builtin = program
@@ -34,10 +34,10 @@ pub fn check(program: &Program, builtin: Option<ComponentId>, errors: &mut Vec<A
                         if program.name(name) == NATIVE)
                 );
                 if native {
-                    errors.push(AirError::NativeOutsideBuiltin {
+                    errors.extend([AirError::NativeOutsideBuiltin {
                         file,
                         span: attr.span,
-                    });
+                    }]);
                 }
             }
         }

@@ -101,7 +101,7 @@ pub struct NumberScan {
 pub fn scan_number_parts(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> NumberScan {
     let b = src.padded();
     if b[start] == b'0'
@@ -119,9 +119,9 @@ pub fn scan_number_parts(
     }
     if let Some((end, has_digit)) = scan_exponent(b, at) {
         if !has_digit {
-            diagnostics.push(LexError::MissingExponentDigits {
+            diagnostics.extend([LexError::MissingExponentDigits {
                 span: Span::new(at, end),
-            });
+            }]);
         }
         at = end;
         kind = TokenKind::Float;
@@ -145,7 +145,7 @@ pub fn scan_tuple_index(src: &SourceBuffer, start: usize) -> usize {
 pub fn scan_number(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> (TokenKind, usize) {
     let number = scan_number_parts(src, start, diagnostics);
     (number.kind, number.end)
@@ -159,22 +159,22 @@ fn with_suffix(
     src: &SourceBuffer,
     kind: TokenKind,
     suffix_start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> NumberScan {
     let b = src.padded();
     let ascii_end = skip_suffix(b, suffix_start);
     let end = if b[ascii_end].is_ascii() {
         if ascii_end > suffix_start && !is_valid_suffix(&b[suffix_start..ascii_end]) {
-            diagnostics.push(LexError::InvalidNumberSuffix {
+            diagnostics.extend([LexError::InvalidNumberSuffix {
                 span: Span::new(suffix_start, ascii_end),
-            });
+            }]);
         }
         ascii_end
     } else {
         let run_end = ident_run(src, ascii_end).end;
-        diagnostics.push(LexError::NonAsciiNumberSuffix {
+        diagnostics.extend([LexError::NonAsciiNumberSuffix {
             span: Span::new(ascii_end, run_end),
-        });
+        }]);
         run_end
     };
     NumberScan {
@@ -185,12 +185,17 @@ fn with_suffix(
 }
 
 /// Scans the digits after `0x`, `0o` or `0b`. Returns where they end.
-fn scan_based_digits(b: &[u8], start: usize, base: u32, diagnostics: &mut Vec<LexError>) -> usize {
+fn scan_based_digits(
+    b: &[u8],
+    start: usize,
+    base: u32,
+    diagnostics: &mut impl Extend<LexError>,
+) -> usize {
     if b[start + 1].is_ascii_uppercase() {
-        diagnostics.push(LexError::UppercaseBasePrefix {
+        diagnostics.extend([LexError::UppercaseBasePrefix {
             span: Span::new(start, start + PREFIX_LEN),
             base,
-        });
+        }]);
     }
     let digits_start = start + PREFIX_LEN;
     let mut at = digits_start;
@@ -215,19 +220,19 @@ fn scan_based_digits(b: &[u8], start: usize, base: u32, diagnostics: &mut Vec<Le
         let too_large = char::from(byte).to_digit(HEX).is_none_or(|d| d >= base);
         if too_large && !reported_bad_digit {
             reported_bad_digit = true;
-            diagnostics.push(LexError::InvalidDigit {
+            diagnostics.extend([LexError::InvalidDigit {
                 span: Span::new(at, at + 1),
                 base,
-            });
+            }]);
         }
         digits += 1;
         at += 1;
     }
     if digits == 0 {
-        diagnostics.push(LexError::MissingDigits {
+        diagnostics.extend([LexError::MissingDigits {
             span: Span::new(start, at),
             base,
-        });
+        }]);
     }
     at
 }

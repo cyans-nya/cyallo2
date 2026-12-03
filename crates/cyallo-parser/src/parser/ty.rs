@@ -35,12 +35,14 @@ impl Parser<'_> {
         if !self.at(TokenKind::Plus) {
             return first;
         }
-        let mut bounds = vec![first];
+        let bounds = self.ast.list_mark();
+        self.ast.list_push(first);
         while self.eat(TokenKind::Plus) {
-            bounds.push(self.ty());
+            let bound = self.ty();
+            self.ast.list_push(bound);
         }
         let span = self.span_from(start);
-        let bounds = self.ast.alloc_list(bounds);
+        let bounds = self.ast.list_finish(bounds);
         self.ast.alloc_type(TypeKind::Bounds(bounds), span)
     }
 
@@ -103,22 +105,27 @@ impl Parser<'_> {
                 }
                 // `dyn A + B` takes several trait paths (S4).
                 let trait_start = self.start();
-                let mut bounds = Vec::new();
+                let bounds = self.ast.list_mark();
+                let mut last;
                 loop {
                     let path_start = self.start();
                     let kind = self.path_type();
                     let span = self.span_from(path_start);
-                    bounds.push(self.ast.alloc_type(kind, span));
+                    let bound = self.ast.alloc_type(kind, span);
+                    self.ast.list_push(bound);
+                    last = bound;
                     if !(self.at(TokenKind::Plus) && starts_path(self.nth(1))) {
                         break;
                     }
                     self.bump();
                 }
-                let inner = if bounds.len() == 1 {
-                    bounds[0]
+                let inner = if self.ast.list_len(&bounds) == 1 {
+                    // A single trait needs no `Bounds` node.
+                    self.ast.list_discard(bounds);
+                    last
                 } else {
                     let span = self.span_from(trait_start);
-                    let bounds = self.ast.alloc_list(bounds);
+                    let bounds = self.ast.list_finish(bounds);
                     self.ast.alloc_type(TypeKind::Bounds(bounds), span)
                 };
                 TypeKind::Dyn(inner)
@@ -130,14 +137,17 @@ impl Parser<'_> {
             TokenKind::KwTrait => {
                 self.bump();
                 // `trait: Eq + Hash { .. }` (S30).
-                let mut supertraits = Vec::new();
+                let supertraits = self.ast.list_mark();
                 if self.eat(TokenKind::Colon) {
-                    supertraits.push(self.ty());
-                    while self.eat(TokenKind::Plus) {
-                        supertraits.push(self.ty());
+                    loop {
+                        let supertrait = self.ty();
+                        self.ast.list_push(supertrait);
+                        if !self.eat(TokenKind::Plus) {
+                            break;
+                        }
                     }
                 }
-                let supertraits = self.ast.alloc_list(supertraits);
+                let supertraits = self.ast.list_finish(supertraits);
                 TypeKind::Trait {
                     supertraits,
                     items: self.braced_items(ItemContext::Trait),
@@ -176,7 +186,9 @@ impl Parser<'_> {
         self.skip_misplaced_type_arguments();
         // `Iterator(Item = T)` is reported, with a fix, and its constraints
         // are kept as if they were written in brackets.
-        let mut constraints = Vec::new();
+        // The constraints list stays open while the arguments are read, so
+        // `Item = T` among them can join it.
+        let constraints = self.ast.list_mark::<AssocConstraint>();
         let mut misplaced = 0_usize;
         let parens_start = self.start();
         let args = if self.at(TokenKind::LParen) {
@@ -184,7 +196,7 @@ impl Parser<'_> {
             let args = self.comma_list(TokenKind::RParen, |p| {
                 if p.at(TokenKind::Ident) && p.nth(1) == TokenKind::Eq {
                     let constraint = p.assoc_constraint()?;
-                    constraints.push(constraint);
+                    p.ast.list_push(constraint);
                     misplaced += 1;
                     return None;
                 }
@@ -197,30 +209,30 @@ impl Parser<'_> {
         };
         if self.at(TokenKind::LBracket) {
             let open = self.bump().span;
-            constraints.extend(self.comma_list(TokenKind::RBracket, Self::assoc_constraint));
+            self.comma_items(TokenKind::RBracket, Self::assoc_constraint);
             self.close(Delimiter::Bracket, open);
         }
+        let constraints = self.ast.list_finish(constraints);
         if misplaced > 0 {
+            let region = Span {
+                start: parens_start,
+                end: self.span_from(parens_start).end,
+            };
+            let written = self.ast.list(constraints);
             let fix = self.constraints_fix(
-                Span {
-                    start: parens_start,
-                    end: self.span_from(parens_start).end,
-                },
-                args.as_deref().unwrap_or_default(),
-                &constraints,
+                region,
+                args.map_or(&[][..], |args| self.ast.list(args)),
+                written,
             );
             let span = Span {
-                start: constraints[0].span.start,
-                end: constraints[misplaced - 1].span.end,
+                start: written[0].span.start,
+                end: written[misplaced - 1].span.end,
             };
             self.diagnostics
                 .push(ParseError::ConstraintNotInBrackets { span, fix });
         }
         // `Iterator(Item = T)` alone is not a call.
-        let args = args
-            .filter(|args| !args.is_empty() || misplaced == 0)
-            .map(|args| self.ast.alloc_list(args));
-        let constraints = self.ast.alloc_list(constraints);
+        let args = args.filter(|args| !args.is_empty() || misplaced == 0);
         TypeKind::Path {
             path,
             args,
@@ -349,7 +361,7 @@ impl Parser<'_> {
         let open = self.bump().span;
         let args = self.comma_list(TokenKind::RBracket, |p| Some(p.const_arg()));
         self.close(Delimiter::Bracket, open);
-        self.ast.alloc_list(args)
+        args
     }
 
     /// `world { entries }`, at the contextual word `world` (S29).
@@ -360,16 +372,17 @@ impl Parser<'_> {
             return TypeKind::Error;
         }
         let open = self.bump().span;
-        let mut entries = Vec::new();
+        let entries = self.ast.list_mark();
         while !matches!(self.kind(), TokenKind::RBrace | TokenKind::Eof) {
             let before = self.pos;
-            entries.push(self.world_entry());
+            let entry = self.world_entry();
+            self.ast.list_push(entry);
             if self.pos == before {
                 self.bump();
             }
         }
         self.close(Delimiter::Brace, open);
-        TypeKind::World(self.ast.alloc_list(entries))
+        TypeKind::World(self.ast.list_finish(entries))
     }
 
     /// One world entry: `import path [as name] (; | { members })`,
@@ -469,12 +482,13 @@ impl Parser<'_> {
         if self.eat(TokenKind::RParen) {
             return TypeKind::Paren(first);
         }
-        let mut elems = vec![first];
+        let elems = self.ast.list_mark();
+        self.ast.list_push(first);
         if self.eat(TokenKind::Comma) {
-            elems.extend(self.comma_list(TokenKind::RParen, |p| Some(p.ty())));
+            self.comma_items(TokenKind::RParen, |p| Some(p.ty()));
         }
         self.close(Delimiter::Paren, open);
-        TypeKind::Tuple(self.ast.alloc_list(elems))
+        TypeKind::Tuple(self.ast.list_finish(elems))
     }
 
     /// `weak gc T`, `weak rc T`, `pinned gc T` or `indirect gc T`.
@@ -627,7 +641,7 @@ impl Parser<'_> {
         self.close(Delimiter::Brace, open);
         TypeKind::Shape {
             kind,
-            fields: self.ast.alloc_list(fields),
+            fields,
             open: open_shape,
             non_exhaustive,
         }
@@ -735,7 +749,7 @@ impl Parser<'_> {
         });
         self.close(Delimiter::Brace, open);
         TypeKind::Enum {
-            variants: self.ast.alloc_list(variants),
+            variants,
             non_exhaustive,
         }
     }
@@ -749,7 +763,7 @@ impl Parser<'_> {
             let open = self.bump().span;
             let params = self.comma_list(TokenKind::RParen, |p| Some(p.ty()));
             self.close(Delimiter::Paren, open);
-            self.ast.alloc_list(params)
+            params
         } else {
             self.expected(Expected::Token(TokenKind::LParen));
             crate::ast::List::EMPTY

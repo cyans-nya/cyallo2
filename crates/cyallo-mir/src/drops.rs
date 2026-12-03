@@ -137,14 +137,14 @@ fn plan(
     state: &State,
     place: &Place,
     path: PathId,
-    out: &mut Vec<Step>,
+    out: &mut impl Extend<Step>,
 ) {
     let paths = &flow.paths;
     let all = paths.with_children(path);
     let init = |p: PathId| state.maybe_init.contains(p);
     let uninit = |p: PathId| state.maybe_uninit.contains(p);
     if all.iter().all(|&p| !uninit(p)) {
-        out.push(Step::Drop(place.clone()));
+        out.extend([Step::Drop(place.clone())]);
         return;
     }
     if all.iter().all(|&p| !init(p)) {
@@ -155,7 +155,7 @@ fn plan(
         .all(|&p| (init(p), uninit(p)) == (init(path), uninit(path)));
     let fields = fields(types, body, place);
     if uniform || fields.is_none() {
-        out.push(Step::Flagged(place.clone(), path));
+        out.extend([Step::Flagged(place.clone(), path)]);
         return;
     }
     // Some fields were moved out: drop the others, one by one.
@@ -168,8 +168,8 @@ fn plan(
             Some(l) if l.exact && l.path != path => {
                 plan(types, body, flow, state, &field, l.path, out);
             }
-            _ if !uninit(path) => out.push(Step::Drop(field)),
-            _ if init(path) => out.push(Step::Flagged(field, path)),
+            _ if !uninit(path) => out.extend([Step::Drop(field)]),
+            _ if init(path) => out.extend([Step::Flagged(field, path)]),
             _ => {}
         }
     }

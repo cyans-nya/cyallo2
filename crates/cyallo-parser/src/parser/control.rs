@@ -27,7 +27,7 @@ impl Parser<'_> {
     /// in a loop into one node, so a long chain does not deepen the tree.
     pub(crate) fn if_expr(&mut self) -> ExprId {
         let start = self.start();
-        let mut arms = Vec::new();
+        let arms = self.ast.list_mark();
         let mut otherwise = None;
         loop {
             let arm_start = self.start();
@@ -35,11 +35,8 @@ impl Parser<'_> {
             self.bump();
             let cond = self.expr_with(Restrictions::CONDITION);
             let then = self.required_block();
-            arms.push(IfArm {
-                cond,
-                then,
-                span: self.span_from(arm_start),
-            });
+            let span = self.span_from(arm_start);
+            self.ast.list_push(IfArm { cond, then, span });
             if !self.eat(TokenKind::KwElse) {
                 break;
             }
@@ -48,7 +45,7 @@ impl Parser<'_> {
                 break;
             }
         }
-        let arms = self.ast.alloc_list(arms);
+        let arms = self.ast.list_finish(arms);
         let span = self.span_from(start);
         self.ast.alloc_expr(ExprKind::If { arms, otherwise }, span)
     }
@@ -58,12 +55,13 @@ impl Parser<'_> {
         let start = self.start();
         self.bump();
         let scrutinee = self.expr_with(Restrictions::NO_STRUCT);
-        let mut arms = Vec::new();
+        let arms = self.ast.list_mark();
         if self.at(TokenKind::LBrace) {
             let open = self.bump().span;
             while !self.at(TokenKind::RBrace) && !self.at(TokenKind::Eof) {
                 let before = self.pos;
-                arms.push(self.match_arm());
+                let arm = self.match_arm();
+                self.ast.list_push(arm);
                 if self.pos == before {
                     break;
                 }
@@ -73,7 +71,7 @@ impl Parser<'_> {
             self.expected(Expected::Token(TokenKind::LBrace));
         }
         let span = self.span_from(start);
-        let arms = self.ast.alloc_list(arms);
+        let arms = self.ast.list_finish(arms);
         self.ast
             .alloc_expr(ExprKind::Match { scrutinee, arms }, span)
     }
@@ -317,7 +315,7 @@ impl Parser<'_> {
         let captures = self.comma_list(TokenKind::RBracket, Self::capture);
         self.close(Delimiter::Bracket, open);
         match kind {
-            ClosureKind::Proc | ClosureKind::UnsafeProc => Some(self.ast.alloc_list(captures)),
+            ClosureKind::Proc | ClosureKind::UnsafeProc => Some(captures),
             ClosureKind::Fn => {
                 let span = self.span_from(start);
                 self.diagnostics.push(ParseError::FnWithCaptures {
@@ -414,6 +412,6 @@ impl Parser<'_> {
             })
         });
         self.close(Delimiter::Bar, open);
-        Some(self.ast.alloc_list(params))
+        Some(params)
     }
 }

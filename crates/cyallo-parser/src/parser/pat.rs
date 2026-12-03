@@ -17,12 +17,14 @@ impl Parser<'_> {
         if !self.at(TokenKind::Or) {
             return first;
         }
-        let mut alts = vec![first];
+        let alts = self.ast.list_mark();
+        self.ast.list_push(first);
         while self.eat(TokenKind::Or) {
-            alts.push(self.pat_no_alt());
+            let alt = self.pat_no_alt();
+            self.ast.list_push(alt);
         }
         let span = self.span_from(start);
-        let alts = self.ast.alloc_list(alts);
+        let alts = self.ast.list_finish(alts);
         self.ast.alloc_pat(PatKind::Or(alts), span)
     }
 
@@ -230,13 +232,13 @@ impl Parser<'_> {
         if self.eat(TokenKind::RParen) {
             return PatKind::Paren(first);
         }
-        let mut elems = vec![first];
+        let elems = self.ast.list_mark();
+        self.ast.list_push(first);
         if self.eat(TokenKind::Comma) {
-            elems
-                .extend(self.comma_list(TokenKind::RParen, |p| Some(p.element_pat(&mut had_rest))));
+            self.comma_items(TokenKind::RParen, |p| Some(p.element_pat(&mut had_rest)));
         }
         self.close(Delimiter::Paren, open);
-        PatKind::Tuple(self.ast.alloc_list(elems))
+        PatKind::Tuple(self.ast.list_finish(elems))
     }
 
     /// `(p, q)` after a variant path.
@@ -245,7 +247,7 @@ impl Parser<'_> {
         let mut had_rest = false;
         let elems = self.comma_list(TokenKind::RParen, |p| Some(p.element_pat(&mut had_rest)));
         self.close(Delimiter::Paren, open);
-        self.ast.alloc_list(elems)
+        elems
     }
 
     /// An element of a tuple or variant pattern, where `..` may stand once
@@ -303,7 +305,7 @@ impl Parser<'_> {
             p.field_pat()
         });
         self.close(delimiter, open);
-        (self.ast.alloc_list(fields), rest)
+        (fields, rest)
     }
 
     /// `f: p`, or a shorthand `f`, `mut f`, `ref f`, `ref mut f`.

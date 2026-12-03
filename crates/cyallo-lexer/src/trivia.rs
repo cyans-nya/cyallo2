@@ -17,7 +17,7 @@ pub const NESTED_BLOCK_COMMENTS: bool = true;
 pub fn scan_line_comment(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> usize {
     let end = find_line_end(src, start + DELIMITER_LEN);
     check_utf8(&src.bytes()[start..end], start, diagnostics);
@@ -29,7 +29,7 @@ pub fn scan_line_comment(
 pub fn scan_block_comment<const NESTED: bool>(
     src: &SourceBuffer,
     start: usize,
-    diagnostics: &mut Vec<LexError>,
+    diagnostics: &mut impl Extend<LexError>,
 ) -> usize {
     let len = src.len();
     let padded = src.padded();
@@ -38,9 +38,9 @@ pub fn scan_block_comment<const NESTED: bool>(
     while depth > 0 {
         let found = find_block_delimiter::<NESTED>(src, at);
         if found >= len {
-            diagnostics.push(LexError::UnterminatedBlockComment {
+            diagnostics.extend([LexError::UnterminatedBlockComment {
                 span: Span::new(start, len),
-            });
+            }]);
             return len;
         }
         if padded[found] == b'*' {
