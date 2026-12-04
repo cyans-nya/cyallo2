@@ -117,6 +117,9 @@ opcodes! { $
     /// `dst = ptr + index * stride`: the address of an array's element,
     /// trapping when `index` is not below `len`.
     Index = "index" (Reg, Reg, Reg, Imm, Imm);
+    /// `dst = ptr + index * stride`, as `index` but with the length in a
+    /// register: a slice's element.
+    IndexLen = "index.len" (Reg, Reg, Reg, Reg, Imm);
 
     /// Signed and unsigned arithmetic, trapping on overflow (Q17.3) and on
     /// a zero divisor.

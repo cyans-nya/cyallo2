@@ -130,6 +130,15 @@ const MAX_DEPTH: u32 = 64;
 /// The register an enum's tag takes.
 pub const TAG: Scalar = Scalar::U64;
 
+/// A reference to a slice, `&[]T`: the address of its first element,
+/// then how many there are (Q39.7).
+pub const SLICE_REF: [Scalar; 2] = [Scalar::Word, Scalar::Word];
+
+/// True if `ty` is a reference to a slice.
+pub fn is_slice_ref(ty: &CTy) -> bool {
+    matches!(ty, CTy::Ref { inner, sized: false, .. } if matches!(**inner, CTy::Slice(_)))
+}
+
 /// How a value lies in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mem {
@@ -201,8 +210,10 @@ impl Types<'_> {
                     self.lay(item, out, depth + 1)?;
                 }
             }
-            // A reference to something unsized carries a length: not yet.
             CTy::Ref { sized: true, .. } => out.push(Scalar::Word),
+            // Other unsized targets, text and `dyn`, carry something else
+            // beside the address: not yet.
+            _ if is_slice_ref(ty) => out.extend(SLICE_REF),
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
                     for (_, field) in &fields {
@@ -286,6 +297,9 @@ impl Types<'_> {
             CTy::Prim(Prim::Never) => Mem::EMPTY,
             CTy::Prim(p) => Mem::scalar(Scalar::of(*p).ok_or_else(unlaid)?),
             CTy::Ref { sized: true, .. } => Mem::scalar(Scalar::Word),
+            _ if is_slice_ref(ty) => {
+                sequence(SLICE_REF.map(Mem::scalar), &mut Vec::new()).ok_or_else(unlaid)?
+            }
             CTy::Tuple(items) => {
                 let mut fields = Vec::with_capacity(items.len());
                 for item in items {

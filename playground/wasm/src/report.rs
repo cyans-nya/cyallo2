@@ -505,17 +505,20 @@ mod tests {
               fn top[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
               fn use_top(n: i64) -> i64 { top(n, 3) }
               fn listed(xs: [2]i32) -> i32 { xs[1] }
-              fn sliced(xs: &[]i32) -> i32 { xs[0] }",
+              fn sliced(xs: &[]i32) -> i32 { xs[xs.len() - 1] }
+              fn texted(s: &utf8) -> &utf8 { s }",
             Entry::File,
         );
         assert!(report.contains("neg.i64"), "{report}");
         // An enum's tag is switched on; a generic routine runs per type.
         assert!(report.contains("br.case"), "{report}");
         assert!(report.contains(r#""name":"top[i64]""#), "{report}");
-        // An array is indexed in the frame area; a slice isn't lowered yet.
+        // An array is indexed in the frame area, a slice by its length;
+        // text isn't lowered yet.
         assert!(report.contains("index"), "{report}");
+        assert!(report.contains("index.len"), "{report}");
         assert!(
-            report.contains("`sliced` isn't lowered to bytecode yet"),
+            report.contains("`texted` isn't lowered to bytecode yet"),
             "{report}"
         );
         let none = analyze(b"1 + 2", Entry::Expression);

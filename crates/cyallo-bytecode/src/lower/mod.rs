@@ -12,12 +12,12 @@
 //!
 //! **What is lowered so far:** bodies whose values are scalars, tuples,
 //! records, enums (a tag and the registers of the largest payload, Q39.7),
-//! arrays and references to sized values, with arithmetic, comparisons,
-//! casts, branches, `match`, loops, `?`, `for` over ranges, indexing, and
-//! calls. A body using anything else (slices, `gc` values, objects and
-//! views, closures, a `const` item, a value with a destructor) is reported
-//! as not lowered yet, with what stopped it, and so is a body that calls
-//! one.
+//! arrays, references to sized values and to slices, with arithmetic,
+//! comparisons, casts, branches, `match`, loops, `?`, `for` over ranges,
+//! indexing, and calls. A body using anything else (text, `dyn`, `gc`
+//! values, objects and views, closures, a `const` item, a value with a
+//! destructor) is reported as not lowered yet, with what stopped it, and
+//! so is a body that calls one.
 //!
 //! **The frame.** The MIR locals come first, in order, so the results are
 //! at register 0 and the parameters right after, as the calling convention
@@ -34,7 +34,9 @@
 //! result or parameter that has no registers is passed by address: the
 //! caller copies an argument into its area's scratch, and passes where its
 //! result is to go ([`call`]). An array's element is found by `index`,
-//! which checks the index against the length.
+//! which checks the index against the length. A reference to a slice is
+//! two registers, the address and the length, and a slice's element is
+//! found by `index.len`, which checks against the length register.
 
 mod body;
 mod call;
@@ -92,7 +94,8 @@ pub enum Unlowered {
     Type(Unlaid),
     /// A generic parameter the call's types don't fill.
     Generic,
-    /// A place reached through an index, or a pointer.
+    /// A place with no memory to address it, or reached through a
+    /// pointer or a reference to an unsized value other than a slice.
     Place,
     /// A kind of value MIR builds.
     Rvalue(&'static str),
@@ -124,7 +127,7 @@ impl fmt::Display for LowerError {
             Unlowered::Generic => {
                 f.write_str("the types it is called with don't fill its generic parameters")
             }
-            Unlowered::Place => f.write_str("it reaches a value through an index or a pointer"),
+            Unlowered::Place => f.write_str("it reaches a value it can't address yet"),
             Unlowered::Rvalue(kind) => write!(f, "it builds {kind}"),
             Unlowered::Callee(kind) => write!(f, "it calls {kind}"),
             Unlowered::Call(name) => write!(f, "it calls `{name}`, which isn't"),

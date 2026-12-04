@@ -15,8 +15,8 @@ use cyallo_mir::mir::{Callee, Operand, Place};
 use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
 use super::cty::{CTy, Subst};
-use super::instance::{Builtin, Target};
-use super::layout::{Scalar, TAG};
+use super::instance::{Builtin, Native, Target};
+use super::layout::{SLICE_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs};
 use crate::encode::Arg;
@@ -60,7 +60,21 @@ impl BodyLowerer<'_, '_> {
                 let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
                 self.builtin(builtin, &self_ty, &resolved.ret, args, dest)
             }
+            Target::Native(native) => self.native(native, args, dest),
         }
+    }
+
+    /// A `#[native]` member, as instructions.
+    fn native(&mut self, native: Native, args: &[Operand], dest: &Place) -> Result<(), Unlowered> {
+        let at = self.place(dest)?;
+        let out = self.target(&at)?;
+        match native {
+            Native::SliceLen => {
+                let slice = self.operand(&args[0], &SLICE_REF)?;
+                self.copy(out.first, slice.first + 1, 1);
+            }
+        }
+        self.commit(&at, &out)
     }
 
     /// A call of an instance: its arguments into the window that starts

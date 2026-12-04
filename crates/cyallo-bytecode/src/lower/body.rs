@@ -407,6 +407,8 @@ pub(super) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -> (CTy, bo
     for step in &place.projection {
         (ty, sized) = match (step, ty) {
             (Projection::Deref, CTy::Ref { inner, sized, .. }) => (*inner, sized),
+            // MIR's receiver adjustment `&*xs` views an array as a slice.
+            (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             (Projection::Field(name), t) => {
                 (types.field(&t, *name).map_or(CTy::Unknown, |f| f.1), true)
             }
@@ -553,6 +555,7 @@ impl BodyLowerer<'_, '_> {
                 offset: 0,
             },
             ty: at.ty.clone(),
+            len: None,
         };
         self.copy_memory(ptr, offset, &built, &at.ty)
     }
@@ -634,6 +637,11 @@ impl BodyLowerer<'_, '_> {
             Rvalue::Repeat(..) => Err(Unlowered::Rvalue("an array")),
             Rvalue::Len(place) => {
                 let ty = place_ty(self.types, &self.tys, place).0;
+                if let CTy::Slice(_) = ty {
+                    let len = self.place(place)?.len.ok_or(Unlowered::Place)?;
+                    self.copy(dest.first, len, 1);
+                    return Ok(());
+                }
                 let array = self.types.array(&ty).map_err(Unlowered::Type)?;
                 self.asm.load(dest.first, array.len);
                 Ok(())

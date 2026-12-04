@@ -189,16 +189,16 @@ fn a_match_on_integers() {
 
 #[test]
 fn what_is_not_lowered_yet_says_why() {
-    let source = "fn first(xs: &[]i32) -> i32 { xs[0] }
-                  fn uses_first(xs: &[]i32) -> i32 { first(xs) }
+    let source = "fn first(s: &utf8) -> &utf8 { s }
+                  fn uses_first(s: &utf8) -> &utf8 { first(s) }
                   fn fine(n: i32) -> i32 { n + 1 }";
     let (_, lowered) = lowered(source);
     let errors: Vec<String> = lowered.errors.iter().map(ToString::to_string).collect();
     assert_eq!(
         errors,
         [
-            "`first` isn't lowered to bytecode yet: it uses a value of type `&[]i32`",
-            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `&[]i32`",
+            "`first` isn't lowered to bytecode yet: it uses a value of type `&utf8`",
+            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `&utf8`",
         ]
     );
     assert!(lowered.module.function("fine").is_some());
@@ -256,6 +256,71 @@ fn arrays_pass_by_value_and_by_reference() {
     assert_eq!(run(source, "digits", &[]), Ok(vec![321]));
     assert_eq!(run(source, "through", &[]), Ok(vec![9]));
     assert_eq!(run(source, "untouched", &[]), Ok(vec![13]));
+}
+
+#[test]
+fn slices_carry_their_length() {
+    let source = "fn total(xs: &[]i64) -> i64 {
+                      let mut sum: i64 = 0;
+                      for x in xs.iter() { sum = sum + *x; }
+                      sum
+                  }
+                  fn fill(xs: &mut []i64, v: i64) {
+                      let mut i: usize = 0;
+                      while i < xs.len() { xs[i] = v + i as i64; i = i + 1; }
+                  }
+                  fn second(xs: &[]i64) -> i64 {
+                      match xs.get(1) { Option::Some(x) => *x, Option::None => -1 }
+                  }
+                  fn last(bs: &[]u8) -> u8 { bs[bs.len() - 1] }
+                  fn rows(rs: &[][2]i64) -> i64 { rs[1][0] * 10 + rs.len() as i64 }
+                  fn at(xs: &[]i64, i: usize) -> i64 { xs[i] }
+                  fn sums() -> i64 {
+                      let mut xs: [4]i64 = [0; 4];
+                      fill(&mut xs, 1);
+                      total(&xs) * 10 + xs.len() as i64
+                  }
+                  fn seconds() -> i64 {
+                      let xs: [2]i64 = [5, 6];
+                      let none: [0]i64 = [];
+                      second(&xs) * 10 + second(&none)
+                  }
+                  fn bytes() -> u8 { let bs: [3]u8 = [7, 8, 9]; last(&bs) }
+                  fn nested() -> i64 {
+                      let rs: [3][2]i64 = [[1, 2], [3, 4], [5, 6]];
+                      rows(&rs)
+                  }
+                  fn outside() -> i64 { let xs: [2]i64 = [1, 2]; at(&xs, 2) }";
+    // 1 + 2 + 3 + 4 = 10, then the length, 4.
+    assert_eq!(run(source, "sums", &[]), Ok(vec![104]));
+    assert_eq!(run(source, "seconds", &[]), Ok(vec![i(59)]));
+    assert_eq!(run(source, "bytes", &[]), Ok(vec![9]));
+    assert_eq!(run(source, "nested", &[]), Ok(vec![33]));
+    assert_eq!(run(source, "outside", &[]), Err(Trap::OutOfBounds));
+}
+
+#[test]
+fn slice_references_move_as_two_words() {
+    let source = "const S = record { xs: &[]i64, k: i64 };
+                  fn scaled(v: S) -> i64 { v.xs[1] * v.k }
+                  fn head(o: Option(&[]i64)) -> i64 {
+                      match o { Option::Some(xs) => xs[0] + xs.len() as i64, Option::None => 0 }
+                  }
+                  fn pass(xs: &[]i64) -> &[]i64 { xs }
+                  fn in_record() -> i64 {
+                      let xs: [2]i64 = [40, 1];
+                      let v: S = .{ xs: pass(&xs), k: 5 };
+                      let w = &v;
+                      scaled(*w)
+                  }
+                  fn in_enum() -> i64 {
+                      let xs: [2]i64 = [40, 1];
+                      let mut o: Option(&[]i64) = Option::Some(&xs);
+                      let r = &mut o;
+                      head(*r)
+                  }";
+    assert_eq!(run(source, "in_record", &[]), Ok(vec![5]));
+    assert_eq!(run(source, "in_enum", &[]), Ok(vec![42]));
 }
 
 #[test]
@@ -502,5 +567,31 @@ fn splat_copy_and_index_work_on_arrays() {
     assert_eq!(
         results(vec![element(3), element(4)]),
         vec![Ok(vec![5]), Err(Trap::OutOfBounds)]
+    );
+}
+
+#[test]
+fn index_len_checks_a_length_in_a_register() {
+    // r0 = the address of element r2 of a 3-element slice at 16.
+    let element = |index: u64| {
+        assembled(0, move |asm| {
+            asm.load(1, 16);
+            asm.load(2, index);
+            asm.load(3, 3);
+            asm.emit(
+                Op::IndexLen,
+                &[
+                    Arg::Reg(0),
+                    Arg::Reg(1),
+                    Arg::Reg(2),
+                    Arg::Reg(3),
+                    Arg::Imm(4),
+                ],
+            );
+        })
+    };
+    assert_eq!(
+        results(vec![element(2), element(3)]),
+        vec![Ok(vec![24]), Err(Trap::OutOfBounds)]
     );
 }

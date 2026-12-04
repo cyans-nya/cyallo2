@@ -14,7 +14,7 @@ use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::CTy;
-use super::layout::{Mem, Scalar, TAG};
+use super::layout::{Mem, SLICE_REF, Scalar, TAG, is_slice_ref};
 use super::ops::{literal, to_u32};
 use crate::encode::{Arg, Label};
 use crate::op::Op;
@@ -39,11 +39,13 @@ pub(super) enum Loc {
     Mem { ptr: u32, offset: i64 },
 }
 
-/// A place: where it is, and its type.
+/// A place: where it is, its type, and for a slice, the register holding
+/// its length.
 #[derive(Clone, Debug)]
 pub(super) struct At {
     pub(super) loc: Loc,
     pub(super) ty: CTy,
+    pub(super) len: Option<u32>,
 }
 
 /// Registers of the frame and what each holds.
@@ -135,7 +137,9 @@ impl BodyLowerer<'_, '_> {
         let local = place.local.index();
         let mut loc = self.home(local)?;
         let mut ty = self.tys[local].clone();
+        let mut len = None;
         for step in &place.projection {
+            let mut next_len = None;
             let (next_loc, next_ty) = match (step, loc) {
                 (Projection::Field(name), Loc::Regs(r)) => {
                     let (at, t) = types.field(&ty, *name).map_err(Unlowered::Type)?;
@@ -179,45 +183,98 @@ impl BodyLowerer<'_, '_> {
                         t,
                     )
                 }
+                // MIR's receiver adjustment `&*xs` views an array as a
+                // slice: the same bytes, with its length.
+                (
+                    Projection::Deref,
+                    Loc::Mem {
+                        ptr: array_ptr,
+                        offset: array_offset,
+                    },
+                ) if matches!(ty, CTy::Array { .. }) => {
+                    let array = types.array(&ty).map_err(Unlowered::Type)?;
+                    let n = self.scratch(1);
+                    self.asm.load(n, array.len);
+                    next_len = Some(n);
+                    (
+                        Loc::Mem {
+                            ptr: array_ptr,
+                            offset: array_offset,
+                        },
+                        CTy::Slice(Box::new(array.elem)),
+                    )
+                }
                 (Projection::Deref, loc) => {
-                    let CTy::Ref {
-                        inner, sized: true, ..
-                    } = &ty
-                    else {
+                    let CTy::Ref { inner, sized, .. } = &ty else {
                         return Err(Unlowered::Place);
                     };
-                    let ptr = match loc {
+                    // A reference to a slice holds its length after the
+                    // address; any other unsized target isn't reached yet.
+                    let words = if *sized {
+                        1
+                    } else if is_slice_ref(&ty) {
+                        SLICE_REF.len()
+                    } else {
+                        return Err(Unlowered::Place);
+                    };
+                    let first = match loc {
                         Loc::Regs(r) => r,
                         Loc::Mem { ptr, offset } => {
-                            let s = self.scratch(1);
-                            self.load_scalar(s, ptr, offset, Scalar::Word);
+                            let s = self.scratch(words);
+                            self.transfer(Dir::Load, s, ptr, offset, &ty)?;
                             s
                         }
                     };
-                    (Loc::Mem { ptr, offset: 0 }, (**inner).clone())
+                    if !*sized {
+                        next_len = Some(first + 1);
+                    }
+                    (
+                        Loc::Mem {
+                            ptr: first,
+                            offset: 0,
+                        },
+                        (**inner).clone(),
+                    )
                 }
                 (Projection::Index(index), Loc::Mem { ptr, offset }) => {
-                    let array = types.array(&ty).map_err(Unlowered::Type)?;
                     let i = self.index_register(*index)?;
                     let s = self.scratch(1);
-                    self.asm.emit(
-                        Op::Index,
-                        &[
-                            Arg::Reg(s),
-                            Arg::Reg(ptr),
-                            Arg::Reg(i),
-                            Arg::Imm(imm(array.stride)),
-                            Arg::Imm(imm(array.len)),
-                        ],
-                    );
-                    (Loc::Mem { ptr: s, offset }, array.elem)
+                    let elem = if let (CTy::Slice(elem), Some(len)) = (&ty, len) {
+                        let stride = types.mem(elem).map_err(Unlowered::Type)?.size;
+                        self.asm.emit(
+                            Op::IndexLen,
+                            &[
+                                Arg::Reg(s),
+                                Arg::Reg(ptr),
+                                Arg::Reg(i),
+                                Arg::Reg(len),
+                                Arg::Imm(imm(stride)),
+                            ],
+                        );
+                        (**elem).clone()
+                    } else {
+                        let array = types.array(&ty).map_err(Unlowered::Type)?;
+                        self.asm.emit(
+                            Op::Index,
+                            &[
+                                Arg::Reg(s),
+                                Arg::Reg(ptr),
+                                Arg::Reg(i),
+                                Arg::Imm(imm(array.stride)),
+                                Arg::Imm(imm(array.len)),
+                            ],
+                        );
+                        array.elem
+                    };
+                    (Loc::Mem { ptr: s, offset }, elem)
                 }
                 (Projection::Index(_), Loc::Regs(_)) => return Err(Unlowered::Place),
             };
             loc = next_loc;
             ty = next_ty;
+            len = next_len;
         }
-        Ok(At { loc, ty })
+        Ok(At { loc, ty, len })
     }
 
     /// The register holding the index in local `local`.
@@ -297,8 +354,11 @@ impl BodyLowerer<'_, '_> {
         };
         match ty {
             CTy::Prim(_) | CTy::Ref { .. } => {
-                if let [s] = scalars.as_slice() {
-                    scalar(self, reg, offset, *s);
+                // One scalar, or a slice's address and length, a word each.
+                let mut at = offset;
+                for (r, s) in (reg..).zip(scalars) {
+                    scalar(self, r, at, s);
+                    at += imm(s.bytes());
                 }
             }
             CTy::Tuple(items) => {
@@ -370,7 +430,8 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// The registers an operand is in, loading a constant into scratch
-    /// registers as `like` lays out.
+    /// registers as `like` lays out. A `&[N]T` read where a `&[]T` goes
+    /// becomes one, its length `N`: MIR leaves that coercion unwritten.
     pub(super) fn operand(
         &mut self,
         operand: &Operand,
@@ -379,7 +440,22 @@ impl BodyLowerer<'_, '_> {
         match operand {
             Operand::Copy(place) | Operand::Move(place) => {
                 let at = self.place(place)?;
-                self.read(&at)
+                let regs = self.read(&at)?;
+                match (&at.ty, like == SLICE_REF) {
+                    (CTy::Ref { inner, .. }, true) if regs.scalars.len() == 1 => {
+                        let CTy::Array { len: Some(n), .. } = **inner else {
+                            return Ok(regs);
+                        };
+                        let first = self.scratch(SLICE_REF.len());
+                        self.copy(first, regs.first, 1);
+                        self.asm.load(first + 1, n);
+                        Ok(Regs {
+                            first,
+                            scalars: SLICE_REF.to_vec(),
+                        })
+                    }
+                    _ => Ok(regs),
+                }
             }
             Operand::Constant(constant) => {
                 let first = self.scratch(like.len());
@@ -463,14 +539,22 @@ impl BodyLowerer<'_, '_> {
 
     /// `&place`: its address. Whatever has its address taken lives in
     /// memory.
+    /// A slice's reference also takes its length.
     pub(super) fn address(&mut self, dest: &Regs, place: &Place) -> Result<(), Unlowered> {
-        match self.place(place)?.loc {
-            Loc::Mem { ptr, offset } => {
-                self.set_address(dest.first, ptr, offset);
-                Ok(())
-            }
-            Loc::Regs(_) => Err(Unlowered::Place),
+        let at = self.place(place)?;
+        let Loc::Mem { ptr, offset } = at.loc else {
+            return Err(Unlowered::Place);
+        };
+        self.set_address(dest.first, ptr, offset);
+        if let Some(len) = at.len {
+            self.copy(dest.first + 1, len, 1);
+        } else if dest.scalars == SLICE_REF {
+            // `&xs` of an array where a `&[]T` goes: MIR leaves the
+            // coercion unwritten.
+            let array = self.types.array(&at.ty).map_err(Unlowered::Type)?;
+            self.asm.load(dest.first + 1, array.len);
         }
+        Ok(())
     }
 
     /// Copies a value of type `ty` that lives in memory, from `src` to

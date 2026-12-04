@@ -78,9 +78,9 @@ fn main_may_be_imported_into_the_root_module() {
 
 #[test]
 fn what_main_calls_that_isnt_lowered_is_followed() {
-    let source = "fn first(xs: &[]i64) -> i64 { xs[0] }
-                  fn second(xs: &[3]i64) -> i64 { first(xs) }
-                  proc main() -> i64 { second(&[1, 2, 3]) }";
+    let source = "fn first(s: &utf8) -> i64 { 1 }
+                  fn second() -> i64 { first(\"abc\") }
+                  proc main() -> i64 { second() }";
     let Err(RunError::NotLowered(chain)) = run_with(source, Limits::default()) else {
         panic!("main isn't lowered");
     };
@@ -93,11 +93,10 @@ fn what_main_calls_that_isnt_lowered_is_followed() {
 }
 
 #[test]
-fn main_may_use_arrays() {
-    let source = "fn total(xs: &[4]i64) -> i64 {
+fn main_may_use_arrays_and_slices() {
+    let source = "fn total(xs: &[]i64) -> i64 {
                       let mut sum: i64 = 0;
-                      let mut i: usize = 0;
-                      while i < 4 { sum = sum + xs[i]; i = i + 1; }
+                      for x in xs.iter() { sum = sum + *x; }
                       sum
                   }
                   proc main() -> i64 { let xs: [4]i64 = [1, 2, 3, 4]; total(&xs) }";

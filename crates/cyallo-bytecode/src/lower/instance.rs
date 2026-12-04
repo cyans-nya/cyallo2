@@ -36,6 +36,16 @@ pub(super) enum Builtin {
     Forward,
 }
 
+/// A `#[native]` member, computed in place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Native {
+    /// `[]T::len`: the length a slice's reference holds.
+    SliceLen,
+}
+
+/// The `#[native]` members of `impl[T] []T`, by name.
+const SLICE_NATIVES: &[(&str, Native)] = &[("len", Native::SliceLen)];
+
 /// The built-in rules, by the lang name of the trait and the member.
 const BUILTINS: &[(&str, &str, Builtin)] = &[
     ("PartialEq", "eq", Builtin::Compare(BinaryOp::Eq)),
@@ -89,6 +99,8 @@ pub(super) enum Target {
     Body { def: DefId, subst: Subst },
     /// A built-in rule on the primitive `Self`.
     Builtin(Builtin),
+    /// A `#[native]` member.
+    Native(Native),
 }
 
 /// A call, resolved.
@@ -239,6 +251,11 @@ impl Index {
                 match subst.self_ty.clone() {
                     Some(self_ty) => {
                         types.bind(entry.self_ty, &self_ty, &mut subst);
+                        // An array calling a slice's member: `Self` is the
+                        // slice, so one instance serves every length.
+                        if let TyKind::Slice(_) = types.analysis.types.kind(entry.self_ty) {
+                            subst.self_ty = Some(types.concrete(entry.self_ty, &subst));
+                        }
                     }
                     None => {
                         let self_ty = types.concrete(entry.self_ty, &subst);
@@ -246,6 +263,15 @@ impl Index {
                     }
                 }
             }
+        }
+        if !self.body_of.contains_key(&def)
+            && let Some(native) = slice_native(types, def, &subst)
+        {
+            return Ok(Resolved {
+                target: Target::Native(native),
+                ret: types.concrete(signature_ret(types, def), &subst),
+                self_ty: subst.self_ty,
+            });
         }
         self.finish(types, def, subst)
     }
@@ -381,6 +407,18 @@ impl Index {
             ret,
         })
     }
+}
+
+/// What a `#[native]` member of a slice computes, if `def` is one.
+fn slice_native(types: Types<'_>, def: DefId, subst: &Subst) -> Option<Native> {
+    let Some(CTy::Slice(_)) = subst.self_ty else {
+        return None;
+    };
+    let name = types.name(def);
+    SLICE_NATIVES
+        .iter()
+        .find(|(n, _)| name == *n)
+        .map(|&(_, b)| b)
 }
 
 /// The positions of the type parameters of the routine or `impl` `def`.

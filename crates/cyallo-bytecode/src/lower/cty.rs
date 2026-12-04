@@ -474,7 +474,8 @@ impl<'a> Types<'a> {
             (TyKind::Pointer { kind, inner }, CTy::Pointer { kind: k, inner: a }) => {
                 kind == k && sub(*inner, a, subst)
             }
-            (TyKind::Slice(e), CTy::Slice(a)) => sub(*e, a, subst),
+            // An array unsizes to a slice behind a reference.
+            (TyKind::Slice(e), CTy::Slice(a) | CTy::Array { elem: a, .. }) => sub(*e, a, subst),
             (TyKind::Array { elem, .. }, CTy::Array { elem: a, .. }) => sub(*elem, a, subst),
             (TyKind::Named(d), CTy::Named(a)) => d == a,
             (TyKind::Apply { def, args }, CTy::Apply(a_def, a_args)) => {
