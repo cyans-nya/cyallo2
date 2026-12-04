@@ -29,8 +29,8 @@ fn function(asm: Assembler, registers: u32) -> Function {
 #[test]
 fn operands_are_narrow_unless_one_does_not_fit() {
     let mut asm = Assembler::new();
-    asm.emit(Op::AddI64, &[Arg::Reg(0), Arg::Reg(1), Arg::Reg(2)]);
-    asm.emit(Op::AddI64, &[Arg::Reg(0), Arg::Reg(300), Arg::Reg(2)]);
+    asm.emit(Op::MathAddI64, &[Arg::Reg(0), Arg::Reg(1), Arg::Reg(2)]);
+    asm.emit(Op::MathAddI64, &[Arg::Reg(0), Arg::Reg(300), Arg::Reg(2)]);
     asm.load(0, 100_000);
     asm.load(0, u64::MAX >> 1);
     asm.emit(Op::BrRet, &[]);
@@ -41,10 +41,10 @@ fn operands_are_narrow_unless_one_does_not_fit() {
     assert_eq!(
         widths,
         [
-            (Op::AddI64, Width::Narrow),
-            (Op::AddI64, Width::Wide16),
-            (Op::Imm, Width::Wide32),
-            (Op::Const, Width::Narrow),
+            (Op::MathAddI64, Width::Narrow),
+            (Op::MathAddI64, Width::Wide16),
+            (Op::MoveImm, Width::Wide32),
+            (Op::MoveConst, Width::Narrow),
             (Op::BrRet, Width::Narrow),
         ]
     );
@@ -66,7 +66,7 @@ fn a_long_jump_widens_until_it_fits() {
     asm.emit(Op::Br, &[Arg::Target(end)]);
     // 100 four-byte instructions: more than a signed byte can jump.
     for _ in 0..100 {
-        asm.emit(Op::AddI64, &[Arg::Reg(0), Arg::Reg(0), Arg::Reg(0)]);
+        asm.emit(Op::MathAddI64, &[Arg::Reg(0), Arg::Reg(0), Arg::Reg(0)]);
     }
     asm.bind(end);
     asm.emit(Op::BrRet, &[]);
@@ -97,7 +97,7 @@ fn the_verifier_rejects_what_the_interpreter_would_trust() {
     assert_eq!(
         check(
             &|a| {
-                a.emit(Op::Mov, &[Arg::Reg(0), Arg::Reg(5)]);
+                a.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(5)]);
                 a.emit(Op::BrRet, &[]);
             },
             2
@@ -106,7 +106,7 @@ fn the_verifier_rejects_what_the_interpreter_would_trust() {
     );
     // The code runs off its end.
     assert_eq!(
-        check(&|a| a.emit(Op::Mov, &[Arg::Reg(0), Arg::Reg(0)]), 1),
+        check(&|a| a.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(0)]), 1),
         Err(VerifyErrorKind::FallsOff)
     );
     // A `loop` that jumps forward.
@@ -163,11 +163,11 @@ fn the_text_form() {
     let mut asm = Assembler::new();
     let done = asm.label();
     asm.load(2, 0);
-    asm.emit(Op::LtS, &[Arg::Reg(2), Arg::Reg(1), Arg::Reg(2)]);
-    asm.emit(Op::BrTrue, &[Arg::Reg(2), Arg::Target(done)]);
-    asm.emit(Op::NegI64, &[Arg::Reg(1), Arg::Reg(1)]);
+    asm.emit(Op::CmpLtI64, &[Arg::Reg(2), Arg::Reg(1), Arg::Reg(2)]);
+    asm.emit(Op::BrIf, &[Arg::Reg(2), Arg::Target(done)]);
+    asm.emit(Op::MathNegI64, &[Arg::Reg(1), Arg::Reg(1)]);
     asm.bind(done);
-    asm.emit(Op::Mov, &[Arg::Reg(0), Arg::Reg(1)]);
+    asm.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(1)]);
     asm.emit(Op::BrRet, &[]);
     let mut f = function(asm, 3);
     f.name = "abs".to_owned();
@@ -179,11 +179,11 @@ fn the_text_form() {
     assert_eq!(
         disasm::module(&module),
         "fn abs (registers 3, returns 1, params 1)
-  0000  imm         r2, 0
-  0003  lt.s        r2, r1, r2
-  0007  br.true     r2, -> 0013
-  0010  neg.i64     r1, r1
-  0013  mov         r0, r1
+  0000  move.imm          r2, 0
+  0003  cmp.lt.i64        r2, r1, r2
+  0007  br.if             r2, -> 0013
+  0010  math.neg.i64      r1, r1
+  0013  move.reg          r0, r1
   0016  br.ret
 "
     );
@@ -193,8 +193,8 @@ fn the_text_form() {
 fn sizes_and_lengths_are_not_negative() {
     let check = |size: i64| {
         let mut asm = Assembler::new();
-        asm.emit(Op::Area, &[Arg::Reg(0), Arg::Imm(0)]);
-        asm.emit(Op::Copy, &[Arg::Reg(0), Arg::Reg(0), Arg::Imm(size)]);
+        asm.emit(Op::AddrFrame, &[Arg::Reg(0), Arg::Imm(0)]);
+        asm.emit(Op::MemCopy, &[Arg::Reg(0), Arg::Reg(0), Arg::Imm(size)]);
         asm.emit(Op::BrRet, &[]);
         let module = Module {
             functions: vec![function(asm, 1)],
@@ -204,4 +204,12 @@ fn sizes_and_lengths_are_not_negative() {
     };
     assert_eq!(check(8), Ok(()));
     assert_eq!(check(-8), Err(VerifyErrorKind::Negative));
+}
+
+#[test]
+fn every_name_fits_its_column() {
+    for op in Op::ALL {
+        let widest = format!("{}.w32", op.mnemonic());
+        assert!(widest.len() < disasm::NAME_COLUMN, "{widest}");
+    }
 }

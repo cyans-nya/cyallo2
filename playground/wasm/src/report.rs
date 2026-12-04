@@ -510,16 +510,16 @@ mod tests {
               fn collected(s: gc string) -> gc string { s }",
             Entry::File,
         );
-        assert!(report.contains("neg.i64"), "{report}");
+        assert!(report.contains("math.neg.i64"), "{report}");
         // An enum's tag is switched on; a generic routine runs per type.
         assert!(report.contains("br.case"), "{report}");
         assert!(report.contains(r#""name":"top[i64]""#), "{report}");
         // An array is indexed in the frame area, a slice by its length,
         // and text is cut on a character's boundary; a `gc` value isn't
         // lowered yet.
-        assert!(report.contains("index"), "{report}");
-        assert!(report.contains("index.len"), "{report}");
-        assert!(report.contains("boundary"), "{report}");
+        assert!(report.contains("addr.elem.n"), "{report}");
+        assert!(report.contains("addr.elem "), "{report}");
+        assert!(report.contains("trap.char"), "{report}");
         assert!(
             report.contains("`collected` isn't lowered to bytecode yet"),
             "{report}"

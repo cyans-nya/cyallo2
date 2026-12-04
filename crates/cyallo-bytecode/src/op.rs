@@ -1,14 +1,21 @@
 //! The instruction set: every opcode, its operands and its name.
 //!
 //! Instructions are typed and take three operands where they compute
-//! (Q39.2): `add.i64 r3, r1, r2` writes `r1 + r2` to `r3`. Registers hold
+//! (Q39.2): `math.add.i64 r3, r1, r2` writes `r1 + r2` to `r3`. Registers hold
 //! scalars of at most 8 bytes (Q39.7). A signed integer is kept
 //! sign-extended to 64 bits and an unsigned one zero-extended, so equality,
 //! the bitwise operations and 64-bit moves need no type, and only
 //! arithmetic that can overflow, shifts, ordering and conversions do.
 //!
-//! Every instruction that moves the program counter anywhere but to the
-//! next instruction starts with `br`.
+//! Every name is `domain.action`, then a variant when there is one: what
+//! kind of thing it does, what it does, and to which type (Q39.15).
+//! `addr` works out an address and touches no memory, `mem` reads and
+//! writes bytes, `math` and `bits` compute, `cmp` compares, `conv`
+//! changes type, `trap` traps unless something holds, and `move` puts a
+//! value in a register. Every instruction that moves the program counter
+//! anywhere but to the next instruction is in `br`, except `trap`, which
+//! stops and has no domain. There is no `nop`: bytecode is never patched
+//! in place (Q39.4), so nothing needs filling.
 
 /// What one operand of an instruction is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,7 +49,7 @@ impl OperandKind {
 macro_rules! opcodes {
     ($d:tt $( $(#[$doc:meta])* $name:ident = $text:literal ( $($kind:ident),* ); )*) => {
         /// Calls the macro `callback` with every opcode's name, in
-        /// encoding order: `callback! { Nop Mov Imm .. }`. The interpreter
+        /// encoding order: `callback! { MoveReg MoveImm .. }`. The interpreter
         /// builds its handler tables from it.
         #[macro_export]
         macro_rules! with_opcodes {
@@ -80,191 +87,189 @@ macro_rules! opcodes {
 }
 
 opcodes! { $
-    /// Does nothing.
-    Nop = "nop" ();
     /// `dst = src`.
-    Mov = "mov" (Reg, Reg);
+    MoveReg = "move.reg" (Reg, Reg);
     /// `dst = imm`, sign-extended.
-    Imm = "imm" (Reg, Imm);
+    MoveImm = "move.imm" (Reg, Imm);
     /// `dst = constants[index]`, the raw 64 bits.
-    Const = "const" (Reg, Const);
+    MoveConst = "move.const" (Reg, Const);
     /// `dst = the address of byte `offset` of the frame's area`, where
     /// values that live in memory are kept (Q39.7).
-    Area = "area" (Reg, Imm);
+    AddrFrame = "addr.frame" (Reg, Imm);
     /// `dst = ptr + offset`: an address further into what `ptr` points to.
-    Offset = "offset" (Reg, Reg, Imm);
+    AddrOffset = "addr.offset" (Reg, Reg, Imm);
     /// `dst = memory[ptr + offset]`, as many bytes as the name says, sign-
     /// or zero-extended as a register holds them. Every address is checked
     /// to be in the frame area of this frame or one below it.
-    LoadI8 = "load.i8" (Reg, Reg, Imm);
-    LoadU8 = "load.u8" (Reg, Reg, Imm);
-    LoadI16 = "load.i16" (Reg, Reg, Imm);
-    LoadU16 = "load.u16" (Reg, Reg, Imm);
-    LoadI32 = "load.i32" (Reg, Reg, Imm);
-    LoadU32 = "load.u32" (Reg, Reg, Imm);
-    Load64 = "load.64" (Reg, Reg, Imm);
+    MemLoadI8 = "mem.load.i8" (Reg, Reg, Imm);
+    MemLoadU8 = "mem.load.u8" (Reg, Reg, Imm);
+    MemLoadI16 = "mem.load.i16" (Reg, Reg, Imm);
+    MemLoadU16 = "mem.load.u16" (Reg, Reg, Imm);
+    MemLoadI32 = "mem.load.i32" (Reg, Reg, Imm);
+    MemLoadU32 = "mem.load.u32" (Reg, Reg, Imm);
+    MemLoadI64 = "mem.load.i64" (Reg, Reg, Imm);
     /// `memory[ptr + offset] = src`, its low bytes as the name says.
-    Store8 = "store.8" (Reg, Imm, Reg);
-    Store16 = "store.16" (Reg, Imm, Reg);
-    Store32 = "store.32" (Reg, Imm, Reg);
-    Store64 = "store.64" (Reg, Imm, Reg);
+    MemStoreI8 = "mem.store.i8" (Reg, Imm, Reg);
+    MemStoreI16 = "mem.store.i16" (Reg, Imm, Reg);
+    MemStoreI32 = "mem.store.i32" (Reg, Imm, Reg);
+    MemStoreI64 = "mem.store.i64" (Reg, Imm, Reg);
     /// `memory[dst..dst + size] = memory[src..src + size]`; the two may
     /// overlap.
-    Copy = "copy" (Reg, Reg, Imm);
+    MemCopy = "mem.copy" (Reg, Reg, Imm);
     /// Repeats the first `size` bytes at `ptr` until `count` copies of
     /// them lie in a row: `[x; count]` once `x` is written.
-    Splat = "splat" (Reg, Imm, Imm);
+    MemFill = "mem.fill" (Reg, Imm, Imm);
     /// `dst = ptr + index * stride`: the address of an array's element,
     /// trapping when `index` is not below `len`.
-    Index = "index" (Reg, Reg, Reg, Imm, Imm);
-    /// `dst = ptr + index * stride`, as `index` but with the length in a
+    AddrElemN = "addr.elem.n" (Reg, Reg, Reg, Imm, Imm);
+    /// `dst = ptr + index * stride`, as `addr.elem.n` but with the length in a
     /// register: a slice's element.
-    IndexLen = "index.len" (Reg, Reg, Reg, Reg, Imm);
+    AddrElem = "addr.elem" (Reg, Reg, Reg, Reg, Imm);
     /// Traps unless `start <= end <= len`: a range of a slice, checked.
-    Bounds = "bounds" (Reg, Reg, Reg);
+    TrapRange = "trap.range" (Reg, Reg, Reg);
     /// `dst = ptr + index * stride`, unchecked: where a range of a slice
-    /// starts, once `bounds` has checked it.
-    Advance = "advance" (Reg, Reg, Reg, Imm);
+    /// starts, once `trap.range` has checked it.
+    AddrStep = "addr.step" (Reg, Reg, Reg, Imm);
     /// Traps unless `index` is `len` or the byte at `ptr + index` starts
-    /// a character: where `&utf8` text is cut, once `bounds` has checked
+    /// a character: where `&utf8` text is cut, once `trap.range` has checked
     /// it.
-    Boundary = "boundary" (Reg, Reg, Reg);
+    TrapChar = "trap.char" (Reg, Reg, Reg);
 
     /// Signed and unsigned arithmetic, trapping on overflow (Q17.3) and on
     /// a zero divisor.
-    AddI8 = "add.i8" (Reg, Reg, Reg);
-    AddI16 = "add.i16" (Reg, Reg, Reg);
-    AddI32 = "add.i32" (Reg, Reg, Reg);
-    AddI64 = "add.i64" (Reg, Reg, Reg);
-    AddU8 = "add.u8" (Reg, Reg, Reg);
-    AddU16 = "add.u16" (Reg, Reg, Reg);
-    AddU32 = "add.u32" (Reg, Reg, Reg);
-    AddU64 = "add.u64" (Reg, Reg, Reg);
-    SubI8 = "sub.i8" (Reg, Reg, Reg);
-    SubI16 = "sub.i16" (Reg, Reg, Reg);
-    SubI32 = "sub.i32" (Reg, Reg, Reg);
-    SubI64 = "sub.i64" (Reg, Reg, Reg);
-    SubU8 = "sub.u8" (Reg, Reg, Reg);
-    SubU16 = "sub.u16" (Reg, Reg, Reg);
-    SubU32 = "sub.u32" (Reg, Reg, Reg);
-    SubU64 = "sub.u64" (Reg, Reg, Reg);
-    MulI8 = "mul.i8" (Reg, Reg, Reg);
-    MulI16 = "mul.i16" (Reg, Reg, Reg);
-    MulI32 = "mul.i32" (Reg, Reg, Reg);
-    MulI64 = "mul.i64" (Reg, Reg, Reg);
-    MulU8 = "mul.u8" (Reg, Reg, Reg);
-    MulU16 = "mul.u16" (Reg, Reg, Reg);
-    MulU32 = "mul.u32" (Reg, Reg, Reg);
-    MulU64 = "mul.u64" (Reg, Reg, Reg);
-    DivI8 = "div.i8" (Reg, Reg, Reg);
-    DivI16 = "div.i16" (Reg, Reg, Reg);
-    DivI32 = "div.i32" (Reg, Reg, Reg);
-    DivI64 = "div.i64" (Reg, Reg, Reg);
-    DivU8 = "div.u8" (Reg, Reg, Reg);
-    DivU16 = "div.u16" (Reg, Reg, Reg);
-    DivU32 = "div.u32" (Reg, Reg, Reg);
-    DivU64 = "div.u64" (Reg, Reg, Reg);
-    RemI8 = "rem.i8" (Reg, Reg, Reg);
-    RemI16 = "rem.i16" (Reg, Reg, Reg);
-    RemI32 = "rem.i32" (Reg, Reg, Reg);
-    RemI64 = "rem.i64" (Reg, Reg, Reg);
-    RemU8 = "rem.u8" (Reg, Reg, Reg);
-    RemU16 = "rem.u16" (Reg, Reg, Reg);
-    RemU32 = "rem.u32" (Reg, Reg, Reg);
-    RemU64 = "rem.u64" (Reg, Reg, Reg);
+    MathAddI8 = "math.add.i8" (Reg, Reg, Reg);
+    MathAddI16 = "math.add.i16" (Reg, Reg, Reg);
+    MathAddI32 = "math.add.i32" (Reg, Reg, Reg);
+    MathAddI64 = "math.add.i64" (Reg, Reg, Reg);
+    MathAddU8 = "math.add.u8" (Reg, Reg, Reg);
+    MathAddU16 = "math.add.u16" (Reg, Reg, Reg);
+    MathAddU32 = "math.add.u32" (Reg, Reg, Reg);
+    MathAddU64 = "math.add.u64" (Reg, Reg, Reg);
+    MathSubI8 = "math.sub.i8" (Reg, Reg, Reg);
+    MathSubI16 = "math.sub.i16" (Reg, Reg, Reg);
+    MathSubI32 = "math.sub.i32" (Reg, Reg, Reg);
+    MathSubI64 = "math.sub.i64" (Reg, Reg, Reg);
+    MathSubU8 = "math.sub.u8" (Reg, Reg, Reg);
+    MathSubU16 = "math.sub.u16" (Reg, Reg, Reg);
+    MathSubU32 = "math.sub.u32" (Reg, Reg, Reg);
+    MathSubU64 = "math.sub.u64" (Reg, Reg, Reg);
+    MathMulI8 = "math.mul.i8" (Reg, Reg, Reg);
+    MathMulI16 = "math.mul.i16" (Reg, Reg, Reg);
+    MathMulI32 = "math.mul.i32" (Reg, Reg, Reg);
+    MathMulI64 = "math.mul.i64" (Reg, Reg, Reg);
+    MathMulU8 = "math.mul.u8" (Reg, Reg, Reg);
+    MathMulU16 = "math.mul.u16" (Reg, Reg, Reg);
+    MathMulU32 = "math.mul.u32" (Reg, Reg, Reg);
+    MathMulU64 = "math.mul.u64" (Reg, Reg, Reg);
+    MathDivI8 = "math.div.i8" (Reg, Reg, Reg);
+    MathDivI16 = "math.div.i16" (Reg, Reg, Reg);
+    MathDivI32 = "math.div.i32" (Reg, Reg, Reg);
+    MathDivI64 = "math.div.i64" (Reg, Reg, Reg);
+    MathDivU8 = "math.div.u8" (Reg, Reg, Reg);
+    MathDivU16 = "math.div.u16" (Reg, Reg, Reg);
+    MathDivU32 = "math.div.u32" (Reg, Reg, Reg);
+    MathDivU64 = "math.div.u64" (Reg, Reg, Reg);
+    MathRemI8 = "math.rem.i8" (Reg, Reg, Reg);
+    MathRemI16 = "math.rem.i16" (Reg, Reg, Reg);
+    MathRemI32 = "math.rem.i32" (Reg, Reg, Reg);
+    MathRemI64 = "math.rem.i64" (Reg, Reg, Reg);
+    MathRemU8 = "math.rem.u8" (Reg, Reg, Reg);
+    MathRemU16 = "math.rem.u16" (Reg, Reg, Reg);
+    MathRemU32 = "math.rem.u32" (Reg, Reg, Reg);
+    MathRemU64 = "math.rem.u64" (Reg, Reg, Reg);
     /// `dst = -src`, trapping on overflow.
-    NegI8 = "neg.i8" (Reg, Reg);
-    NegI16 = "neg.i16" (Reg, Reg);
-    NegI32 = "neg.i32" (Reg, Reg);
-    NegI64 = "neg.i64" (Reg, Reg);
+    MathNegI8 = "math.neg.i8" (Reg, Reg);
+    MathNegI16 = "math.neg.i16" (Reg, Reg);
+    MathNegI32 = "math.neg.i32" (Reg, Reg);
+    MathNegI64 = "math.neg.i64" (Reg, Reg);
 
     /// Bitwise operations on the 64 bits; for `bool`, the logical ones.
-    And = "and" (Reg, Reg, Reg);
-    Or = "or" (Reg, Reg, Reg);
-    Xor = "xor" (Reg, Reg, Reg);
+    BitsAnd = "bits.and" (Reg, Reg, Reg);
+    BitsOr = "bits.or" (Reg, Reg, Reg);
+    BitsXor = "bits.xor" (Reg, Reg, Reg);
     /// `dst = !src` for a signed integer: sign-extended stays sign-extended.
-    NotS = "not.s" (Reg, Reg);
+    BitsNotI64 = "bits.not.i64" (Reg, Reg);
     /// `dst = !src` for an unsigned integer, kept within its width.
-    NotU8 = "not.u8" (Reg, Reg);
-    NotU16 = "not.u16" (Reg, Reg);
-    NotU32 = "not.u32" (Reg, Reg);
-    NotU64 = "not.u64" (Reg, Reg);
+    BitsNotU8 = "bits.not.u8" (Reg, Reg);
+    BitsNotU16 = "bits.not.u16" (Reg, Reg);
+    BitsNotU32 = "bits.not.u32" (Reg, Reg);
+    BitsNotU64 = "bits.not.u64" (Reg, Reg);
     /// `dst = !src` for a `bool`.
-    NotBool = "not.bool" (Reg, Reg);
+    BitsNotBool = "bits.not.bool" (Reg, Reg);
     /// Shifts, trapping when the amount is not below the width.
-    ShlI8 = "shl.i8" (Reg, Reg, Reg);
-    ShlI16 = "shl.i16" (Reg, Reg, Reg);
-    ShlI32 = "shl.i32" (Reg, Reg, Reg);
-    ShlI64 = "shl.i64" (Reg, Reg, Reg);
-    ShlU8 = "shl.u8" (Reg, Reg, Reg);
-    ShlU16 = "shl.u16" (Reg, Reg, Reg);
-    ShlU32 = "shl.u32" (Reg, Reg, Reg);
-    ShlU64 = "shl.u64" (Reg, Reg, Reg);
-    ShrI8 = "shr.i8" (Reg, Reg, Reg);
-    ShrI16 = "shr.i16" (Reg, Reg, Reg);
-    ShrI32 = "shr.i32" (Reg, Reg, Reg);
-    ShrI64 = "shr.i64" (Reg, Reg, Reg);
-    ShrU8 = "shr.u8" (Reg, Reg, Reg);
-    ShrU16 = "shr.u16" (Reg, Reg, Reg);
-    ShrU32 = "shr.u32" (Reg, Reg, Reg);
-    ShrU64 = "shr.u64" (Reg, Reg, Reg);
+    BitsShlI8 = "bits.shl.i8" (Reg, Reg, Reg);
+    BitsShlI16 = "bits.shl.i16" (Reg, Reg, Reg);
+    BitsShlI32 = "bits.shl.i32" (Reg, Reg, Reg);
+    BitsShlI64 = "bits.shl.i64" (Reg, Reg, Reg);
+    BitsShlU8 = "bits.shl.u8" (Reg, Reg, Reg);
+    BitsShlU16 = "bits.shl.u16" (Reg, Reg, Reg);
+    BitsShlU32 = "bits.shl.u32" (Reg, Reg, Reg);
+    BitsShlU64 = "bits.shl.u64" (Reg, Reg, Reg);
+    BitsShrI8 = "bits.shr.i8" (Reg, Reg, Reg);
+    BitsShrI16 = "bits.shr.i16" (Reg, Reg, Reg);
+    BitsShrI32 = "bits.shr.i32" (Reg, Reg, Reg);
+    BitsShrI64 = "bits.shr.i64" (Reg, Reg, Reg);
+    BitsShrU8 = "bits.shr.u8" (Reg, Reg, Reg);
+    BitsShrU16 = "bits.shr.u16" (Reg, Reg, Reg);
+    BitsShrU32 = "bits.shr.u32" (Reg, Reg, Reg);
+    BitsShrU64 = "bits.shr.u64" (Reg, Reg, Reg);
 
     /// Comparisons, giving a `bool`. Equality of integers, `bool` and
     /// `char` compares the 64 bits; `>` and `>=` swap their operands.
-    Eq = "eq" (Reg, Reg, Reg);
-    Ne = "ne" (Reg, Reg, Reg);
-    LtS = "lt.s" (Reg, Reg, Reg);
-    LeS = "le.s" (Reg, Reg, Reg);
-    LtU = "lt.u" (Reg, Reg, Reg);
-    LeU = "le.u" (Reg, Reg, Reg);
-    EqF32 = "eq.f32" (Reg, Reg, Reg);
-    NeF32 = "ne.f32" (Reg, Reg, Reg);
-    LtF32 = "lt.f32" (Reg, Reg, Reg);
-    LeF32 = "le.f32" (Reg, Reg, Reg);
-    EqF64 = "eq.f64" (Reg, Reg, Reg);
-    NeF64 = "ne.f64" (Reg, Reg, Reg);
-    LtF64 = "lt.f64" (Reg, Reg, Reg);
-    LeF64 = "le.f64" (Reg, Reg, Reg);
+    CmpEq = "cmp.eq" (Reg, Reg, Reg);
+    CmpNe = "cmp.ne" (Reg, Reg, Reg);
+    CmpLtI64 = "cmp.lt.i64" (Reg, Reg, Reg);
+    CmpLeI64 = "cmp.le.i64" (Reg, Reg, Reg);
+    CmpLtU64 = "cmp.lt.u64" (Reg, Reg, Reg);
+    CmpLeU64 = "cmp.le.u64" (Reg, Reg, Reg);
+    CmpEqF32 = "cmp.eq.f32" (Reg, Reg, Reg);
+    CmpNeF32 = "cmp.ne.f32" (Reg, Reg, Reg);
+    CmpLtF32 = "cmp.lt.f32" (Reg, Reg, Reg);
+    CmpLeF32 = "cmp.le.f32" (Reg, Reg, Reg);
+    CmpEqF64 = "cmp.eq.f64" (Reg, Reg, Reg);
+    CmpNeF64 = "cmp.ne.f64" (Reg, Reg, Reg);
+    CmpLtF64 = "cmp.lt.f64" (Reg, Reg, Reg);
+    CmpLeF64 = "cmp.le.f64" (Reg, Reg, Reg);
 
     /// Floating-point arithmetic, IEEE 754.
-    AddF32 = "add.f32" (Reg, Reg, Reg);
-    SubF32 = "sub.f32" (Reg, Reg, Reg);
-    MulF32 = "mul.f32" (Reg, Reg, Reg);
-    DivF32 = "div.f32" (Reg, Reg, Reg);
-    RemF32 = "rem.f32" (Reg, Reg, Reg);
-    NegF32 = "neg.f32" (Reg, Reg);
-    AddF64 = "add.f64" (Reg, Reg, Reg);
-    SubF64 = "sub.f64" (Reg, Reg, Reg);
-    MulF64 = "mul.f64" (Reg, Reg, Reg);
-    DivF64 = "div.f64" (Reg, Reg, Reg);
-    RemF64 = "rem.f64" (Reg, Reg, Reg);
-    NegF64 = "neg.f64" (Reg, Reg);
+    MathAddF32 = "math.add.f32" (Reg, Reg, Reg);
+    MathSubF32 = "math.sub.f32" (Reg, Reg, Reg);
+    MathMulF32 = "math.mul.f32" (Reg, Reg, Reg);
+    MathDivF32 = "math.div.f32" (Reg, Reg, Reg);
+    MathRemF32 = "math.rem.f32" (Reg, Reg, Reg);
+    MathNegF32 = "math.neg.f32" (Reg, Reg);
+    MathAddF64 = "math.add.f64" (Reg, Reg, Reg);
+    MathSubF64 = "math.sub.f64" (Reg, Reg, Reg);
+    MathMulF64 = "math.mul.f64" (Reg, Reg, Reg);
+    MathDivF64 = "math.div.f64" (Reg, Reg, Reg);
+    MathRemF64 = "math.rem.f64" (Reg, Reg, Reg);
+    MathNegF64 = "math.neg.f64" (Reg, Reg);
 
     /// `x as T` to a narrower integer: cut to the width and kept
-    /// sign- or zero-extended. A 64-bit target needs only `mov`.
-    WrapI8 = "wrap.i8" (Reg, Reg);
-    WrapI16 = "wrap.i16" (Reg, Reg);
-    WrapI32 = "wrap.i32" (Reg, Reg);
-    WrapU8 = "wrap.u8" (Reg, Reg);
-    WrapU16 = "wrap.u16" (Reg, Reg);
-    WrapU32 = "wrap.u32" (Reg, Reg);
+    /// sign- or zero-extended. A 64-bit target needs only `move.reg`.
+    ConvWrapI8 = "conv.wrap.i8" (Reg, Reg);
+    ConvWrapI16 = "conv.wrap.i16" (Reg, Reg);
+    ConvWrapI32 = "conv.wrap.i32" (Reg, Reg);
+    ConvWrapU8 = "conv.wrap.u8" (Reg, Reg);
+    ConvWrapU16 = "conv.wrap.u16" (Reg, Reg);
+    ConvWrapU32 = "conv.wrap.u32" (Reg, Reg);
     /// An integer as a float, from a signed or an unsigned one.
-    SToF32 = "s.to.f32" (Reg, Reg);
-    UToF32 = "u.to.f32" (Reg, Reg);
-    SToF64 = "s.to.f64" (Reg, Reg);
-    UToF64 = "u.to.f64" (Reg, Reg);
+    ConvI64F32 = "conv.i64.f32" (Reg, Reg);
+    ConvU64F32 = "conv.u64.f32" (Reg, Reg);
+    ConvI64F64 = "conv.i64.f64" (Reg, Reg);
+    ConvU64F64 = "conv.u64.f64" (Reg, Reg);
     /// Between the two float widths.
-    F32ToF64 = "f32.to.f64" (Reg, Reg);
-    F64ToF32 = "f64.to.f32" (Reg, Reg);
+    ConvF32F64 = "conv.f32.f64" (Reg, Reg);
+    ConvF64F32 = "conv.f64.f32" (Reg, Reg);
     /// An `f64` as an integer, saturating as Rust's `as` does, `NaN` as 0.
-    F64ToI8 = "f64.to.i8" (Reg, Reg);
-    F64ToI16 = "f64.to.i16" (Reg, Reg);
-    F64ToI32 = "f64.to.i32" (Reg, Reg);
-    F64ToI64 = "f64.to.i64" (Reg, Reg);
-    F64ToU8 = "f64.to.u8" (Reg, Reg);
-    F64ToU16 = "f64.to.u16" (Reg, Reg);
-    F64ToU32 = "f64.to.u32" (Reg, Reg);
-    F64ToU64 = "f64.to.u64" (Reg, Reg);
+    ConvF64I8 = "conv.f64.i8" (Reg, Reg);
+    ConvF64I16 = "conv.f64.i16" (Reg, Reg);
+    ConvF64I32 = "conv.f64.i32" (Reg, Reg);
+    ConvF64I64 = "conv.f64.i64" (Reg, Reg);
+    ConvF64U8 = "conv.f64.u8" (Reg, Reg);
+    ConvF64U16 = "conv.f64.u16" (Reg, Reg);
+    ConvF64U32 = "conv.f64.u32" (Reg, Reg);
+    ConvF64U64 = "conv.f64.u64" (Reg, Reg);
 
     /// Jumps forward, or backward without counting a loop.
     Br = "br" (Target);
@@ -273,7 +278,7 @@ opcodes! { $
     /// and the stack check (Q39.9).
     BrLoop = "br.loop" (Target);
     /// Jumps if the `bool` is true.
-    BrTrue = "br.true" (Reg, Target);
+    BrIf = "br.if" (Reg, Target);
     /// Jumps to the case whose value the register holds, or to the table's
     /// `otherwise`.
     BrCase = "br.case" (Reg, Table);

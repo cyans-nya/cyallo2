@@ -7,7 +7,7 @@
 //! at the register holding that address. A scalar in memory is read and
 //! written at its own width; a value with registers moves to and from
 //! memory one scalar at a time, an enum's payload as its variant lays it
-//! out. A value that lives only in memory, as an array, moves by `copy`.
+//! out. A value that lives only in memory, as an array, moves by `mem.copy`.
 
 use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 
@@ -75,23 +75,23 @@ pub(super) enum Dir {
 /// The instruction that reads a scalar from memory.
 fn load_op(scalar: Scalar) -> Op {
     match scalar {
-        Scalar::I8 => Op::LoadI8,
-        Scalar::U8 | Scalar::Bool => Op::LoadU8,
-        Scalar::I16 => Op::LoadI16,
-        Scalar::U16 => Op::LoadU16,
-        Scalar::I32 => Op::LoadI32,
-        Scalar::U32 | Scalar::Char | Scalar::F32 => Op::LoadU32,
-        Scalar::I64 | Scalar::U64 | Scalar::F64 | Scalar::Word => Op::Load64,
+        Scalar::I8 => Op::MemLoadI8,
+        Scalar::U8 | Scalar::Bool => Op::MemLoadU8,
+        Scalar::I16 => Op::MemLoadI16,
+        Scalar::U16 => Op::MemLoadU16,
+        Scalar::I32 => Op::MemLoadI32,
+        Scalar::U32 | Scalar::Char | Scalar::F32 => Op::MemLoadU32,
+        Scalar::I64 | Scalar::U64 | Scalar::F64 | Scalar::Word => Op::MemLoadI64,
     }
 }
 
 /// The instruction that writes a scalar to memory.
 fn store_op(scalar: Scalar) -> Op {
     match scalar.bytes() {
-        1 => Op::Store8,
-        2 => Op::Store16,
-        4 => Op::Store32,
-        _ => Op::Store64,
+        1 => Op::MemStoreI8,
+        2 => Op::MemStoreI16,
+        4 => Op::MemStoreI32,
+        _ => Op::MemStoreI64,
     }
 }
 
@@ -242,7 +242,7 @@ impl BodyLowerer<'_, '_> {
                     let elem = if let (CTy::Slice(elem), Some(len)) = (&ty, len) {
                         let stride = types.mem(elem).map_err(Unlowered::Type)?.size;
                         self.asm.emit(
-                            Op::IndexLen,
+                            Op::AddrElem,
                             &[
                                 Arg::Reg(s),
                                 Arg::Reg(ptr),
@@ -255,7 +255,7 @@ impl BodyLowerer<'_, '_> {
                     } else {
                         let array = types.array(&ty).map_err(Unlowered::Type)?;
                         self.asm.emit(
-                            Op::Index,
+                            Op::AddrElemN,
                             &[
                                 Arg::Reg(s),
                                 Arg::Reg(ptr),
@@ -520,7 +520,7 @@ impl BodyLowerer<'_, '_> {
         }
         for i in 0..to_u32(count) {
             self.asm
-                .emit(Op::Mov, &[Arg::Reg(dst + i), Arg::Reg(src + i)]);
+                .emit(Op::MoveReg, &[Arg::Reg(dst + i), Arg::Reg(src + i)]);
         }
     }
 
@@ -530,7 +530,7 @@ impl BodyLowerer<'_, '_> {
             self.copy(dst, ptr, 1);
         } else {
             self.asm.emit(
-                Op::Offset,
+                Op::AddrOffset,
                 &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
             );
         }
@@ -589,7 +589,7 @@ impl BodyLowerer<'_, '_> {
         let to = self.address_register(ptr, offset);
         let from = self.address_register(from, from_offset);
         self.asm.emit(
-            Op::Copy,
+            Op::MemCopy,
             &[Arg::Reg(to), Arg::Reg(from), Arg::Imm(imm(size))],
         );
         Ok(())
@@ -620,7 +620,7 @@ impl BodyLowerer<'_, '_> {
                 if array.len > 1 && array.stride > 0 {
                     let at = self.address_register(ptr, offset);
                     self.asm.emit(
-                        Op::Splat,
+                        Op::MemFill,
                         &[
                             Arg::Reg(at),
                             Arg::Imm(imm(array.stride)),

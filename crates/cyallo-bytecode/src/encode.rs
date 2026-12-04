@@ -225,10 +225,10 @@ impl Assembler {
     pub fn load(&mut self, dst: u32, bits: u64) {
         let value = bits as i64;
         if Width::for_value(value, true).is_some() {
-            self.emit(Op::Imm, &[Arg::Reg(dst), Arg::Imm(value)]);
+            self.emit(Op::MoveImm, &[Arg::Reg(dst), Arg::Imm(value)]);
         } else {
             let index = self.constant(bits);
-            self.emit(Op::Const, &[Arg::Reg(dst), Arg::Const(index)]);
+            self.emit(Op::MoveConst, &[Arg::Reg(dst), Arg::Const(index)]);
         }
     }
 

@@ -33,18 +33,18 @@
 //! those bytes, and loads and stores through one are typed and checked. A
 //! result or parameter that has no registers is passed by address: the
 //! caller copies an argument into its area's scratch, and passes where its
-//! result is to go ([`call`]). An array's element is found by `index`,
+//! result is to go ([`call`]). An array's element is found by `addr.elem.n`,
 //! which checks the index against the length. A reference to a slice is
 //! two registers, the address and the length, and a slice's element is
-//! found by `index.len`, which checks against the length register, and a
-//! range of one is cut by `bounds` and `advance`.
+//! found by `addr.elem`, which checks against the length register, and a
+//! range of one is cut by `trap.range` and `addr.step`.
 //!
 //! **Text.** `&utf8` and `&utf16` are laid out as a slice's reference: the
 //! address of the first unit, and how many units. A text literal's units
 //! go in the module's read-only data, once for each distinct literal, and
-//! the literal is that address and length. `&utf8` is cut by `bounds`,
-//! `boundary` on each end, so a cut inside a character traps, and
-//! `advance`.
+//! the literal is that address and length. `&utf8` is cut by `trap.range`,
+//! `trap.char` on each end, so a cut inside a character traps, and
+//! `addr.step`.
 
 mod body;
 mod call;

@@ -547,7 +547,8 @@ impl BodyLowerer<'_, '_> {
         let mem = self.types.mem(&at.ty).map_err(Unlowered::Type)?;
         let slot = self.area_slot(mem);
         let built = self.scratch(1);
-        self.asm.emit(Op::Area, &[Arg::Reg(built), Arg::Imm(slot)]);
+        self.asm
+            .emit(Op::AddrFrame, &[Arg::Reg(built), Arg::Imm(slot)]);
         self.rvalue_in_memory(built, 0, &at.ty, rvalue)?;
         let built = At {
             loc: Loc::Mem {
@@ -567,7 +568,7 @@ impl BodyLowerer<'_, '_> {
         let Some(base) = self.base else {
             return Ok(());
         };
-        self.asm.emit(Op::Area, &[Arg::Reg(base), Arg::Imm(0)]);
+        self.asm.emit(Op::AddrFrame, &[Arg::Reg(base), Arg::Imm(0)]);
         for (i, &(first, _)) in incoming.iter().enumerate().skip(1) {
             if let Home::Area(offset) = self.homes[i] {
                 let ty = self.tys[i].clone();
@@ -772,22 +773,22 @@ impl BodyLowerer<'_, '_> {
             },
             (false, true) => {
                 let op = match (from.signed(), to) {
-                    (true, Scalar::F32) => Op::SToF32,
-                    (false, Scalar::F32) => Op::UToF32,
-                    (true, _) => Op::SToF64,
-                    (false, _) => Op::UToF64,
+                    (true, Scalar::F32) => Op::ConvI64F32,
+                    (false, Scalar::F32) => Op::ConvU64F32,
+                    (true, _) => Op::ConvI64F64,
+                    (false, _) => Op::ConvU64F64,
                 };
                 emit(&mut self.asm, op, dst, src);
             }
             (true, true) => match (from, to) {
-                (Scalar::F32, Scalar::F64) => emit(&mut self.asm, Op::F32ToF64, dst, src),
-                (Scalar::F64, Scalar::F32) => emit(&mut self.asm, Op::F64ToF32, dst, src),
+                (Scalar::F32, Scalar::F64) => emit(&mut self.asm, Op::ConvF32F64, dst, src),
+                (Scalar::F64, Scalar::F32) => emit(&mut self.asm, Op::ConvF64F32, dst, src),
                 _ => self.copy(dst, src, 1),
             },
             (true, false) => {
                 let op = f64_to_int(to).ok_or(Unlowered::Cast)?;
                 if from == Scalar::F32 {
-                    emit(&mut self.asm, Op::F32ToF64, dst, src);
+                    emit(&mut self.asm, Op::ConvF32F64, dst, src);
                     emit(&mut self.asm, op, dst, dst);
                 } else {
                     emit(&mut self.asm, op, dst, src);
@@ -881,7 +882,7 @@ impl BodyLowerer<'_, '_> {
             .scalar()
             .ok_or(Unlowered::Rvalue("a `match` on a compound value"))?;
         if scalar == Scalar::Bool {
-            // One `br.true`: to where `true` goes, then on to where `false`
+            // One `br.if`: to where `true` goes, then on to where `false`
             // goes.
             let to = |value: u128| {
                 targets
@@ -891,7 +892,7 @@ impl BodyLowerer<'_, '_> {
             };
             let (yes, no) = (to(1), to(0));
             self.asm.emit(
-                Op::BrTrue,
+                Op::BrIf,
                 &[Arg::Reg(value.first), Arg::Target(self.labels[yes.index()])],
             );
             self.goto(block, no);

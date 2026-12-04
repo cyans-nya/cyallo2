@@ -91,12 +91,14 @@ impl BodyLowerer<'_, '_> {
                     _ => return Err(Unlowered::Callee("`index` of something not a slice")),
                 };
                 let (start, end) = self.range_ends(&args[1], len)?;
-                self.asm
-                    .emit(Op::Bounds, &[Arg::Reg(start), Arg::Reg(end), Arg::Reg(len)]);
+                self.asm.emit(
+                    Op::TrapRange,
+                    &[Arg::Reg(start), Arg::Reg(end), Arg::Reg(len)],
+                );
                 if text {
                     for at in [start, end] {
                         self.asm.emit(
-                            Op::Boundary,
+                            Op::TrapChar,
                             &[Arg::Reg(slice.first), Arg::Reg(at), Arg::Reg(len)],
                         );
                     }
@@ -105,7 +107,7 @@ impl BodyLowerer<'_, '_> {
                 // registers.
                 let part = self.scratch(FAT_REF.len());
                 self.asm.emit(
-                    Op::Advance,
+                    Op::AddrStep,
                     &[
                         Arg::Reg(part),
                         Arg::Reg(slice.first),
@@ -246,7 +248,8 @@ impl BodyLowerer<'_, '_> {
     fn pass_copy(&mut self, reg: u32, arg: &Operand, ty: &CTy) -> Result<(), Unlowered> {
         let mem = self.types.mem(ty).map_err(Unlowered::Type)?;
         let slot = self.area_slot(mem);
-        self.asm.emit(Op::Area, &[Arg::Reg(reg), Arg::Imm(slot)]);
+        self.asm
+            .emit(Op::AddrFrame, &[Arg::Reg(reg), Arg::Imm(slot)]);
         match arg {
             Operand::Copy(place) | Operand::Move(place) => {
                 let src = self.place(place)?;

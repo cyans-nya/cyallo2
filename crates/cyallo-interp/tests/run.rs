@@ -600,17 +600,17 @@ fn the_data_is_read_but_never_written() {
     // r1 = 1, an address in the data.
     let read = assembled(0, |asm| {
         asm.load(1, 1);
-        asm.emit(Op::LoadU8, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
+        asm.emit(Op::MemLoadU8, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
     });
     let store = assembled(0, |asm| {
         asm.load(1, 1);
-        asm.emit(Op::Store8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(1)]);
+        asm.emit(Op::MemStoreI8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(1)]);
     });
     // Copies its area's first byte over the data's.
     let copy = assembled(16, |asm| {
-        asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+        asm.emit(Op::AddrFrame, &[Arg::Reg(1), Arg::Imm(0)]);
         asm.load(2, 0);
-        asm.emit(Op::Copy, &[Arg::Reg(2), Arg::Reg(1), Arg::Imm(1)]);
+        asm.emit(Op::MemCopy, &[Arg::Reg(2), Arg::Reg(1), Arg::Imm(1)]);
     });
     let module = Module {
         functions: vec![read, store, copy],
@@ -628,10 +628,16 @@ fn loads_and_stores_check_their_address() {
     // the area's end.
     let at = |offset: i64| {
         assembled(16, move |asm| {
-            asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+            asm.emit(Op::AddrFrame, &[Arg::Reg(1), Arg::Imm(0)]);
             asm.load(3, 7);
-            asm.emit(Op::Store64, &[Arg::Reg(1), Arg::Imm(offset), Arg::Reg(3)]);
-            asm.emit(Op::Load64, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(offset)]);
+            asm.emit(
+                Op::MemStoreI64,
+                &[Arg::Reg(1), Arg::Imm(offset), Arg::Reg(3)],
+            );
+            asm.emit(
+                Op::MemLoadI64,
+                &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(offset)],
+            );
         })
     };
     assert_eq!(
@@ -645,14 +651,14 @@ fn narrow_loads_extend_as_registers_hold_them() {
     // Store 0x1ff's low byte, then load it unsigned and signed.
     let load = |op: Op| {
         assembled(8, move |asm| {
-            asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+            asm.emit(Op::AddrFrame, &[Arg::Reg(1), Arg::Imm(0)]);
             asm.load(2, 0x1ff);
-            asm.emit(Op::Store8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2)]);
+            asm.emit(Op::MemStoreI8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2)]);
             asm.emit(op, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
         })
     };
     assert_eq!(
-        results(vec![load(Op::LoadU8), load(Op::LoadI8)]),
+        results(vec![load(Op::MemLoadU8), load(Op::MemLoadI8)]),
         vec![Ok(vec![0xff]), Ok(vec![u64::MAX])]
     );
 }
@@ -662,15 +668,15 @@ fn splat_copy_and_index_work_on_arrays() {
     // [5; 4] at 0, copied to 32; r0 = the element at index r2 of the copy.
     let element = |index: u64| {
         assembled(64, move |asm| {
-            asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+            asm.emit(Op::AddrFrame, &[Arg::Reg(1), Arg::Imm(0)]);
             asm.load(2, 5);
-            asm.emit(Op::Store64, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2)]);
-            asm.emit(Op::Splat, &[Arg::Reg(1), Arg::Imm(8), Arg::Imm(4)]);
-            asm.emit(Op::Area, &[Arg::Reg(3), Arg::Imm(32)]);
-            asm.emit(Op::Copy, &[Arg::Reg(3), Arg::Reg(1), Arg::Imm(32)]);
+            asm.emit(Op::MemStoreI64, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2)]);
+            asm.emit(Op::MemFill, &[Arg::Reg(1), Arg::Imm(8), Arg::Imm(4)]);
+            asm.emit(Op::AddrFrame, &[Arg::Reg(3), Arg::Imm(32)]);
+            asm.emit(Op::MemCopy, &[Arg::Reg(3), Arg::Reg(1), Arg::Imm(32)]);
             asm.load(2, index);
             asm.emit(
-                Op::Index,
+                Op::AddrElemN,
                 &[
                     Arg::Reg(3),
                     Arg::Reg(3),
@@ -679,7 +685,7 @@ fn splat_copy_and_index_work_on_arrays() {
                     Arg::Imm(4),
                 ],
             );
-            asm.emit(Op::Load64, &[Arg::Reg(0), Arg::Reg(3), Arg::Imm(0)]);
+            asm.emit(Op::MemLoadI64, &[Arg::Reg(0), Arg::Reg(3), Arg::Imm(0)]);
         })
     };
     assert_eq!(
@@ -696,10 +702,10 @@ fn bounds_and_advance_cut_a_slice() {
             asm.load(1, start);
             asm.load(2, end);
             asm.load(3, 3);
-            asm.emit(Op::Bounds, &[Arg::Reg(1), Arg::Reg(2), Arg::Reg(3)]);
+            asm.emit(Op::TrapRange, &[Arg::Reg(1), Arg::Reg(2), Arg::Reg(3)]);
             asm.load(3, 16);
             asm.emit(
-                Op::Advance,
+                Op::AddrStep,
                 &[Arg::Reg(0), Arg::Reg(3), Arg::Reg(1), Arg::Imm(8)],
             );
         })
@@ -724,7 +730,7 @@ fn index_len_checks_a_length_in_a_register() {
             asm.load(2, index);
             asm.load(3, 3);
             asm.emit(
-                Op::IndexLen,
+                Op::AddrElem,
                 &[
                     Arg::Reg(0),
                     Arg::Reg(1),

@@ -255,14 +255,13 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         };
     }
     match op {
-        Op::Nop => {}
-        Op::Mov => unary!(|x| x),
-        Op::Imm => set(cx, fp, operand!(0), signed::<W>(cx, ip, 1) as u64),
-        Op::Const => {
+        Op::MoveReg => unary!(|x| x),
+        Op::MoveImm => set(cx, fp, operand!(0), signed::<W>(cx, ip, 1) as u64),
+        Op::MoveConst => {
             let value = cx.function.constants[operand!(1)];
             set(cx, fp, operand!(0), value);
         }
-        Op::Area => {
+        Op::AddrFrame => {
             let at = cx.area_base as u64;
             set(
                 cx,
@@ -271,7 +270,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
                 at.wrapping_add_signed(signed::<W>(cx, ip, 1)),
             );
         }
-        Op::Offset => {
+        Op::AddrOffset => {
             let pointer = get(cx, fp, operand!(1));
             set(
                 cx,
@@ -280,26 +279,26 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
                 pointer.wrapping_add_signed(signed::<W>(cx, ip, 2)),
             );
         }
-        Op::LoadI8 => load!(1, |b| i8::from_le_bytes(b).to_reg()),
-        Op::LoadU8 => load!(1, |b| u8::from_le_bytes(b).to_reg()),
-        Op::LoadI16 => load!(2, |b| i16::from_le_bytes(b).to_reg()),
-        Op::LoadU16 => load!(2, |b| u16::from_le_bytes(b).to_reg()),
-        Op::LoadI32 => load!(4, |b| i32::from_le_bytes(b).to_reg()),
-        Op::LoadU32 => load!(4, |b| u32::from_le_bytes(b).to_reg()),
-        Op::Load64 => load!(8, u64::from_le_bytes),
-        Op::Store8 => store!(|x| (x as u8).to_le_bytes()),
-        Op::Store16 => store!(|x| (x as u16).to_le_bytes()),
-        Op::Store32 => store!(|x| (x as u32).to_le_bytes()),
-        Op::Store64 => store!(|x| x.to_le_bytes()),
-        Op::Copy => {
+        Op::MemLoadI8 => load!(1, |b| i8::from_le_bytes(b).to_reg()),
+        Op::MemLoadU8 => load!(1, |b| u8::from_le_bytes(b).to_reg()),
+        Op::MemLoadI16 => load!(2, |b| i16::from_le_bytes(b).to_reg()),
+        Op::MemLoadU16 => load!(2, |b| u16::from_le_bytes(b).to_reg()),
+        Op::MemLoadI32 => load!(4, |b| i32::from_le_bytes(b).to_reg()),
+        Op::MemLoadU32 => load!(4, |b| u32::from_le_bytes(b).to_reg()),
+        Op::MemLoadI64 => load!(8, u64::from_le_bytes),
+        Op::MemStoreI8 => store!(|x| (x as u8).to_le_bytes()),
+        Op::MemStoreI16 => store!(|x| (x as u16).to_le_bytes()),
+        Op::MemStoreI32 => store!(|x| (x as u32).to_le_bytes()),
+        Op::MemStoreI64 => store!(|x| x.to_le_bytes()),
+        Op::MemCopy => {
             let (dst, src) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
             try_trap!(cx.copy(dst, src, operand!(2)));
         }
-        Op::Splat => {
+        Op::MemFill => {
             let pointer = get(cx, fp, operand!(0));
             try_trap!(cx.splat(pointer, operand!(1), operand!(2)));
         }
-        Op::Index => {
+        Op::AddrElemN => {
             let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
             if index >= operand!(4) as u64 {
                 trap!(Trap::OutOfBounds);
@@ -307,18 +306,18 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let at = pointer.wrapping_add(index.wrapping_mul(operand!(3) as u64));
             set(cx, fp, operand!(0), at);
         }
-        Op::Bounds => {
+        Op::TrapRange => {
             let (start, end) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
             if start > end || end > get(cx, fp, operand!(2)) {
                 trap!(Trap::OutOfBounds);
             }
         }
-        Op::Advance => {
+        Op::AddrStep => {
             let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
             let at = pointer.wrapping_add(index.wrapping_mul(operand!(3) as u64));
             set(cx, fp, operand!(0), at);
         }
-        Op::Boundary => {
+        Op::TrapChar => {
             let (pointer, index) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
             if index != get(cx, fp, operand!(2)) {
                 match cx.address(pointer.wrapping_add(index), 0, 1) {
@@ -330,7 +329,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
                 }
             }
         }
-        Op::IndexLen => {
+        Op::AddrElem => {
             let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
             if index >= get(cx, fp, operand!(3)) {
                 trap!(Trap::OutOfBounds);
@@ -338,127 +337,127 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let at = pointer.wrapping_add(index.wrapping_mul(operand!(4) as u64));
             set(cx, fp, operand!(0), at);
         }
-        Op::AddI8 => int!(i8, add),
-        Op::AddI16 => int!(i16, add),
-        Op::AddI32 => int!(i32, add),
-        Op::AddI64 => int!(i64, add),
-        Op::AddU8 => int!(u8, add),
-        Op::AddU16 => int!(u16, add),
-        Op::AddU32 => int!(u32, add),
-        Op::AddU64 => int!(u64, add),
-        Op::SubI8 => int!(i8, sub),
-        Op::SubI16 => int!(i16, sub),
-        Op::SubI32 => int!(i32, sub),
-        Op::SubI64 => int!(i64, sub),
-        Op::SubU8 => int!(u8, sub),
-        Op::SubU16 => int!(u16, sub),
-        Op::SubU32 => int!(u32, sub),
-        Op::SubU64 => int!(u64, sub),
-        Op::MulI8 => int!(i8, mul),
-        Op::MulI16 => int!(i16, mul),
-        Op::MulI32 => int!(i32, mul),
-        Op::MulI64 => int!(i64, mul),
-        Op::MulU8 => int!(u8, mul),
-        Op::MulU16 => int!(u16, mul),
-        Op::MulU32 => int!(u32, mul),
-        Op::MulU64 => int!(u64, mul),
-        Op::DivI8 => div!(i8, div),
-        Op::DivI16 => div!(i16, div),
-        Op::DivI32 => div!(i32, div),
-        Op::DivI64 => div!(i64, div),
-        Op::DivU8 => div!(u8, div),
-        Op::DivU16 => div!(u16, div),
-        Op::DivU32 => div!(u32, div),
-        Op::DivU64 => div!(u64, div),
-        Op::RemI8 => div!(i8, rem),
-        Op::RemI16 => div!(i16, rem),
-        Op::RemI32 => div!(i32, rem),
-        Op::RemI64 => div!(i64, rem),
-        Op::RemU8 => div!(u8, rem),
-        Op::RemU16 => div!(u16, rem),
-        Op::RemU32 => div!(u32, rem),
-        Op::RemU64 => div!(u64, rem),
-        Op::NegI8 => neg!(i8),
-        Op::NegI16 => neg!(i16),
-        Op::NegI32 => neg!(i32),
-        Op::NegI64 => neg!(i64),
-        Op::And => binary!(|x, y| x & y),
-        Op::Or => binary!(|x, y| x | y),
-        Op::Xor => binary!(|x, y| x ^ y),
-        Op::NotS | Op::NotU64 => unary!(|x| !x),
-        Op::NotU8 => unary!(|x| u64::from(!(x as u8))),
-        Op::NotU16 => unary!(|x| u64::from(!(x as u16))),
-        Op::NotU32 => unary!(|x| u64::from(!(x as u32))),
-        Op::NotBool => unary!(|x| u64::from(x == 0)),
-        Op::ShlI8 => shift!(i8, shl),
-        Op::ShlI16 => shift!(i16, shl),
-        Op::ShlI32 => shift!(i32, shl),
-        Op::ShlI64 => shift!(i64, shl),
-        Op::ShlU8 => shift!(u8, shl),
-        Op::ShlU16 => shift!(u16, shl),
-        Op::ShlU32 => shift!(u32, shl),
-        Op::ShlU64 => shift!(u64, shl),
-        Op::ShrI8 => shift!(i8, shr),
-        Op::ShrI16 => shift!(i16, shr),
-        Op::ShrI32 => shift!(i32, shr),
-        Op::ShrI64 => shift!(i64, shr),
-        Op::ShrU8 => shift!(u8, shr),
-        Op::ShrU16 => shift!(u16, shr),
-        Op::ShrU32 => shift!(u32, shr),
-        Op::ShrU64 => shift!(u64, shr),
-        Op::Eq => binary!(|x, y| u64::from(x == y)),
-        Op::Ne => binary!(|x, y| u64::from(x != y)),
-        Op::LtS => binary!(|x, y| u64::from((x as i64) < (y as i64))),
-        Op::LeS => binary!(|x, y| u64::from((x as i64) <= (y as i64))),
-        Op::LtU => binary!(|x, y| u64::from(x < y)),
-        Op::LeU => binary!(|x, y| u64::from(x <= y)),
-        Op::EqF32 => binary!(|x, y| u64::from(f32_of(x) == f32_of(y))),
-        Op::NeF32 => binary!(|x, y| u64::from(f32_of(x) != f32_of(y))),
-        Op::LtF32 => binary!(|x, y| u64::from(f32_of(x) < f32_of(y))),
-        Op::LeF32 => binary!(|x, y| u64::from(f32_of(x) <= f32_of(y))),
-        Op::EqF64 => binary!(|x, y| u64::from(f64_of(x) == f64_of(y))),
-        Op::NeF64 => binary!(|x, y| u64::from(f64_of(x) != f64_of(y))),
-        Op::LtF64 => binary!(|x, y| u64::from(f64_of(x) < f64_of(y))),
-        Op::LeF64 => binary!(|x, y| u64::from(f64_of(x) <= f64_of(y))),
-        Op::AddF32 => binary!(|x, y| f32_reg(f32_of(x) + f32_of(y))),
-        Op::SubF32 => binary!(|x, y| f32_reg(f32_of(x) - f32_of(y))),
-        Op::MulF32 => binary!(|x, y| f32_reg(f32_of(x) * f32_of(y))),
-        Op::DivF32 => binary!(|x, y| f32_reg(f32_of(x) / f32_of(y))),
-        Op::RemF32 => binary!(|x, y| f32_reg(f32_of(x) % f32_of(y))),
-        Op::NegF32 => unary!(|x| f32_reg(-f32_of(x))),
-        Op::AddF64 => binary!(|x, y| (f64_of(x) + f64_of(y)).to_bits()),
-        Op::SubF64 => binary!(|x, y| (f64_of(x) - f64_of(y)).to_bits()),
-        Op::MulF64 => binary!(|x, y| (f64_of(x) * f64_of(y)).to_bits()),
-        Op::DivF64 => binary!(|x, y| (f64_of(x) / f64_of(y)).to_bits()),
-        Op::RemF64 => binary!(|x, y| (f64_of(x) % f64_of(y)).to_bits()),
-        Op::NegF64 => unary!(|x| (-f64_of(x)).to_bits()),
-        Op::WrapI8 => unary!(|x| (x as i8).to_reg()),
-        Op::WrapI16 => unary!(|x| (x as i16).to_reg()),
-        Op::WrapI32 => unary!(|x| (x as i32).to_reg()),
-        Op::WrapU8 => unary!(|x| (x as u8).to_reg()),
-        Op::WrapU16 => unary!(|x| (x as u16).to_reg()),
-        Op::WrapU32 => unary!(|x| (x as u32).to_reg()),
-        Op::SToF32 => unary!(|x| f32_reg(x as i64 as f32)),
-        Op::UToF32 => unary!(|x| f32_reg(x as f32)),
-        Op::SToF64 => unary!(|x| (x as i64 as f64).to_bits()),
-        Op::UToF64 => unary!(|x| (x as f64).to_bits()),
-        Op::F32ToF64 => unary!(|x| f64::from(f32_of(x)).to_bits()),
-        Op::F64ToF32 => unary!(|x| f32_reg(f64_of(x) as f32)),
-        Op::F64ToI8 => unary!(|x| (f64_of(x) as i8).to_reg()),
-        Op::F64ToI16 => unary!(|x| (f64_of(x) as i16).to_reg()),
-        Op::F64ToI32 => unary!(|x| (f64_of(x) as i32).to_reg()),
-        Op::F64ToI64 => unary!(|x| (f64_of(x) as i64).to_reg()),
-        Op::F64ToU8 => unary!(|x| (f64_of(x) as u8).to_reg()),
-        Op::F64ToU16 => unary!(|x| (f64_of(x) as u16).to_reg()),
-        Op::F64ToU32 => unary!(|x| (f64_of(x) as u32).to_reg()),
-        Op::F64ToU64 => unary!(|x| (f64_of(x) as u64).to_reg()),
+        Op::MathAddI8 => int!(i8, add),
+        Op::MathAddI16 => int!(i16, add),
+        Op::MathAddI32 => int!(i32, add),
+        Op::MathAddI64 => int!(i64, add),
+        Op::MathAddU8 => int!(u8, add),
+        Op::MathAddU16 => int!(u16, add),
+        Op::MathAddU32 => int!(u32, add),
+        Op::MathAddU64 => int!(u64, add),
+        Op::MathSubI8 => int!(i8, sub),
+        Op::MathSubI16 => int!(i16, sub),
+        Op::MathSubI32 => int!(i32, sub),
+        Op::MathSubI64 => int!(i64, sub),
+        Op::MathSubU8 => int!(u8, sub),
+        Op::MathSubU16 => int!(u16, sub),
+        Op::MathSubU32 => int!(u32, sub),
+        Op::MathSubU64 => int!(u64, sub),
+        Op::MathMulI8 => int!(i8, mul),
+        Op::MathMulI16 => int!(i16, mul),
+        Op::MathMulI32 => int!(i32, mul),
+        Op::MathMulI64 => int!(i64, mul),
+        Op::MathMulU8 => int!(u8, mul),
+        Op::MathMulU16 => int!(u16, mul),
+        Op::MathMulU32 => int!(u32, mul),
+        Op::MathMulU64 => int!(u64, mul),
+        Op::MathDivI8 => div!(i8, div),
+        Op::MathDivI16 => div!(i16, div),
+        Op::MathDivI32 => div!(i32, div),
+        Op::MathDivI64 => div!(i64, div),
+        Op::MathDivU8 => div!(u8, div),
+        Op::MathDivU16 => div!(u16, div),
+        Op::MathDivU32 => div!(u32, div),
+        Op::MathDivU64 => div!(u64, div),
+        Op::MathRemI8 => div!(i8, rem),
+        Op::MathRemI16 => div!(i16, rem),
+        Op::MathRemI32 => div!(i32, rem),
+        Op::MathRemI64 => div!(i64, rem),
+        Op::MathRemU8 => div!(u8, rem),
+        Op::MathRemU16 => div!(u16, rem),
+        Op::MathRemU32 => div!(u32, rem),
+        Op::MathRemU64 => div!(u64, rem),
+        Op::MathNegI8 => neg!(i8),
+        Op::MathNegI16 => neg!(i16),
+        Op::MathNegI32 => neg!(i32),
+        Op::MathNegI64 => neg!(i64),
+        Op::BitsAnd => binary!(|x, y| x & y),
+        Op::BitsOr => binary!(|x, y| x | y),
+        Op::BitsXor => binary!(|x, y| x ^ y),
+        Op::BitsNotI64 | Op::BitsNotU64 => unary!(|x| !x),
+        Op::BitsNotU8 => unary!(|x| u64::from(!(x as u8))),
+        Op::BitsNotU16 => unary!(|x| u64::from(!(x as u16))),
+        Op::BitsNotU32 => unary!(|x| u64::from(!(x as u32))),
+        Op::BitsNotBool => unary!(|x| u64::from(x == 0)),
+        Op::BitsShlI8 => shift!(i8, shl),
+        Op::BitsShlI16 => shift!(i16, shl),
+        Op::BitsShlI32 => shift!(i32, shl),
+        Op::BitsShlI64 => shift!(i64, shl),
+        Op::BitsShlU8 => shift!(u8, shl),
+        Op::BitsShlU16 => shift!(u16, shl),
+        Op::BitsShlU32 => shift!(u32, shl),
+        Op::BitsShlU64 => shift!(u64, shl),
+        Op::BitsShrI8 => shift!(i8, shr),
+        Op::BitsShrI16 => shift!(i16, shr),
+        Op::BitsShrI32 => shift!(i32, shr),
+        Op::BitsShrI64 => shift!(i64, shr),
+        Op::BitsShrU8 => shift!(u8, shr),
+        Op::BitsShrU16 => shift!(u16, shr),
+        Op::BitsShrU32 => shift!(u32, shr),
+        Op::BitsShrU64 => shift!(u64, shr),
+        Op::CmpEq => binary!(|x, y| u64::from(x == y)),
+        Op::CmpNe => binary!(|x, y| u64::from(x != y)),
+        Op::CmpLtI64 => binary!(|x, y| u64::from((x as i64) < (y as i64))),
+        Op::CmpLeI64 => binary!(|x, y| u64::from((x as i64) <= (y as i64))),
+        Op::CmpLtU64 => binary!(|x, y| u64::from(x < y)),
+        Op::CmpLeU64 => binary!(|x, y| u64::from(x <= y)),
+        Op::CmpEqF32 => binary!(|x, y| u64::from(f32_of(x) == f32_of(y))),
+        Op::CmpNeF32 => binary!(|x, y| u64::from(f32_of(x) != f32_of(y))),
+        Op::CmpLtF32 => binary!(|x, y| u64::from(f32_of(x) < f32_of(y))),
+        Op::CmpLeF32 => binary!(|x, y| u64::from(f32_of(x) <= f32_of(y))),
+        Op::CmpEqF64 => binary!(|x, y| u64::from(f64_of(x) == f64_of(y))),
+        Op::CmpNeF64 => binary!(|x, y| u64::from(f64_of(x) != f64_of(y))),
+        Op::CmpLtF64 => binary!(|x, y| u64::from(f64_of(x) < f64_of(y))),
+        Op::CmpLeF64 => binary!(|x, y| u64::from(f64_of(x) <= f64_of(y))),
+        Op::MathAddF32 => binary!(|x, y| f32_reg(f32_of(x) + f32_of(y))),
+        Op::MathSubF32 => binary!(|x, y| f32_reg(f32_of(x) - f32_of(y))),
+        Op::MathMulF32 => binary!(|x, y| f32_reg(f32_of(x) * f32_of(y))),
+        Op::MathDivF32 => binary!(|x, y| f32_reg(f32_of(x) / f32_of(y))),
+        Op::MathRemF32 => binary!(|x, y| f32_reg(f32_of(x) % f32_of(y))),
+        Op::MathNegF32 => unary!(|x| f32_reg(-f32_of(x))),
+        Op::MathAddF64 => binary!(|x, y| (f64_of(x) + f64_of(y)).to_bits()),
+        Op::MathSubF64 => binary!(|x, y| (f64_of(x) - f64_of(y)).to_bits()),
+        Op::MathMulF64 => binary!(|x, y| (f64_of(x) * f64_of(y)).to_bits()),
+        Op::MathDivF64 => binary!(|x, y| (f64_of(x) / f64_of(y)).to_bits()),
+        Op::MathRemF64 => binary!(|x, y| (f64_of(x) % f64_of(y)).to_bits()),
+        Op::MathNegF64 => unary!(|x| (-f64_of(x)).to_bits()),
+        Op::ConvWrapI8 => unary!(|x| (x as i8).to_reg()),
+        Op::ConvWrapI16 => unary!(|x| (x as i16).to_reg()),
+        Op::ConvWrapI32 => unary!(|x| (x as i32).to_reg()),
+        Op::ConvWrapU8 => unary!(|x| (x as u8).to_reg()),
+        Op::ConvWrapU16 => unary!(|x| (x as u16).to_reg()),
+        Op::ConvWrapU32 => unary!(|x| (x as u32).to_reg()),
+        Op::ConvI64F32 => unary!(|x| f32_reg(x as i64 as f32)),
+        Op::ConvU64F32 => unary!(|x| f32_reg(x as f32)),
+        Op::ConvI64F64 => unary!(|x| (x as i64 as f64).to_bits()),
+        Op::ConvU64F64 => unary!(|x| (x as f64).to_bits()),
+        Op::ConvF32F64 => unary!(|x| f64::from(f32_of(x)).to_bits()),
+        Op::ConvF64F32 => unary!(|x| f32_reg(f64_of(x) as f32)),
+        Op::ConvF64I8 => unary!(|x| (f64_of(x) as i8).to_reg()),
+        Op::ConvF64I16 => unary!(|x| (f64_of(x) as i16).to_reg()),
+        Op::ConvF64I32 => unary!(|x| (f64_of(x) as i32).to_reg()),
+        Op::ConvF64I64 => unary!(|x| (f64_of(x) as i64).to_reg()),
+        Op::ConvF64U8 => unary!(|x| (f64_of(x) as u8).to_reg()),
+        Op::ConvF64U16 => unary!(|x| (f64_of(x) as u16).to_reg()),
+        Op::ConvF64U32 => unary!(|x| (f64_of(x) as u32).to_reg()),
+        Op::ConvF64U64 => unary!(|x| (f64_of(x) as u64).to_reg()),
         Op::Br => jump!(signed::<W>(cx, ip, 0)),
         Op::BrLoop => {
             let back = signed::<W>(cx, ip, 0);
             try_trap!(cx.charge(back.unsigned_abs() as usize));
             jump!(back);
         }
-        Op::BrTrue => {
+        Op::BrIf => {
             if get(cx, fp, operand!(0)) != 0 {
                 jump!(signed::<W>(cx, ip, 1));
             }
