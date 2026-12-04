@@ -35,7 +35,7 @@ mod ty;
 use cyallo_air::program::FileId;
 use cyallo_air::{Analysis, Program};
 
-pub use error::{Access, Behind, BuildError, Change, LoanKind, MirError};
+pub use error::{Access, Behind, BuildError, Change, LoanKind, MirError, RegionName};
 pub use mir::{Body, BodyId, BodyOwner};
 
 /// The MIR of a program, and the problems found building and checking it.

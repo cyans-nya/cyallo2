@@ -13,12 +13,12 @@ fn problems(source: &str) -> Vec<String> {
 }
 
 /// Asserts that `source` has exactly the problems `expected`.
-fn rejects(source: &str, expected: &[&str]) {
+pub(crate) fn rejects(source: &str, expected: &[&str]) {
     assert_eq!(problems(source), expected, "for:\n{source}");
 }
 
 /// Asserts that `source` has no problem.
-fn accepts(source: &str) {
+pub(crate) fn accepts(source: &str) {
     rejects(source, &[]);
 }
 
@@ -103,7 +103,7 @@ fn a_value_must_outlive_its_borrows() {
     );
     // B1.7 in step 1: what is returned holds every point, and after.
     rejects(
-        "fn f() -> &i64 { let x = 1i64; &x }",
+        "fn f(y: &i64) -> &i64 { let x = 1i64; &x }",
         &["`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope"],
     );
     // A call may store an argument's reference in a `&mut` argument.

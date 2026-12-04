@@ -4,7 +4,7 @@ The rules the borrow checker enforces, written before the code ([Q45](./open_que
 
 The checker runs on MIR, after move checking ([MIR, Checks](./design_note.md#checks)), in the order rustc's borrow checker runs ([dev guide: the borrow checker](https://rustc-dev-guide.rust-lang.org/borrow-check.html)). The rules are Rust's (Q32, Q33), checked NLL-style inside each body (Q37.1), with two changes: one rule closes Rust's implied-bounds hole (B0), and references into `gc` objects end at the next gc effect (Q34.1, B5).
 
-It is built in three steps (Q45.1): loans in a body (B1–B3), signatures (B4), the gc-effect rule (B5). **Step 1 is built** (`crates/cyallo-mir/src/borrows/`), with the limits its notes below give; steps 2 and 3 are not.
+It is built in three steps (Q45.1): loans in a body (B1–B3), signatures (B4), the gc-effect rule (B5). **Step 1 is built** (`crates/cyallo-mir/src/borrows/`), and **step 2 is built but for B4.6 and B4.8's requirements**, with the limits the notes below give; step 3 is not.
 
 ## What it guarantees
 
@@ -47,7 +47,7 @@ The regions renumbered are:
 
 A routine type's own elided lifetimes stay bound (B4.5).
 
-*Step 1:* MIR doesn't type every temporary yet (an automatic `&self` has no type), so each local gets at most two variables: its **outer** region, if it is a reference, and one **inner** region for everything it holds or points to. A temporary with no type is a reference if `&` or another reference sets it. Merging regions only adds constraints, so this rejects more than B1.1 would, never less. Step 2 needs every position and types every temporary.
+*Built:* each local's regions are laid out as its type is, one variable per position, with a built type's arguments as its parts. MIR doesn't type every temporary yet (an automatic `&self` has no type): a temporary with no type is a reference if `&` or another reference sets it, and what it points to has the type of the borrowed place. A type MIR doesn't know, or that only a later stage can tell (`T::Item` in a body), is **opaque**: one variable for all its regions, related both ways to everything it meets. That only adds constraints, so it rejects more, never less. A generic `T` holds no region inside the body; its regions are its callers'.
 
 **B1.2. Constraints from types.** Wherever a value of type `S` flows into a place of type `T`, `S` must be a subtype of `T`. This applies to an assignment, an argument, a return value, a field of a record literal, and a capture. Relating the two types gives outlives constraints `'x: 'y`, by variance (B4.7):
 
@@ -59,7 +59,7 @@ A routine type's own elided lifetimes stay bound (B4.5).
 
 **B1.4. String literals and `'body`.** A string literal's reference has region `'body`. `'body` contains every point of the body, outlives no signature lifetime, and is outlived by none. Code that returns or stores the literal is rejected, as Q32.5 decided.
 
-**B1.5. Reborrows.** `&'r *q`, where `q: &'q T` or `&'q mut T`, adds `'q: 'r`. The same applies through every dereference in the borrowed place, outermost first, as in [NLL's reborrow constraints](https://rust-lang.github.io/rfcs/2094-nll.html#reborrow-constraints). Dereferencing a `gc` or `rc` pointer adds none; B5 covers those.
+**B1.5. Reborrows.** `&'r *q`, where `q: &'q T` or `&'q mut T`, adds `'q: 'r`. The same applies through each dereference in the borrowed place, outermost first, as far as the first `&` (not `&mut`), as in [NLL's reborrow constraints](https://rust-lang.github.io/rfcs/2094-nll.html#reborrow-constraints): what is behind a `&` can be copied out, so the path to it doesn't matter. Dereferencing a `gc` or `rc` pointer adds none; B5 covers those.
 
 **B1.6. Solving.** Each region variable's value is the smallest set that satisfies:
 
@@ -68,16 +68,11 @@ A routine type's own elided lifetimes stay bound (B4.5).
 
 `'x: 'y` means the value of `'x` contains the value of `'y`. Computing it through strongly connected components, as rustc does, is an implementation choice, not a rule.
 
-**B1.7. Universal regions.** After solving, a universal region `'a` that must contain `end('b)` is an error unless `'a: 'b` is a known fact (B4.3): "lifetime may not live long enough". In step 1, before signatures (Q45.1), every universal region from the signature counts as one region. Step 1 checks a body against itself, not against its signature.
+**B1.7. Universal regions.** After solving, a universal region `'a` that must contain `end('b)` is an error unless `'a: 'b` is a known fact (B4.3): "lifetime may not live long enough". Besides the facts of B4.3, every region from outside the body is known to outlive `'body`, since each holds every point of it.
 
-**B1.8. Calls in step 1.** Until B4.4, a call relates its arguments and result from what the signature's types say, without lifetimes:
+**B1.8. Calls with no signature.** A call goes through its callee's signature (B4.4), or a routine value's type (B4.5). One whose signature isn't known (an operator's method, an object's method, `Type::[..]`) is taken at its worst: the result may hold anything any argument holds, and a `&mut` argument may come to hold, and give, anything any other argument holds.
 
-- The result may hold anything any argument holds.
-- It may hold an argument's own reference only if its declared type names a region itself (a reference or a lifetime argument; a type parameter, `Self` or `T::Item` names none).
-- An argument that is a `&mut` to data holding references may store any other argument's references there, except an argument whose parameter is a reference with an elided lifetime, which nothing in the signature lets outlive the call.
-- A call whose callee isn't a known routine (a routine value, an operator, an object's method) is taken at its worst: the result may hold every argument's own reference.
-
-*Gap until step 2:* these rules trust the callee's signature, which step 1 doesn't check. A body that stores an elided-lifetime parameter in a `&mut` one (`proc f(out: &mut Vec(&i64), x: &i64) { out.push(x) }`) is accepted now, and B4 rejects it.
+*Step 1's rule,* which trusted signatures it didn't check, is gone: `proc f(out: &mut Vec(&i64), x: &i64) { out.push(x) }` is rejected (B1.7).
 
 ## B2. Loans and accesses
 
@@ -163,6 +158,8 @@ A closure's are its creator's plus its own (B4.8).
 
 Anything else elided in an output is an error that asks for a name.
 
+A `fn` or `proc` type's capture bound, what the closure it holds may borrow (Q32.4), is an elided lifetime too (Q45.5): in a parameter it is its own, in a result it follows rules 2 and 3, and where elision gives none (a field, or a result with several input lifetimes) the closure may borrow nothing. A lifetime elided in a field of a named type (`const S = record { r: &i64 }`) likewise holds nothing borrowed, so such a reference can't be made; a type that holds one takes a lifetime parameter (Q33.2). Inside a routine type, the elided lifetimes are bound in it (B4.5).
+
 **B4.3. Known facts.** A body knows:
 
 - **written** facts: `'b: 'a` in brackets, and a lifetime outlives itself;
@@ -184,6 +181,8 @@ An associated type that isn't normalized, such as `T::Item`, implies nothing. Ru
 - the return type must be a subtype of the destination;
 - every known fact of the callee, written and implied, becomes a constraint at the call (B0).
 
+The callee's generic parameters take their regions from the arguments: each is given fresh variables shaped like the first value it meets, and every value it meets is related to them. What only a later stage can tell (`Self::Item`) holds regions only of the types the call is given and of its named lifetimes, so it is related both ways to all of those: an `impl` can't put in an associated type a lifetime that its header doesn't name.
+
 **B4.5. Routine values.** When a routine becomes a value (`copy _2`, or passing `f` where a `fn(A) -> R` is expected), its lifetimes split into two kinds:
 
 - **Fixed** lifetimes: each one a known fact names (B4.3) is given a region variable there, and that fact is proven there.
@@ -194,9 +193,9 @@ A routine type `fn(A) -> R` therefore carries no facts, and its bound lifetimes 
 - each `A'` a subtype of `A` (parameters are contravariant);
 - `R` a subtype of `R'`.
 
-Since no fact names a bound lifetime, no fact can be lost by the coercion. cve-rs's function, `fn['a, 'b, T](&'a &'b (), &'b T) -> &'a T`, implies `'b: 'a`, so both lifetimes are fixed and the fact is proven when the value is made. Rust's early- and late-bound split is the same, except Rust leaves implied facts out of it.
+Relating two routine types makes the bound lifetimes of the supertype placeholders, universal regions no fact names, and those of the subtype fresh variables, as rustc does for higher-ranked subtyping. A call through a routine value gives its bound lifetimes fresh variables, with no facts; its result may hold what the value captured. Since no fact names a bound lifetime, no fact can be lost by the coercion. cve-rs's function, `fn['a, 'b, T](&'a &'b (), &'b T) -> &'a T`, implies `'b: 'a`, so both lifetimes are fixed and the fact is proven when the value is made. Rust's early- and late-bound split is the same, except Rust leaves implied facts out of it.
 
-**B4.6. Trait impls.**
+**B4.6. Trait impls.** *Not built yet.*
 - An `impl`'s method may assume only the facts the trait's method gives, with the `impl`'s types in place. A method that needs more is rejected. Its own implied facts don't count beyond the trait's.
 - Choosing an `impl` proves the facts its header implies, wherever it is chosen.
 
@@ -219,6 +218,8 @@ Since no fact names a bound lifetime, no fact can be lost by the coercion. cve-r
 - a closure coerced to a routine type proves its requirements there (B0).
 
 A `proc` closure's `&x` and `&mut x` captures are loans made where it is written. A `fn` closure copies plain data, so it holds references only if it copies one.
+
+*Built, without requirements:* inside a closure's body, each capture is a universal region of its own, and its parameters' lifetimes are its callers'. Nothing is passed up yet, so a closure that needs one capture to outlive another, or a parameter to outlive a capture, is rejected. Its result is an ordinary local; where the closure is called, the result may hold what it captured.
 
 ## B5. The gc-effect rule
 
@@ -249,6 +250,8 @@ Rust's wording and labels, as moves already use (`` `v` is used after it was mov
 - `lifetime may not live long enough`
 - `` reference into a `gc` object used after a `proc` call ``
 
+A lifetime error names the regions as Rust does: a written lifetime by its name, an elided one by its position among the parameters (`'1`, `'2`). Its variants: `` a text literal lives only as long as this body, so it can't outlive `'a` `` (B1.4), `` `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing `` (Q45.5), `this routine isn't general enough for its type` (B4.5), and `missing lifetime` (B4.2). It is shown at the code that made the one region outlive the other.
+
 Each comes with three labels where they apply: where the loan was made, the conflicting access, and the loan's later use. *Built:* the error records all three (`MirError::Borrowed`'s `borrowed` and `later`), and is shown at the access, except "doesn't live long enough", which is shown at the borrow, as in Rust; the other two aren't drawn yet, as a move error's second place isn't. A place is named as written (`p.a`, `*r`); one with no name is "a temporary value". Mutability (B2.5) is reported as `` `x` is assigned twice, but isn't declared `mut` ``, `` `p.a` can't be assigned: `p` isn't declared `mut` `` and `` `*r` can't be assigned: it is behind a `&` reference ``.
 
 ## Assurance
@@ -263,6 +266,6 @@ Chosen with the rules (Q45.4):
    - closure requirements;
    - gc-effect cases.
 
-   Beside them, a suite that must be accepted: NLL's problem cases #1 and #2, and `v.push(v.len())`. Each test names the rule it exercises. *Step 1's,* in `crates/cyallo-mir/tests/mir/borrows.rs`: conflicts, overlap, storage ends, closures, drop check, two-phase misuse and `mut`; and every body of `core` checks clean. The holes that need signatures (cve-rs, #25860, #84591, #100051) come with step 2.
+   Beside them, a suite that must be accepted: NLL's problem cases #1 and #2, and `v.push(v.len())`. Each test names the rule it exercises. *Step 1's,* in `crates/cyallo-mir/tests/mir/borrows.rs`: conflicts, overlap, storage ends, closures, drop check, two-phase misuse and `mut`; and every body of `core` checks clean. *Step 2's,* in `crates/cyallo-mir/tests/mir/signatures.rs`: cve-rs and #25860 by a call, a routine value and a coercion; a body checked against its signature; written and implied facts; elision; variance from fields; Q45.5; closures. #84591 and #100051 come with B4.6.
 2. **Rules first.** This document. Each rule has an id; the code cites it, and a test names it.
 3. **Runtime cross-check.** A debug mode of the interpreter that tracks loans as they run, in the manner of Miri's stacked borrows. Programs the checker accepts are fuzzed under it, and any violation it finds is a checker bug. It needs its own short design: MIR's loans have to reach the bytecode as debug instructions. It is built after step 1.

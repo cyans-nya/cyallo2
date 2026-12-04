@@ -1,6 +1,6 @@
-//! What borrow checking asks of types (`docs/borrow_check.md`): which may
-//! hold references (B1.1), which have a destructor anywhere inside (B3.2),
-//! and which a drop leaves alone (B3.1).
+//! What borrow checking asks of types (`docs/borrow_check.md`) besides
+//! their regions: which have a destructor anywhere inside (B3.2), and
+//! which a drop leaves alone (B3.1).
 //!
 //! A type not known, or only known through its bounds (a generic `T`),
 //! may hold references and may have a destructor: the answers err towards
@@ -65,9 +65,7 @@ impl Destructors {
 pub(super) struct TypeFacts<'a> {
     pub types: Types<'a>,
     destructors: &'a Destructors,
-    holds: HashMap<TyId, bool>,
     destructor: HashMap<TyId, bool>,
-    invariant: HashMap<TyId, bool>,
 }
 
 impl<'a> TypeFacts<'a> {
@@ -75,41 +73,8 @@ impl<'a> TypeFacts<'a> {
         Self {
             types,
             destructors,
-            holds: HashMap::new(),
             destructor: HashMap::new(),
-            invariant: HashMap::new(),
         }
-    }
-
-    /// True if a value of type `ty` may hold a reference (B1.1).
-    pub fn holds_regions(&mut self, ty: TyId) -> bool {
-        if ty == TyId::NONE {
-            return true;
-        }
-        if let Some(&known) = self.holds.get(&ty) {
-            return known;
-        }
-        // A recursive type holds references only through its other parts.
-        self.holds.insert(ty, false);
-        let types = self.types;
-        let answer = match types.kind(ty) {
-            TyKind::Prim(_) | TyKind::Literal(_) => false,
-            // A routine value may be a closure that captured references.
-            TyKind::Ref { .. } | TyKind::Routine { .. } => true,
-            TyKind::Pointer { inner, .. } => self.holds_regions(*inner),
-            TyKind::Tuple(items) => items.iter().any(|&t| self.holds_regions(t)),
-            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.holds_regions(*elem),
-            TyKind::Apply { args, .. } => {
-                args.iter().any(|a| matches!(a, TyArg::Region(_)))
-                    || self.applied(ty, args, Self::holds_regions)
-            }
-            TyKind::Named(_) | TyKind::Shape { .. } | TyKind::Enum(_) => {
-                self.parts(ty, Self::holds_regions).unwrap_or(false)
-            }
-            _ => true,
-        };
-        self.holds.insert(ty, answer);
-        answer
     }
 
     /// True if `ty` has a destructor anywhere inside it (B3.2): a `Drop`
@@ -195,71 +160,6 @@ impl<'a> TypeFacts<'a> {
         }
         args.iter()
             .any(|a| matches!(a, TyArg::Ty(t) if test(self, *t)))
-    }
-
-    /// True if the references `ty` holds may sit where they can be written
-    /// through, so a value flowing in or out must keep exactly their
-    /// regions (B4.7): behind a `&mut`, in a `gc` or `rc` object, or in a
-    /// type not known.
-    pub fn invariant(&mut self, ty: TyId) -> bool {
-        if ty == TyId::NONE {
-            return true;
-        }
-        if let Some(&known) = self.invariant.get(&ty) {
-            return known;
-        }
-        self.invariant.insert(ty, false);
-        let types = self.types;
-        let answer = match types.kind(ty) {
-            TyKind::Prim(_) | TyKind::Literal(_) => false,
-            // A `proc` closure may hold a `&mut` it captured.
-            TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
-            TyKind::Ref {
-                mutable: true,
-                inner,
-                ..
-            }
-            | TyKind::Pointer { inner, .. } => self.holds_regions(*inner),
-            TyKind::Ref { inner, .. } => self.invariant(*inner),
-            TyKind::Tuple(items) => items.iter().any(|&t| self.invariant(t)),
-            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.invariant(*elem),
-            TyKind::Apply { args, .. } => self.applied(ty, args, Self::invariant),
-            TyKind::Named(_) | TyKind::Shape { .. } | TyKind::Enum(_) => {
-                self.parts(ty, Self::invariant).unwrap_or(false)
-            }
-            _ => true,
-        };
-        self.invariant.insert(ty, answer);
-        answer
-    }
-
-    /// True if a signature's type `ty` names a region itself: a reference,
-    /// or a lifetime argument. A type parameter, `Self` or `T::Item` names
-    /// none: the regions it holds come from the types it is given.
-    pub fn mentions_region(&self, ty: TyId) -> bool {
-        if ty == TyId::NONE {
-            return true;
-        }
-        match self.types.kind(ty) {
-            TyKind::Ref { .. } => true,
-            TyKind::Prim(_)
-            | TyKind::Literal(_)
-            | TyKind::Routine { .. }
-            | TyKind::Named(_)
-            | TyKind::Param { .. }
-            | TyKind::ConstParam { .. }
-            | TyKind::SelfTy
-            | TyKind::Deferred(..) => false,
-            TyKind::Pointer { inner, .. } => self.mentions_region(*inner),
-            TyKind::Tuple(items) => items.iter().any(|&t| self.mentions_region(t)),
-            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.mentions_region(*elem),
-            TyKind::Apply { args, .. } => args.iter().any(|a| match a {
-                TyArg::Region(_) => true,
-                TyArg::Ty(t) => self.mentions_region(*t),
-                TyArg::Value(_) => false,
-            }),
-            _ => true,
-        }
     }
 
     /// True if `ty` is a reference: `Some(mutable)`.

@@ -485,15 +485,15 @@ fn slices_are_cut_by_ranges() {
 
 #[test]
 fn slice_references_move_as_two_words() {
-    let source = "const S = record { xs: &[]i64, k: i64 };
-                  fn scaled(v: S) -> i64 { v.xs[1] * v.k }
+    let source = "fn S('a) -> type { record { xs: &'a []i64, k: i64 } }
+                  fn scaled(v: S('_)) -> i64 { v.xs[1] * v.k }
                   fn head(o: Option(&[]i64)) -> i64 {
                       match o { Option::Some(xs) => xs[0] + xs.len() as i64, Option::None => 0 }
                   }
                   fn pass(xs: &[]i64) -> &[]i64 { xs }
                   fn in_record() -> i64 {
                       let xs: [2]i64 = [40, 1];
-                      let v: S = .{ xs: pass(&xs), k: 5 };
+                      let v: S('_) = .{ xs: pass(&xs), k: 5 };
                       let w = &v;
                       scaled(S{ xs: w.xs, k: w.k })
                   }

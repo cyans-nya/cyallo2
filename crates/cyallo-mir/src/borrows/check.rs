@@ -7,7 +7,8 @@ use cyallo_air::program::Program;
 use cyallo_lexer::Span;
 
 use super::bits::BitSet;
-use super::regions::{Regions, Var, drop_acts};
+use super::liveness::drop_acts;
+use super::regions::{Regions, Var};
 use super::types::TypeFacts;
 use super::{At, Points, index_locals, operand_place, place_name, rvalue_operands};
 use crate::dataflow::{self, Flow, State};
@@ -487,8 +488,10 @@ impl Checker<'_, '_, '_> {
     fn later_use(&self, region: Var, point: usize, block: BlockId) -> Option<Span> {
         let vars: HashSet<Var> = self.regions.outlived_by(region).into_iter().collect();
         let keeps = |local: usize| {
-            let r = &self.regions.locals[local];
-            r.outer.iter().chain(&r.inner).any(|v| vars.contains(v))
+            self.regions.locals[local]
+                .vars
+                .iter()
+                .any(|v| vars.contains(v))
         };
         let spans = self.point_spans();
         let mut seen = HashSet::new();

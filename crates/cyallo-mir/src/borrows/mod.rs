@@ -1,22 +1,27 @@
-//! Borrow checking, step 1 of `docs/borrow_check.md` (Q45.1): loans and
-//! the accesses that conflict with them, inside each body (B1–B3).
+//! Borrow checking, steps 1 and 2 of `docs/borrow_check.md` (Q45.1):
+//! loans and the accesses that conflict with them inside each body
+//! (B1–B3), and signatures (B4).
 //!
-//! 1. [`regions`]: each local's references get region variables, related
-//!    by how values flow (B1.2) and by reborrows (B1.5), and each holds
-//!    the points where its local is live (B1.3). Solving gives each
-//!    region its points (B1.6).
+//! 1. [`regions`]: each local's regions are laid out as its type is
+//!    ([`rty`], [`layout`]); an argument's and the result's are the
+//!    signature's universal regions ([`sig`], B4.1). Values flowing
+//!    (B1.2), reborrows (B1.5) and calls through the callee's signature
+//!    (B4.4) relate them, and each holds the points where its local is
+//!    live ([`liveness`], B1.3). Solving gives each region its points
+//!    (B1.6), and a universal region that must outlive one it isn't known
+//!    to is reported (B1.7).
 //! 2. [`check`]: each `&` is a loan, in scope while its region holds the
 //!    point (B2.1); every access is checked against the loans in scope
 //!    (B2.3), with two-phase borrows (B2.6), drops (B3) and `mut`
 //!    (B2.5).
-//!
-//! Signatures come in step 2 (B4): until then every lifetime from outside
-//! the body counts as one region that holds every point, and a call
-//! relates its arguments and result as if any could borrow from any.
 
 mod bits;
 mod check;
+mod layout;
+mod liveness;
 mod regions;
+mod rty;
+mod sig;
 mod types;
 
 use cyallo_air::Analysis;
@@ -46,7 +51,9 @@ pub fn check(
     };
     let mut facts = types::TypeFacts::new(types, destructors);
     let points = Points::new(body);
-    let regions = regions::solve(body, &points, &mut facts);
+    let mut found = Vec::new();
+    let regions = regions::solve(program, body, &points, &mut facts, &mut found);
+    errors.extend(found);
     check::run(program, body, &points, &regions, &mut facts, errors);
 }
 

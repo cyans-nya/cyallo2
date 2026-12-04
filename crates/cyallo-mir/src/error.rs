@@ -65,6 +65,37 @@ pub enum Change {
     BorrowMut,
 }
 
+/// A region a lifetime error names (B1.7).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RegionName {
+    /// `'a`, from the signature.
+    Named(String),
+    /// An elided lifetime of a parameter, numbered from 1.
+    Elided(u32),
+    /// `'body`, what a text literal lives for (B1.4).
+    Body,
+    /// What a `fn` or `proc` value bounded by no lifetime may borrow:
+    /// nothing (Q45.5).
+    Owned,
+    /// What a closure captured under a name, inside its body.
+    Captured(String),
+    /// A lifetime a routine type leaves bound (B4.5).
+    Bound,
+}
+
+impl fmt::Display for RegionName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Named(name) => write!(f, "`{name}`"),
+            Self::Elided(n) => write!(f, "`'{n}`"),
+            Self::Body => write!(f, "this body"),
+            Self::Owned => write!(f, "every lifetime"),
+            Self::Captured(name) => write!(f, "the captured `{name}`"),
+            Self::Bound => write!(f, "a lifetime the routine type leaves free"),
+        }
+    }
+}
+
 /// A problem found while building or checking MIR.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MirError {
@@ -132,6 +163,26 @@ pub enum MirError {
         /// behind a `&`.
         base: Option<String>,
     },
+    /// A region from outside the body that must outlive another it isn't
+    /// known to (B1.7).
+    LifetimeTooShort {
+        /// The file.
+        file: FileId,
+        /// The code that needs it.
+        span: Span,
+        /// The region that must outlive `shorter`.
+        longer: RegionName,
+        /// The region it must outlive.
+        shorter: RegionName,
+    },
+    /// An elided lifetime of a result that no rule of elision gives one
+    /// (B4.2).
+    ElisionNeedsName {
+        /// The file.
+        file: FileId,
+        /// The routine.
+        span: Span,
+    },
     /// A `match` that doesn't cover every value.
     NonExhaustive {
         /// The file.
@@ -166,6 +217,8 @@ impl MirError {
             | Self::MoveOutOfBorrow { file, span, .. }
             | Self::Borrowed { file, span, .. }
             | Self::NotMutable { file, span, .. }
+            | Self::LifetimeTooShort { file, span, .. }
+            | Self::ElisionNeedsName { file, span }
             | Self::NonExhaustive { file, span, .. }
             | Self::RefutableLet { file, span, .. } => Some((file, span)),
         }
@@ -251,6 +304,43 @@ impl fmt::Display for MirError {
                     }
                 }
             }
+            Self::LifetimeTooShort {
+                longer: RegionName::Body,
+                shorter,
+                ..
+            } => write!(
+                f,
+                "a text literal lives only as long as this body, so it can't outlive {shorter}"
+            ),
+            Self::LifetimeTooShort {
+                longer: RegionName::Bound,
+                ..
+            }
+            | Self::LifetimeTooShort {
+                shorter: RegionName::Bound,
+                ..
+            } => write!(
+                f,
+                "this routine isn't general enough for its type: it needs lifetimes related that the type leaves free"
+            ),
+            Self::LifetimeTooShort {
+                longer,
+                shorter: RegionName::Owned,
+                ..
+            } => write!(
+                f,
+                "{longer} would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing"
+            ),
+            Self::LifetimeTooShort {
+                longer, shorter, ..
+            } => write!(
+                f,
+                "lifetime may not live long enough: {longer} must outlive {shorter}"
+            ),
+            Self::ElisionNeedsName { .. } => write!(
+                f,
+                "missing lifetime: elision gives the result's reference none, so it needs a name"
+            ),
             Self::NonExhaustive { missing, .. } => {
                 write!(f, "this `match` doesn't cover {}", patterns(missing))
             }

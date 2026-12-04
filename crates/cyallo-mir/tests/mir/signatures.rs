@@ -1,0 +1,167 @@
+//! Borrow checking, step 2 (`docs/borrow_check.md`, B0, B4): signatures.
+//! The known holes must be rejected, each with the rule that closes it;
+//! the rest must be accepted.
+
+use super::borrows::{accepts, rejects};
+
+/// cve-rs's function, after Rust's #25860: it may assume `'b: 'a`,
+/// which its first parameter implies.
+const EXTEND: &str = "fn extend['a, 'b, T](u: &'a &'b (), v: &'b T) -> &'a T { v }\n";
+
+#[test]
+fn a_body_is_checked_against_its_signature() {
+    // B1.7: a parameter returned for a lifetime it isn't known to outlive.
+    rejects(
+        "fn pick['a, 'b](x: &'a i64, y: &'b i64) -> &'a i64 { y }",
+        &["`y`: lifetime may not live long enough: `'b` must outlive `'a`"],
+    );
+    // B1.7, B1.8's gap: an elided lifetime stored where another lives.
+    rejects(
+        "proc f(out: &mut Vec(&i64), x: &i64) { out.push(x) }",
+        &["`out.push(x)`: lifetime may not live long enough: `'3` must outlive `'2`"],
+    );
+    // B4.7: what is behind a `&mut` is invariant.
+    rejects(
+        "proc f['a](x: &mut &'a i64, y: &i64) { *x = y; }",
+        &["`*x = y`: lifetime may not live long enough: `'2` must outlive `'a`"],
+    );
+    // B1.4: a text literal lives for its body.
+    rejects(
+        "fn f(x: &utf8) -> &utf8 { \"hi\" }",
+        &["`\"hi\"`: a text literal lives only as long as this body, so it can't outlive `'1`"],
+    );
+}
+
+#[test]
+fn known_facts_are_assumed() {
+    // B4.3: written.
+    accepts("fn pick['a, 'b: 'a](x: &'a i64, y: &'b i64) -> &'a i64 { y }");
+    // B4.3: implied by `&'a &'b i64`.
+    accepts("fn inner['a, 'b](x: &'a &'b i64) -> &'a i64 { *x }");
+    // B4.3: implied by a built type's field.
+    accepts(
+        "fn Holder('a, const T: type) -> type { record { r: &'a T } }\n\
+         fn get['a, 'b](h: &'a Holder('b, i64)) -> &'a i64 { h.r }",
+    );
+}
+
+#[test]
+fn elision_follows_rusts_rules() {
+    // B4.2, rule 2: the one input lifetime.
+    accepts("fn f(x: &i64) -> &i64 { x }");
+    // B4.2, rule 3: `self`'s.
+    accepts(
+        "fn Pair() -> type { record { a: i64, b: i64 } }\n\
+         impl Pair() { fn a(&self, other: &i64) -> &i64 { &self.a } }",
+    );
+    // B4.2: no rule gives one.
+    rejects(
+        "fn f(x: &i64, y: &i64) -> &i64 { x }",
+        &[
+            "`fn f(x: &i64, y: &i64) -> &i64 { x }`: missing lifetime: elision gives the result's reference none, so it needs a name",
+        ],
+    );
+}
+
+#[test]
+fn every_fact_assumed_is_proven_where_used() {
+    // B0, B4.4: a call proves `'b: 'a`.
+    rejects(
+        &format!(
+            "{EXTEND}proc bad['l, 's](unit: &'l &'l (), x: &'s i64, out: &mut Vec(&'l i64)) {{ out.push(extend(unit, x)) }}"
+        ),
+        &["`extend(unit, x)`: lifetime may not live long enough: `'s` must outlive `'l`"],
+    );
+    // B0, B4.5: so does making the routine a value, which fixes the
+    // lifetimes that fact names.
+    rejects(
+        &format!(
+            "{EXTEND}proc bad['l, 's](unit: &'l &'l (), x: &'s i64, out: &mut Vec(&'l i64)) {{ let f = extend; out.push(f(unit, x)) }}"
+        ),
+        &["`f(unit, x)`: lifetime may not live long enough: `'s` must outlive `'l`"],
+    );
+    // B4.5, #25860: a routine type leaves its lifetimes free, so the fact
+    // can't be lost by coercing to one.
+    rejects(
+        &format!(
+            "{EXTEND}proc bad['l, 's](unit: &'l &'l (), x: &'s i64, out: &mut Vec(&'l i64)) {{ let f: fn(&&(), &i64) -> &i64 = extend; out.push(f(unit, x)) }}"
+        ),
+        &[
+            "`extend`: this routine isn't general enough for its type: it needs lifetimes related that the type leaves free",
+            "`f(unit, x)`: lifetime may not live long enough: `'s` must outlive `'l`",
+        ],
+    );
+    // B4.5: a routine whose signature has no facts is general.
+    accepts(
+        "fn same(v: &i64) -> &i64 { v }\n\
+         proc ok(x: &i64) { let f: fn(&i64) -> &i64 = same; let y = f(x); }",
+    );
+}
+
+#[test]
+fn variance_is_computed_from_fields() {
+    // B4.7: a record is covariant in a lifetime its fields only read.
+    accepts(
+        "fn Wrap('a) -> type { record { r: &'a i64 } }\n\
+         fn shorten['a, 'b: 'a](w: Wrap('b)) -> Wrap('a) { w }",
+    );
+    rejects(
+        "fn Wrap('a) -> type { record { r: &'a i64 } }\n\
+         fn lengthen['a, 'b: 'a](w: Wrap('a)) -> Wrap('b) { w }",
+        &["`w`: lifetime may not live long enough: `'a` must outlive `'b`"],
+    );
+    // B4.7: an object is invariant: it can be written through.
+    rejects(
+        "fn Obj('a) -> type { object { r: &'a i64 } }\n\
+         fn shorten['a, 'b: 'a](w: Obj('b)) -> Obj('a) { w }",
+        &["`w`: lifetime may not live long enough: `'a` must outlive `'b`"],
+    );
+}
+
+#[test]
+fn a_closure_type_is_bounded_by_an_elided_lifetime() {
+    // Q45.5: in a result, elision gives the closure the one input
+    // lifetime.
+    accepts("fn adder(x: &i64) -> proc(i64) -> i64 { proc [x] |y: i64| -> i64 { *x + y } }");
+    // Q45.5: where elision gives none, it may borrow nothing.
+    rejects(
+        "fn adder(x: &i64, z: &i64) -> proc(i64) -> i64 { proc [x] |y: i64| -> i64 { *x + y } }",
+        &[
+            "`proc [x] |y: i64| -> i64 { *x + y }`: `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing",
+        ],
+    );
+    // Q45.5: a parameter's has a lifetime of its own.
+    accepts(
+        "proc run(f: proc(i64)) { f(1i64) }\n\
+         proc g() { let mut t = 0i64; run(proc [&mut t] |y: i64| { *t = *t + y; }); }",
+    );
+}
+
+#[test]
+fn a_closure_keeps_its_parameters_out_of_its_captures() {
+    // B4.8: a parameter's lifetime is the caller's; it can't be stored
+    // in what the closure captured.
+    rejects(
+        "proc f(out: &mut Vec(&i64)) { let g = proc [out] |x: &i64| { out.push(x) }; }",
+        &["`out.push(x)`: lifetime may not live long enough: `'1` must outlive the captured `out`"],
+    );
+    accepts(
+        "proc f(xs: &Vec(i64)) { let mut t = 0i64; let g = proc [&mut t, xs] || { *t = *t + 1i64; }; g(); }",
+    );
+}
+
+#[test]
+fn calls_keep_what_their_signatures_say() {
+    // B4.4: the result borrows from the receiver only.
+    accepts("fn first(v: &Vec(i64)) -> Option(&i64) { v.get(0usize) }");
+    accepts(
+        "proc f() { let mut w = Vec::new(); w.push(1i64); let a = w.get(0usize); let b = w.get(1usize); }",
+    );
+    // B4.4: two results of `&mut self` can't be held at once.
+    rejects(
+        "fn Counter() -> type { record { n: i64 } }\n\
+         impl Counter() { fn get(&mut self) -> &mut i64 { &mut self.n } }\n\
+         proc f(c: &mut Counter()) { let a = c.get(); let b = c.get(); *a = 1i64; }",
+        &["`c.get()`: `*c` can't be borrowed as mutable more than once at a time"],
+    );
+}

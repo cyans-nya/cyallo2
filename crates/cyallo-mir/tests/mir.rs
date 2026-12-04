@@ -3,6 +3,8 @@
 #[path = "mir/borrows.rs"]
 mod borrows;
 mod common;
+#[path = "mir/signatures.rs"]
+mod signatures;
 
 use common::{air_errors, errors, load, text};
 use cyallo_air::DefId;
