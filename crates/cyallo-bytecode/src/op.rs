@@ -120,6 +120,11 @@ opcodes! { $
     /// `dst = ptr + index * stride`, as `index` but with the length in a
     /// register: a slice's element.
     IndexLen = "index.len" (Reg, Reg, Reg, Reg, Imm);
+    /// Traps unless `start <= end <= len`: a range of a slice, checked.
+    Bounds = "bounds" (Reg, Reg, Reg);
+    /// `dst = ptr + index * stride`, unchecked: where a range of a slice
+    /// starts, once `bounds` has checked it.
+    Advance = "advance" (Reg, Reg, Reg, Imm);
 
     /// Signed and unsigned arithmetic, trapping on overflow (Q17.3) and on
     /// a zero divisor.

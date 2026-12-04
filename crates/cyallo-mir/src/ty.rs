@@ -122,6 +122,13 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// True if `ty`, an index's type, is a record, as a range is: an
+    /// array or slice indexed by it goes through `Index`, not to an
+    /// element.
+    pub fn is_record_index(&self, ty: TyId) -> bool {
+        matches!(self.kind(ty), TyKind::Named(_) | TyKind::Apply { .. })
+    }
+
     /// True for a reference, false for a pointer, `None` for neither.
     pub fn is_reference(&self, ty: TyId) -> Option<bool> {
         match self.kind(ty) {

@@ -300,6 +300,50 @@ fn slices_carry_their_length() {
 }
 
 #[test]
+fn slices_are_cut_by_ranges() {
+    let source = "fn sum(xs: &[]i64) -> i64 {
+                      let mut s: i64 = 0;
+                      for x in xs { s = s + *x; }
+                      s
+                  }
+                  fn tail(xs: &[]u8) -> &[]u8 { &xs[1..] }
+                  fn parts() -> i64 {
+                      let xs: [5]i64 = [1, 2, 3, 4, 5];
+                      let r = 3..5;
+                      sum(&xs[1..3]) * 10000 + sum(&xs[..=1]) * 1000 + sum(&xs[r]) * 10
+                          + sum(&xs[..]) - 15 + sum(&xs[2..2])
+                  }
+                  fn tails() -> u8 {
+                      let bs: [4]u8 = [1, 2, 3, 4];
+                      let t = tail(tail(&bs));
+                      t[0] * 10 + t[1]
+                  }
+                  fn zero(xs: &mut []i64) { xs[0] = 0; }
+                  fn through() -> i64 {
+                      let mut xs: [3]i64 = [1, 2, 3];
+                      zero(&mut xs[1..]);
+                      xs[1] * 10 + xs[2]
+                  }
+                  fn cut(start: usize, end: usize) -> usize {
+                      let xs: [3]i64 = [1, 2, 3];
+                      xs[start..end].len()
+                  }
+                  fn through_last() -> usize {
+                      let xs: [3]i64 = [1, 2, 3];
+                      let last: usize = 18446744073709551615;
+                      xs[..=last].len()
+                  }";
+    assert_eq!(run(source, "parts", &[]), Ok(vec![53090]));
+    assert_eq!(run(source, "tails", &[]), Ok(vec![34]));
+    assert_eq!(run(source, "through", &[]), Ok(vec![3]));
+    assert_eq!(run(source, "cut", &[1, 3]), Ok(vec![2]));
+    assert_eq!(run(source, "cut", &[3, 3]), Ok(vec![0]));
+    assert_eq!(run(source, "cut", &[2, 4]), Err(Trap::OutOfBounds));
+    assert_eq!(run(source, "cut", &[2, 1]), Err(Trap::OutOfBounds));
+    assert_eq!(run(source, "through_last", &[]), Err(Trap::Overflow));
+}
+
+#[test]
 fn slice_references_move_as_two_words() {
     let source = "const S = record { xs: &[]i64, k: i64 };
                   fn scaled(v: S) -> i64 { v.xs[1] * v.k }
@@ -567,6 +611,33 @@ fn splat_copy_and_index_work_on_arrays() {
     assert_eq!(
         results(vec![element(3), element(4)]),
         vec![Ok(vec![5]), Err(Trap::OutOfBounds)]
+    );
+}
+
+#[test]
+fn bounds_and_advance_cut_a_slice() {
+    // r0 = 16 + r1 * 8, once `r1 <= r2 <= 3` is checked.
+    let cut = |start: u64, end: u64| {
+        assembled(0, move |asm| {
+            asm.load(1, start);
+            asm.load(2, end);
+            asm.load(3, 3);
+            asm.emit(Op::Bounds, &[Arg::Reg(1), Arg::Reg(2), Arg::Reg(3)]);
+            asm.load(3, 16);
+            asm.emit(
+                Op::Advance,
+                &[Arg::Reg(0), Arg::Reg(3), Arg::Reg(1), Arg::Imm(8)],
+            );
+        })
+    };
+    assert_eq!(
+        results(vec![cut(1, 3), cut(3, 3), cut(2, 4), cut(2, 1)]),
+        vec![
+            Ok(vec![24]),
+            Ok(vec![40]),
+            Err(Trap::OutOfBounds),
+            Err(Trap::OutOfBounds)
+        ]
     );
 }
 

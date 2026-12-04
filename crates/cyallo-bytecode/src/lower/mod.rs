@@ -36,7 +36,8 @@
 //! result is to go ([`call`]). An array's element is found by `index`,
 //! which checks the index against the length. A reference to a slice is
 //! two registers, the address and the length, and a slice's element is
-//! found by `index.len`, which checks against the length register.
+//! found by `index.len`, which checks against the length register, and a
+//! range of one is cut by `bounds` and `advance`.
 
 mod body;
 mod call;

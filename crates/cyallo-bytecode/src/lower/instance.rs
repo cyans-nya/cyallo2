@@ -41,10 +41,14 @@ pub(super) enum Builtin {
 pub(super) enum Native {
     /// `[]T::len`: the length a slice's reference holds.
     SliceLen,
+    /// `Index::index` of a slice by a range: the part of it the range
+    /// covers, checked.
+    SliceIndex,
 }
 
-/// The `#[native]` members of `impl[T] []T`, by name.
-const SLICE_NATIVES: &[(&str, Native)] = &[("len", Native::SliceLen)];
+/// The `#[native]` members of `[]T`'s `impl`s, by name.
+const SLICE_NATIVES: &[(&str, Native)] =
+    &[("len", Native::SliceLen), ("index", Native::SliceIndex)];
 
 /// The built-in rules, by the lang name of the trait and the member.
 const BUILTINS: &[(&str, &str, Builtin)] = &[
@@ -200,6 +204,11 @@ impl Index {
         !type_generics(types, def).is_empty()
     }
 
+    /// The lang name of `def`, as `Range`, if it has one.
+    pub fn lang(&self, def: DefId) -> Option<&'static str> {
+        self.lang_of.get(&def).copied()
+    }
+
     /// The `impl` a member is in, if any.
     pub fn impl_of(&self, def: DefId) -> Option<DefId> {
         self.impl_of.get(&def).copied()
@@ -251,11 +260,7 @@ impl Index {
                 match subst.self_ty.clone() {
                     Some(self_ty) => {
                         types.bind(entry.self_ty, &self_ty, &mut subst);
-                        // An array calling a slice's member: `Self` is the
-                        // slice, so one instance serves every length.
-                        if let TyKind::Slice(_) = types.analysis.types.kind(entry.self_ty) {
-                            subst.self_ty = Some(types.concrete(entry.self_ty, &subst));
-                        }
+                        subst.self_ty = Some(impl_self(types, entry.self_ty, &subst, self_ty));
                     }
                     None => {
                         let self_ty = types.concrete(entry.self_ty, &subst);
@@ -263,15 +268,6 @@ impl Index {
                     }
                 }
             }
-        }
-        if !self.body_of.contains_key(&def)
-            && let Some(native) = slice_native(types, def, &subst)
-        {
-            return Ok(Resolved {
-                target: Target::Native(native),
-                ret: types.concrete(signature_ret(types, def), &subst),
-                self_ty: subst.self_ty,
-            });
         }
         self.finish(types, def, subst)
     }
@@ -292,7 +288,7 @@ impl Index {
             _ => return Err(Unlowered::Generic),
         };
         if let Some((entry, mut found)) = self.select(types, trait_def, &self_ty, &subst) {
-            found.self_ty = Some(self_ty);
+            found.self_ty = Some(impl_self(types, entry.self_ty, &found, self_ty));
             found.impl_def = Some(entry.def);
             // The trait's own parameters, as `Rhs` of `Add(Rhs)`.
             found.consts.extend(subst.consts.clone());
@@ -390,8 +386,18 @@ impl Index {
     }
 
     /// Checks every generic parameter of `def`, and of its `impl`, is
-    /// filled, and gives the call.
+    /// filled, and gives the call: of its body, or of what a `#[native]`
+    /// member computes.
     fn finish(&self, types: Types<'_>, def: DefId, subst: Subst) -> Result<Resolved, Unlowered> {
+        if !self.body_of.contains_key(&def)
+            && let Some(native) = slice_native(types, def, &subst)
+        {
+            return Ok(Resolved {
+                target: Target::Native(native),
+                ret: types.concrete(signature_ret(types, def), &subst),
+                self_ty: subst.self_ty,
+            });
+        }
         let owners = std::iter::once(def).chain(self.impl_of.get(&def).copied());
         for owner in owners {
             for index in type_generics(types, owner) {
@@ -406,6 +412,16 @@ impl Index {
             target: Target::Body { def, subst },
             ret,
         })
+    }
+}
+
+/// `Self` for a member of the `impl` whose self type is `written`, called
+/// on `actual`: an array calling a slice's member runs as the slice's, so
+/// one instance serves every length.
+fn impl_self(types: Types<'_>, written: TyId, subst: &Subst, actual: CTy) -> CTy {
+    match types.analysis.types.kind(written) {
+        TyKind::Slice(_) => types.concrete(written, subst),
+        _ => actual,
     }
 }
 
@@ -484,9 +500,10 @@ pub(super) fn param_ty(types: Types<'_>, param: SigParam, subst: &Subst) -> CTy 
                 SelfMode::Value => self_ty,
                 mode => CTy::Ref {
                     mutable: mode == SelfMode::RefMut,
+                    // A generic `Self` is `Sized` (Q41.3); a slice's
+                    // `impl` names its own.
+                    sized: !matches!(self_ty, CTy::Slice(_)),
                     inner: Box::new(self_ty),
-                    // A generic `Self` is `Sized` (Q41.3).
-                    sized: true,
                 },
             }
         }
@@ -525,7 +542,7 @@ fn bind_signature(
                     };
                     match &subst.self_ty {
                         _ if actual == CTy::Unknown => true,
-                        Some(known) => *known == actual,
+                        Some(known) => *known == actual || unsizes(&actual, known),
                         None => {
                             subst.self_ty = Some(actual);
                             true
@@ -534,6 +551,11 @@ fn bind_signature(
                 }
             });
     if ok { Ok(()) } else { Err(Unlowered::Generic) }
+}
+
+/// True if an array of type `actual` is seen as the slice `slice`.
+fn unsizes(actual: &CTy, slice: &CTy) -> bool {
+    matches!((actual, slice), (CTy::Array { elem, .. }, CTy::Slice(e)) if elem == e)
 }
 
 fn to_u32(n: usize) -> u32 {

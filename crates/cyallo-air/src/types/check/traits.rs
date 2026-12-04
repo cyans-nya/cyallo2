@@ -409,6 +409,12 @@ impl Checker<'_, '_, '_> {
         trait_def: Option<DefId>,
     ) -> Option<TyId> {
         let base = self.shallow(base);
+        // A type not known yet would match any `impl`, a blanket one first,
+        // and fix the answer too early: `IntoIterator::into_iter(x)`'s
+        // `Self::IntoIter` before `x`'s type is in.
+        if matches!(self.kind(base), TyKind::Var(_)) {
+            return None;
+        }
         if let TyKind::Param { def, index } = self.kind(base) {
             for bound in self.bounds_of(def, index) {
                 if let TyKind::Constrained { constraints, .. } = self.kind(bound)

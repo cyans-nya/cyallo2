@@ -18,7 +18,7 @@ use super::cty::{CTy, Subst};
 use super::instance::{Builtin, Native, Target};
 use super::layout::{SLICE_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
-use super::place::{Loc, Regs};
+use super::place::{Loc, Regs, imm};
 use crate::encode::Arg;
 use crate::op::Op;
 
@@ -60,21 +60,100 @@ impl BodyLowerer<'_, '_> {
                 let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
                 self.builtin(builtin, &self_ty, &resolved.ret, args, dest)
             }
-            Target::Native(native) => self.native(native, args, dest),
+            Target::Native(native) => {
+                let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
+                self.native(native, &self_ty, args, dest)
+            }
         }
     }
 
     /// A `#[native]` member, as instructions.
-    fn native(&mut self, native: Native, args: &[Operand], dest: &Place) -> Result<(), Unlowered> {
+    fn native(
+        &mut self,
+        native: Native,
+        self_ty: &CTy,
+        args: &[Operand],
+        dest: &Place,
+    ) -> Result<(), Unlowered> {
         let at = self.place(dest)?;
         let out = self.target(&at)?;
+        let slice = self.operand(&args[0], &SLICE_REF)?;
+        let len = slice.first + 1;
         match native {
-            Native::SliceLen => {
-                let slice = self.operand(&args[0], &SLICE_REF)?;
-                self.copy(out.first, slice.first + 1, 1);
+            Native::SliceLen => self.copy(out.first, len, 1),
+            Native::SliceIndex => {
+                let CTy::Slice(elem) = self_ty else {
+                    return Err(Unlowered::Callee("`index` of something not a slice"));
+                };
+                let stride = self.types.mem(elem).map_err(Unlowered::Type)?.size;
+                let (start, end) = self.range_ends(&args[1], len)?;
+                self.asm
+                    .emit(Op::Bounds, &[Arg::Reg(start), Arg::Reg(end), Arg::Reg(len)]);
+                // Built apart, then moved in: `out` may be the slice's own
+                // registers.
+                let part = self.scratch(SLICE_REF.len());
+                self.asm.emit(
+                    Op::Advance,
+                    &[
+                        Arg::Reg(part),
+                        Arg::Reg(slice.first),
+                        Arg::Reg(start),
+                        Arg::Imm(imm(stride)),
+                    ],
+                );
+                self.emit_binary(part + 1, BinaryOp::Sub, usize_scalar(), end, start)?;
+                self.copy(out.first, part, SLICE_REF.len());
             }
         }
         self.commit(&at, &out)
+    }
+
+    /// The registers holding where a range starts and where it ends,
+    /// past its last item: what it says, or 0 and `len` where it says
+    /// nothing.
+    fn range_ends(&mut self, range: &Operand, len: u32) -> Result<(u32, u32), Unlowered> {
+        let types = self.types;
+        let ty = operand_ty(types, &self.tys, range);
+        let def = match ty {
+            CTy::Apply(def, _) | CTy::Named(def) => def,
+            _ => return Err(Unlowered::Callee("`index` by something not a range")),
+        };
+        let kind = self
+            .driver
+            .index
+            .lang(def)
+            .ok_or(Unlowered::Callee("`index` by something not a range"))?;
+        let scalars = types.layout(&ty).map_err(Unlowered::Type)?;
+        let regs = self.operand(range, &scalars)?;
+        let field = |name: &str| -> Result<u32, Unlowered> {
+            let missing = Unlowered::Callee("a range without its fields");
+            let symbol = types.program.intern(name).ok_or(missing.clone())?;
+            let (at, _) = types.field(&ty, symbol).map_err(Unlowered::Type)?;
+            Ok(regs.first + to_u32(at))
+        };
+        let start = match kind {
+            "Range" | "RangeInclusive" | "RangeFrom" => field("start")?,
+            _ => {
+                let zero = self.scratch(1);
+                self.asm.load(zero, 0);
+                zero
+            }
+        };
+        let end = match kind {
+            "Range" | "RangeTo" => field("end")?,
+            "RangeInclusive" | "RangeToInclusive" => {
+                // Past `last`; at `usize::MAX` this overflows and traps.
+                let last = field("last")?;
+                let one = self.scratch(1);
+                self.asm.load(one, 1);
+                let end = self.scratch(1);
+                self.emit_binary(end, BinaryOp::Add, usize_scalar(), last, one)?;
+                end
+            }
+            "RangeFrom" | "RangeFull" => len,
+            _ => return Err(Unlowered::Callee("`index` by something not a range")),
+        };
+        Ok((start, end))
     }
 
     /// A call of an instance: its arguments into the window that starts
@@ -261,4 +340,9 @@ impl BodyLowerer<'_, '_> {
             _ => Err(missing),
         }
     }
+}
+
+/// How a `usize` is held.
+fn usize_scalar() -> Scalar {
+    Scalar::of(Prim::Usize).unwrap_or(Scalar::U64)
 }

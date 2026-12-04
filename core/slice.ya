@@ -1,10 +1,13 @@
 //! Methods of slices, `[]T`, and the iterator over one.
 //!
 //! An array `[N]T` gets them through `&[N]T` → `&[]T`, and a `Vec(T)`
-//! through `Deref` (Q35.6).
+//! through `Deref` (Q35.6). Indexing by a range gives a slice of it,
+//! checked: `&xs[1..3]`.
 
-use crate::iter::Iterator;
+use crate::iter::{IntoIterator, Iterator};
+use crate::ops::Index;
 use crate::option::Option;
+use crate::range::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
 
 impl[T] []T {
     /// How many items it holds.
@@ -42,4 +45,57 @@ impl['a, T] Iterator for Iter('a, T) {
         }
         item
     }
+}
+
+/// `for x in xs` over a slice: its items by reference.
+impl['a, T] IntoIterator for &'a []T {
+    const Item = &'a T;
+    // OPEN: `Iter('a, T)` here parses `'a` as a loop label (Q35.9).
+    const IntoIter = Iter(T);
+
+    fn into_iter(self) -> Iter('a, T) {
+        self.iter()
+    }
+}
+
+/// `xs[start..end]`: the items from `start` up to `end`.
+impl[T] Index(Range(usize)) for []T {
+    const Output = []T;
+    #[native]
+    fn index(&self, idx: Range(usize)) -> &[]T;
+}
+
+/// `xs[start..=last]`: the items from `start` up to and including `last`.
+impl[T] Index(RangeInclusive(usize)) for []T {
+    const Output = []T;
+    #[native]
+    fn index(&self, idx: RangeInclusive(usize)) -> &[]T;
+}
+
+/// `xs[start..]`: the items from `start` on.
+impl[T] Index(RangeFrom(usize)) for []T {
+    const Output = []T;
+    #[native]
+    fn index(&self, idx: RangeFrom(usize)) -> &[]T;
+}
+
+/// `xs[..end]`: the items up to `end`.
+impl[T] Index(RangeTo(usize)) for []T {
+    const Output = []T;
+    #[native]
+    fn index(&self, idx: RangeTo(usize)) -> &[]T;
+}
+
+/// `xs[..=last]`: the items up to and including `last`.
+impl[T] Index(RangeToInclusive(usize)) for []T {
+    const Output = []T;
+    #[native]
+    fn index(&self, idx: RangeToInclusive(usize)) -> &[]T;
+}
+
+/// `xs[..]`: every item.
+impl[T] Index(RangeFull) for []T {
+    const Output = []T;
+    #[native]
+    fn index(&self, idx: RangeFull) -> &[]T;
 }

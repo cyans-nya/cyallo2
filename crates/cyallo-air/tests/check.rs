@@ -268,6 +268,37 @@ fn a_user_iterator_and_result_question_mark() {
 }
 
 #[test]
+fn slices_iterate_and_index_by_ranges() {
+    let (program, analysis) = check(
+        "fn f(xs: &[]i64, arr: [4]u8) {
+             for x in xs { let item = x; }
+             let direct = IntoIterator::into_iter(xs);
+             let part = &xs[1..3];
+             let tail = &arr[1..];
+             let r = 0..=2;
+             let head = &xs[r];
+             let all = &xs[..];
+             let one = xs[0];
+             let bad = xs[true];
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        ["`true`: expected `usize`, found `bool`"]
+    );
+    let ty = |name| local(&program, &analysis, name);
+    // `Self::IntoIter` waits for `Self`, so the blanket `impl` over
+    // iterators doesn't answer for a slice.
+    assert_eq!(ty("item"), "&i64");
+    assert_eq!(ty("direct"), "Iter('a, i64)");
+    assert_eq!(ty("part"), "&[]i64");
+    assert_eq!(ty("tail"), "&[]u8");
+    assert_eq!(ty("head"), "&[]i64");
+    assert_eq!(ty("all"), "&[]i64");
+    assert_eq!(ty("one"), "i64");
+}
+
+#[test]
 fn initializers_delete_and_the_methods_core_gives() {
     let (program, analysis) = check(
         "use core::init::FromFields;

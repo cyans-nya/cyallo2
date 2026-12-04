@@ -145,7 +145,7 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                     return Err(fail(insn.offset, VerifyErrorKind::CallWindow));
                 }
             }
-            Op::Copy | Op::Splat | Op::Index | Op::IndexLen => {
+            Op::Copy | Op::Splat | Op::Index | Op::IndexLen | Op::Advance => {
                 // Their immediates are sizes, counts and lengths.
                 let negative = insn
                     .op

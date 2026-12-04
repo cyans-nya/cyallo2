@@ -307,6 +307,17 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let at = pointer.wrapping_add(index.wrapping_mul(operand!(3) as u64));
             set(cx, fp, operand!(0), at);
         }
+        Op::Bounds => {
+            let (start, end) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
+            if start > end || end > get(cx, fp, operand!(2)) {
+                trap!(Trap::OutOfBounds);
+            }
+        }
+        Op::Advance => {
+            let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
+            let at = pointer.wrapping_add(index.wrapping_mul(operand!(3) as u64));
+            set(cx, fp, operand!(0), at);
+        }
         Op::IndexLen => {
             let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
             if index >= get(cx, fp, operand!(3)) {

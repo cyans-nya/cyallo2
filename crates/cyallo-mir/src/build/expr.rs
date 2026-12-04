@@ -455,7 +455,9 @@ impl<'a> Builder<'a, '_> {
             }
             ExprKind::Index { base, index } => {
                 let (place, ty) = self.through_pointers(base);
-                if self.cx.types.elem(ty).is_some() {
+                if self.cx.types.elem(ty).is_some()
+                    && !self.cx.types.is_record_index(self.cx.ty(index))
+                {
                     let at = self.as_operand(index);
                     let local = self.temp(self.cx.ty(index), span);
                     self.assign(Place::local(local), Rvalue::Use(at), span);

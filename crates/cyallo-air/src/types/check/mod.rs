@@ -1248,9 +1248,25 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let base_ty = self.deref_all(base_ty);
                 match self.kind(base_ty) {
                     TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
-                        let usize = self.prim(Prim::Usize);
-                        self.expect(index, usize);
-                        elem
+                        let index_ty = self.expr(index, None);
+                        let shallow = self.shallow(index_ty);
+                        if matches!(self.kind(shallow), TyKind::Named(_) | TyKind::Apply { .. }) {
+                            // By a range: through `Index`, as the slice an
+                            // array is seen as.
+                            let slice = self.intern(TyKind::Slice(elem));
+                            match self.operator_output("Index", slice, Some(index_ty)) {
+                                Some(out) => out,
+                                None => {
+                                    let shown = self.b.table.display(self.b.program, slice);
+                                    self.bad_operand_text(expr, "[]", &shown)
+                                }
+                            }
+                        } else {
+                            let usize = self.prim(Prim::Usize);
+                            let span = self.span(index);
+                            self.coerce(index_ty, usize, span);
+                            elem
+                        }
                     }
                     TyKind::Var(_) | TyKind::Unknown | TyKind::Error => {
                         self.expr(index, None);
