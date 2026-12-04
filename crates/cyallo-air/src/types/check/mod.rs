@@ -1245,6 +1245,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::Index { base, index } => {
                 let base_ty = self.expr(base, None);
+                let base_ty = self.fix_text(base_ty);
                 let base_ty = self.deref_all(base_ty);
                 match self.kind(base_ty) {
                     TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
@@ -2501,6 +2502,23 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// `x.m(args)`: the method found for the receiver's type or what it
     /// points to (Q35.5, Q35.6).
+    /// `ty`, shallow, with a text literal nothing has fixed yet taken as
+    /// `&utf8` (Q23.8): calling a method on it or indexing it is not a use
+    /// that says otherwise.
+    fn fix_text(&mut self, ty: TyId) -> TyId {
+        let ty = self.shallow(ty);
+        if let TyKind::Var(id) = self.kind(ty)
+            && self
+                .var(id)
+                .is_some_and(|i| self.vars[i].kind == VarKind::Str)
+        {
+            let text = self.text_ref(Prim::Utf8);
+            self.unify(ty, text);
+            return self.shallow(ty);
+        }
+        ty
+    }
+
     fn method_call(
         &mut self,
         expr: ExprId,
@@ -2510,7 +2528,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         args: &[ExprId],
         expected: Option<TyId>,
     ) -> TyId {
-        let mut step = self.shallow(recv);
+        let mut step = self.fix_text(recv);
         let mut found = None;
         let mut derefs = 0;
         self.scope = self.member_scope(expr);

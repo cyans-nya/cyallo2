@@ -23,5 +23,6 @@ pub mod vec;
 pub mod pointer;
 pub mod boxed;
 pub mod text;
+pub mod utf8;
 pub mod panicking;
 pub mod prelude;

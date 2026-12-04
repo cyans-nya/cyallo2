@@ -52,7 +52,11 @@ fn operands_are_narrow_unless_one_does_not_fit() {
     let second = decode(&f.code, 4).expect("it decodes");
     assert_eq!(second.operand(1), 300);
     assert_eq!(f.constants.as_ref(), [u64::MAX >> 1]);
-    verify(&Module { functions: vec![f] }).expect("it verifies");
+    verify(&Module {
+        functions: vec![f],
+        ..Module::default()
+    })
+    .expect("it verifies");
 }
 
 #[test]
@@ -70,7 +74,11 @@ fn a_long_jump_widens_until_it_fits() {
     let jump = decode(&f.code, 0).expect("it decodes");
     assert_eq!(jump.width, Width::Wide16);
     assert_eq!(jump.target(0) as usize, f.code.len() - 1);
-    verify(&Module { functions: vec![f] }).expect("it verifies");
+    verify(&Module {
+        functions: vec![f],
+        ..Module::default()
+    })
+    .expect("it verifies");
 }
 
 #[test]
@@ -79,7 +87,11 @@ fn the_verifier_rejects_what_the_interpreter_would_trust() {
         let mut asm = Assembler::new();
         build(&mut asm);
         let f = function(asm, registers);
-        verify(&Module { functions: vec![f] }).map_err(|e| e.kind)
+        verify(&Module {
+            functions: vec![f],
+            ..Module::default()
+        })
+        .map_err(|e| e.kind)
     };
     // A register beyond the frame.
     assert_eq!(
@@ -137,7 +149,11 @@ fn the_verifier_rejects_what_the_interpreter_would_trust() {
     code[1] = 1;
     f.code = code.into_boxed_slice();
     assert_eq!(
-        verify(&Module { functions: vec![f] }).map_err(|e| e.kind),
+        verify(&Module {
+            functions: vec![f],
+            ..Module::default()
+        })
+        .map_err(|e| e.kind),
         Err(VerifyErrorKind::Target)
     );
 }
@@ -156,7 +172,10 @@ fn the_text_form() {
     let mut f = function(asm, 3);
     f.name = "abs".to_owned();
     f.params = 1;
-    let module = Module { functions: vec![f] };
+    let module = Module {
+        functions: vec![f],
+        ..Module::default()
+    };
     assert_eq!(
         disasm::module(&module),
         "fn abs (registers 3, returns 1, params 1)
@@ -179,6 +198,7 @@ fn sizes_and_lengths_are_not_negative() {
         asm.emit(Op::BrRet, &[]);
         let module = Module {
             functions: vec![function(asm, 1)],
+            ..Module::default()
         };
         verify(&module).map_err(|e| e.kind)
     };

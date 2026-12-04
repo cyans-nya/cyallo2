@@ -3,7 +3,7 @@
 use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
 use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};
-use cyallo_bytecode::{Function, Module, Op};
+use cyallo_bytecode::{AREA_ALIGN, Function, Module, Op};
 use cyallo_interp::{Trap, Vm};
 
 /// Loads `source` as `main.ya`, checks it, and lowers what it can.
@@ -189,19 +189,63 @@ fn a_match_on_integers() {
 
 #[test]
 fn what_is_not_lowered_yet_says_why() {
-    let source = "fn first(s: &utf8) -> &utf8 { s }
-                  fn uses_first(s: &utf8) -> &utf8 { first(s) }
+    let source = "fn first(s: gc string) -> gc string { s }
+                  fn uses_first(s: gc string) -> gc string { first(s) }
                   fn fine(n: i32) -> i32 { n + 1 }";
     let (_, lowered) = lowered(source);
     let errors: Vec<String> = lowered.errors.iter().map(ToString::to_string).collect();
     assert_eq!(
         errors,
         [
-            "`first` isn't lowered to bytecode yet: it uses a value of type `&utf8`",
-            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `&utf8`",
+            "`first` isn't lowered to bytecode yet: it uses a value of type `gc string`",
+            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `gc string`",
         ]
     );
     assert!(lowered.module.function("fine").is_some());
+}
+
+#[test]
+fn text_literals_are_read_only_data() {
+    let source = r#"fn len_of() -> usize { "héllo".len() }
+                  fn tail_is_world() -> bool { let s = "héllo, world"; &s[8..] == "world" }
+                  fn differs() -> bool { "héllo" != "hello" }
+                  fn second_byte() -> u8 { "héllo".as_bytes()[1] }
+                  fn cut(a: usize, b: usize) -> usize { let s = "héllo"; s[a..b].len() }
+                  fn boundary(i: usize) -> bool { "héllo".is_char_boundary(i) }
+                  fn pair() -> [2]i64 { [2, 3] }"#;
+    assert_eq!(run(source, "len_of", &[]), Ok(vec![6]));
+    assert_eq!(run(source, "tail_is_world", &[]), Ok(vec![1]));
+    assert_eq!(run(source, "differs", &[]), Ok(vec![1]));
+    assert_eq!(run(source, "second_byte", &[]), Ok(vec![0xC3]));
+    assert_eq!(run(source, "cut", &[1, 3]), Ok(vec![2]));
+    assert_eq!(run(source, "cut", &[0, 6]), Ok(vec![6]));
+    assert_eq!(run(source, "cut", &[2, 3]), Err(Trap::CharBoundary));
+    assert_eq!(run(source, "cut", &[0, 2]), Err(Trap::CharBoundary));
+    assert_eq!(run(source, "cut", &[0, 7]), Err(Trap::OutOfBounds));
+    assert_eq!(run(source, "boundary", &[1]), Ok(vec![1]));
+    assert_eq!(run(source, "boundary", &[2]), Ok(vec![0]));
+    assert_eq!(run(source, "boundary", &[6]), Ok(vec![1]));
+    assert_eq!(run(source, "boundary", &[7]), Ok(vec![0]));
+
+    let (_, lowered) = lowered(source);
+    let data = &lowered.module.data;
+    // Each distinct literal is kept once.
+    let distinct = ["héllo", "héllo, world", "world", "hello"];
+    assert_eq!(data.len(), distinct.iter().map(|s| s.len()).sum::<usize>());
+    // A result in memory is left above the data.
+    let mut vm = Vm::new(&lowered.module).expect("the bytecode verifies");
+    let pair = lowered.module.function("pair").expect("lowered");
+    let above = data.len().next_multiple_of(AREA_ALIGN as usize) as u64;
+    assert_eq!(vm.call(pair, &[]), Ok(vec![above]));
+}
+
+#[test]
+fn a_utf16_literal_is_kept_as_16_bit_units() {
+    let source = r#"fn wide() { let s: &utf16 = "hé"; }"#;
+    let (_, lowered) = lowered(source);
+    assert_eq!(lowered.errors, Vec::new());
+    let units: Vec<u8> = "hé".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(*lowered.module.data, *units);
 }
 
 #[test]
@@ -541,11 +585,41 @@ fn assembled(area: u32, build: impl Fn(&mut cyallo_bytecode::encode::Assembler))
 
 /// What calling each function of a module gives.
 fn results(functions: Vec<Function>) -> Vec<Result<Vec<u64>, Trap>> {
-    let module = Module { functions };
+    let module = Module {
+        functions,
+        ..Module::default()
+    };
     let mut vm = Vm::new(&module).expect("the bytecode verifies");
     (0..module.functions.len())
         .map(|f| vm.call(u32::try_from(f).expect("few functions"), &[]))
         .collect()
+}
+
+#[test]
+fn the_data_is_read_but_never_written() {
+    // r1 = 1, an address in the data.
+    let read = assembled(0, |asm| {
+        asm.load(1, 1);
+        asm.emit(Op::LoadU8, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
+    });
+    let store = assembled(0, |asm| {
+        asm.load(1, 1);
+        asm.emit(Op::Store8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(1)]);
+    });
+    // Copies its area's first byte over the data's.
+    let copy = assembled(16, |asm| {
+        asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+        asm.load(2, 0);
+        asm.emit(Op::Copy, &[Arg::Reg(2), Arg::Reg(1), Arg::Imm(1)]);
+    });
+    let module = Module {
+        functions: vec![read, store, copy],
+        data: Box::new([7, 8, 9]),
+    };
+    let mut vm = Vm::new(&module).expect("the bytecode verifies");
+    assert_eq!(vm.call(0, &[]), Ok(vec![8]));
+    assert_eq!(vm.call(1, &[]), Err(Trap::BadAddress));
+    assert_eq!(vm.call(2, &[]), Err(Trap::BadAddress));
 }
 
 #[test]

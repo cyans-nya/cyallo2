@@ -299,6 +299,32 @@ fn slices_iterate_and_index_by_ranges() {
 }
 
 #[test]
+fn text_has_methods_ranges_and_equality() {
+    let (program, analysis) = check(
+        "fn f(t: &utf8) {
+             let s = \"héllo\";
+             let n = s.len();
+             let part = &s[1..3];
+             let tail = &\"abc\"[1..];
+             let bytes = t.as_bytes();
+             let same = t == s;
+             let wide: &utf16 = \"hi\";
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let ty = |name| local(&program, &analysis, name);
+    // A literal nothing fixed is `&utf8`, here when a method is called
+    // on it or it is indexed (Q23.8).
+    assert_eq!(ty("s"), "&utf8");
+    assert_eq!(ty("n"), "usize");
+    assert_eq!(ty("part"), "&utf8");
+    assert_eq!(ty("tail"), "&utf8");
+    assert_eq!(ty("bytes"), "&[]u8");
+    assert_eq!(ty("same"), "bool");
+    assert_eq!(ty("wide"), "&utf16");
+}
+
+#[test]
 fn initializers_delete_and_the_methods_core_gives() {
     let (program, analysis) = check(
         "use core::init::FromFields;

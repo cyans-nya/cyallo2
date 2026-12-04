@@ -1,6 +1,7 @@
 //! Lowering expressions: into a place, as an operand, as a place.
 
 use cyallo_air::LangTarget;
+use cyallo_air::prim::Prim;
 use cyallo_air::res::{Local, Res};
 use cyallo_air::types::{ParamSig, TyId, TyKind};
 use cyallo_hir::ExprId;
@@ -9,6 +10,7 @@ use cyallo_hir::hir::{
     AssignOp, BinaryOp, FieldInit, FieldName, IfArm, ItemKind, List, LitKind, PathRef, SegmentName,
     SelfMode, UnaryOp,
 };
+use cyallo_lexer::value::text_value;
 use cyallo_lexer::{Span, Symbol};
 
 use super::Builder;
@@ -199,10 +201,7 @@ impl<'a> Builder<'a, '_> {
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
-            ExprKind::Lit(kind) => Rvalue::Use(Operand::Constant(Constant::Lit {
-                kind,
-                text: self.cx.text(span).into(),
-            })),
+            ExprKind::Lit(kind) => Rvalue::Use(Operand::Constant(self.lit_constant(expr, kind))),
             ExprKind::Tuple(items) if items.is_empty() => {
                 Rvalue::Use(Operand::Constant(Constant::Unit))
             }
@@ -323,15 +322,36 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
+    /// The literal `expr`, of kind `kind`. A text literal is decoded here,
+    /// where its type, `&utf8` or `&utf16`, is known.
+    fn lit_constant(&self, expr: ExprId, kind: LitKind) -> Constant {
+        let text = self.cx.text(self.cx.hir.expr(expr).span);
+        if kind == LitKind::Str
+            && let Some(value) = text_value(text)
+        {
+            let utf16 = match self.cx.types.kind(self.cx.ty(expr)) {
+                TyKind::Ref { inner, .. } => {
+                    matches!(self.cx.types.kind(*inner), TyKind::Prim(Prim::Utf16))
+                }
+                _ => false,
+            };
+            return Constant::Text {
+                value: value.into(),
+                utf16,
+            };
+        }
+        Constant::Lit {
+            kind,
+            text: text.into(),
+        }
+    }
+
     /// The value of `expr` as an operand.
     pub(crate) fn as_operand(&mut self, expr: ExprId) -> Operand {
         let node = *self.cx.hir.expr(expr);
         match node.kind {
             ExprKind::Paren(inner) => self.as_operand(inner),
-            ExprKind::Lit(kind) => Operand::Constant(Constant::Lit {
-                kind,
-                text: self.cx.text(node.span).into(),
-            }),
+            ExprKind::Lit(kind) => Operand::Constant(self.lit_constant(expr, kind)),
             ExprKind::Tuple(items) if items.is_empty() => Operand::Constant(Constant::Unit),
             ExprKind::Path(path) => match self.path_value(expr, path) {
                 PathValue::Place(place) => self.read(place, self.cx.ty(expr)),

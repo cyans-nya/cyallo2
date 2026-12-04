@@ -56,6 +56,9 @@ pub(crate) struct Cx<'m> {
     pub(crate) area: Vec<u8>,
     /// Where the running function's frame area starts.
     pub(crate) area_base: usize,
+    /// Where the module's read-only data, at the bottom of the frame
+    /// areas' bytes, ends: nothing is written below it.
+    pub(crate) data_end: usize,
     /// How many bytes the frame areas may take.
     area_limit: usize,
     /// How many interrupts the run may take.
@@ -121,6 +124,7 @@ impl<'m> Cx<'m> {
             limit: limits.registers,
             area,
             area_base: 0,
+            data_end: 0,
             area_limit: limits.area,
             work_limit: limits.work,
             interrupts: 0,
@@ -236,10 +240,23 @@ impl<'m> Cx<'m> {
         }
     }
 
+    /// As [`Self::address`], for a write: also at or above the end of the
+    /// module's read-only data.
+    #[inline(always)]
+    pub(crate) fn address_mut(&self, pointer: u64, offset: i64, bytes: usize) -> Option<usize> {
+        self.address(pointer, offset, bytes)
+            .filter(|&at| at >= self.data_end)
+    }
+
+    /// The module running.
+    pub(crate) fn module(&self) -> &'m Module {
+        self.module
+    }
+
     /// Copies `size` bytes from `src` to `dst`, checked as [`Self::address`]
     /// checks.
     pub(crate) fn copy(&mut self, dst: u64, src: u64, size: usize) -> Result<(), Trap> {
-        let (Some(to), Some(from)) = (self.address(dst, 0, size), self.address(src, 0, size))
+        let (Some(to), Some(from)) = (self.address_mut(dst, 0, size), self.address(src, 0, size))
         else {
             return Err(Trap::BadAddress);
         };
@@ -251,7 +268,7 @@ impl<'m> Cx<'m> {
     /// lie in a row, doubling what is copied each time.
     pub(crate) fn splat(&mut self, ptr: u64, size: usize, count: usize) -> Result<(), Trap> {
         let total = size.checked_mul(count).ok_or(Trap::BadAddress)?;
-        let at = self.address(ptr, 0, total).ok_or(Trap::BadAddress)?;
+        let at = self.address_mut(ptr, 0, total).ok_or(Trap::BadAddress)?;
         let mut done = size.min(total);
         while done < total {
             let more = done.min(total - done);

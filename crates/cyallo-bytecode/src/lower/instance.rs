@@ -11,6 +11,7 @@
 use std::collections::HashMap;
 
 use cyallo_air::DefId;
+use cyallo_air::prim::Prim;
 use cyallo_air::types::{GenericSig, ParamSig, TyArg, TyId, TyKind};
 use cyallo_hir::hir::{BinaryOp, GenericParamKind, ItemKind, SelfMode, TypeKind, UnaryOp};
 use cyallo_mir::Mir;
@@ -18,6 +19,7 @@ use cyallo_mir::mir::BodyOwner;
 
 use super::Unlowered;
 use super::cty::{CArg, CTy, ImplEntry, Subst, Types};
+use super::layout::is_run;
 
 /// What a built-in rule computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,11 +46,20 @@ pub(super) enum Native {
     /// `Index::index` of a slice by a range: the part of it the range
     /// covers, checked.
     SliceIndex,
+    /// `utf8::as_bytes`: the same reference, as bytes.
+    AsBytes,
 }
 
 /// The `#[native]` members of `[]T`'s `impl`s, by name.
 const SLICE_NATIVES: &[(&str, Native)] =
     &[("len", Native::SliceLen), ("index", Native::SliceIndex)];
+
+/// The `#[native]` members of `utf8`'s `impl`s, by name.
+const UTF8_NATIVES: &[(&str, Native)] = &[
+    ("len", Native::SliceLen),
+    ("index", Native::SliceIndex),
+    ("as_bytes", Native::AsBytes),
+];
 
 /// The built-in rules, by the lang name of the trait and the member.
 const BUILTINS: &[(&str, &str, Builtin)] = &[
@@ -425,16 +436,16 @@ fn impl_self(types: Types<'_>, written: TyId, subst: &Subst, actual: CTy) -> CTy
     }
 }
 
-/// What a `#[native]` member of a slice computes, if `def` is one.
+/// What a `#[native]` member of a slice or of `utf8` computes, if `def`
+/// is one.
 fn slice_native(types: Types<'_>, def: DefId, subst: &Subst) -> Option<Native> {
-    let Some(CTy::Slice(_)) = subst.self_ty else {
-        return None;
+    let natives = match subst.self_ty {
+        Some(CTy::Slice(_)) => SLICE_NATIVES,
+        Some(CTy::Prim(Prim::Utf8)) => UTF8_NATIVES,
+        _ => return None,
     };
     let name = types.name(def);
-    SLICE_NATIVES
-        .iter()
-        .find(|(n, _)| name == *n)
-        .map(|&(_, b)| b)
+    natives.iter().find(|(n, _)| name == *n).map(|&(_, b)| b)
 }
 
 /// The positions of the type parameters of the routine or `impl` `def`.
@@ -501,8 +512,8 @@ pub(super) fn param_ty(types: Types<'_>, param: SigParam, subst: &Subst) -> CTy 
                 mode => CTy::Ref {
                     mutable: mode == SelfMode::RefMut,
                     // A generic `Self` is `Sized` (Q41.3); a slice's
-                    // `impl` names its own.
-                    sized: !matches!(self_ty, CTy::Slice(_)),
+                    // or text's `impl` names its own.
+                    sized: !is_run(&self_ty),
                     inner: Box::new(self_ty),
                 },
             }

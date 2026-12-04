@@ -125,6 +125,10 @@ opcodes! { $
     /// `dst = ptr + index * stride`, unchecked: where a range of a slice
     /// starts, once `bounds` has checked it.
     Advance = "advance" (Reg, Reg, Reg, Imm);
+    /// Traps unless `index` is `len` or the byte at `ptr + index` starts
+    /// a character: where `&utf8` text is cut, once `bounds` has checked
+    /// it.
+    Boundary = "boundary" (Reg, Reg, Reg);
 
     /// Signed and unsigned arithmetic, trapping on overflow (Q17.3) and on
     /// a zero divisor.

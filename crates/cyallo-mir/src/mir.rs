@@ -271,6 +271,14 @@ pub enum Constant {
         /// The source text, with a leading `-` for a negated pattern.
         text: Box<str>,
     },
+    /// A text literal, its escapes turned into what they mean: a `&utf8`,
+    /// or a `&utf16` when `utf16`.
+    Text {
+        /// What it stands for.
+        value: Box<str>,
+        /// True for a `&utf16`.
+        utf16: bool,
+    },
     /// `()`.
     Unit,
     /// A routine, as a value or the callee of a call.

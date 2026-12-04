@@ -78,8 +78,8 @@ fn main_may_be_imported_into_the_root_module() {
 
 #[test]
 fn what_main_calls_that_isnt_lowered_is_followed() {
-    let source = "fn first(s: &utf8) -> i64 { 1 }
-                  fn second() -> i64 { first(\"abc\") }
+    let source = "fn first(n: gc i64) -> i64 { 1 }
+                  proc second() -> i64 { first(gc 5) }
                   proc main() -> i64 { second() }";
     let Err(RunError::NotLowered(chain)) = run_with(source, Limits::default()) else {
         panic!("main isn't lowered");

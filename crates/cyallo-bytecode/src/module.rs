@@ -9,6 +9,10 @@ use std::fmt;
 pub struct Module {
     /// Every function, by the index `br.call` names.
     pub functions: Vec<Function>,
+    /// Read-only bytes at the bottom of memory, below every frame area:
+    /// text literals. An address below its length reads them, and a
+    /// write there traps.
+    pub data: Box<[u8]>,
 }
 
 impl Module {

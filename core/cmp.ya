@@ -4,6 +4,7 @@
 //! floats implement only the partial traits. The primitive types also have
 //! built-in rules for these operators (Q23.7).
 
+use crate::marker::Sized;
 use crate::option::Option;
 
 /// The result of comparing two values.
@@ -71,6 +72,16 @@ pub const PartialEq = trait {
 /// Equality that is total: every value equals itself.
 #[lang = "Eq"]
 pub const Eq = trait: PartialEq {};
+
+/// References are equal when what they refer to is: `a == b` for two
+/// `&utf8`.
+impl['a, T: PartialEq + ?Sized] PartialEq for &'a T {
+    fn eq(&self, other: &Self) -> bool {
+        (**self).eq(*other)
+    }
+}
+
+impl['a, T: Eq + ?Sized] Eq for &'a T {}
 
 /// Values that can be ordered, with `<`, `<=`, `>` and `>=`. The order may
 /// be partial: two values may not compare at all, as with `NaN`.

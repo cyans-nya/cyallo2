@@ -14,7 +14,7 @@ use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::CTy;
-use super::layout::{Mem, SLICE_REF, Scalar, TAG, is_slice_ref};
+use super::layout::{FAT_REF, Mem, Scalar, TAG, is_fat_ref};
 use super::ops::{literal, to_u32};
 use crate::encode::{Arg, Label};
 use crate::op::Op;
@@ -212,8 +212,8 @@ impl BodyLowerer<'_, '_> {
                     // address; any other unsized target isn't reached yet.
                     let words = if *sized {
                         1
-                    } else if is_slice_ref(&ty) {
-                        SLICE_REF.len()
+                    } else if is_fat_ref(&ty) {
+                        FAT_REF.len()
                     } else {
                         return Err(Unlowered::Place);
                     };
@@ -441,17 +441,17 @@ impl BodyLowerer<'_, '_> {
             Operand::Copy(place) | Operand::Move(place) => {
                 let at = self.place(place)?;
                 let regs = self.read(&at)?;
-                match (&at.ty, like == SLICE_REF) {
+                match (&at.ty, like == FAT_REF) {
                     (CTy::Ref { inner, .. }, true) if regs.scalars.len() == 1 => {
                         let CTy::Array { len: Some(n), .. } = **inner else {
                             return Ok(regs);
                         };
-                        let first = self.scratch(SLICE_REF.len());
+                        let first = self.scratch(FAT_REF.len());
                         self.copy(first, regs.first, 1);
                         self.asm.load(first + 1, n);
                         Ok(Regs {
                             first,
-                            scalars: SLICE_REF.to_vec(),
+                            scalars: FAT_REF.to_vec(),
                         })
                     }
                     _ => Ok(regs),
@@ -473,6 +473,15 @@ impl BodyLowerer<'_, '_> {
     pub(super) fn constant(&mut self, constant: &Constant, dest: &Regs) -> Result<(), Unlowered> {
         match constant {
             Constant::Unit => Ok(()),
+            Constant::Text { value, utf16 } => {
+                if dest.scalars != FAT_REF {
+                    return Err(Unlowered::Rvalue("a text literal not as a reference"));
+                }
+                let (at, len) = self.driver.text(value, *utf16);
+                self.asm.load(dest.first, at);
+                self.asm.load(dest.first + 1, len);
+                Ok(())
+            }
             Constant::Lit { kind, text } => {
                 let Some(scalar) = dest.scalar() else {
                     return Err(Unlowered::Rvalue("a literal of a compound type"));
@@ -548,7 +557,7 @@ impl BodyLowerer<'_, '_> {
         self.set_address(dest.first, ptr, offset);
         if let Some(len) = at.len {
             self.copy(dest.first + 1, len, 1);
-        } else if dest.scalars == SLICE_REF {
+        } else if dest.scalars == FAT_REF {
             // `&xs` of an array where a `&[]T` goes: MIR leaves the
             // coercion unwritten.
             let array = self.types.array(&at.ty).map_err(Unlowered::Type)?;

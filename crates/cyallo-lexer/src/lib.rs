@@ -17,6 +17,7 @@ pub mod syntax;
 pub mod token;
 pub mod trivia;
 pub mod unicode;
+pub mod value;
 
 pub use error::{LexError, SourceError, Span};
 pub use interner::{Interner, Symbol};

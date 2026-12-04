@@ -338,6 +338,9 @@ impl Printer<'_> {
             Constant::Variant { name, index, .. } => {
                 name.map_or_else(|| format!("{{variant#{index}}}"), |n| self.program.name(n))
             }
+            Constant::Text { value, utf16 } => {
+                format!("{}{value:?}", if *utf16 { "utf16 " } else { "" })
+            }
             Constant::Error => "{error}".to_owned(),
         }
     }

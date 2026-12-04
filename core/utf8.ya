@@ -1,0 +1,99 @@
+//! Methods of borrowed UTF-8 text, `utf8`, which is always well-formed
+//! (`docs/design_note.md`, "Strings").
+//!
+//! `&utf8` is laid out as `&[]u8`: an address and a length in bytes.
+//! Indexing by a range of byte offsets gives the text between them,
+//! checked: an offset past the end, or one inside a character, panics.
+
+use crate::cmp::{Eq, PartialEq};
+use crate::ops::Index;
+use crate::range::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
+
+impl utf8 {
+    /// Its length in bytes.
+    #[native]
+    pub fn len(&self) -> usize;
+
+    /// Its bytes, which are well-formed UTF-8.
+    #[native]
+    pub fn as_bytes(&self) -> &[]u8;
+
+    /// True if it holds no text.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// True if `index` is where a character starts, or the end: where the
+    /// text may be cut.
+    pub fn is_char_boundary(&self, index: usize) -> bool {
+        if index >= self.len() {
+            return index == self.len();
+        }
+        // A continuation byte is `10xxxxxx`; every other byte starts a
+        // character.
+        self.as_bytes()[index] & 0b1100_0000 != 0b1000_0000
+    }
+}
+
+/// Two texts are equal when their bytes are.
+impl PartialEq for utf8 {
+    fn eq(&self, other: &Self) -> bool {
+        let (a, b) = (self.as_bytes(), other.as_bytes());
+        if a.len() != b.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < a.len() {
+            if a[i] != b[i] {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+}
+
+impl Eq for utf8 {}
+
+/// `s[start..end]`: the text from byte `start` up to byte `end`.
+impl Index(Range(usize)) for utf8 {
+    const Output = utf8;
+    #[native]
+    fn index(&self, idx: Range(usize)) -> &utf8;
+}
+
+/// `s[start..=last]`: the text from byte `start` up to and including
+/// byte `last`.
+impl Index(RangeInclusive(usize)) for utf8 {
+    const Output = utf8;
+    #[native]
+    fn index(&self, idx: RangeInclusive(usize)) -> &utf8;
+}
+
+/// `s[start..]`: the text from byte `start` on.
+impl Index(RangeFrom(usize)) for utf8 {
+    const Output = utf8;
+    #[native]
+    fn index(&self, idx: RangeFrom(usize)) -> &utf8;
+}
+
+/// `s[..end]`: the text up to byte `end`.
+impl Index(RangeTo(usize)) for utf8 {
+    const Output = utf8;
+    #[native]
+    fn index(&self, idx: RangeTo(usize)) -> &utf8;
+}
+
+/// `s[..=last]`: the text up to and including byte `last`.
+impl Index(RangeToInclusive(usize)) for utf8 {
+    const Output = utf8;
+    #[native]
+    fn index(&self, idx: RangeToInclusive(usize)) -> &utf8;
+}
+
+/// `s[..]`: all of it.
+impl Index(RangeFull) for utf8 {
+    const Output = utf8;
+    #[native]
+    fn index(&self, idx: RangeFull) -> &utf8;
+}

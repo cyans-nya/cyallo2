@@ -243,7 +243,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         (|$x:ident| $bytes:expr) => {{
             let (pointer, $x) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(2)));
             let bytes = $bytes;
-            match cx.address(pointer, signed::<W>(cx, ip, 1), bytes.len()) {
+            match cx.address_mut(pointer, signed::<W>(cx, ip, 1), bytes.len()) {
                 Some(at) => cx.write(at, bytes),
                 None => trap!(Trap::BadAddress),
             }
@@ -317,6 +317,18 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
             let at = pointer.wrapping_add(index.wrapping_mul(operand!(3) as u64));
             set(cx, fp, operand!(0), at);
+        }
+        Op::Boundary => {
+            let (pointer, index) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
+            if index != get(cx, fp, operand!(2)) {
+                match cx.address(pointer.wrapping_add(index), 0, 1) {
+                    Some(at) if is_continuation(cx.read::<1>(at)[0]) => {
+                        trap!(Trap::CharBoundary)
+                    }
+                    Some(_) => {}
+                    None => trap!(Trap::BadAddress),
+                }
+            }
         }
         Op::IndexLen => {
             let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
@@ -468,4 +480,16 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         }),
     }
     Step::Go(next, fp)
+}
+
+/// The bits that tell a UTF-8 continuation byte from one that starts a
+/// character.
+const CONTINUATION_MASK: u8 = 0b1100_0000;
+
+/// What those bits are in a continuation byte, `10xxxxxx`.
+const CONTINUATION: u8 = 0b1000_0000;
+
+/// True if `byte` continues a UTF-8 character rather than starting one.
+fn is_continuation(byte: u8) -> bool {
+    byte & CONTINUATION_MASK == CONTINUATION
 }

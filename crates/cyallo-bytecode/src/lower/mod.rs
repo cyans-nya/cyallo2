@@ -38,6 +38,13 @@
 //! two registers, the address and the length, and a slice's element is
 //! found by `index.len`, which checks against the length register, and a
 //! range of one is cut by `bounds` and `advance`.
+//!
+//! **Text.** `&utf8` and `&utf16` are laid out as a slice's reference: the
+//! address of the first unit, and how many units. A text literal's units
+//! go in the module's read-only data, once for each distinct literal, and
+//! the literal is that address and length. `&utf8` is cut by `bounds`,
+//! `boundary` on each end, so a cut inside a character traps, and
+//! `advance`.
 
 mod body;
 mod call;
@@ -186,9 +193,40 @@ struct Driver<'a> {
     instances: Vec<Instance>,
     /// Instances that failed in an earlier round, and their names.
     bad: &'a HashMap<Key, LowerError>,
+    /// The module's read-only data: text literals' units.
+    data: Vec<u8>,
+    /// Where each text literal's units are in `data`.
+    texts: HashMap<Vec<u8>, u64>,
 }
 
 impl Driver<'_> {
+    /// Where `units`, units of `align` bytes, are in the module's data,
+    /// added if they aren't yet.
+    fn intern(&mut self, units: Vec<u8>, align: usize) -> u64 {
+        if let Some(&at) = self.texts.get(&units) {
+            return at;
+        }
+        let at = self.data.len().next_multiple_of(align);
+        self.data.resize(at, 0);
+        self.data.extend_from_slice(&units);
+        let at = at as u64;
+        self.texts.insert(units, at);
+        at
+    }
+
+    /// The address and length of a text literal's units: UTF-8 bytes, or
+    /// UTF-16 units when `utf16`.
+    fn text(&mut self, value: &str, utf16: bool) -> (u64, u64) {
+        if utf16 {
+            let units: Vec<u16> = value.encode_utf16().collect();
+            let bytes = units.iter().flat_map(|u| u.to_le_bytes()).collect();
+            (self.intern(bytes, size_of::<u16>()), units.len() as u64)
+        } else {
+            let bytes = value.as_bytes().to_vec();
+            (self.intern(bytes, 1), value.len() as u64)
+        }
+    }
+
     /// The function of `def`'s instance for `subst`, found or added.
     fn request(&mut self, def: DefId, subst: Subst) -> Result<u32, Unlowered> {
         let key = key(def, &subst);
@@ -279,6 +317,8 @@ pub fn lower(
             keys: HashMap::new(),
             instances: Vec::new(),
             bad: &bad,
+            data: Vec::new(),
+            texts: HashMap::new(),
         };
         for (def, subst) in &roots {
             // A root that failed before is reported already.
@@ -306,13 +346,14 @@ pub fn lower(
         }
         if failed.is_empty() {
             let routines = driver.instances.iter().map(|i| i.def).collect();
+            let data = std::mem::take(&mut driver.data).into_boxed_slice();
             dedup_names(&mut functions);
             let mut errors: Vec<LowerError> = bad.into_values().collect();
             errors.sort_by(|a, b| {
                 (a.file, a.span.start, &a.routine).cmp(&(b.file, b.span.start, &b.routine))
             });
             return Lowered {
-                module: Module { functions },
+                module: Module { functions, data },
                 errors,
                 routines,
             };

@@ -16,7 +16,7 @@ use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
 use super::cty::{CTy, Subst};
 use super::instance::{Builtin, Native, Target};
-use super::layout::{SLICE_REF, Scalar, TAG};
+use super::layout::{FAT_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use crate::encode::Arg;
@@ -77,21 +77,33 @@ impl BodyLowerer<'_, '_> {
     ) -> Result<(), Unlowered> {
         let at = self.place(dest)?;
         let out = self.target(&at)?;
-        let slice = self.operand(&args[0], &SLICE_REF)?;
+        let slice = self.operand(&args[0], &FAT_REF)?;
         let len = slice.first + 1;
         match native {
             Native::SliceLen => self.copy(out.first, len, 1),
+            Native::AsBytes => self.copy(out.first, slice.first, FAT_REF.len()),
             Native::SliceIndex => {
-                let CTy::Slice(elem) = self_ty else {
-                    return Err(Unlowered::Callee("`index` of something not a slice"));
+                let (stride, text) = match self_ty {
+                    CTy::Slice(elem) => {
+                        (self.types.mem(elem).map_err(Unlowered::Type)?.size, false)
+                    }
+                    CTy::Prim(Prim::Utf8) => (1, true),
+                    _ => return Err(Unlowered::Callee("`index` of something not a slice")),
                 };
-                let stride = self.types.mem(elem).map_err(Unlowered::Type)?.size;
                 let (start, end) = self.range_ends(&args[1], len)?;
                 self.asm
                     .emit(Op::Bounds, &[Arg::Reg(start), Arg::Reg(end), Arg::Reg(len)]);
+                if text {
+                    for at in [start, end] {
+                        self.asm.emit(
+                            Op::Boundary,
+                            &[Arg::Reg(slice.first), Arg::Reg(at), Arg::Reg(len)],
+                        );
+                    }
+                }
                 // Built apart, then moved in: `out` may be the slice's own
                 // registers.
-                let part = self.scratch(SLICE_REF.len());
+                let part = self.scratch(FAT_REF.len());
                 self.asm.emit(
                     Op::Advance,
                     &[
@@ -102,7 +114,7 @@ impl BodyLowerer<'_, '_> {
                     ],
                 );
                 self.emit_binary(part + 1, BinaryOp::Sub, usize_scalar(), end, start)?;
-                self.copy(out.first, part, SLICE_REF.len());
+                self.copy(out.first, part, FAT_REF.len());
             }
         }
         self.commit(&at, &out)
