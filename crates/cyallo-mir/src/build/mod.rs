@@ -214,6 +214,9 @@ pub(crate) struct Builder<'a, 'm> {
     /// Where each binding is read from while a guard runs: the matched
     /// place, through a reference unless it is `Copy`.
     guard_places: HashMap<PatId, Place>,
+    /// While a `match`'s tests are built: the places whose variant it
+    /// read once, before its arms, and the local holding each tag.
+    tags: Vec<(Place, LocalId)>,
 }
 
 impl<'a, 'm> Builder<'a, 'm> {
@@ -246,6 +249,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             return_block: BlockId::START,
             env: None,
             guard_places: HashMap::new(),
+            tags: Vec::new(),
         };
         b.current = b.new_block();
         b.return_block = b.new_block();

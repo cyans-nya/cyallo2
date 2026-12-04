@@ -370,3 +370,55 @@ fn a_let_pattern_must_match_every_value() {
         ["`Some(n)`: this pattern must match every value, and doesn't match pattern `None`"]
     );
 }
+
+/// How many times `text` reads a tag.
+fn tag_reads(text: &str) -> usize {
+    text.matches("discriminant(").count()
+}
+
+#[test]
+fn a_match_reads_each_tag_once_and_tests_nothing_last() {
+    let source = "const Dir = enum { North, East, South, West };
+        fn turn(d: Dir) -> i64 {
+            match d {
+                Dir::North => 0,
+                Dir::East => 1,
+                Dir::South => 2,
+                Dir::West => 3,
+            }
+        }
+        fn is_some(o: &Option(i64)) -> bool {
+            match o {
+                Some(_) => true,
+                None => false,
+            }
+        }
+        fn both(a: Option(i64), b: Option(i64)) -> i64 {
+            match (a, b) {
+                (Some(x), Some(y)) => x + y,
+                (Some(x), None) => x,
+                (None, Some(y)) => y,
+                (None, None) => 0,
+            }
+        }
+        fn guarded(d: Dir) -> i64 {
+            match d {
+                Dir::North if true => 0,
+                Dir::North => 1,
+                _ => 2,
+            }
+        }";
+    // Four arms, one read, and three tests: the last arm needs none.
+    let text = body(source, "turn");
+    assert_eq!(tag_reads(&text), 1, "{text}");
+    assert_eq!(text.matches("switch copy").count(), 3, "{text}");
+    // One test, so nothing to share, and no `unreachable` past it.
+    let text = body(source, "is_some");
+    assert_eq!(tag_reads(&text), 1, "{text}");
+    // Each element's tag once.
+    let text = body(source, "both");
+    assert_eq!(tag_reads(&text), 2, "{text}");
+    // A guard could change what was read, so each test reads again.
+    let text = body(source, "guarded");
+    assert_eq!(tag_reads(&text), 2, "{text}");
+}

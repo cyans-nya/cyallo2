@@ -9,6 +9,13 @@
 //! arm moves nothing. In a guard, a binding reads the matched place
 //! through a reference, as in Rust, and the arm binds for real once the
 //! guard holds.
+//!
+//! Two things keep a `match` from testing what it knows. A value that
+//! reaches the last candidate of an exhaustive `match` with no guard on
+//! its last arm matches it, so that candidate tests nothing. And a tag
+//! tested by more than one candidate is read once, before the arms, when
+//! it can be read on every path (no variant's payload is on the way to
+//! it) and no guard runs between the tests (a guard could change it).
 
 use cyallo_air::prim::Prim;
 use cyallo_air::res::Res;
@@ -21,7 +28,7 @@ use super::Builder;
 use crate::error::MirError;
 use crate::exhaustive::{self, variant_index};
 use crate::mir::{
-    BlockId, Constant, LocalKind, Operand, Place, Projection, Rvalue, TerminatorKind,
+    BlockId, Constant, LocalId, LocalKind, Operand, Place, Projection, Rvalue, TerminatorKind,
 };
 use cyallo_hir::hir::BinaryOp;
 
@@ -88,7 +95,8 @@ impl<'a> Builder<'a, '_> {
             .map(|a| a.pat)
             .collect();
         let missing = exhaustive::Checker::new(self.cx).missing(&unguarded, ty);
-        if !missing.is_empty() {
+        let exhaustive = missing.is_empty();
+        if !exhaustive {
             let span = self.cx.hir.expr(scrutinee).span;
             self.error(MirError::NonExhaustive {
                 file: self.cx.file,
@@ -98,19 +106,36 @@ impl<'a> Builder<'a, '_> {
         }
         self.push_scope(false);
         let place = self.as_place_value(scrutinee);
+        let mut candidates: Vec<Vec<Candidate>> = arms
+            .iter()
+            .map(|arm| self.candidates(arm.pat, place.clone(), ty))
+            .collect();
+        if exhaustive
+            && arms.last().is_some_and(|arm| arm.guard.is_none())
+            && let Some(last) = candidates.last_mut().and_then(|c| c.last_mut())
+        {
+            last.tests.clear();
+        }
+        let tags = if arms.iter().all(|arm| arm.guard.is_none()) {
+            self.read_tags(&candidates, span)
+        } else {
+            Vec::new()
+        };
+        let outer = std::mem::replace(&mut self.tags, tags);
         let join = self.new_block();
-        for arm in arms {
+        for (arm, candidates) in arms.iter().zip(candidates) {
             self.push_scope(true);
             let depth = self.scopes.len() - 1;
             self.declare_bindings(arm.pat);
             let matched = self.new_block();
             let failed = self.new_block();
             match arm.guard {
-                None => self.match_pattern(arm.pat, place.clone(), ty, matched, failed),
-                Some(guard) => {
-                    self.match_guarded(arm.pat, place.clone(), ty, guard, matched, failed)
-                }
+                None => self.match_candidates(arm.pat, candidates, matched, failed),
+                Some(guard) => self.match_guarded(candidates, guard, matched, failed),
             }
+            // The arm's body may change what was read, and a `match` in it
+            // reads for itself.
+            let tags = std::mem::take(&mut self.tags);
             self.enter(matched);
             self.into(dest.clone(), arm.body);
             self.exit_scope(depth, arm.span);
@@ -120,11 +145,58 @@ impl<'a> Builder<'a, '_> {
             if let Some(scope) = self.scopes.pop() {
                 self.names.truncate(scope.names);
             }
+            self.tags = tags;
         }
+        self.tags = outer;
         // Exhaustive, or reported: no value gets past the last arm.
         self.terminate(TerminatorKind::Unreachable, span);
         self.enter(join);
         self.pop_scope(span);
+    }
+
+    /// Reads, into a local each, the tags more than one of `arms`'
+    /// candidates test, of places that can be read on every path.
+    fn read_tags(&mut self, arms: &[Vec<Candidate>], span: Span) -> Vec<(Place, LocalId)> {
+        let mut counts: Vec<(&Place, usize)> = Vec::new();
+        let variant_tests = arms
+            .iter()
+            .flatten()
+            .flat_map(|c| &c.tests)
+            .filter(|t| matches!(t.kind, TestKind::Variant(_)));
+        for test in variant_tests {
+            if test
+                .place
+                .projection
+                .iter()
+                .any(|p| matches!(p, Projection::Downcast { .. }))
+            {
+                continue;
+            }
+            match counts.iter_mut().find(|(p, _)| **p == test.place) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((&test.place, 1)),
+            }
+        }
+        let shared: Vec<Place> = counts
+            .into_iter()
+            .filter(|&(_, n)| n > 1)
+            .map(|(p, _)| p.clone())
+            .collect();
+        shared
+            .into_iter()
+            .map(|place| {
+                let tag = self.tag_local(span);
+                self.assign(Place::local(tag), Rvalue::Discriminant(place.clone()), span);
+                (place, tag)
+            })
+            .collect()
+    }
+
+    /// A local to hold a tag.
+    fn tag_local(&mut self, span: Span) -> LocalId {
+        let tag = self.new_local(LocalKind::Temp, TyId::NONE, None, span);
+        self.body.locals[tag.index()].copy = true;
+        tag
     }
 
     /// Declares every local `pat` binds.
@@ -218,7 +290,19 @@ impl<'a> Builder<'a, '_> {
         fail: BlockId,
     ) {
         let candidates = self.candidates(pat, place, ty);
+        self.match_candidates(pat, candidates, ok, fail);
+    }
+
+    /// As [`Self::match_pattern`], with `pat`'s candidates made.
+    fn match_candidates(
+        &mut self,
+        pat: PatId,
+        candidates: Vec<Candidate>,
+        ok: BlockId,
+        fail: BlockId,
+    ) {
         let count = candidates.len();
+        let span = self.cx.hir.pat(pat).span;
         for (i, candidate) in candidates.into_iter().enumerate() {
             let next = if i + 1 == count {
                 fail
@@ -227,26 +311,22 @@ impl<'a> Builder<'a, '_> {
             };
             self.tests(&candidate.tests, next);
             self.bind(&candidate.binds);
-            let span = self.cx.hir.pat(pat).span;
             self.goto(ok, span);
             self.enter(next);
         }
         if count == 0 {
-            self.goto(fail, self.cx.hir.pat(pat).span);
+            self.goto(fail, span);
         }
     }
 
-    /// As [`Self::match_pattern`], with a guard that must hold too.
+    /// As [`Self::match_candidates`], with a guard that must hold too.
     fn match_guarded(
         &mut self,
-        pat: PatId,
-        place: Place,
-        ty: TyId,
+        candidates: Vec<Candidate>,
         guard: ExprId,
         ok: BlockId,
         fail: BlockId,
     ) {
-        let candidates = self.candidates(pat, place, ty);
         let count = candidates.len();
         let span = self.cx.hir.expr(guard).span;
         for (i, candidate) in candidates.into_iter().enumerate() {
@@ -309,13 +389,19 @@ impl<'a> Builder<'a, '_> {
                     );
                 }
                 TestKind::Variant(index) => {
-                    let temp = self.new_local(LocalKind::Temp, TyId::NONE, None, span);
-                    self.body.locals[temp.index()].copy = true;
-                    self.assign(
-                        Place::local(temp),
-                        Rvalue::Discriminant(test.place.clone()),
-                        span,
-                    );
+                    let read = self.tags.iter().find(|(p, _)| *p == test.place);
+                    let temp = match read {
+                        Some(&(_, tag)) => tag,
+                        None => {
+                            let temp = self.tag_local(span);
+                            self.assign(
+                                Place::local(temp),
+                                Rvalue::Discriminant(test.place.clone()),
+                                span,
+                            );
+                            temp
+                        }
+                    };
                     self.terminate(
                         TerminatorKind::Switch {
                             discr: Operand::Copy(Place::local(temp)),
