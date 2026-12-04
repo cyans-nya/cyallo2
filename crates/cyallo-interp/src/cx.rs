@@ -9,6 +9,7 @@ use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 
 use crate::Trap;
 use crate::intrinsic::Intrinsic;
+use crate::runtime::{Memory, Runtime, RuntimeRoutine};
 
 /// Where the code is: the next byte to read.
 pub(crate) type Ip = *const u8;
@@ -44,6 +45,11 @@ pub(crate) struct Cx<'m> {
     module: &'m Module,
     /// The intrinsics the module invokes, by index.
     pub(crate) intrinsics: &'m [&'static Intrinsic],
+    /// What the host provides for `br.call.rt`, taken while a routine of
+    /// it runs.
+    pub(crate) runtime: Option<&'m mut dyn Runtime>,
+    /// The runtime routines the module calls, by index.
+    pub(crate) runtime_routines: &'m [RuntimeRoutine],
     /// The function running.
     pub(crate) function: &'m Function,
     current: u32,
@@ -64,10 +70,12 @@ pub(crate) struct Cx<'m> {
     pub(crate) data_end: usize,
     /// How many bytes the frame areas may take.
     area_limit: usize,
-    /// How many interrupts the run may take.
+    /// How much work the run may do, in bytes of code, as budgets count.
     work_limit: u64,
     /// How many times a budget ran out.
     pub(crate) interrupts: u64,
+    /// How much work the budgets that ran out stood for, in bytes of code.
+    pub(crate) work: u64,
 }
 
 /// How many times its size a function runs before its budget runs out;
@@ -87,7 +95,7 @@ pub(crate) struct Limits {
     pub(crate) registers: usize,
     /// How many bytes the frame areas may take.
     pub(crate) area: usize,
-    /// How many interrupts a call may take.
+    /// How much work a call may do, in bytes of code, as budgets count.
     pub(crate) work: u64,
 }
 
@@ -95,6 +103,14 @@ pub(crate) struct Limits {
 /// what the lowering aligned in a frame is aligned in memory.
 pub(crate) fn area_above(end: usize) -> usize {
     end.next_multiple_of(AREA_ALIGN as usize)
+}
+
+/// What a run calls outside its bytecode: the VM's intrinsics and the
+/// host's runtime routines.
+pub(crate) struct Calls<'m> {
+    pub(crate) intrinsics: &'m [&'static Intrinsic],
+    pub(crate) runtime: Option<&'m mut dyn Runtime>,
+    pub(crate) runtime_routines: &'m [RuntimeRoutine],
 }
 
 /// What a [`Cx`] is made from and gives back.
@@ -111,7 +127,7 @@ impl<'m> Cx<'m> {
     /// The state for running `function` of `module`, from the VM's parts.
     pub(crate) fn new(
         module: &'m Module,
-        intrinsics: &'m [&'static Intrinsic],
+        calls: Calls<'m>,
         function: u32,
         parts: Parts,
         limits: Limits,
@@ -125,7 +141,9 @@ impl<'m> Cx<'m> {
         frames.clear();
         Self {
             module,
-            intrinsics,
+            intrinsics: calls.intrinsics,
+            runtime: calls.runtime,
+            runtime_routines: calls.runtime_routines,
             function: &module.functions[function as usize],
             current: function,
             stack,
@@ -138,6 +156,7 @@ impl<'m> Cx<'m> {
             area_limit: limits.area,
             work_limit: limits.work,
             interrupts: 0,
+            work: 0,
         }
     }
 
@@ -258,6 +277,12 @@ impl<'m> Cx<'m> {
             .filter(|&at| at >= self.data_end)
     }
 
+    /// The memory a runtime routine may read: everything up to the end of
+    /// this frame's area.
+    pub(crate) fn memory(&self) -> Memory<'_> {
+        Memory::new(&self.area[..self.area_end().min(self.area.len())])
+    }
+
     /// The module running.
     pub(crate) fn module(&self) -> &'m Module {
         self.module
@@ -349,16 +374,21 @@ impl<'m> Cx<'m> {
     /// safepoint poll and a request to tier up. With no JIT yet, it counts
     /// and refills. Frames are checked here, not on every call: a call
     /// whose callee takes no registers grows no stack, only frames. So is
-    /// the work limit, which is how a host stops a run that goes on.
+    /// the work limit, which is how a host stops a run that goes on. It
+    /// counts the budget that ran out, not the interrupt: a budget is the
+    /// function's size times [`BUDGET_FACTOR`], so a large function does
+    /// far more between two interrupts than a small one.
     #[cold]
     #[inline(never)]
     fn interrupt(&mut self) -> Result<(), Trap> {
         self.interrupts += 1;
-        self.budgets[self.current as usize] = full_budget(self.function);
+        let full = full_budget(self.function);
+        self.work = self.work.saturating_add(full.unsigned_abs());
+        self.budgets[self.current as usize] = full;
         if self.frames.len() >= self.limit {
             return Err(Trap::StackOverflow);
         }
-        if self.interrupts > self.work_limit {
+        if self.work > self.work_limit {
             return Err(Trap::WorkLimit);
         }
         Ok(())

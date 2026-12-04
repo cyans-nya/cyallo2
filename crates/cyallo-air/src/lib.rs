@@ -35,6 +35,7 @@
 
 pub mod analyzer;
 pub mod core_lib;
+pub mod debug_lib;
 pub mod describe;
 pub mod error;
 pub mod fields;
@@ -84,7 +85,14 @@ pub struct Analysis {
     pub errors: Vec<AirError>,
 }
 
-/// Loads the component at `entry` with `core` bound as `core`.
+/// The name `core` is known and bound by.
+const CORE: &str = "core";
+
+/// The name `debug` is known and bound by.
+const DEBUG: &str = "debug";
+
+/// Loads the component at `entry` as the initial component, with `core`
+/// bound as `core` and the built-in `debug` component as `debug` (Q43.4).
 pub fn load_with_core(
     loader: &dyn Loader,
     entry: &str,
@@ -92,9 +100,22 @@ pub fn load_with_core(
 ) -> (Program, Option<ComponentId>) {
     let mut program = Program::new(options);
     let core = program.load_component(&core_lib::loader(), core_lib::ENTRY);
+    let debug = program.load_component(&debug_lib::loader(), debug_lib::ENTRY);
     let root = program.load_component(loader, entry);
-    if let (Some(root), Some(core), Some(name)) = (root, core, program.intern("core")) {
-        program.bind_extern(root, name, core);
+    let names = (program.intern(CORE), program.intern(DEBUG));
+    if let Some(core) = core {
+        program.mark_builtin(CORE, core);
+    }
+    if let (Some(debug), Some(core), (Some(core_name), _)) = (debug, core, names) {
+        program.mark_builtin(DEBUG, debug);
+        program.bind_extern(debug, core_name, core);
+    }
+    if let Some(root) = root {
+        for (other, name) in [(core, names.0), (debug, names.1)] {
+            if let (Some(other), Some(name)) = (other, name) {
+                program.bind_extern(root, name, other);
+            }
+        }
     }
     (program, root)
 }
@@ -116,7 +137,7 @@ fn analyze_here(program: &Program) -> Analysis {
     let scopes = Scopes::build(program, &mut errors);
     let resolution = resolve::resolve(program, &scopes, &mut errors);
     let lang = lang::bind(program, &resolution, core_of(program), &mut errors);
-    native::check(program, core_of(program), &mut errors);
+    native::check(program, &mut errors);
     fields::check(program, &mut errors);
     interface::check(program, &resolution, &mut errors);
     markers::check(program, &mut errors);
@@ -137,7 +158,7 @@ pub(crate) fn core_of(program: &Program) -> Option<ComponentId> {
     program.components.iter().find_map(|c| {
         c.externs
             .iter()
-            .find(|&&(name, _)| program.name_is(name, "core"))
+            .find(|&&(name, _)| program.name_is(name, CORE))
             .map(|&(_, core)| core)
     })
 }

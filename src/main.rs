@@ -78,6 +78,12 @@ enum Command {
         /// When to use colors.
         #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
         color: ColorChoice,
+        /// Stop the run after this much work, in bytes of code as the
+        /// interpreter counts them: a number, with `k`, `M` or `G` after it
+        /// for thousands, millions or billions. `360M` is about half a
+        /// second. Without it, a run goes on until it ends.
+        #[arg(long, value_name = "WORK", value_parser = run::parse_work)]
+        work_limit: Option<u64>,
     },
     /// Run the language server on standard input and output, for editors.
     Lsp,
@@ -205,7 +211,11 @@ fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
     match command {
         Command::Pretty { file, color } => pretty(&file, color),
         Command::Check { file, color } => check(&file, color, options),
-        Command::Run { file, color } => run_program(&file, color, options),
+        Command::Run {
+            file,
+            color,
+            work_limit,
+        } => run_program(&file, color, work_limit, options),
         Command::Lsp => lsp(options),
     }
 }
@@ -258,7 +268,12 @@ fn check(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, C
 /// `cyallo run`: reports the program's problems on stderr as `check` does
 /// and, if there are none, runs it and prints what `main` returns on
 /// stdout.
-fn run_program(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, CliError> {
+fn run_program(
+    file: &Path,
+    color: ColorChoice,
+    work_limit: Option<u64>,
+    options: Options,
+) -> Result<Outcome, CliError> {
     // As for `check`: an entry file that can't be read is an I/O failure.
     std::fs::read(file).map_err(|source| CliError::Read {
         path: file.to_path_buf(),
@@ -268,7 +283,14 @@ fn run_program(file: &Path, color: ColorChoice, options: Options) -> Result<Outc
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     Ok(
-        match run::run(file, stderr_color, &mut stdout, &mut stderr, options)? {
+        match run::run(
+            file,
+            stderr_color,
+            work_limit,
+            &mut stdout,
+            &mut stderr,
+            options,
+        )? {
             run::RunOutcome::Returned => Outcome::Clean,
             run::RunOutcome::NotRun => Outcome::HasProblems,
             run::RunOutcome::Stopped => Outcome::Trapped,

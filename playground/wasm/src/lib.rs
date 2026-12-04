@@ -62,14 +62,42 @@ pub extern "C" fn analyze(entry: u32) {
     b.input = input;
 }
 
-/// Runs `main` from the whole-file source in the input buffer and stores
-/// the outcome, as JSON, in the output buffer (see `run.rs`).
+/// Runs `main` from the whole-file source in the input buffer, doing at
+/// most `work` (`u64::MAX` for no limit), and stores the outcome, as JSON,
+/// in the output buffer (see `run.rs`). What the program prints through
+/// `debug` is handed to the page's `debug_write` as it runs.
 #[unsafe(no_mangle)]
-pub extern "C" fn run() {
+pub extern "C" fn run(work: u64) {
+    let input = std::mem::take(&mut buffers().input);
+    // The lock isn't held while running: `debug_write` hands control to
+    // the page, which may read the output buffer.
+    let output = run::run_source(&input, work, &mut Printed).into_bytes();
     let mut b = buffers();
-    let input = std::mem::take(&mut b.input);
-    b.output = run::run_source(&input, run::WORK_LIMIT).into_bytes();
+    b.output = output;
     b.input = input;
+}
+
+#[cfg(target_arch = "wasm32")]
+#[link(wasm_import_module = "env")]
+unsafe extern "C" {
+    /// Provided by the page: shows the `len` bytes of UTF-8 at `ptr`,
+    /// which stay valid only during the call.
+    safe fn debug_write(ptr: *const u8, len: usize);
+}
+
+/// What `debug` prints: handed to the page as it comes.
+struct Printed;
+
+impl std::io::Write for Printed {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        #[cfg(target_arch = "wasm32")]
+        debug_write(bytes.as_ptr(), bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Address of the JSON output from the last [`analyze`] or [`run`].

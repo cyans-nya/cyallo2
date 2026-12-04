@@ -2,12 +2,11 @@
 //!
 //! Three backends share the handlers of [`crate::exec`]. The build script
 //! names one in the `dispatch` cfg: the one a feature asks for, or else
-//! `become` in an optimized build for x86-64 or ARM64 and `match` in any
-//! other.
+//! `become`, in every build.
 //!
 //! - **`match`** (`dispatch-match`): a loop with one `match` per operand
 //!   width.
-//!   It runs anywhere, the playground's WebAssembly included, but every
+//!   It runs on any target, one without tail calls included, but every
 //!   instruction goes through the loop's shared jumps.
 //! - **`dispatch-tail`**: a table of handlers, one function per opcode and
 //!   width, each ending in a call of the next instruction's handler, as
@@ -19,7 +18,9 @@
 //!   build without optimizations would grow the native stack on every
 //!   instruction, so the build script refuses it.
 //! - **`dispatch-become`**: the same table, with `become`, which
-//!   guarantees the jump. It needs nightly Rust, which the project pins.
+//!   guarantees the jump, in debug builds too, and on WebAssembly with the
+//!   tail-call proposal. It needs nightly Rust, which the project pins.
+//!   The default.
 //!
 //! The `dispatch` example times them.
 

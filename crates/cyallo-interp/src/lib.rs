@@ -29,8 +29,9 @@
 //! ([`exec`]), generic over the operand width so it is generated per width
 //! (Q39.3), and three backends run it ([`dispatch`]): a `match` loop, and a
 //! table of handlers that tail-call each other, either trusting LLVM or
-//! with `become`. Optimized builds for x86-64 and ARM64 take the table with
-//! `become`, and every other build the loop, unless a feature names one.
+//! with `become`. Every build takes the table with `become`, debug builds
+//! and the playground's WebAssembly included, unless a feature names
+//! another.
 
 #![cfg_attr(dispatch = "become", feature(explicit_tail_calls))]
 #![cfg_attr(dispatch = "become", expect(incomplete_features))]
@@ -40,16 +41,18 @@ mod dispatch;
 mod exec;
 mod int;
 mod intrinsic;
+mod runtime;
 
 use std::fmt;
 
 use cyallo_bytecode::decode::instructions;
 use cyallo_bytecode::{Module, Op, VerifyError, verify};
 
-use cx::{Cx, Limits, Parts, area_above, full_budget};
-use intrinsic::Intrinsic;
+use cx::{Calls, Cx, Limits, Parts, area_above, full_budget};
+use intrinsic::{Intrinsic, MAX_REGISTERS};
 
 pub use cx::BUDGET_FACTOR;
+pub use runtime::{Memory, Runtime, RuntimeRoutine};
 
 /// Why running stopped before returning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,6 +80,8 @@ pub enum Trap {
     CharBoundary,
     /// The run went past its work limit ([`Vm::with_work_limit`]).
     WorkLimit,
+    /// A routine the host provides failed ([`Runtime::call`]).
+    Host,
 }
 
 impl fmt::Display for Trap {
@@ -93,6 +98,7 @@ impl fmt::Display for Trap {
             Self::OutOfBounds => "an index was out of bounds",
             Self::CharBoundary => "text was cut inside a character",
             Self::WorkLimit => "the run went past its work limit",
+            Self::Host => "a routine the host provides failed",
         })
     }
 }
@@ -107,6 +113,11 @@ pub enum LoadError {
     /// A stub's results and parameters don't take the registers its
     /// intrinsic's do.
     IntrinsicFrame(Box<str>),
+    /// It calls a runtime routine the host doesn't provide (Q43.2).
+    NoRuntime(Box<str>),
+    /// A stub's results and parameters don't take the registers its
+    /// runtime routine's do, or the routine takes more than the VM passes.
+    RuntimeFrame(Box<str>),
 }
 
 impl From<VerifyError> for LoadError {
@@ -120,9 +131,10 @@ impl fmt::Display for LoadError {
         match self {
             Self::Verify(error) => write!(f, "the bytecode doesn't verify: {error}"),
             Self::NoIntrinsic(path) => write!(f, "the VM has no intrinsic `{path}`"),
-            Self::IntrinsicFrame(path) => {
+            Self::IntrinsicFrame(path) | Self::RuntimeFrame(path) => {
                 write!(f, "the stub of `{path}` doesn't take the registers it does")
             }
+            Self::NoRuntime(path) => write!(f, "the host doesn't provide `{path}`"),
         }
     }
 }
@@ -139,6 +151,9 @@ pub struct Stats {
     /// How many times a function's budget ran out: each a request to tier
     /// up, a safepoint poll and a stack check.
     pub interrupts: u64,
+    /// How much work the budgets that ran out stood for, in bytes of code:
+    /// what [`Vm::with_work_limit`] bounds.
+    pub work: u64,
 }
 
 /// Runs a module's bytecode.
@@ -146,6 +161,10 @@ pub struct Vm<'m> {
     module: &'m Module,
     /// Each intrinsic the module invokes, by its index there.
     intrinsics: Box<[&'static Intrinsic]>,
+    /// What the host provides for `br.call.rt`, if it gave anything.
+    runtime: Option<&'m mut dyn Runtime>,
+    /// Each runtime routine the module calls, by its index there.
+    runtime_routines: Box<[RuntimeRoutine]>,
     /// The register stack, the frames and the budgets, lent to each run.
     parts: Parts,
     limits: Limits,
@@ -155,18 +174,50 @@ pub struct Vm<'m> {
 
 impl<'m> Vm<'m> {
     /// A VM for `module`, once its bytecode is verified and every
-    /// intrinsic it invokes is found.
+    /// intrinsic it invokes is found. A module that calls a runtime routine
+    /// needs [`Vm::with_runtime`].
     pub fn new(module: &'m Module) -> Result<Self, LoadError> {
+        Self::load(module, None)
+    }
+
+    /// As [`Vm::new`], with `runtime` providing the routines `br.call.rt`
+    /// calls, each found when the module loads.
+    pub fn with_runtime(
+        module: &'m Module,
+        runtime: &'m mut dyn Runtime,
+    ) -> Result<Self, LoadError> {
+        Self::load(module, Some(runtime))
+    }
+
+    fn load(module: &'m Module, runtime: Option<&'m mut dyn Runtime>) -> Result<Self, LoadError> {
         verify(module)?;
         let intrinsics = module
             .intrinsics
             .iter()
             .map(|path| intrinsic::find(path).ok_or_else(|| LoadError::NoIntrinsic(path.clone())))
             .collect::<Result<Box<[_]>, _>>()?;
-        check_stubs(module, &intrinsics)?;
+        let runtime_routines = module
+            .runtime
+            .iter()
+            .map(|path| {
+                let routine = runtime
+                    .as_deref()
+                    .and_then(|r| r.find(path))
+                    .ok_or_else(|| LoadError::NoRuntime(path.clone()))?;
+                let fits = |n: u32| usize::try_from(n).is_ok_and(|n| n <= MAX_REGISTERS);
+                if fits(routine.params) && fits(routine.returns) {
+                    Ok(routine)
+                } else {
+                    Err(LoadError::RuntimeFrame(path.clone()))
+                }
+            })
+            .collect::<Result<Box<[_]>, _>>()?;
+        check_stubs(module, &intrinsics, &runtime_routines)?;
         Ok(Self {
             module,
             intrinsics,
+            runtime,
+            runtime_routines,
             parts: Parts {
                 stack: Vec::new(),
                 area: Vec::new(),
@@ -194,12 +245,14 @@ impl<'m> Vm<'m> {
         self
     }
 
-    /// Stops each call with [`Trap::WorkLimit`] once budgets have run out
-    /// `interrupts` times in it. A budget is a function's size times
-    /// [`BUDGET_FACTOR`], so this bounds the work a call does, checked on
-    /// the slow path only, where V8 checks for a request to stop.
-    pub fn with_work_limit(mut self, interrupts: u64) -> Self {
-        self.limits.work = interrupts;
+    /// Stops each call with [`Trap::WorkLimit`] once it has done more than
+    /// `work`, in bytes of code run as the budgets count them: each time a
+    /// function's budget runs out, its size times [`BUDGET_FACTOR`] is
+    /// counted. So the limit bounds the work a call does, whatever the size
+    /// of the functions it runs, checked on the slow path only, where V8
+    /// checks for a request to stop.
+    pub fn with_work_limit(mut self, work: u64) -> Self {
+        self.limits.work = work;
         self
     }
 
@@ -214,31 +267,49 @@ impl<'m> Vm<'m> {
         }
         let returns = f.returns as usize;
         let parts = std::mem::take(&mut self.parts);
-        let mut cx = Cx::new(self.module, &self.intrinsics, function, parts, self.limits);
+        let calls = Calls {
+            intrinsics: &self.intrinsics,
+            runtime: self.runtime.as_deref_mut().map(|r| r as &mut dyn Runtime),
+            runtime_routines: &self.runtime_routines,
+        };
+        let mut cx = Cx::new(self.module, calls, function, parts, self.limits);
         let result = run(&mut cx, args);
         let out = cx.stack[..returns].to_vec();
         self.stats.interrupts += cx.interrupts;
+        self.stats.work += cx.work;
         self.parts = cx.into_parts();
         result.map(|()| out)
     }
 }
 
-/// Checks that each function invoking an intrinsic has the frame the
-/// intrinsic reads and writes: as many result and parameter registers.
-fn check_stubs(module: &Module, intrinsics: &[&'static Intrinsic]) -> Result<(), LoadError> {
+/// Checks that each function invoking an intrinsic or a runtime routine
+/// has the frame it reads and writes: as many result and parameter
+/// registers.
+fn check_stubs(
+    module: &Module,
+    intrinsics: &[&'static Intrinsic],
+    runtime: &[RuntimeRoutine],
+) -> Result<(), LoadError> {
     for function in &module.functions {
+        let frame = (function.params, function.returns);
         for insn in instructions(&function.code).flatten() {
-            if insn.op != Op::BrCallIntr {
-                continue;
-            }
-            let Some(intrinsic) = usize::try_from(insn.operand(0))
-                .ok()
-                .and_then(|k| intrinsics.get(k))
-            else {
+            let Ok(k) = usize::try_from(insn.operand(0)) else {
                 continue;
             };
-            if function.params != intrinsic.params || function.returns != intrinsic.returns {
-                return Err(LoadError::IntrinsicFrame(intrinsic.path.into()));
+            match insn.op {
+                Op::BrCallIntr => match intrinsics.get(k) {
+                    Some(i) if frame != (i.params, i.returns) => {
+                        return Err(LoadError::IntrinsicFrame(i.path.into()));
+                    }
+                    _ => {}
+                },
+                Op::BrCallRt => match runtime.get(k) {
+                    Some(r) if frame != (r.params, r.returns) => {
+                        return Err(LoadError::RuntimeFrame(module.runtime[k].clone()));
+                    }
+                    _ => {}
+                },
+                _ => {}
             }
         }
     }

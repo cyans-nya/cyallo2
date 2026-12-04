@@ -94,6 +94,8 @@ pub enum Arg {
     Func(u32),
     /// An intrinsic's index.
     Intrinsic(u32),
+    /// A runtime routine's index.
+    Runtime(u32),
     /// A switch table's index.
     Table(u32),
     /// A trap's code.
@@ -313,9 +315,12 @@ impl Assembler {
     /// The value an operand encodes, for an instruction at `at`.
     fn value(&self, arg: Arg, at: usize, offsets: &[usize]) -> Result<i64, EncodeError> {
         Ok(match arg {
-            Arg::Reg(v) | Arg::Const(v) | Arg::Func(v) | Arg::Intrinsic(v) | Arg::Table(v) => {
-                i64::from(v)
-            }
+            Arg::Reg(v)
+            | Arg::Const(v)
+            | Arg::Func(v)
+            | Arg::Intrinsic(v)
+            | Arg::Runtime(v)
+            | Arg::Table(v) => i64::from(v),
             Arg::Imm(v) => v,
             Arg::Target(label) => {
                 let to = self.bound(label, offsets)?;
@@ -355,6 +360,7 @@ fn arg_fits(kind: OperandKind, arg: Arg) -> bool {
             | (OperandKind::Target, Arg::Target(_))
             | (OperandKind::Func, Arg::Func(_))
             | (OperandKind::Intrinsic, Arg::Intrinsic(_))
+            | (OperandKind::Runtime, Arg::Runtime(_))
             | (OperandKind::Table, Arg::Table(_))
             | (OperandKind::Trap, Arg::Trap(_))
     )

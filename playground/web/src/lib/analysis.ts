@@ -172,48 +172,58 @@ export interface RunOutcome {
   interrupts: number | null;
 }
 
-interface Exports {
+/** What the module imports from the page: `debug_write(ptr, len)`, called
+ *  with each piece of text a run prints. Only a run on the worker prints, so
+ *  the page's own instance gets one that ignores it. */
+export function imports(debugWrite: (ptr: number, len: number) => void): WebAssembly.Imports {
+  return { env: { debug_write: debugWrite } };
+}
+
+export interface Exports {
   memory: WebAssembly.Memory;
   input_buffer(len: number): number;
   analyze(entry: number): void;
-  run(): void;
+  /** Runs `main` doing at most `work` (`2 ** 64 - 1` for no limit). */
+  run(work: bigint): void;
   output_ptr(): number;
   output_len(): number;
 }
 
-/** The loaded module: analyze a source text, or run it. */
+/** The URL of the module, for the run worker to load its own instance. */
+export { wasmUrl };
+
+/** Writes `source` into the module's input buffer, calls `call`, and gives
+ *  the JSON it wrote and how long it took. */
+export function exchange(
+  wasm: Exports,
+  source: string,
+  call: () => void,
+): { json: unknown; millis: number } {
+  const bytes = new TextEncoder().encode(source);
+  const t0 = performance.now();
+  const ptr = wasm.input_buffer(bytes.length);
+  // `memory.buffer` must be read after the call: it can grow inside it.
+  new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+  call();
+  const out = new Uint8Array(wasm.memory.buffer, wasm.output_ptr(), wasm.output_len());
+  const millis = performance.now() - t0;
+  return { json: JSON.parse(new TextDecoder().decode(out)), millis };
+}
+
+/** The loaded module, on the page's thread: analyze a source text. Runs go
+ *  to a worker (`run.worker.ts`), so a long one leaves the page free. */
 export interface Analyzer {
   analyze(source: string, entry: Entry): { report: Report; millis: number };
-  /** Runs `main` from a whole-file source, within a work limit. */
-  run(source: string): { outcome: RunOutcome; millis: number };
 }
 
 export async function loadAnalyzer(): Promise<Analyzer> {
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl), {});
+  const ignore = () => {};
+  const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl), imports(ignore));
   const wasm = instance.exports as unknown as Exports;
-  const encoder = new TextEncoder();
-  const decoder = new TextDecoder();
-  /** Writes `source` into the input buffer, calls `call`, and gives the
-   *  JSON it wrote and how long it took. */
-  function exchange(source: string, call: () => void): { json: unknown; millis: number } {
-    const bytes = encoder.encode(source);
-    const t0 = performance.now();
-    const ptr = wasm.input_buffer(bytes.length);
-    // `memory.buffer` must be read after the call: it can grow inside it.
-    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
-    call();
-    const out = new Uint8Array(wasm.memory.buffer, wasm.output_ptr(), wasm.output_len());
-    const millis = performance.now() - t0;
-    return { json: JSON.parse(decoder.decode(out)), millis };
-  }
   return {
     analyze(source: string, entry: Entry) {
-      const { json, millis } = exchange(source, () => wasm.analyze(ENTRY_CODE[entry]));
+      const { json, millis } = exchange(wasm, source, () => wasm.analyze(ENTRY_CODE[entry]));
       return { report: json as Report, millis };
-    },
-    run(source: string) {
-      const { json, millis } = exchange(source, () => wasm.run());
-      return { outcome: json as RunOutcome, millis };
     },
   };
 }

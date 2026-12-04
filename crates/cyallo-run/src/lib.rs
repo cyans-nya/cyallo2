@@ -7,17 +7,22 @@
 //! lowered to bytecode with every instance it calls, and `main` is called
 //! on the interpreter (Q39).
 //!
-//! There is no I/O yet, so what a run shows is what `main` returns: nothing
-//! for `()`, a primitive's value, and the type of anything else, which
-//! isn't shown yet.
+//! A run shows what `main` returns: nothing for `()`, a primitive's value,
+//! and the type of anything else, which isn't shown yet. What the program
+//! prints through the built-in `debug` component goes to a sink the host
+//! gives, as it runs (Q43.4): `cyallo run` gives standard error, and the
+//! playground the Run tab.
 
 use std::fmt;
+use std::io;
 
 use cyallo_air::types::TyKind;
 use cyallo_air::{Analysis, ComponentId, Program, Res, ThreadError};
 use cyallo_bytecode::lower::{LowerError, Scalar, Unlowered, lower};
 use cyallo_hir::hir::RoutineKind;
-use cyallo_interp::{DEFAULT_STACK_REGISTERS, LoadError, Trap, Vm};
+use cyallo_interp::{
+    DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
+};
 use cyallo_mir::BuildError;
 
 /// The routine a program runs from.
@@ -28,8 +33,8 @@ pub const MAIN: &str = "main";
 pub struct Limits {
     /// How many registers the interpreter's stack may hold.
     pub stack_registers: usize,
-    /// How many times budgets may run out, which bounds the work done
-    /// ([`Vm::with_work_limit`]).
+    /// How much work a run may do, in bytes of code as the interpreter's
+    /// budgets count them ([`Vm::with_work_limit`]).
     pub work: u64,
 }
 
@@ -121,12 +126,14 @@ impl fmt::Display for RunError {
     }
 }
 
-/// Runs `main` from `component` of `program` within `limits`.
+/// Runs `main` from `component` of `program` within `limits`. What it
+/// prints through `debug` is written to `debug` as it runs.
 pub fn run(
     program: &Program,
     analysis: &Analysis,
     component: ComponentId,
     limits: Limits,
+    debug: &mut dyn io::Write,
 ) -> Result<Ran, RunError> {
     // First whether the program checks, which says more than a missing
     // `main` when both are so.
@@ -150,7 +157,8 @@ pub fn run(
         return Err(RunError::NotLowered(why_not_lowered(&lowered.errors, MAIN)));
     };
     let function = u32::try_from(function).unwrap_or(u32::MAX);
-    let mut vm = Vm::new(&lowered.module)
+    let mut runtime = DebugOutput { out: debug };
+    let mut vm = Vm::with_runtime(&lowered.module, &mut runtime)
         .map_err(RunError::Load)?
         .with_stack_limit(limits.stack_registers)
         .with_work_limit(limits.work);
@@ -167,6 +175,40 @@ pub fn run(
         result,
         interrupts: vm.stats.interrupts,
     })
+}
+
+/// The path of `debug`'s one native routine, which hands text to the host.
+const DEBUG_WRITE: &str = "debug::write";
+
+/// `debug::write(text: &utf8)` takes an address and a length, and gives
+/// nothing.
+const DEBUG_WRITE_PARAMS: u32 = 2;
+
+/// The runtime routines a run provides: `debug`'s, writing to `out`.
+struct DebugOutput<'w> {
+    out: &'w mut dyn io::Write,
+}
+
+impl Runtime for DebugOutput<'_> {
+    fn find(&self, path: &str) -> Option<RuntimeRoutine> {
+        (path == DEBUG_WRITE).then_some(RuntimeRoutine {
+            id: 0,
+            params: DEBUG_WRITE_PARAMS,
+            returns: 0,
+        })
+    }
+
+    fn call(
+        &mut self,
+        _id: u32,
+        memory: &Memory<'_>,
+        args: &[u64],
+        _out: &mut [u64],
+    ) -> Result<(), Trap> {
+        let [address, len] = [args[0], args[1]];
+        let text = memory.bytes(address, len)?;
+        self.out.write_all(text).map_err(|_| Trap::Host)
+    }
 }
 
 /// The errors from `routine` down to what stopped it: an instance that

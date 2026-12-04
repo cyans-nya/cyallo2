@@ -97,6 +97,11 @@ pub struct Program {
     pub components: Vec<Component>,
     /// Problems found while loading.
     pub errors: Vec<AirError>,
+    /// The built-in components, such as `core` and `debug`, with the name
+    /// each is known by: only they may declare `#[native]` routines, whose
+    /// paths start with that name. Marked by whoever loads them, never by
+    /// the name a component is bound under, which a manifest chooses.
+    builtins: Vec<(&'static str, ComponentId)>,
     /// How to load and analyse.
     options: Options,
 }
@@ -128,7 +133,21 @@ impl Program {
             modules: Vec::new(),
             components: Vec::new(),
             errors: Vec::new(),
+            builtins: Vec::new(),
         }
+    }
+
+    /// Marks `component` as the built-in component `name`.
+    pub fn mark_builtin(&mut self, name: &'static str, component: ComponentId) {
+        self.builtins.push((name, component));
+    }
+
+    /// The name of `component` if it is a built-in one.
+    pub fn builtin_name(&self, component: ComponentId) -> Option<&'static str> {
+        self.builtins
+            .iter()
+            .find(|&&(_, c)| c == component)
+            .map(|&(name, _)| name)
     }
 
     /// The options the program was made with.

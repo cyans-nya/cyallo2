@@ -1,22 +1,16 @@
-//! The Run button: runs `main` from the source on the interpreter, within a
-//! work limit so a program that never ends gives the page back (Q39).
+//! The Run button: runs `main` from the source on the interpreter, within
+//! the work limit the page gives (Q39).
 
 use cyallo_run::{Limits, Returned, RunError, run};
 
 use crate::air::load;
 use crate::json::Json;
 
-/// How much work a run from the page may do ([`Limits::work`]). It runs on
-/// the page's thread, so this is about how long the page may wait:
-/// measured in a browser, an endless tight loop and a program of mostly
-/// calls both reach it in about half a second (`fib(30)` takes a ninth of
-/// it).
-pub const WORK_LIMIT: u64 = 3_000_000;
-
 /// Runs the whole-file `source`, doing at most `work` ([`Limits::work`]),
 /// and writes the outcome: `{ status, value, type, message, interrupts }`,
-/// where `status` is `returned`, `not_run` or `stopped`.
-pub fn run_source(source: &[u8], work: u64) -> String {
+/// where `status` is `returned`, `not_run` or `stopped`. What the program
+/// prints through `debug` goes to `printed` as it runs (Q43.5).
+pub fn run_source(source: &[u8], work: u64, printed: &mut dyn std::io::Write) -> String {
     let mut j = Json::default();
     j.begin_object();
     let (program, analysed) = load(source);
@@ -26,7 +20,7 @@ pub fn run_source(source: &[u8], work: u64) -> String {
                 work,
                 ..Limits::default()
             };
-            run(&program, analysis, *component, limits)
+            run(&program, analysis, *component, limits, printed)
         }
         None => Err(RunError::NoMain),
     };
@@ -83,18 +77,28 @@ mod tests {
 
     #[test]
     fn a_run_returns_stops_or_is_not_run() {
-        let returned = run_source(b"proc main() -> i64 { 6 * 7 }", WORK);
+        let returned = run_source(b"proc main() -> i64 { 6 * 7 }", WORK, &mut std::io::sink());
         assert!(returned.contains(r#""status":"returned""#), "{returned}");
         assert!(returned.contains(r#""value":"42""#), "{returned}");
 
         let stopped = run_source(
             b"proc main() -> i64 { let mut i: i64 = 0; loop { i = i & 1; } }",
             WORK,
+            &mut std::io::sink(),
         );
         assert!(stopped.contains(r#""status":"stopped""#), "{stopped}");
         assert!(stopped.contains("work limit"), "{stopped}");
 
-        let not_run = run_source(b"proc main() -> i64 { true }", WORK);
+        let mut printed = Vec::new();
+        let returned = run_source(
+            br#"proc main() { debug::println(&7); debug::print("x"); loop {} }"#,
+            WORK,
+            &mut printed,
+        );
+        assert!(returned.contains("work limit"), "{returned}");
+        assert_eq!(printed, b"7\nx");
+
+        let not_run = run_source(b"proc main() -> i64 { true }", WORK, &mut std::io::sink());
         assert!(not_run.contains(r#""status":"not_run""#), "{not_run}");
         assert!(not_run.contains("not run"), "{not_run}");
     }

@@ -455,7 +455,12 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         Op::Br => jump!(signed::<W>(cx, ip, 0)),
         Op::BrLoop => {
             let back = signed::<W>(cx, ip, 0);
-            try_trap!(cx.charge(back.unsigned_abs() as usize));
+            // The loop runs from its target to the end of this jump: the
+            // distance back, then the jump itself, an opcode and one
+            // operand. Without the jump, `loop {}`, a jump to itself
+            // (`back == 0`), would charge nothing, and its budget would
+            // never run out to check the work limit.
+            try_trap!(cx.charge(back.unsigned_abs() as usize + 1 + W));
             jump!(back);
         }
         Op::BrIf => {
@@ -485,6 +490,32 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             }
             let mut out = [0; MAX_REGISTERS];
             try_trap!((intrinsic.run)(cx, &args[..params], &mut out[..returns]));
+            for (i, &value) in out[..returns].iter().enumerate() {
+                set(cx, fp, i, value);
+            }
+        }
+        Op::BrCallRt => {
+            // Loading checked that the frame is the routine's, and that the
+            // host gave a runtime that has it.
+            let routine = cx.runtime_routines[operand!(0)];
+            let (params, returns) = (routine.params as usize, routine.returns as usize);
+            let mut args = [0; MAX_REGISTERS];
+            for (i, arg) in args[..params].iter_mut().enumerate() {
+                *arg = get(cx, fp, returns + i);
+            }
+            let mut out = [0; MAX_REGISTERS];
+            let mut runtime = cx.runtime.take();
+            let result = match runtime.as_deref_mut() {
+                Some(runtime) => runtime.call(
+                    routine.id,
+                    &cx.memory(),
+                    &args[..params],
+                    &mut out[..returns],
+                ),
+                None => Err(Trap::Host),
+            };
+            cx.runtime = runtime;
+            try_trap!(result);
             for (i, &value) in out[..returns].iter().enumerate() {
                 set(cx, fp, i, value);
             }

@@ -1,0 +1,40 @@
+//! `debug`: printing for people reading a run (Q43.4).
+//!
+//! The runtime gives `debug` to the initial component, beside `core`; the
+//! initial component decides whether a component it loads gets it too. It
+//! is separate from `std::io`'s standard output: what it writes is for
+//! people watching the program, not the program's real output. `cyallo
+//! run` sends it to standard error, and the playground shows it in the
+//! Run tab.
+
+use core::fmt::{Display, Write};
+use core::marker::Sized;
+
+/// Writes `value` as `Display` writes it (Q43.5).
+pub proc print[T: Display + ?Sized](value: &T) {
+    let mut out = Out {};
+    value.fmt(&mut out);
+}
+
+/// Writes `value` as `Display` writes it, then a line break.
+pub proc println[T: Display + ?Sized](value: &T) {
+    print(value);
+    write("\n");
+}
+
+/// Where `print` writes: the host, piece by piece. Writing to the host is
+/// a side effect, so `Out` gives up `Plain`, and its `write_str` is a
+/// `proc` (Q35.4, Q36.8).
+#[not(Plain)]
+pub const Out = record {};
+
+impl Write for Out {
+    proc write_str(&mut self, s: &utf8) -> core::fmt::Result {
+        write(s);
+        core::result::Result::Ok(())
+    }
+}
+
+/// Hands `text` to the host, which shows it (`br.call.rt`, Q43.2).
+#[native]
+proc write(text: &utf8);

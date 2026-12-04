@@ -1351,8 +1351,8 @@ fn only_built_in_components_declare_native_routines() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "main.ya `#[native]`: only the built-in components (`core`, `std` and `raw`) may declare `#[native]` routines",
-            "main.ya `#[native(blocking)]`: only the built-in components (`core`, `std` and `raw`) may declare `#[native]` routines",
+            "main.ya `#[native]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[native]` routines",
+            "main.ya `#[native(blocking)]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[native]` routines",
         ]
     );
 }

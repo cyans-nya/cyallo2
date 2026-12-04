@@ -198,25 +198,34 @@ struct Driver<'a> {
     data: Vec<u8>,
     /// Where each text literal's units are in `data`.
     texts: HashMap<Vec<u8>, u64>,
-    /// The intrinsics stubs invoke, by index: their paths.
-    intrinsics: Vec<Box<str>>,
-    /// Each intrinsic's index.
-    intrinsic_index: HashMap<Box<str>, u32>,
+    /// The intrinsics `br.call.intr` stubs invoke.
+    intrinsics: Paths,
+    /// The runtime routines `br.call.rt` stubs invoke.
+    runtime: Paths,
+}
+
+/// Paths of native routines, by the index a stub names them by.
+#[derive(Default)]
+struct Paths {
+    paths: Vec<Box<str>>,
+    index: HashMap<Box<str>, u32>,
+}
+
+impl Paths {
+    /// The index of `path`, added if it isn't yet.
+    fn index(&mut self, path: String) -> u32 {
+        let path: Box<str> = path.into();
+        if let Some(&k) = self.index.get(&path) {
+            return k;
+        }
+        let k = ops::to_u32(self.paths.len());
+        self.paths.push(path.clone());
+        self.index.insert(path, k);
+        k
+    }
 }
 
 impl Driver<'_> {
-    /// The index of the intrinsic at `path`, added if it isn't yet.
-    fn intrinsic(&mut self, path: String) -> u32 {
-        let path: Box<str> = path.into();
-        if let Some(&k) = self.intrinsic_index.get(&path) {
-            return k;
-        }
-        let k = ops::to_u32(self.intrinsics.len());
-        self.intrinsics.push(path.clone());
-        self.intrinsic_index.insert(path, k);
-        k
-    }
-
     /// Where `units`, units of `align` bytes, are in the module's data,
     /// added if they aren't yet.
     fn intern(&mut self, units: Vec<u8>, align: usize) -> u64 {
@@ -254,12 +263,13 @@ impl Driver<'_> {
             return Ok(index);
         }
         let name = self.instance_name(def, &subst);
-        // A `#[native]` routine of `core` with no generic parameters is
-        // the VM's intrinsic; any other routine needs its body.
+        // A `#[native]` routine of a built-in component with no generic
+        // parameters is a stub of the VM's intrinsic or the host's runtime
+        // routine; any other routine needs its body.
         let body = match self.index.body_of.get(&def) {
             Some(&body) => Some(body),
             None if native::is_native(self.types.program, def)
-                && native::core_module_path(self.types.program, def.file).is_some()
+                && native::builtin_module_path(self.types.program, def.file).is_some()
                 && !self.index.is_generic(self.types, def) =>
             {
                 None
@@ -345,8 +355,8 @@ pub fn lower(
             bad: &bad,
             data: Vec::new(),
             texts: HashMap::new(),
-            intrinsics: Vec::new(),
-            intrinsic_index: HashMap::new(),
+            intrinsics: Paths::default(),
+            runtime: Paths::default(),
         };
         for (def, subst) in &roots {
             // A root that failed before is reported already.
@@ -381,7 +391,8 @@ pub fn lower(
         if failed.is_empty() {
             let routines = driver.instances.iter().map(|i| i.def).collect();
             let data = std::mem::take(&mut driver.data).into_boxed_slice();
-            let intrinsics = std::mem::take(&mut driver.intrinsics).into_boxed_slice();
+            let intrinsics = std::mem::take(&mut driver.intrinsics.paths).into_boxed_slice();
+            let runtime = std::mem::take(&mut driver.runtime.paths).into_boxed_slice();
             dedup_names(&mut functions);
             let mut errors: Vec<LowerError> = bad.into_values().collect();
             errors.sort_by(|a, b| {
@@ -392,6 +403,7 @@ pub fn lower(
                     functions,
                     data,
                     intrinsics,
+                    runtime,
                 },
                 errors,
                 routines,

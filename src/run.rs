@@ -1,6 +1,7 @@
 //! `cyallo run`: loads and checks a component as `cyallo check` does, and
 //! if it has no problems, runs its `main` on the interpreter and prints
-//! what it returned.
+//! what it returned. What it prints through `debug` goes to standard
+//! error (Q43.5).
 
 use std::io::Write;
 use std::path::Path;
@@ -20,11 +21,29 @@ pub enum RunOutcome {
     Stopped,
 }
 
-/// Runs the component `path` belongs to. What `main` returns goes to
-/// `out`; problems, and why it didn't run or stopped, to `err`.
+/// A work limit as written after `--work-limit`: a number, with `k`, `M`
+/// or `G` after it for thousands, millions or billions.
+pub fn parse_work(text: &str) -> Result<u64, String> {
+    const SUFFIXES: [(char, u64); 3] = [('k', 1_000), ('M', 1_000_000), ('G', 1_000_000_000)];
+    let (digits, scale) = SUFFIXES
+        .iter()
+        .find_map(|&(suffix, scale)| Some((text.strip_suffix(suffix)?, scale)))
+        .unwrap_or((text, 1));
+    digits
+        .replace('_', "")
+        .parse::<u64>()
+        .ok()
+        .and_then(|n| n.checked_mul(scale))
+        .ok_or_else(|| format!("`{text}` isn't an amount of work, such as `360M` or `2G`"))
+}
+
+/// Runs the component `path` belongs to, stopping it after `work_limit`
+/// if one is given. What `main` returns goes to `out`; what it prints
+/// through `debug`, problems, and why it didn't run or stopped, to `err`.
 pub fn run(
     path: &Path,
     color: bool,
+    work_limit: Option<u64>,
     out: &mut dyn Write,
     err: &mut dyn Write,
     options: Options,
@@ -42,7 +61,11 @@ pub fn run(
         writeln!(err, "error: {error}")?;
         return Ok(RunOutcome::NotRun);
     }
-    match cyallo_run::run(program, &analysis, component, Limits::default()) {
+    let limits = Limits {
+        work: work_limit.unwrap_or(u64::MAX),
+        ..Limits::default()
+    };
+    match cyallo_run::run(program, &analysis, component, limits, err) {
         Ok(ran) => {
             match ran.result {
                 Returned::Unit => {}
@@ -70,7 +93,7 @@ mod tests {
 
     use cyallo_air::Options;
 
-    use super::{RunOutcome, run};
+    use super::{RunOutcome, parse_work, run};
 
     /// A fresh directory for one test, under the system's temporary
     /// directory.
@@ -89,7 +112,7 @@ mod tests {
     /// Runs `path`, giving how it ended, stdout and stderr.
     fn run_at(path: &Path) -> (RunOutcome, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(path, false, &mut out, &mut err, Options::default())
+        let outcome = run(path, false, None, &mut out, &mut err, Options::default())
             .unwrap_or_else(|_| panic!("{} runs", path.display()));
         let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
         (outcome, text(out), text(err))
@@ -130,6 +153,31 @@ mod tests {
         let (outcome, _, err) = run_at(&root.join("trap.ya"));
         assert!(matches!(outcome, RunOutcome::Stopped));
         assert!(err.contains("overflowed"), "{err}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_work_limit_takes_a_scale_and_stops_a_run() {
+        assert_eq!(parse_work("360M"), Ok(360_000_000));
+        assert_eq!(parse_work("2G"), Ok(2_000_000_000));
+        assert_eq!(parse_work("1_500k"), Ok(1_500_000));
+        assert_eq!(parse_work("42"), Ok(42));
+        assert!(parse_work("fast").is_err());
+        assert!(parse_work("99999999999G").is_err());
+        let root = tree("limit", &[("spin.ya", "proc main() { loop {} }\n")]);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let path = root.join("spin.ya");
+        let outcome = run(
+            &path,
+            false,
+            Some(1_000),
+            &mut out,
+            &mut err,
+            Options::default(),
+        )
+        .unwrap_or_else(|_| panic!("{} runs", path.display()));
+        assert!(matches!(outcome, RunOutcome::Stopped));
+        assert!(String::from_utf8_lossy(&err).contains("work limit"));
         let _ = std::fs::remove_dir_all(root);
     }
 }

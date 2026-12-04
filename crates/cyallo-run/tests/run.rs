@@ -11,7 +11,49 @@ fn run_with(source: &str, limits: Limits) -> Result<Ran, RunError> {
     let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     let component = root.expect("the entry file loads");
     let analysis = analyze(&program).expect("a thread starts");
-    run(&program, &analysis, component, limits)
+    run(&program, &analysis, component, limits, &mut std::io::sink())
+}
+
+/// What `main` in `source` prints through `debug`.
+fn printed(source: &str) -> String {
+    let loader = MemoryLoader::new().file("main.ya", source);
+    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
+    let component = root.expect("the entry file loads");
+    let analysis = analyze(&program).expect("a thread starts");
+    let mut out = Vec::new();
+    let ran = run(&program, &analysis, component, Limits::default(), &mut out);
+    assert!(ran.is_ok(), "{ran:?}");
+    String::from_utf8(out).expect("`debug` writes UTF-8")
+}
+
+#[test]
+fn debug_prints_what_display_writes() {
+    assert_eq!(
+        printed(
+            r#"use core::fmt::Display;
+            const Point = record { x: i64, y: i64 };
+            impl Display for Point {
+                fn fmt[W: core::fmt::Write + ?Plain](&self, out: &mut W) -> core::fmt::Result {
+                    match out.write_str("(") { Ok(_) => {}, Err(e) => return Err(e) };
+                    match self.x.fmt(out) { Ok(_) => {}, Err(e) => return Err(e) };
+                    match out.write_str(", ") { Ok(_) => {}, Err(e) => return Err(e) };
+                    match self.y.fmt(out) { Ok(_) => {}, Err(e) => return Err(e) };
+                    out.write_str(")")
+                }
+            }
+            proc main() {
+                debug::print("héllo ");
+                debug::println(&42);
+                debug::println(&-1.5f64);
+                debug::println(&Point{ x: 3, y: -4 });
+                for i in 0..3i64 { debug::print(&i); }
+            }"#
+        ),
+        "héllo 42
+-1.5
+(3, -4)
+012"
+    );
 }
 
 /// What `main` in `source` returns.
@@ -124,4 +166,15 @@ fn a_work_limit_stops_a_run_that_goes_on() {
     };
     let spin = "proc main() -> i64 { let mut i: i64 = 0; loop { i = i & 7; } }";
     assert_eq!(run_with(spin, limits), Err(RunError::Trap(Trap::WorkLimit)));
+    // A loop with nothing in it is a jump to itself, and stops all the same.
+    for empty in [
+        "proc main() { loop {} }",
+        "proc main() -> i64 { let total: i64 = 0; loop {} total }",
+    ] {
+        assert_eq!(
+            run_with(empty, limits),
+            Err(RunError::Trap(Trap::WorkLimit)),
+            "{empty}"
+        );
+    }
 }

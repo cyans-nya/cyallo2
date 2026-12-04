@@ -188,7 +188,7 @@ impl State {
             }
         }
         let lang = lang::bind(program, &resolution, core, &mut errors);
-        crate::native::check(program, core, &mut errors);
+        crate::native::check(program, &mut errors);
         crate::fields::check(program, &mut errors);
         crate::interface::check(program, &resolution, &mut errors);
         crate::markers::check(program, &mut errors);

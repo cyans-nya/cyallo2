@@ -5,9 +5,11 @@ import type { Analyzer, AstNode, Report, RunOutcome } from "./analysis";
 import { SourceMap, type ByteRange } from "./offsets";
 import { isOutputTab, type OutputTab, type TreeView } from "./output";
 import { ENTRIES, SAMPLES, type Entry } from "./sample";
+import type { RunMessage, RunRequest } from "./run.worker";
 
 const STORAGE_KEY = "cyallo-playground-source";
 const ENTRY_KEY = "cyallo-playground-entry";
+const WORK_LIMIT_KEY = "cyallo-playground-work-limit";
 /** Kept in session storage: a new browser tab starts on the first pane. */
 const TAB_KEY = "cyallo-playground-tab";
 const DEFAULT_TAB: OutputTab = "tokens";
@@ -71,12 +73,56 @@ export type PlaygroundError =
   | { kind: "analyze"; cause: unknown }
   | { kind: "run"; cause: unknown };
 
-/** The last run: what it did, how long it took, and the source it ran. */
+/** The last run: the source it ran, what it printed so far, and, once it
+ *  ended, how and how long it took. */
 export interface LastRun {
-  outcome: RunOutcome;
+  /** Null while it runs. */
+  outcome: RunOutcome | null;
   millis: number;
   source: string;
+  /** What the program printed through `debug`, as it came. */
+  printed: string;
+  /** More was printed than the worker sends. */
+  cut: boolean;
+  /** When it started, from `performance.now()`. */
+  started: number;
 }
+
+/** A work limit the Run pane offers: the most work a run may do, in bytes
+ *  of code as the interpreter's budgets count them, or null for none. The
+ *  times are measured in a browser on the tight loop `loop { i = i & 1; }`;
+ *  other code differs. */
+export interface WorkLimit {
+  work: number | null;
+  /** The amount, short: `360M`. */
+  label: string;
+  /** About how long a tight loop takes to reach it. */
+  time: string;
+}
+
+export const WORK_LIMITS: readonly WorkLimit[] = [
+  { work: 36_000_000, label: "36M", time: "about 0.05 s" },
+  { work: 360_000_000, label: "360M", time: "about 0.5 s" },
+  { work: 3_600_000_000, label: "3.6G", time: "about 5 s" },
+  { work: 36_000_000_000, label: "36G", time: "about 50 s" },
+  { work: null, label: "None", time: "until it ends or is stopped" },
+];
+
+const DEFAULT_WORK_LIMIT = WORK_LIMITS[1];
+
+function initialWorkLimit(): WorkLimit {
+  const saved = readStorage(WORK_LIMIT_KEY);
+  return WORK_LIMITS.find((l) => l.label === saved) ?? DEFAULT_WORK_LIMIT;
+}
+
+/** What a run that is stopped from the page ended with. */
+const STOPPED: RunOutcome = {
+  status: "stopped",
+  value: null,
+  type: null,
+  message: "stopped from the page",
+  interrupts: null,
+};
 
 function initialState(): { entry: Entry; source: string } {
   const hash = new URLSearchParams(location.hash.slice(1));
@@ -101,9 +147,13 @@ class Playground {
   report = $state.raw<Report | null>(null);
   millis = $state(0);
   error = $state<PlaygroundError | null>(null);
-  /** The last time the Run button ran the source; runs happen only when
-   *  asked, since a program may take a while. */
+  /** The last time the Run button ran the source, or the run going on;
+   *  runs happen only when asked, since a program may take a while. */
   lastRun = $state.raw<LastRun | null>(null);
+  /** The most work a run may do. */
+  workLimit = $state.raw<WorkLimit>(initialWorkLimit());
+  /** A run is going on, on the worker. */
+  running = $derived(this.lastRun !== null && this.lastRun.outcome === null);
   /** The output pane shown on the right. */
   tab = $state<OutputTab>(initialTab());
   /** Choices made inside the panes, kept while another pane is shown. */
@@ -120,6 +170,12 @@ class Playground {
   selectInEditor: (range: ByteRange) => void = () => {};
 
   private analyzer: Analyzer | null = null;
+  /** Where runs happen, made on the first one and after a stop. */
+  private worker: Worker | null = null;
+  /** Text printed since the last frame: the worker sends each piece as it
+   *  is printed, and they are shown together, once a frame. */
+  private printedPending = "";
+  private printedFrame = 0;
 
   attach(analyzer: Analyzer) {
     this.analyzer = analyzer;
@@ -178,16 +234,92 @@ class Playground {
     }
   }
 
-  /** Runs `main` from the source, parsed as a whole file. */
+  /** Runs `main` from the source, parsed as a whole file, on the worker.
+   *  A run already going on is stopped first. */
   runMain() {
-    if (!this.analyzer) return;
+    this.stopRun();
+    this.printedPending = "";
     const source = this.source;
     try {
-      const { outcome, millis } = this.analyzer.run(source);
-      this.lastRun = { outcome, millis, source };
-      if (this.error?.kind === "run") this.error = null;
+      this.worker ??= this.makeWorker();
+      this.lastRun = {
+        outcome: null,
+        millis: 0,
+        source,
+        printed: "",
+        cut: false,
+        started: performance.now(),
+      };
+      this.worker.postMessage({ source, work: this.workLimit.work } satisfies RunRequest);
     } catch (cause) {
       this.error = { kind: "run", cause };
+    }
+  }
+
+  setWorkLimit(limit: WorkLimit) {
+    this.workLimit = limit;
+    writeStorage(WORK_LIMIT_KEY, limit.label);
+  }
+
+  /** Ends the run going on, if any: the worker is dropped with it, and a
+   *  new one made for the next run. */
+  stopRun() {
+    const run = this.showPrinted();
+    if (!run || run.outcome) return;
+    this.worker?.terminate();
+    this.worker = null;
+    this.lastRun = { ...run, outcome: STOPPED, millis: performance.now() - run.started };
+  }
+
+  /** Adds the text printed since the last frame to the run, and gives it. */
+  private showPrinted(): LastRun | null {
+    cancelAnimationFrame(this.printedFrame);
+    this.printedFrame = 0;
+    const run = this.lastRun;
+    if (run && !run.outcome && this.printedPending !== "") {
+      this.lastRun = { ...run, printed: run.printed + this.printedPending };
+    }
+    this.printedPending = "";
+    return this.lastRun;
+  }
+
+  private makeWorker(): Worker {
+    const worker = new Worker(new URL("./run.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = (event: MessageEvent<RunMessage>) => this.receive(event.data);
+    worker.onerror = (event) => {
+      this.error = { kind: "run", cause: event.message };
+      this.stopRun();
+    };
+    return worker;
+  }
+
+  /** What the worker says about the run going on. */
+  private receive(message: RunMessage) {
+    if (message.kind === "printed") {
+      this.printedPending += message.text;
+      this.printedFrame ||= requestAnimationFrame(() => this.showPrinted());
+      return;
+    }
+    const run = this.showPrinted();
+    if (!run || run.outcome) return;
+    switch (message.kind) {
+      case "done":
+        this.lastRun = {
+          ...run,
+          outcome: message.outcome,
+          millis: message.millis,
+          cut: message.cut,
+        };
+        if (this.error?.kind === "run") this.error = null;
+        break;
+      case "failed":
+        this.error = { kind: "run", cause: message.message };
+        this.lastRun = {
+          ...run,
+          outcome: { ...STOPPED, message: message.message },
+          millis: performance.now() - run.started,
+        };
+        break;
     }
   }
 

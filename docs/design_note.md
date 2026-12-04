@@ -691,7 +691,7 @@ A routine the runtime implements, such as `core::panicking::catch`, is declared 
 ```
 
 - **The runtime finds the implementation by the item's path** in its component (`core::panicking::catch`), in a table it keeps for each built-in component. A missing one is a load error, so a native call never fails for want of its implementation.
-- **Only the built-in components may declare one:** `core`, `std` and `raw`. A user component can't, since a native routine is outside every check the language makes. Foreign C functions come only through the `raw` component, which only the init guest gets; they will be declared with an attribute there, such as `#[foreign(lib = "c")]`.
+- **Only the built-in components may declare one:** `core`, `debug`, `std` and `raw`. `core`'s are the VM's own intrinsics, run by `br.call.intr`; the others' are the host's runtime routines, run by `br.call.rt` (Q43.2). A component is built-in because the runtime loaded it as one, never because of the name it is bound under. A user component can't, since a native routine is outside every check the language makes. Foreign C functions come only through the `raw` component, which only the init guest gets; they will be declared with an attribute there, such as `#[foreign(lib = "c")]`.
 - **A native routine may be a `fn`** when the runtime guarantees that it is pure.
 - **`#[native(blocking)]` marks one that may block** (below); a plain `#[native]` one never blocks.
 

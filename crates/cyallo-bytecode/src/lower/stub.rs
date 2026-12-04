@@ -1,10 +1,12 @@
-//! A `#[native]` routine of `core` lowered to a stub: a function whose
-//! code is `br.call.intr k` then `br.ret`, called by an ordinary
+//! A `#[native]` routine of a built-in component lowered to a stub: a
+//! function whose code is one call then `br.ret`, called by an ordinary
 //! `br.call`, so its callers can't tell it from a routine written in
-//! Cyallo (Q43.2). The VM finds intrinsic `k` by the routine's path when
-//! it loads the module.
+//! Cyallo (Q43.2). A routine of `core` is the VM's intrinsic, called by
+//! `br.call.intr k`; one of another built-in component, such as `debug`,
+//! is the host's runtime routine, called by `br.call.rt k`. Each is found
+//! by the routine's path when the module is loaded.
 
-use cyallo_air::native::core_module_path;
+use cyallo_air::native::builtin_module_path;
 
 use cyallo_air::DefId;
 
@@ -16,6 +18,9 @@ use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler};
 use crate::module::Function;
 use crate::op::Op;
+
+/// The built-in component whose natives the VM itself provides.
+const CORE: &str = "core";
 
 /// A native routine's result type, then its parameters' types, from its
 /// signature: it has no body to read them from.
@@ -38,7 +43,7 @@ pub(super) fn lower_stub(
     let def = instance.def;
     let span = types.program.file(def.file).hir.item(def.item).span;
     let fail = |what| (span, what);
-    let module = core_module_path(types.program, def.file)
+    let (component, module) = builtin_module_path(types.program, def.file)
         .ok_or_else(|| fail(Unlowered::NoBody(instance.name.clone())))?;
     // Every parameter and the result are passed in registers.
     let mut widths = Vec::new();
@@ -54,9 +59,16 @@ pub(super) fn lower_stub(
             )));
         }
     };
-    let k = driver.intrinsic(format!("{module}::{}", instance.name));
+    let path = format!("{module}::{}", instance.name);
+    let call = if component == CORE {
+        let k = driver.intrinsics.index(path);
+        (Op::BrCallIntr, Arg::Intrinsic(k))
+    } else {
+        let k = driver.runtime.index(path);
+        (Op::BrCallRt, Arg::Runtime(k))
+    };
     let mut asm = Assembler::new();
-    asm.emit(Op::BrCallIntr, &[Arg::Intrinsic(k)]);
+    asm.emit(call.0, &[call.1]);
     asm.emit(Op::BrRet, &[]);
     let code = asm.finish().map_err(|e| fail(Unlowered::Encode(e)))?;
     Ok(Function {

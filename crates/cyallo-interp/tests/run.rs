@@ -4,7 +4,7 @@ use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
 use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};
 use cyallo_bytecode::{AREA_ALIGN, Function, Module, Op};
-use cyallo_interp::{LoadError, Trap, Vm};
+use cyallo_interp::{BUDGET_FACTOR, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm};
 
 /// Loads `source` as `main.ya`, checks it, and lowers what it can.
 fn lowered(source: &str) -> (Program, Lowered) {
@@ -84,17 +84,26 @@ fn loops_charge_the_budget() {
     assert!(vm.stats.interrupts > 100, "{:?}", vm.stats);
 }
 
+/// A function's full budget: its size times [`BUDGET_FACTOR`].
+fn full_budget(f: &Function) -> u64 {
+    f.code.len() as u64 * BUDGET_FACTOR.unsigned_abs()
+}
+
 #[test]
 fn a_work_limit_stops_a_run_that_goes_on() {
     let source = "fn spin() -> i64 { let mut i: i64 = 0; loop { i = i & 7; } }";
     let (_, lowered) = lowered(source);
     let spin = lowered.module.function("spin").expect("lowered");
-    let limit = 50;
+    let budget = full_budget(&lowered.module.functions[spin as usize]);
+    let limit = 50 * budget;
     let mut vm = Vm::new(&lowered.module)
         .expect("the bytecode verifies")
         .with_work_limit(limit);
     assert_eq!(vm.call(spin, &[]), Err(Trap::WorkLimit));
-    assert_eq!(vm.stats.interrupts, limit + 1);
+    // Each interrupt counts one budget's work, and the one that goes past
+    // the limit stops the run.
+    assert_eq!(vm.stats.interrupts, 51);
+    assert_eq!(vm.stats.work, 51 * budget);
     // The limit is per call.
     assert_eq!(vm.call(spin, &[]), Err(Trap::WorkLimit));
 }
@@ -829,4 +838,72 @@ fn index_len_checks_a_length_in_a_register() {
         results(vec![element(2), element(3)]),
         vec![Ok(vec![24]), Err(Trap::OutOfBounds)]
     );
+}
+
+/// A host with one runtime routine, `host::add(a, b) -> a + b`, that counts
+/// its calls.
+#[derive(Default)]
+struct Adder {
+    calls: u32,
+}
+
+impl Runtime for Adder {
+    fn find(&self, path: &str) -> Option<RuntimeRoutine> {
+        (path == "host::add").then_some(RuntimeRoutine {
+            id: 7,
+            params: 2,
+            returns: 1,
+        })
+    }
+
+    fn call(
+        &mut self,
+        id: u32,
+        _memory: &Memory<'_>,
+        args: &[u64],
+        out: &mut [u64],
+    ) -> Result<(), Trap> {
+        assert_eq!(id, 7, "the id `find` gave comes back");
+        self.calls += 1;
+        out[0] = args[0].checked_add(args[1]).ok_or(Trap::Host)?;
+        Ok(())
+    }
+}
+
+#[test]
+fn br_call_rt_runs_what_the_host_provides() {
+    // `add`'s stub, and `main`, which calls it.
+    let mut stub = assembled(0, |asm| {
+        asm.emit(Op::BrCallRt, &[Arg::Runtime(0)]);
+    });
+    stub.params = 2;
+    stub.registers = 3;
+    let main = assembled(0, |asm| {
+        asm.emit(Op::MoveImm, &[Arg::Reg(2), Arg::Imm(40)]);
+        asm.emit(Op::MoveImm, &[Arg::Reg(3), Arg::Imm(2)]);
+        asm.emit(Op::BrCall, &[Arg::Func(1), Arg::Reg(1)]);
+        asm.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(1)]);
+    });
+    let module = Module {
+        functions: vec![main, stub],
+        runtime: Box::new(["host::add".into()]),
+        ..Module::default()
+    };
+    let mut host = Adder::default();
+    {
+        let mut vm = Vm::with_runtime(&module, &mut host).expect("it loads");
+        assert_eq!(vm.call(0, &[]), Ok(vec![42]));
+    }
+    assert_eq!(host.calls, 1);
+    // No runtime, or one without the routine, is a load error.
+    assert!(matches!(Vm::new(&module), Err(LoadError::NoRuntime(p)) if &*p == "host::add"));
+    let module = Module {
+        runtime: Box::new(["host::nowhere".into()]),
+        ..module
+    };
+    let mut host = Adder::default();
+    assert!(matches!(
+        Vm::with_runtime(&module, &mut host),
+        Err(LoadError::NoRuntime(_))
+    ));
 }
