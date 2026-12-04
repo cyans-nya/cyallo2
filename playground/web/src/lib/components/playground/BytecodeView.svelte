@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
   import {
     ArrowRight,
@@ -35,6 +36,15 @@
   )
   const totalBytes = $derived(bytecode?.functions.reduce((sum, f) => sum + f.size, 0) ?? 0)
 
+  /** Each function's key, by name, for resolving the callee of a `br.call`. */
+  const functionKeys = $derived.by(() => {
+    const keys = new Map<string, string>()
+    bytecode?.functions.forEach((f, i) => {
+      if (!keys.has(f.name)) keys.set(f.name, fnKey(i, f.name))
+    })
+    return keys
+  })
+
   /** Folded function ids. */
   const closed = new SvelteSet<string>()
   const allClosed = $derived(
@@ -56,6 +66,8 @@
     text: string
     cls: string
     target?: string
+    /** The routine a `br.call` calls, by name. */
+    callee?: string
   }
 
   interface Instruction {
@@ -136,11 +148,17 @@
       const offset = m[1]
       const mnemonic = m[2]
       const rest = (m[3] ?? '').trim()
+      // A `br.call` names its callee first, then its window register; the name
+      // may hold commas (`f[i64, u8]`), so split at the last one.
+      const call = mnemonic === 'br.call' ? /^(.*), (r\d+)$/.exec(rest) : null
+      const operands = call
+        ? [{ text: call[1], cls: '', callee: call[1] }, ...parseOperands(rest.slice(call[1].length))]
+        : parseOperands(rest)
       insns.push({
         offset,
         mnemonic,
         mnemonicCls: mnemonicClass(mnemonic),
-        operands: parseOperands(rest),
+        operands,
       })
     }
     return { meta, insns }
@@ -180,6 +198,16 @@
     }, FLASH_MS)
     const el = document.querySelector<HTMLElement>(`[data-bc-insn="${CSS.escape(id)}"]`)
     el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+  }
+
+  async function jumpToFunction(name: string) {
+    const key = functionKeys.get(name)
+    if (!key) return
+    closed.delete(key)
+    await tick()
+    document
+      .querySelector<HTMLElement>(`[data-bc-fn="${CSS.escape(key)}"]`)
+      ?.scrollIntoView({ block: 'start', behavior: 'smooth' })
   }
 
   async function copyFn(key: string, text: string) {
@@ -256,7 +284,7 @@
         {@const open = !closed.has(key)}
         {@const range = place(f.start, f.end)}
         {@const parsed = parseFunction(f)}
-        <section class="border-b last:border-b-0">
+        <section class="border-b last:border-b-0" data-bc-fn={key}>
           <div class="bg-background sticky top-0 z-10 flex items-center gap-1.5 border-b border-transparent px-3 py-2 {open ? 'border-border/50' : ''}">
             <button
               type="button"
@@ -282,7 +310,7 @@
             {/if}
 
             <span class="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 font-mono tabular-nums">
-              {parsed.insns.length} insns · {count(f.size, 'byte')}
+              {count(parsed.insns.length, 'instruction')} · {count(f.size, 'byte')}
             </span>
 
             <button
@@ -330,6 +358,11 @@
                             if (hoveredTarget === `${key}:${op.target}`) hoveredTarget = null
                           }}
                           onclick={() => jumpToTarget(key, op.target!)}>{op.text}</button
+                        >{:else if op.callee && functionKeys.has(op.callee)}<button
+                          type="button"
+                          class="cy-link bg-accent/50 hover:bg-accent inline cursor-pointer rounded px-1 font-mono"
+                          title="Jump to {op.callee}"
+                          onclick={() => jumpToFunction(op.callee!)}>{op.text}</button
                         >{:else if op.cls}<span class={op.cls}>{op.text}</span>{:else}{op.text}{/if}{/each}</span
                   >
                 </div>

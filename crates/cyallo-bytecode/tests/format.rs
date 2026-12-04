@@ -179,14 +179,13 @@ fn the_text_form() {
     assert_eq!(
         disasm::module(&module),
         "fn abs (registers 3, returns 1, params 1)
-  0000  move.imm          r2, 0
-  0003  cmp.lt.i64        r2, r1, r2
-  0007  br.if             r2, -> 0013
-  0010  math.neg.i64      r1, r1
-  0013  move.reg          r0, r1
+  0000  move.imm        r2, 0
+  0003  cmp.lt.i64      r2, r1, r2
+  0007  br.if           r2, -> 0013
+  0010  math.neg.i64    r1, r1
+  0013  move.reg        r0, r1
   0016  br.ret
-"
-    );
+");
 }
 
 #[test]
@@ -209,7 +208,7 @@ fn sizes_and_lengths_are_not_negative() {
 #[test]
 fn every_name_fits_its_column() {
     for op in Op::ALL {
-        let widest = format!("{}.w32", op.mnemonic());
-        assert!(widest.len() < disasm::NAME_COLUMN, "{widest}");
+        let name = op.mnemonic();
+        assert!(name.len() < disasm::NAME_COLUMN, "{name}");
     }
 }

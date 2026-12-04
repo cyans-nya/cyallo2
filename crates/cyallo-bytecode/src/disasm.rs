@@ -1,11 +1,11 @@
 //! The text form of bytecode, for people: one instruction per line, with
-//! its offset, its width when wide, and its operands.
+//! its offset, its mnemonic, and its operands.
 //!
 //! ```text
 //! fn abs (registers 3, returns 1, params 1)
-//!   0000  move.imm          r2, 0
-//!   0003  cmp.lt.i64        r2, r1, r2
-//!   0007  br.if             r2, -> 0013
+//!   0000  move.imm        r2, 0
+//!   0003  cmp.lt.i64      r2, r1, r2
+//!   0007  br.if           r2, -> 0013
 //! ```
 
 use std::fmt::Write;
@@ -41,11 +41,7 @@ pub fn function(module: &Module, function: &Function) -> String {
             out.push_str("  ????  (undecodable)\n");
             break;
         };
-        let wide = match insn.width.bytes() {
-            1 => String::new(),
-            bytes => format!(".w{}", bytes * BITS_PER_BYTE),
-        };
-        let name = format!("{}{wide}", insn.op.mnemonic());
+        let name = insn.op.mnemonic();
         let mut operands = Vec::new();
         for (slot, kind) in insn.op.operands().iter().enumerate() {
             let value = insn.operand(slot);
@@ -97,9 +93,5 @@ pub fn function(module: &Module, function: &Function) -> String {
     out
 }
 
-/// Bits in a byte, to name a width by its operand size.
-const BITS_PER_BYTE: usize = 8;
-
-/// The column the operands start in, after the mnemonic: past the
-/// longest name, `mem.store.i16`, with a width suffix, `.w32`.
-pub const NAME_COLUMN: usize = 18;
+/// The column the operands start in, after the mnemonic.
+pub const NAME_COLUMN: usize = 16;
