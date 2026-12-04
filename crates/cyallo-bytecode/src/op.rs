@@ -30,6 +30,9 @@ pub enum OperandKind {
     Target,
     /// An index into the module's functions.
     Func,
+    /// An index into the module's intrinsics, the routines the VM itself
+    /// provides (Q43.2).
+    Intrinsic,
     /// An index into the function's switch tables.
     Table,
     /// What a trap reports, as a [`crate::TrapCode`].
@@ -287,6 +290,12 @@ opcodes! { $
     BrCall = "br.call" (Func, Reg);
     /// Returns to the caller; the results are in the first registers.
     BrRet = "br.ret" ();
+    /// Runs intrinsic `k`, a routine the VM itself provides, on this
+    /// frame's parameters, leaving its results in the frame's result
+    /// registers; then goes on. A `#[native]` routine of `core` is a
+    /// function of just this and `br.ret` (Q43.2). `br.call.rt` will call
+    /// the runtime, for the natives of other built-in components.
+    BrCallIntr = "br.call.intr" (Intrinsic);
     /// Stops with what the operand says went wrong.
     Trap = "trap" (Trap);
 }

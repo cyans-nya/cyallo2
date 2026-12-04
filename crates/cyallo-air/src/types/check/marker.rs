@@ -223,17 +223,33 @@ impl Checker<'_, '_, '_> {
 
     /// True if `bound` is or includes `?Sized`.
     pub(super) fn lifts_sized(&mut self, bound: TyId) -> bool {
+        self.lifts(bound, Marker::Sized)
+    }
+
+    /// True if `bound` is or includes `?m`: `?Sized`, or `?Plain`.
+    fn lifts(&mut self, bound: TyId, m: Marker) -> bool {
         match self.kind(bound) {
-            TyKind::Maybe(inner) => self.is_sized_trait(inner),
-            TyKind::Bounds(list) => list.into_iter().any(|b| self.lifts_sized(b)),
+            TyKind::Maybe(inner) => self.is_marker_trait(inner, m),
+            TyKind::Bounds(list) => list.into_iter().any(|b| self.lifts(b, m)),
             _ => false,
         }
     }
 
-    /// True if `ty` names the `Sized` marker.
-    pub(super) fn is_sized_trait(&self, ty: TyId) -> bool {
+    /// True if `ty` names the marker `m`.
+    fn is_marker_trait(&self, ty: TyId, m: Marker) -> bool {
         matches!(self.b.table.kind(ty), TyKind::Named(d)
-            if self.cx.lang.decls.get(Marker::Sized.name()) == Some(d))
+            if self.cx.lang.decls.get(m.name()) == Some(d))
+    }
+
+    /// True if `ty` is a generic parameter bounded by `?Plain`: one a `fn`
+    /// may take `&mut` to as if it were plain, the call becoming impure
+    /// where it is given data that isn't (Q36.8).
+    pub(super) fn is_maybe_plain(&mut self, ty: TyId) -> bool {
+        let TyKind::Param { def, index } = self.kind(ty) else {
+            return false;
+        };
+        let bounds = self.bounds_of(def, index);
+        bounds.into_iter().any(|b| self.lifts(b, Marker::Plain))
     }
 
     /// True if the bound `bound` is the marker `m`, requires it, or is
@@ -351,7 +367,7 @@ impl Builder<'_> {
 
     /// Checks each type given to a type-building `fn` against the
     /// parameter's bound and the implicit `Sized` (Q41.3, Q42.1), and that
-    /// no bound lifts anything but `Sized`.
+    /// no bound lifts anything but `Sized` and `Plain`.
     pub(in crate::types) fn check_type_args(&mut self, cx: &Context<'_>) {
         let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
             return;
@@ -377,7 +393,10 @@ impl Builder<'_> {
             .collect();
         let mut checker = Checker::new(self, cx, entry, None);
         for (file, span, inner) in maybes {
-            if !checker.is_sized_trait(inner) && !checker.has_error(inner) {
+            if !checker.is_marker_trait(inner, Marker::Sized)
+                && !checker.is_marker_trait(inner, Marker::Plain)
+                && !checker.has_error(inner)
+            {
                 checker
                     .b
                     .errors

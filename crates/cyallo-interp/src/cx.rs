@@ -8,6 +8,7 @@
 use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 
 use crate::Trap;
+use crate::intrinsic::Intrinsic;
 
 /// Where the code is: the next byte to read.
 pub(crate) type Ip = *const u8;
@@ -41,6 +42,8 @@ pub(crate) struct Frame {
 /// reaches each without going through the VM.
 pub(crate) struct Cx<'m> {
     module: &'m Module,
+    /// The intrinsics the module invokes, by index.
+    pub(crate) intrinsics: &'m [&'static Intrinsic],
     /// The function running.
     pub(crate) function: &'m Function,
     current: u32,
@@ -106,7 +109,13 @@ pub(crate) struct Parts {
 
 impl<'m> Cx<'m> {
     /// The state for running `function` of `module`, from the VM's parts.
-    pub(crate) fn new(module: &'m Module, function: u32, parts: Parts, limits: Limits) -> Self {
+    pub(crate) fn new(
+        module: &'m Module,
+        intrinsics: &'m [&'static Intrinsic],
+        function: u32,
+        parts: Parts,
+        limits: Limits,
+    ) -> Self {
         let Parts {
             stack,
             area,
@@ -116,6 +125,7 @@ impl<'m> Cx<'m> {
         frames.clear();
         Self {
             module,
+            intrinsics,
             function: &module.functions[function as usize],
             current: function,
             stack,

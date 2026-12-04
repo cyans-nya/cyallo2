@@ -522,7 +522,7 @@ pub(super) fn param_ty(types: Types<'_>, param: SigParam, subst: &Subst) -> CTy 
 }
 
 /// `def`'s return type.
-fn signature_ret(types: Types<'_>, def: DefId) -> TyId {
+pub(super) fn signature_ret(types: Types<'_>, def: DefId) -> TyId {
     types
         .analysis
         .types

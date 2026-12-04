@@ -1438,15 +1438,21 @@ impl Checker<'_, '_, '_> {
             if mine == theirs || mine == crate::types::RoutineKind::Fn {
                 continue;
             }
-            if theirs == crate::types::RoutineKind::Fn && operator {
+            // A `&mut self` member may be a `proc` too: a call through a
+            // generic parameter gives `&mut` to data that isn't plain, so it
+            // is impure already (Q29, Q36.8).
+            if theirs == crate::types::RoutineKind::Fn
+                && (operator || self.takes_mut_self(declared))
+            {
                 if self.has_marker(entry.self_ty, super::Marker::Plain) {
                     let shown = self.b.table.display(self.b.program, entry.self_ty);
                     self.b
                         .errors
-                        .push(crate::error::AirError::ProcOperatorOnPlain {
+                        .push(crate::error::AirError::ProcMemberOnPlain {
                             file: def.file,
                             span: r.name.span,
                             ty: shown,
+                            operator,
                         });
                 }
                 continue;
@@ -1460,6 +1466,26 @@ impl Checker<'_, '_, '_> {
                     _ => "proc",
                 },
             });
+        }
+    }
+
+    /// True if the routine `def` takes `&mut self` first.
+    fn takes_mut_self(&mut self, def: DefId) -> bool {
+        let Some(first) = self
+            .b
+            .table
+            .routines
+            .get(&def)
+            .and_then(|s| s.params.first().cloned())
+        else {
+            return false;
+        };
+        match first {
+            crate::types::ParamSig::SelfShort(mode) => mode == cyallo_hir::hir::SelfMode::RefMut,
+            crate::types::ParamSig::SelfTyped(ty) => {
+                matches!(self.kind(ty), TyKind::Ref { mutable: true, .. })
+            }
+            _ => false,
         }
     }
 

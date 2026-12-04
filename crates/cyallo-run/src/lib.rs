@@ -15,10 +15,9 @@ use std::fmt;
 
 use cyallo_air::types::TyKind;
 use cyallo_air::{Analysis, ComponentId, Program, Res, ThreadError};
-use cyallo_bytecode::VerifyError;
 use cyallo_bytecode::lower::{LowerError, Scalar, Unlowered, lower};
 use cyallo_hir::hir::RoutineKind;
-use cyallo_interp::{DEFAULT_STACK_REGISTERS, Trap, Vm};
+use cyallo_interp::{DEFAULT_STACK_REGISTERS, LoadError, Trap, Vm};
 use cyallo_mir::BuildError;
 
 /// The routine a program runs from.
@@ -78,8 +77,9 @@ pub enum RunError {
     /// `main`, or what it calls, isn't lowered to bytecode yet. Each error
     /// is one step from `main` down to what stopped it.
     NotLowered(Vec<LowerError>),
-    /// The bytecode doesn't verify: a bug in lowering.
-    Verify(VerifyError),
+    /// The module doesn't load: its bytecode doesn't verify, a bug in
+    /// lowering, or it invokes an intrinsic the VM doesn't have.
+    Load(LoadError),
     /// The run stopped.
     Trap(Trap),
 }
@@ -115,7 +115,7 @@ impl fmt::Display for RunError {
                 }
                 Ok(())
             }
-            Self::Verify(error) => write!(f, "the bytecode doesn't verify: {error}"),
+            Self::Load(error) => write!(f, "{error}"),
             Self::Trap(trap) => write!(f, "the run stopped: {trap}"),
         }
     }
@@ -151,7 +151,7 @@ pub fn run(
     };
     let function = u32::try_from(function).unwrap_or(u32::MAX);
     let mut vm = Vm::new(&lowered.module)
-        .map_err(RunError::Verify)?
+        .map_err(RunError::Load)?
         .with_stack_limit(limits.stack_registers)
         .with_work_limit(limits.work);
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;

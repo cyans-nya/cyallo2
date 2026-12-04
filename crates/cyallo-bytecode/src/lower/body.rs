@@ -35,9 +35,10 @@ const MAX_DROP_DEPTH: u32 = 64;
 pub(super) fn lower_instance(
     driver: &mut Driver<'_>,
     instance: &Instance,
+    body: usize,
 ) -> Result<Function, Failure> {
     let mir = driver.mir;
-    let body = &mir.bodies[instance.body];
+    let body = &mir.bodies[body];
     let tys = local_types(driver, body, instance.def, &instance.subst);
     let types = driver.types;
     let frame = plan_frame(types, body, &tys)?;
@@ -389,11 +390,16 @@ fn rvalue_ty(types: Types<'_>, subst: &Subst, tys: &[CTy], rvalue: &Rvalue) -> O
     })
 }
 
-/// An operand's type; [`CTy::Unknown`] for a literal.
+/// An operand's type; [`CTy::Unknown`] for a literal other than text.
 pub(super) fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Operand) -> CTy {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_ty(types, tys, place).0,
         Operand::Constant(Constant::Unit) => CTy::Tuple(Vec::new()),
+        Operand::Constant(Constant::Text { utf16, .. }) => CTy::Ref {
+            mutable: false,
+            inner: Box::new(CTy::Prim(if *utf16 { Prim::Utf16 } else { Prim::Utf8 })),
+            sized: false,
+        },
         Operand::Constant(_) => CTy::Unknown,
     }
 }

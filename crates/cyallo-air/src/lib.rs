@@ -133,7 +133,7 @@ fn analyze_here(program: &Program) -> Analysis {
 }
 
 /// The component bound under the name `core`, if one is.
-fn core_of(program: &Program) -> Option<ComponentId> {
+pub(crate) fn core_of(program: &Program) -> Option<ComponentId> {
     program.components.iter().find_map(|c| {
         c.externs
             .iter()

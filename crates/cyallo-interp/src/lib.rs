@@ -39,12 +39,15 @@ mod cx;
 mod dispatch;
 mod exec;
 mod int;
+mod intrinsic;
 
 use std::fmt;
 
-use cyallo_bytecode::{Module, VerifyError, verify};
+use cyallo_bytecode::decode::instructions;
+use cyallo_bytecode::{Module, Op, VerifyError, verify};
 
 use cx::{Cx, Limits, Parts, area_above, full_budget};
+use intrinsic::Intrinsic;
 
 pub use cx::BUDGET_FACTOR;
 
@@ -94,6 +97,36 @@ impl fmt::Display for Trap {
     }
 }
 
+/// Why a module can't be loaded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadError {
+    /// Its bytecode doesn't verify: a bug in lowering.
+    Verify(VerifyError),
+    /// It invokes an intrinsic the VM doesn't have (Q43.2).
+    NoIntrinsic(Box<str>),
+    /// A stub's results and parameters don't take the registers its
+    /// intrinsic's do.
+    IntrinsicFrame(Box<str>),
+}
+
+impl From<VerifyError> for LoadError {
+    fn from(error: VerifyError) -> Self {
+        Self::Verify(error)
+    }
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Verify(error) => write!(f, "the bytecode doesn't verify: {error}"),
+            Self::NoIntrinsic(path) => write!(f, "the VM has no intrinsic `{path}`"),
+            Self::IntrinsicFrame(path) => {
+                write!(f, "the stub of `{path}` doesn't take the registers it does")
+            }
+        }
+    }
+}
+
 /// The most registers the stack holds by default: 8 MiB of them.
 pub const DEFAULT_STACK_REGISTERS: usize = 1 << 20;
 
@@ -111,6 +144,8 @@ pub struct Stats {
 /// Runs a module's bytecode.
 pub struct Vm<'m> {
     module: &'m Module,
+    /// Each intrinsic the module invokes, by its index there.
+    intrinsics: Box<[&'static Intrinsic]>,
     /// The register stack, the frames and the budgets, lent to each run.
     parts: Parts,
     limits: Limits,
@@ -119,11 +154,19 @@ pub struct Vm<'m> {
 }
 
 impl<'m> Vm<'m> {
-    /// A VM for `module`, once its bytecode is verified.
-    pub fn new(module: &'m Module) -> Result<Self, VerifyError> {
+    /// A VM for `module`, once its bytecode is verified and every
+    /// intrinsic it invokes is found.
+    pub fn new(module: &'m Module) -> Result<Self, LoadError> {
         verify(module)?;
+        let intrinsics = module
+            .intrinsics
+            .iter()
+            .map(|path| intrinsic::find(path).ok_or_else(|| LoadError::NoIntrinsic(path.clone())))
+            .collect::<Result<Box<[_]>, _>>()?;
+        check_stubs(module, &intrinsics)?;
         Ok(Self {
             module,
+            intrinsics,
             parts: Parts {
                 stack: Vec::new(),
                 area: Vec::new(),
@@ -171,13 +214,35 @@ impl<'m> Vm<'m> {
         }
         let returns = f.returns as usize;
         let parts = std::mem::take(&mut self.parts);
-        let mut cx = Cx::new(self.module, function, parts, self.limits);
+        let mut cx = Cx::new(self.module, &self.intrinsics, function, parts, self.limits);
         let result = run(&mut cx, args);
         let out = cx.stack[..returns].to_vec();
         self.stats.interrupts += cx.interrupts;
         self.parts = cx.into_parts();
         result.map(|()| out)
     }
+}
+
+/// Checks that each function invoking an intrinsic has the frame the
+/// intrinsic reads and writes: as many result and parameter registers.
+fn check_stubs(module: &Module, intrinsics: &[&'static Intrinsic]) -> Result<(), LoadError> {
+    for function in &module.functions {
+        for insn in instructions(&function.code).flatten() {
+            if insn.op != Op::BrCallIntr {
+                continue;
+            }
+            let Some(intrinsic) = usize::try_from(insn.operand(0))
+                .ok()
+                .and_then(|k| intrinsics.get(k))
+            else {
+                continue;
+            };
+            if function.params != intrinsic.params || function.returns != intrinsic.returns {
+                return Err(LoadError::IntrinsicFrame(intrinsic.path.into()));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Runs the function `cx` starts in, with `args`, in a frame at the

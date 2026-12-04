@@ -61,6 +61,10 @@ pub fn function(module: &Module, function: &Function) -> String {
                     .functions
                     .get(value as usize)
                     .map_or_else(|| format!("f{value}"), |f| f.name.clone()),
+                OperandKind::Intrinsic => module
+                    .intrinsics
+                    .get(value as usize)
+                    .map_or_else(|| format!("i{value}"), |path| path.to_string()),
                 OperandKind::Table => {
                     let mut text = format!("t{value}[");
                     if let Some(table) = function.tables.get(value as usize) {

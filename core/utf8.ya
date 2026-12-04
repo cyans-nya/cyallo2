@@ -7,6 +7,8 @@
 
 use crate::cmp::{Eq, PartialEq};
 use crate::ops::Index;
+use crate::result::Result;
+use crate::text::EncodingError;
 use crate::range::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeToInclusive};
 
 impl utf8 {
@@ -17,6 +19,11 @@ impl utf8 {
     /// Its bytes, which are well-formed UTF-8.
     #[native]
     pub fn as_bytes(&self) -> &[]u8;
+
+    /// `bytes` as text, if they are well-formed UTF-8; else how far they
+    /// are.
+    #[native]
+    pub fn from_bytes(bytes: &[]u8) -> Result(&utf8, EncodingError);
 
     /// True if it holds no text.
     pub fn is_empty(&self) -> bool {

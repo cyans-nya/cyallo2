@@ -17,6 +17,7 @@ use cyallo_bytecode::{Op, TrapCode};
 use crate::Trap;
 use crate::cx::{Cx, Fp, Ip, Step};
 use crate::int::IntReg;
+use crate::intrinsic::MAX_REGISTERS;
 
 /// The byte `at` bytes past `ip`.
 #[cfg(not(feature = "checked"))]
@@ -473,6 +474,21 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         }
         Op::BrCall => return cx.enter(operand!(0), operand!(1), next, fp),
         Op::BrRet => return cx.leave(),
+        Op::BrCallIntr => {
+            // Loading checked that the frame is the intrinsic's: its
+            // results, then its parameters.
+            let intrinsic = cx.intrinsics[operand!(0)];
+            let (params, returns) = (intrinsic.params as usize, intrinsic.returns as usize);
+            let mut args = [0; MAX_REGISTERS];
+            for (i, arg) in args[..params].iter_mut().enumerate() {
+                *arg = get(cx, fp, returns + i);
+            }
+            let mut out = [0; MAX_REGISTERS];
+            try_trap!((intrinsic.run)(cx, &args[..params], &mut out[..returns]));
+            for (i, &value) in out[..returns].iter().enumerate() {
+                set(cx, fp, i, value);
+            }
+        }
         Op::Trap => trap!(match TrapCode::from_value(operand!(0) as u32) {
             Some(TrapCode::NoReturn) => Trap::NoReturn,
             _ => Trap::Unreachable,

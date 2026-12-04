@@ -653,6 +653,36 @@ fn a_fn_stays_pure() {
 }
 
 #[test]
+fn a_maybe_plain_parameter_keeps_a_fn_pure_for_plain_data() {
+    // Q36.8: a `fn` may take `&mut W` for `W: ?Plain`; a call that gives it
+    // data that isn't plain is impure (Q29). Q35.4: a `&mut self` member
+    // may be a `proc` on data that isn't plain.
+    let (program, analysis) = check(
+        "const P = record { x: i32 };
+         const Host = record { g: gc P };
+         const Buf = record { n: i32 };
+         const Sink = trait { fn put(&mut self, x: i32); };
+         impl Sink for Buf { fn put(&mut self, x: i32) { self.n = x; } }
+         impl Sink for Host { proc put(&mut self, x: i32) { self.g.x = x; } }
+         impl Sink for P { proc put(&mut self, x: i32) { self.x = x; } }
+         fn passes_on[W: Sink + ?Plain](out: &mut W) { out.put(1); }
+         fn unbounded[W: Sink](out: &mut W) { out.put(1); }
+         fn pure_use(b: &mut Buf) { passes_on(b); }
+         fn impure_use(h: &mut Host) { passes_on(h); }
+         proc host_use(h: &mut Host) { passes_on(h); }
+         proc main() {}",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`put`: `P` is plain data, so this member stays a `fn`; a `proc` one is for data that isn't plain, such as a sink that writes to the host",
+            "`out`: a `fn` can't take `&mut` to `W`, which isn't plain data",
+            "`h`: a `fn` can't take `&mut` to `Host`, which isn't plain data",
+        ]
+    );
+}
+
+#[test]
 fn hidden_fields_stay_hidden() {
     let (program, analysis) = check(
         "use core::text::Utf8;

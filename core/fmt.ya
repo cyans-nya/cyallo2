@@ -1,0 +1,205 @@
+//! Formatting (Q43.1): `Display` writes a value as text into a `Write`,
+//! as Rust's `core::fmt` does. `core` holds no authority, so it formats
+//! but never prints: printing is the `debug` component's.
+//!
+//! `fmt` takes its writer as a `?Plain` parameter (Q36.8): writing into
+//! plain data, as a buffer, is pure, so a `fn` can format; writing into a
+//! sink that reaches the host makes the call impure, so only a `proc` can.
+
+use crate::marker::{Plain, Sized};
+
+/// Formatting failed: the writer could take no more.
+pub const Error = record {};
+
+/// What writing and formatting give: `Ok(())`, or that it failed.
+pub const Result = crate::result::Result((), Error);
+
+/// Somewhere text can be written: a buffer, or a sink.
+pub const Write = trait {
+    /// Writes all of `s`, or fails.
+    fn write_str(&mut self, s: &utf8) -> Result;
+
+    /// Writes `c`, as UTF-8.
+    fn write_char(&mut self, c: char) -> Result {
+        let (bytes, len) = char_bytes(c);
+        match utf8::from_bytes(&bytes[..len]) {
+            crate::result::Result::Ok(text) => self.write_str(text),
+            crate::result::Result::Err(_) => crate::result::Result::Err(Error{}),
+        }
+    }
+};
+
+/// A value that can be written as text for people to read.
+pub const Display = trait {
+    /// Writes the value into `out`.
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result;
+};
+
+/// Writes `bytes`, which are well-formed UTF-8.
+fn write_bytes[W: Write + ?Plain](out: &mut W, bytes: &[]u8) -> Result {
+    match utf8::from_bytes(bytes) {
+        crate::result::Result::Ok(text) => out.write_str(text),
+        crate::result::Result::Err(_) => crate::result::Result::Err(Error{}),
+    }
+}
+
+/// Writes `c` as UTF-8.
+fn write_char_utf8[W: Write + ?Plain](out: &mut W, c: char) -> Result {
+    let (bytes, len) = char_bytes(c);
+    write_bytes(out, &bytes[..len])
+}
+
+/// The one to four bytes UTF-8 makes of `c`, and how many.
+fn char_bytes(c: char) -> ([4]u8, usize) {
+    let code = c as u32;
+    let mut bytes: [4]u8 = [0, 0, 0, 0];
+    // One byte below 0x80; else a lead byte with the length in its high
+    // bits, then `10xxxxxx` bytes of six bits each.
+    let len: usize = if code < 0x80 {
+        bytes[0] = code as u8;
+        1
+    } else if code < 0x800 {
+        bytes[0] = (0xC0 | (code >> 6)) as u8;
+        bytes[1] = (0x80 | (code & 0x3F)) as u8;
+        2
+    } else if code < 0x10000 {
+        bytes[0] = (0xE0 | (code >> 12)) as u8;
+        bytes[1] = (0x80 | ((code >> 6) & 0x3F)) as u8;
+        bytes[2] = (0x80 | (code & 0x3F)) as u8;
+        3
+    } else {
+        bytes[0] = (0xF0 | (code >> 18)) as u8;
+        bytes[1] = (0x80 | ((code >> 12) & 0x3F)) as u8;
+        bytes[2] = (0x80 | ((code >> 6) & 0x3F)) as u8;
+        bytes[3] = (0x80 | (code & 0x3F)) as u8;
+        4
+    };
+    (bytes, len)
+}
+
+/// Writes `magnitude` in decimal, after a `-` when `negative`.
+fn write_integer[W: Write + ?Plain](out: &mut W, negative: bool, magnitude: u64) -> Result {
+    // `u64::MAX` has 20 digits.
+    let mut digits: [20]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut at: usize = 20;
+    let mut n = magnitude;
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (n % 10) as u8;
+        n = n / 10;
+        if n == 0 {
+            break;
+        }
+    }
+    // OPEN: `?` here, once `?` on a `Result` lowers.
+    if negative {
+        match out.write_str("-") {
+            crate::result::Result::Ok(()) => {}
+            failed => return failed,
+        }
+    }
+    write_bytes(out, &digits[at..])
+}
+
+/// Writes a signed integer in decimal.
+fn write_signed[W: Write + ?Plain](out: &mut W, n: i64) -> Result {
+    // `-(n + 1) + 1` reaches `i64::MIN`'s magnitude without overflowing.
+    let magnitude = if n < 0 { (-(n + 1)) as u64 + 1 } else { n as u64 };
+    write_integer(out, n < 0, magnitude)
+}
+
+impl Display for i8 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+}
+
+impl Display for i16 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+}
+
+impl Display for i32 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+}
+
+impl Display for i64 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self) }
+}
+
+impl Display for isize {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+}
+
+impl Display for u8 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        write_integer(out, false, *self as u64)
+    }
+}
+
+impl Display for u16 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        write_integer(out, false, *self as u64)
+    }
+}
+
+impl Display for u32 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        write_integer(out, false, *self as u64)
+    }
+}
+
+impl Display for u64 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_integer(out, false, *self) }
+}
+
+impl Display for usize {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        write_integer(out, false, *self as u64)
+    }
+}
+
+/// The most bytes a float's text takes: an `f64`'s smallest subnormal is
+/// `0.`, 323 zeros and `5`, and a sign may come first.
+const FLOAT_TEXT: usize = 328;
+
+/// Writes `value` as Rust's `Display` does: the shortest digits that read
+/// back to it, with no exponent, into `buf`; gives how many bytes.
+#[native]
+fn format_f64(value: f64, buf: &mut [328]u8) -> usize;
+
+/// As `format_f64`, for an `f32`'s shortest digits.
+#[native]
+fn format_f32(value: f32, buf: &mut [328]u8) -> usize;
+
+impl Display for f64 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        let mut buf: [328]u8 = [0; 328];
+        let len = format_f64(*self, &mut buf);
+        write_bytes(out, &buf[..len])
+    }
+}
+
+impl Display for f32 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        let mut buf: [328]u8 = [0; 328];
+        let len = format_f32(*self, &mut buf);
+        write_bytes(out, &buf[..len])
+    }
+}
+
+impl Display for bool {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
+        out.write_str(if *self { "true" } else { "false" })
+    }
+}
+
+impl Display for char {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_char_utf8(out, *self) }
+}
+
+impl Display for utf8 {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { out.write_str(self) }
+}
+
+/// A reference is written as what it refers to.
+impl['a, T: Display + ?Sized] Display for &'a T {
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { (**self).fmt(out) }
+}

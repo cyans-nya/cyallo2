@@ -401,7 +401,7 @@ fn parameters_are_sized_unless_their_bound_says_otherwise() {
     );
     let errors = errors(&program, &analysis);
     let expected = [
-        "`?Ord`: only `?Sized` can be written",
+        "`?Ord`: only `?Sized` and `?Plain` can be written",
         "`utf8`: `utf8` has no fixed size, so it can't fill `T`",
         "`bool`: `bool` doesn't implement `Num`, which `T` requires here",
         "`first`: `utf8` has no fixed size, so it can't fill `T`",

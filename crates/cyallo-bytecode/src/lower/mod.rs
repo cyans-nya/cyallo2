@@ -53,12 +53,13 @@ mod instance;
 mod layout;
 mod ops;
 mod place;
+mod stub;
 
 use std::collections::HashMap;
 use std::fmt;
 
 use cyallo_air::program::{FileId, Program};
-use cyallo_air::{Analysis, DefId};
+use cyallo_air::{Analysis, DefId, native};
 use cyallo_lexer::Span;
 use cyallo_mir::Mir;
 use cyallo_mir::mir::BodyOwner;
@@ -178,8 +179,8 @@ fn key(def: DefId, subst: &Subst) -> Key {
 struct Instance {
     def: DefId,
     subst: Subst,
-    /// Its MIR body.
-    body: usize,
+    /// Its MIR body; `None` for a `#[native]` routine's stub.
+    body: Option<usize>,
     name: String,
     key: Key,
 }
@@ -197,9 +198,25 @@ struct Driver<'a> {
     data: Vec<u8>,
     /// Where each text literal's units are in `data`.
     texts: HashMap<Vec<u8>, u64>,
+    /// The intrinsics stubs invoke, by index: their paths.
+    intrinsics: Vec<Box<str>>,
+    /// Each intrinsic's index.
+    intrinsic_index: HashMap<Box<str>, u32>,
 }
 
 impl Driver<'_> {
+    /// The index of the intrinsic at `path`, added if it isn't yet.
+    fn intrinsic(&mut self, path: String) -> u32 {
+        let path: Box<str> = path.into();
+        if let Some(&k) = self.intrinsic_index.get(&path) {
+            return k;
+        }
+        let k = ops::to_u32(self.intrinsics.len());
+        self.intrinsics.push(path.clone());
+        self.intrinsic_index.insert(path, k);
+        k
+    }
+
     /// Where `units`, units of `align` bytes, are in the module's data,
     /// added if they aren't yet.
     fn intern(&mut self, units: Vec<u8>, align: usize) -> u64 {
@@ -237,8 +254,17 @@ impl Driver<'_> {
             return Ok(index);
         }
         let name = self.instance_name(def, &subst);
-        let Some(&body) = self.index.body_of.get(&def) else {
-            return Err(Unlowered::NoBody(name));
+        // A `#[native]` routine of `core` with no generic parameters is
+        // the VM's intrinsic; any other routine needs its body.
+        let body = match self.index.body_of.get(&def) {
+            Some(&body) => Some(body),
+            None if native::is_native(self.types.program, def)
+                && native::core_module_path(self.types.program, def.file).is_some()
+                && !self.index.is_generic(self.types, def) =>
+            {
+                None
+            }
+            None => return Err(Unlowered::NoBody(name)),
         };
         let index = ops::to_u32(self.instances.len());
         self.keys.insert(key.clone(), index);
@@ -319,6 +345,8 @@ pub fn lower(
             bad: &bad,
             data: Vec::new(),
             texts: HashMap::new(),
+            intrinsics: Vec::new(),
+            intrinsic_index: HashMap::new(),
         };
         for (def, subst) in &roots {
             // A root that failed before is reported already.
@@ -329,13 +357,19 @@ pub fn lower(
         let mut next = 0;
         while next < driver.instances.len() {
             let instance = driver.instances[next].clone();
-            let body = &mir.bodies[instance.body];
-            match body::lower_instance(&mut driver, &instance) {
+            let lowered = match instance.body {
+                Some(body) => body::lower_instance(&mut driver, &instance, body),
+                None => stub::lower_stub(&mut driver, &instance),
+            };
+            let file = instance
+                .body
+                .map_or(instance.def.file, |body| mir.bodies[body].file);
+            match lowered {
                 Ok(function) => functions.push(function),
                 Err((span, what)) => failed.push((
                     instance.key.clone(),
                     LowerError {
-                        file: body.file,
+                        file,
                         span,
                         routine: instance.name.clone(),
                         what,
@@ -347,13 +381,18 @@ pub fn lower(
         if failed.is_empty() {
             let routines = driver.instances.iter().map(|i| i.def).collect();
             let data = std::mem::take(&mut driver.data).into_boxed_slice();
+            let intrinsics = std::mem::take(&mut driver.intrinsics).into_boxed_slice();
             dedup_names(&mut functions);
             let mut errors: Vec<LowerError> = bad.into_values().collect();
             errors.sort_by(|a, b| {
                 (a.file, a.span.start, &a.routine).cmp(&(b.file, b.span.start, &b.routine))
             });
             return Lowered {
-                module: Module { functions, data },
+                module: Module {
+                    functions,
+                    data,
+                    intrinsics,
+                },
                 errors,
                 routines,
             };

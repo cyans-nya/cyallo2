@@ -448,7 +448,9 @@ impl Checker<'_, '_, '_> {
                     ) {
                         continue;
                     }
-                    if !self.has_marker(t, super::Marker::Plain) {
+                    // A `?Plain` parameter is checked as plain; a call
+                    // giving it data that isn't is impure (Q36.8).
+                    if !self.has_marker(t, super::Marker::Plain) && !self.is_maybe_plain(t) {
                         let shown = self.resolve(t);
                         let shown = self.b.table.display(self.b.program, shown);
                         self.impure(

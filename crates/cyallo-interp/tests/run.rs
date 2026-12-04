@@ -4,7 +4,7 @@ use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
 use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};
 use cyallo_bytecode::{AREA_ALIGN, Function, Module, Op};
-use cyallo_interp::{Trap, Vm};
+use cyallo_interp::{LoadError, Trap, Vm};
 
 /// Loads `source` as `main.ya`, checks it, and lowers what it can.
 fn lowered(source: &str) -> (Program, Lowered) {
@@ -246,6 +246,89 @@ fn a_utf16_literal_is_kept_as_16_bit_units() {
     assert_eq!(lowered.errors, Vec::new());
     let units: Vec<u8> = "hé".encode_utf16().flat_map(u16::to_le_bytes).collect();
     assert_eq!(*lowered.module.data, *units);
+}
+
+#[test]
+fn display_writes_into_a_plain_buffer() {
+    // A `fn` formats into plain data; the floats go through intrinsics.
+    let source = r#"use core::fmt::{Display, Result, Write};
+        const Buf = record { bytes: [64]u8, len: usize };
+        impl Write for Buf {
+            fn write_str(&mut self, s: &utf8) -> Result {
+                for b in s.as_bytes() { self.bytes[self.len] = *b; self.len += 1; }
+                Ok(())
+            }
+        }
+        fn shows[T: Display + ?Sized](value: &T, want: &utf8) -> bool {
+            let mut buf = Buf{ bytes: [0; 64], len: 0 };
+            let _ = value.fmt(&mut buf);
+            match utf8::from_bytes(&buf.bytes[..buf.len]) {
+                Ok(text) => text == want,
+                Err(_) => false,
+            }
+        }
+        fn ints() -> bool {
+            let min: i64 = -9223372036854775807 - 1;
+            shows(&-42, "-42") && shows(&0u8, "0") && shows(&min, "-9223372036854775808")
+                && shows(&18446744073709551615u64, "18446744073709551615")
+        }
+        fn others() -> bool {
+            shows(&true, "true") && shows(&'é', "é") && shows("héllo", "héllo")
+        }
+        fn floats() -> bool {
+            shows(&1.5f64, "1.5") && shows(&0.1f32, "0.1") && shows(&-0.0f64, "-0")
+                && shows(&1e20f64, "100000000000000000000")
+        }
+        fn too_long() -> bool { shows(&1e300f64, "") }
+        fn bad_bytes() -> usize {
+            let bytes: [3]u8 = [104, 0xC3, 105];
+            match utf8::from_bytes(&bytes) { Ok(_) => 99, Err(e) => e.valid_up_to }
+        }"#;
+    assert_eq!(run(source, "ints", &[]), Ok(vec![1]));
+    assert_eq!(run(source, "others", &[]), Ok(vec![1]));
+    assert_eq!(run(source, "floats", &[]), Ok(vec![1]));
+    // The buffer is a plain array: writing past it traps.
+    assert_eq!(run(source, "too_long", &[]), Err(Trap::OutOfBounds));
+    assert_eq!(run(source, "bad_bytes", &[]), Ok(vec![1]));
+    // The natives of `core` it reaches are stubs of `br.call.intr`.
+    let (_, lowered) = lowered(source);
+    let mut intrinsics: Vec<&str> = lowered.module.intrinsics.iter().map(|p| &**p).collect();
+    intrinsics.sort_unstable();
+    assert_eq!(
+        intrinsics,
+        [
+            "core::fmt::format_f32",
+            "core::fmt::format_f64",
+            "core::utf8::utf8::from_bytes"
+        ]
+    );
+}
+
+#[test]
+fn a_missing_intrinsic_is_a_load_error() {
+    let stub = assembled(0, |asm| {
+        asm.emit(Op::BrCallIntr, &[Arg::Intrinsic(0)]);
+    });
+    let module = Module {
+        functions: vec![stub],
+        intrinsics: Box::new(["core::nowhere".into()]),
+        ..Module::default()
+    };
+    assert!(matches!(Vm::new(&module), Err(LoadError::NoIntrinsic(p)) if &*p == "core::nowhere"));
+    // A stub whose frame isn't the intrinsic's: `format_f64` takes two
+    // registers and gives one.
+    let stub = assembled(0, |asm| {
+        asm.emit(Op::BrCallIntr, &[Arg::Intrinsic(0)]);
+    });
+    let module = Module {
+        functions: vec![stub],
+        intrinsics: Box::new(["core::fmt::format_f64".into()]),
+        ..Module::default()
+    };
+    assert!(matches!(
+        Vm::new(&module),
+        Err(LoadError::IntrinsicFrame(_))
+    ));
 }
 
 #[test]
@@ -615,6 +698,7 @@ fn the_data_is_read_but_never_written() {
     let module = Module {
         functions: vec![read, store, copy],
         data: Box::new([7, 8, 9]),
+        ..Module::default()
     };
     let mut vm = Vm::new(&module).expect("the bytecode verifies");
     assert_eq!(vm.call(0, &[]), Ok(vec![8]));

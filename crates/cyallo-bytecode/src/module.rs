@@ -13,6 +13,10 @@ pub struct Module {
     /// text literals. An address below its length reads them, and a
     /// write there traps.
     pub data: Box<[u8]>,
+    /// The intrinsics `br.call.intr` names, by index: each the
+    /// path of a `#[native]` routine of `core`, which the VM looks up when
+    /// it loads the module (Q43.2).
+    pub intrinsics: Box<[Box<str>]>,
 }
 
 impl Module {

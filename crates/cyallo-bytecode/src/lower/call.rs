@@ -19,6 +19,7 @@ use super::instance::{Builtin, Native, Target};
 use super::layout::{FAT_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
+use super::stub::native_signature;
 use crate::encode::Arg;
 use crate::op::Op;
 
@@ -180,13 +181,12 @@ impl BodyLowerer<'_, '_> {
         dest: &Place,
     ) -> Result<(), Unlowered> {
         let types = self.types;
-        let callee_body = &self.driver.mir.bodies[*self
-            .driver
-            .index
-            .body_of
-            .get(&def)
-            .ok_or_else(|| Unlowered::NoBody(types.name(def)))?];
-        let signature = signature_types(types, callee_body, def, &subst);
+        // A native routine has no body; its stub takes what its signature
+        // says.
+        let signature = match self.driver.index.body_of.get(&def) {
+            Some(&body) => signature_types(types, &self.driver.mir.bodies[body], def, &subst),
+            None => native_signature(types, def, &subst),
+        };
         let mut passes = Vec::with_capacity(signature.len());
         for ty in &signature {
             passes.push(match types.layout(ty) {

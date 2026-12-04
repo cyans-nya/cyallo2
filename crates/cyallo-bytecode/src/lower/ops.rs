@@ -184,6 +184,9 @@ pub(super) fn f64_to_int(to: Scalar) -> Option<Op> {
 }
 
 /// A literal's value as a register of type `scalar` holds it.
+/// The letter before a byte literal's quote, `b'0'`.
+const BYTE_PREFIX: char = 'b';
+
 pub(super) fn literal(kind: LitKind, text: &str, scalar: Scalar) -> Option<u64> {
     let (negative, text) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -191,6 +194,10 @@ pub(super) fn literal(kind: LitKind, text: &str, scalar: Scalar) -> Option<u64> 
     };
     match kind {
         LitKind::Bool(b) => Some(u64::from(b)),
+        // `b'0'`: the byte a one-character literal stands for.
+        LitKind::Byte if text.starts_with(BYTE_PREFIX) => {
+            char_literal(&text[BYTE_PREFIX.len_utf8()..]).map(u64::from)
+        }
         LitKind::Int | LitKind::Byte if !scalar.float() => {
             let value = parse_int(strip_suffix(text))?;
             let value = if negative {

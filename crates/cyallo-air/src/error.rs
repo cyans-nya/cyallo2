@@ -407,14 +407,17 @@ pub enum AirError {
         /// What the trait declares: `fn` or `proc`.
         declared: &'static str,
     },
-    /// A `proc` operator method on plain data (Q35.4).
-    ProcOperatorOnPlain {
+    /// A `proc` operator method, or `proc` member taking `&mut self`, on
+    /// plain data (Q35.4).
+    ProcMemberOnPlain {
         /// The file.
         file: FileId,
         /// The member's name in the `impl`.
         span: Span,
         /// The self type.
         ty: String,
+        /// True for an operator's method.
+        operator: bool,
     },
     /// A call of an `unsafe proc` outside an `unsafe` block.
     UnsafeCall {
@@ -469,7 +472,8 @@ pub enum AirError {
         /// True if the body builds a trait.
         trait_built: bool,
     },
-    /// `?` on a bound other than `Sized`, the only one that is implicit.
+    /// `?` on a bound other than `Sized`, the one a parameter has without
+    /// saying so, and `Plain`, which a `fn` needs for `&mut` (Q36.8).
     MaybeNotSized {
         /// The file.
         file: FileId,
@@ -829,7 +833,7 @@ impl AirError {
             | Self::EvalMemory { file, span }
             | Self::DeleteNeedsMut { file, span, .. }
             | Self::MemberKind { file, span, .. }
-            | Self::ProcOperatorOnPlain { file, span, .. }
+            | Self::ProcMemberOnPlain { file, span, .. }
             | Self::HiddenField { file, span, .. }
             | Self::CantBuild { file, span, .. }
             | Self::PatternNeedsRest { file, span, .. }
@@ -1003,9 +1007,15 @@ impl fmt::Display for AirError {
                 f,
                 "the trait declares `{name}` a `{declared}`, so its `impl` keeps it one"
             ),
-            Self::ProcOperatorOnPlain { ty, .. } => write!(
+            Self::ProcMemberOnPlain {
+                ty, operator: true, ..
+            } => write!(
                 f,
                 "`{ty}` is plain data, so its operator methods stay `fn`s; a `proc` operator is for data that isn't plain, such as a `gc string`"
+            ),
+            Self::ProcMemberOnPlain { ty, .. } => write!(
+                f,
+                "`{ty}` is plain data, so this member stays a `fn`; a `proc` one is for data that isn't plain, such as a sink that writes to the host"
             ),
             Self::UnsafeCall { .. } => f.write_str(
                 "this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check"
@@ -1027,7 +1037,7 @@ impl fmt::Display for AirError {
                 f.write_str("this `fn` builds a type, not a `constraint`: return `type`")
             }
             Self::MaybeNotSized { .. } => f.write_str(
-                "only `?Sized` can be written: `Sized` is the one bound a parameter has without saying so"
+                "only `?Sized` and `?Plain` can be written: `?Sized` lifts the bound a parameter has without saying so, and `?Plain` lets a `fn` take `&mut` to it"
             ),
             Self::MarkerImpl { marker, .. } => write!(
                 f,

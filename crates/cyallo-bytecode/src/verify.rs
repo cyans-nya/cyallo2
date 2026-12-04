@@ -32,6 +32,8 @@ pub enum VerifyErrorKind {
     Constant,
     /// A function index beyond the module.
     Function,
+    /// An intrinsic index beyond the module's list.
+    Intrinsic,
     /// A switch-table index beyond the tables.
     Table,
     /// A trap code that names nothing.
@@ -58,6 +60,7 @@ impl fmt::Display for VerifyError {
             VerifyErrorKind::Register => f.write_str("a register beyond the frame"),
             VerifyErrorKind::Constant => f.write_str("a constant beyond the pool"),
             VerifyErrorKind::Function => f.write_str("a function beyond the module"),
+            VerifyErrorKind::Intrinsic => f.write_str("an intrinsic beyond the module's list"),
             VerifyErrorKind::Table => f.write_str("a switch table that doesn't exist"),
             VerifyErrorKind::TrapCode => f.write_str("a trap code that names nothing"),
             VerifyErrorKind::Target => {
@@ -115,6 +118,7 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                 OperandKind::Imm => true,
                 OperandKind::Const => value < len(function.constants.len()),
                 OperandKind::Func => value < len(module.functions.len()),
+                OperandKind::Intrinsic => value < len(module.intrinsics.len()),
                 OperandKind::Table => value < len(function.tables.len()),
                 OperandKind::Trap => u32::try_from(value)
                     .ok()
@@ -128,6 +132,7 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                     OperandKind::Imm | OperandKind::Target => VerifyErrorKind::Target,
                     OperandKind::Const => VerifyErrorKind::Constant,
                     OperandKind::Func => VerifyErrorKind::Function,
+                    OperandKind::Intrinsic => VerifyErrorKind::Intrinsic,
                     OperandKind::Table => VerifyErrorKind::Table,
                     OperandKind::Trap => VerifyErrorKind::TrapCode,
                 };

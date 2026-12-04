@@ -17,6 +17,8 @@ use cyallo_hir::hir::{
 use cyallo_hir::{ExprId, TypeId};
 use cyallo_lexer::Symbol;
 
+use super::layout::is_run;
+
 use cyallo_air::program::FileId;
 use cyallo_air::res::{Local, Res};
 
@@ -146,20 +148,28 @@ impl<'a> Types<'a> {
                 len: self.written(*len, subst),
             },
             TyKind::Slice(elem) => CTy::Slice(boxed(*elem)),
-            TyKind::Ref { mutable, inner, .. } => CTy::Ref {
-                mutable: *mutable,
-                inner: boxed(*inner),
+            TyKind::Ref { mutable, inner, .. } => {
+                let target = boxed(*inner);
                 // AIR answers for every reference type it made; a generic
                 // parameter is `Sized` (Q41.3), so the answer holds for
-                // every instance.
-                sized: self
-                    .analysis
-                    .types
-                    .sized
-                    .get(inner)
-                    .copied()
-                    .unwrap_or(false),
-            },
+                // every instance, except for a `?Sized` one, which the
+                // type that fills it decides.
+                let sized = match self.analysis.types.kind(*inner) {
+                    TyKind::Param { .. } => !is_run(&target),
+                    _ => self
+                        .analysis
+                        .types
+                        .sized
+                        .get(inner)
+                        .copied()
+                        .unwrap_or(false),
+                };
+                CTy::Ref {
+                    mutable: *mutable,
+                    inner: target,
+                    sized,
+                }
+            }
             TyKind::Pointer { kind, inner } => CTy::Pointer {
                 kind: *kind,
                 inner: boxed(*inner),
