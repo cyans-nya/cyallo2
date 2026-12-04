@@ -230,6 +230,25 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             set(cx, fp, d, $body);
         }};
     }
+    macro_rules! load {
+        ($n:literal, $f:expr) => {{
+            let pointer = get(cx, fp, operand!(1));
+            match cx.address(pointer, signed::<W>(cx, ip, 2), $n) {
+                Some(at) => set(cx, fp, operand!(0), $f(cx.read::<$n>(at))),
+                None => trap!(Trap::BadAddress),
+            }
+        }};
+    }
+    macro_rules! store {
+        (|$x:ident| $bytes:expr) => {{
+            let (pointer, $x) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(2)));
+            let bytes = $bytes;
+            match cx.address(pointer, signed::<W>(cx, ip, 1), bytes.len()) {
+                Some(at) => cx.write(at, bytes),
+                None => trap!(Trap::BadAddress),
+            }
+        }};
+    }
     macro_rules! jump {
         ($distance:expr) => {
             return Step::Go(start.wrapping_offset($distance as isize), fp)
@@ -243,23 +262,50 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let value = cx.function.constants[operand!(1)];
             set(cx, fp, operand!(0), value);
         }
-        Op::Addr => {
-            let at = cx.index_of(fp) + operand!(1);
-            set(cx, fp, operand!(0), at as u64);
+        Op::Area => {
+            let at = cx.area_base as u64;
+            set(
+                cx,
+                fp,
+                operand!(0),
+                at.wrapping_add_signed(signed::<W>(cx, ip, 1)),
+            );
         }
-        Op::Load => {
+        Op::Offset => {
             let pointer = get(cx, fp, operand!(1));
-            match cx.address(fp, pointer, signed::<W>(cx, ip, 2)) {
-                Some(at) => set(cx, fp, operand!(0), cx.load(at)),
-                None => trap!(Trap::BadAddress),
-            }
+            set(
+                cx,
+                fp,
+                operand!(0),
+                pointer.wrapping_add_signed(signed::<W>(cx, ip, 2)),
+            );
         }
-        Op::Store => {
-            let (pointer, value) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(2)));
-            match cx.address(fp, pointer, signed::<W>(cx, ip, 1)) {
-                Some(at) => cx.store(at, value),
-                None => trap!(Trap::BadAddress),
+        Op::LoadI8 => load!(1, |b| i8::from_le_bytes(b).to_reg()),
+        Op::LoadU8 => load!(1, |b| u8::from_le_bytes(b).to_reg()),
+        Op::LoadI16 => load!(2, |b| i16::from_le_bytes(b).to_reg()),
+        Op::LoadU16 => load!(2, |b| u16::from_le_bytes(b).to_reg()),
+        Op::LoadI32 => load!(4, |b| i32::from_le_bytes(b).to_reg()),
+        Op::LoadU32 => load!(4, |b| u32::from_le_bytes(b).to_reg()),
+        Op::Load64 => load!(8, u64::from_le_bytes),
+        Op::Store8 => store!(|x| (x as u8).to_le_bytes()),
+        Op::Store16 => store!(|x| (x as u16).to_le_bytes()),
+        Op::Store32 => store!(|x| (x as u32).to_le_bytes()),
+        Op::Store64 => store!(|x| x.to_le_bytes()),
+        Op::Copy => {
+            let (dst, src) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
+            try_trap!(cx.copy(dst, src, operand!(2)));
+        }
+        Op::Splat => {
+            let pointer = get(cx, fp, operand!(0));
+            try_trap!(cx.splat(pointer, operand!(1), operand!(2)));
+        }
+        Op::Index => {
+            let (pointer, index) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
+            if index >= operand!(4) as u64 {
+                trap!(Trap::OutOfBounds);
             }
+            let at = pointer.wrapping_add(index.wrapping_mul(operand!(3) as u64));
+            set(cx, fp, operand!(0), at);
         }
         Op::AddI8 => int!(i8, add),
         Op::AddI16 => int!(i16, add),

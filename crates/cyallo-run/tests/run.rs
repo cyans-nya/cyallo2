@@ -78,9 +78,9 @@ fn main_may_be_imported_into_the_root_module() {
 
 #[test]
 fn what_main_calls_that_isnt_lowered_is_followed() {
-    let source = "fn first(xs: [3]i64) -> i64 { xs[0] }
-                  fn second(xs: [3]i64) -> i64 { first(xs) }
-                  proc main() -> i64 { second([1, 2, 3]) }";
+    let source = "fn first(xs: &[]i64) -> i64 { xs[0] }
+                  fn second(xs: &[3]i64) -> i64 { first(xs) }
+                  proc main() -> i64 { second(&[1, 2, 3]) }";
     let Err(RunError::NotLowered(chain)) = run_with(source, Limits::default()) else {
         panic!("main isn't lowered");
     };
@@ -89,6 +89,31 @@ fn what_main_calls_that_isnt_lowered_is_followed() {
     assert!(
         !matches!(chain.last().map(|e| &e.what), Some(Unlowered::Call(_))),
         "the chain ends at what stopped it: {chain:?}"
+    );
+}
+
+#[test]
+fn main_may_use_arrays() {
+    let source = "fn total(xs: &[4]i64) -> i64 {
+                      let mut sum: i64 = 0;
+                      let mut i: usize = 0;
+                      while i < 4 { sum = sum + xs[i]; i = i + 1; }
+                      sum
+                  }
+                  proc main() -> i64 { let xs: [4]i64 = [1, 2, 3, 4]; total(&xs) }";
+    assert_eq!(returned(source), value("10"));
+    assert_eq!(
+        returned("proc main() -> [2]i64 { [1, 2] }"),
+        Returned::Unshown {
+            ty: "[2]i64".to_owned()
+        }
+    );
+    assert_eq!(
+        run_with(
+            "proc main() -> i64 { let xs: [2]i64 = [1, 2]; let i: usize = 2; xs[i] }",
+            Limits::default()
+        ),
+        Err(RunError::Trap(Trap::OutOfBounds))
     );
 }
 

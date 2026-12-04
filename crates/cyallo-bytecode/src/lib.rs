@@ -22,6 +22,9 @@ pub mod module;
 pub mod op;
 pub mod verify;
 
-pub use module::{Function, LocalRegs, MirLocation, Module, StackMap, SwitchTable, TrapCode};
+pub use module::{
+    AREA_ALIGN, Function, LocalArea, LocalRegs, MirLocation, Module, StackMap, SwitchTable,
+    TrapCode,
+};
 pub use op::Op;
 pub use verify::{VerifyError, verify};

@@ -28,10 +28,14 @@ pub fn module(module: &Module) -> String {
 
 /// The text of one function.
 pub fn function(module: &Module, function: &Function) -> String {
-    let mut out = format!(
-        "fn {} (registers {}, returns {}, params {})\n",
-        function.name, function.registers, function.returns, function.params
-    );
+    let mut out = format!("fn {} (registers {}", function.name, function.registers);
+    if function.area > 0 {
+        out.push_str(&format!(", area {}", function.area));
+    }
+    out.push_str(&format!(
+        ", returns {}, params {})\n",
+        function.returns, function.params
+    ));
     for insn in instructions(&function.code) {
         let Ok(insn) = insn else {
             out.push_str("  ????  (undecodable)\n");

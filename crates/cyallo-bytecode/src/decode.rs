@@ -7,7 +7,7 @@ use crate::encode::Width;
 use crate::op::{EXTENDED, Op};
 
 /// The most operands an instruction has.
-pub const MAX_OPERANDS: usize = 3;
+pub const MAX_OPERANDS: usize = 5;
 
 /// One decoded instruction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

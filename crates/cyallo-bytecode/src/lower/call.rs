@@ -1,0 +1,250 @@
+//! Calls: of an instance, through the window that starts the scratch
+//! region, and of a built-in rule on a primitive, as instructions.
+//!
+//! A result or argument with registers passes in them. One that lives
+//! only in memory, as an array, passes by address: the caller copies an
+//! argument into its frame area's scratch and passes where the copy is,
+//! which the callee then owns; and for a result, the caller passes where
+//! the callee is to write it.
+
+use cyallo_air::DefId;
+use cyallo_air::prim::Prim;
+use cyallo_hir::hir::BinaryOp;
+use cyallo_mir::mir::{Callee, Operand, Place};
+
+use super::Unlowered;
+use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
+use super::cty::{CTy, Subst};
+use super::instance::{Builtin, Target};
+use super::layout::{Scalar, TAG};
+use super::ops::{to_u32, unary_op};
+use super::place::{Loc, Regs};
+use crate::encode::Arg;
+use crate::op::Op;
+
+/// How a result or argument passes.
+enum Pass {
+    /// In registers holding these.
+    Regs(Vec<Scalar>),
+    /// By address, in one register.
+    Address,
+}
+
+impl Pass {
+    /// How many registers it takes.
+    fn width(&self) -> u32 {
+        match self {
+            Self::Regs(scalars) => to_u32(scalars.len()),
+            Self::Address => 1,
+        }
+    }
+}
+
+impl BodyLowerer<'_, '_> {
+    pub(super) fn call(
+        &mut self,
+        callee: &Callee,
+        args: &[Operand],
+        dest: &Place,
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let arg_tys: Vec<CTy> = args
+            .iter()
+            .map(|a| operand_ty(types, &self.tys, a))
+            .collect();
+        let dest_ty = place_ty(types, &self.tys, dest).0;
+        let resolved = resolve(self.driver, callee, &arg_tys, &dest_ty)?;
+        match resolved.target {
+            Target::Body { def, subst } => self.call_body(def, subst, args, dest),
+            Target::Builtin(builtin) => {
+                let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
+                self.builtin(builtin, &self_ty, &resolved.ret, args, dest)
+            }
+        }
+    }
+
+    /// A call of an instance: its arguments into the window that starts
+    /// the region, `br.call`, then its results to `dest`.
+    fn call_body(
+        &mut self,
+        def: DefId,
+        subst: Subst,
+        args: &[Operand],
+        dest: &Place,
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let callee_body = &self.driver.mir.bodies[*self
+            .driver
+            .index
+            .body_of
+            .get(&def)
+            .ok_or_else(|| Unlowered::NoBody(types.name(def)))?];
+        let signature = signature_types(types, callee_body, def, &subst);
+        let mut passes = Vec::with_capacity(signature.len());
+        for ty in &signature {
+            passes.push(match types.layout(ty) {
+                Ok(scalars) => Pass::Regs(scalars),
+                Err(unlaid) => {
+                    types.mem(ty).map_err(|_| Unlowered::Type(unlaid))?;
+                    Pass::Address
+                }
+            });
+        }
+        let function = self.driver.request(def, subst)?;
+        let returns = passes[0].width();
+        let params: u32 = passes[1..].iter().map(Pass::width).sum();
+        let window = self.region;
+        self.region_size = self.region_size.max(returns + params);
+        self.scratch = returns + params;
+        let mut at = window + returns;
+        for ((arg, pass), ty) in args.iter().zip(&passes[1..]).zip(&signature[1..]) {
+            match pass {
+                Pass::Regs(scalars) => {
+                    let regs = Regs {
+                        first: at,
+                        scalars: scalars.clone(),
+                    };
+                    self.assign(&regs, arg)?;
+                }
+                Pass::Address => self.pass_copy(at, arg, ty)?,
+            }
+            at += pass.width();
+        }
+        if let Pass::Address = passes[0] {
+            // The callee writes its result where `dest` is.
+            let Loc::Mem { ptr, offset } = self.place(dest)?.loc else {
+                return Err(Unlowered::Place);
+            };
+            self.set_address(window, ptr, offset);
+        }
+        self.asm
+            .emit(Op::BrCall, &[Arg::Func(function), Arg::Reg(window)]);
+        // The window's registers above the results are free again.
+        self.scratch = returns;
+        let Pass::Regs(scalars) = &passes[0] else {
+            return Ok(());
+        };
+        let at = self.place(dest)?;
+        let result = Regs {
+            first: window,
+            scalars: scalars.clone(),
+        };
+        match at.loc {
+            Loc::Regs(first) => self.copy(first, window, scalars.len()),
+            Loc::Mem { .. } => self.commit(&at, &result)?,
+        }
+        Ok(())
+    }
+
+    /// Copies `arg`, of type `ty`, into the frame area for a call, and puts
+    /// where the copy is in register `reg`.
+    fn pass_copy(&mut self, reg: u32, arg: &Operand, ty: &CTy) -> Result<(), Unlowered> {
+        let mem = self.types.mem(ty).map_err(Unlowered::Type)?;
+        let slot = self.area_slot(mem);
+        self.asm.emit(Op::Area, &[Arg::Reg(reg), Arg::Imm(slot)]);
+        match arg {
+            Operand::Copy(place) | Operand::Move(place) => {
+                let src = self.place(place)?;
+                self.copy_memory(reg, 0, &src, ty)
+            }
+            Operand::Constant(_) => Err(Unlowered::Rvalue("a constant of an array type")),
+        }
+    }
+
+    /// A built-in rule on a primitive, as instructions.
+    fn builtin(
+        &mut self,
+        builtin: Builtin,
+        self_ty: &CTy,
+        ret: &CTy,
+        args: &[Operand],
+        dest: &Place,
+    ) -> Result<(), Unlowered> {
+        let CTy::Prim(p) = self_ty else {
+            return Err(Unlowered::Callee("a built-in rule on a compound value"));
+        };
+        let scalar = Scalar::of(*p).ok_or(Unlowered::Callee("a built-in rule on this type"))?;
+        let one = [scalar];
+        let word = [Scalar::Word];
+        let at = self.place(dest)?;
+        let out = self.target(&at)?;
+        match builtin {
+            Builtin::Compare(op) | Builtin::Arith(op) => {
+                let by_ref = matches!(builtin, Builtin::Compare(_));
+                let a = self.value(&args[0], scalar, by_ref)?;
+                let b = self.value(&args[1], scalar, by_ref)?;
+                self.emit_binary(out.first, op, scalar, a, b)?;
+            }
+            Builtin::Cmp => {
+                let a = self.value(&args[0], scalar, true)?;
+                let b = self.value(&args[1], scalar, true)?;
+                let (less, equal, greater) = self.ordering(ret)?;
+                // `equal + (b < a) - (a < b)`, with the variants in order.
+                if (less + 1, equal + 1) != (equal, greater) {
+                    return Err(Unlowered::Callee("`cmp` with `Ordering` in another order"));
+                }
+                let lt = self.scratch(1);
+                let gt = self.scratch(1);
+                self.emit_binary(lt, BinaryOp::Lt, scalar, a, b)?;
+                self.emit_binary(gt, BinaryOp::Lt, scalar, b, a)?;
+                self.asm.load(out.first, u64::from(equal));
+                let tag = Scalar::of(Prim::U64).unwrap_or(TAG);
+                self.emit_binary(out.first, BinaryOp::Add, tag, out.first, gt)?;
+                self.emit_binary(out.first, BinaryOp::Sub, tag, out.first, lt)?;
+            }
+            Builtin::Assign(op) => {
+                let ptr = self.operand(&args[0], &word)?.first;
+                let b = self.operand(&args[1], &one)?.first;
+                let v = self.scratch(1);
+                self.load_scalar(v, ptr, 0, scalar);
+                self.emit_binary(v, op, scalar, v, b)?;
+                self.store_scalar(v, ptr, 0, scalar);
+            }
+            Builtin::Unary(op) => {
+                let a = self.operand(&args[0], &one)?.first;
+                let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue("this operator"))?;
+                self.asm.emit(op, &[Arg::Reg(out.first), Arg::Reg(a)]);
+            }
+            Builtin::Forward => {
+                let ptr = self.operand(&args[0], &word)?.first;
+                let v = self.scratch(1);
+                let step = self.scratch(1);
+                self.load_scalar(v, ptr, 0, scalar);
+                self.copy(out.first, v, 1);
+                self.asm.load(step, 1);
+                self.emit_binary(v, BinaryOp::Add, scalar, v, step)?;
+                self.store_scalar(v, ptr, 0, scalar);
+            }
+        }
+        self.commit(&at, &out)
+    }
+
+    /// The register holding an operand's scalar: the operand itself, or,
+    /// `by_ref`, what the reference it holds points to.
+    fn value(&mut self, operand: &Operand, scalar: Scalar, by_ref: bool) -> Result<u32, Unlowered> {
+        if !by_ref {
+            return Ok(self.operand(operand, &[scalar])?.first);
+        }
+        let ptr = self.operand(operand, &[Scalar::Word])?.first;
+        let v = self.scratch(1);
+        self.load_scalar(v, ptr, 0, scalar);
+        Ok(v)
+    }
+
+    /// The positions of `Ordering`'s `Less`, `Equal` and `Greater`.
+    fn ordering(&self, ret: &CTy) -> Result<(u32, u32, u32), Unlowered> {
+        let types = self.types;
+        let missing = Unlowered::Callee("`cmp` without an `Ordering`");
+        let Some(CTy::Enum(variants)) = types.expand(ret) else {
+            return Err(missing);
+        };
+        let position = |name: &str| {
+            let symbol = types.program.intern(name)?;
+            variants.iter().position(|(n, _)| *n == symbol).map(to_u32)
+        };
+        match (position("Less"), position("Equal"), position("Greater")) {
+            (Some(l), Some(e), Some(g)) => Ok((l, e, g)),
+            _ => Err(missing),
+        }
+    }
+}

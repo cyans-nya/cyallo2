@@ -1,7 +1,9 @@
 //! Cyallo programs, lowered from MIR to bytecode and run.
 
 use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
+use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};
+use cyallo_bytecode::{Function, Module, Op};
 use cyallo_interp::{Trap, Vm};
 
 /// Loads `source` as `main.ya`, checks it, and lowers what it can.
@@ -187,19 +189,98 @@ fn a_match_on_integers() {
 
 #[test]
 fn what_is_not_lowered_yet_says_why() {
-    let source = "fn first(xs: [3]i32) -> i32 { xs[0] }
-                  fn uses_first(n: i32) -> i32 { first([n, n, n]) }
+    let source = "fn first(xs: &[]i32) -> i32 { xs[0] }
+                  fn uses_first(xs: &[]i32) -> i32 { first(xs) }
                   fn fine(n: i32) -> i32 { n + 1 }";
     let (_, lowered) = lowered(source);
     let errors: Vec<String> = lowered.errors.iter().map(ToString::to_string).collect();
     assert_eq!(
         errors,
         [
-            "`first` isn't lowered to bytecode yet: it uses a value of type `[3]i32`",
-            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `[3]i32`",
+            "`first` isn't lowered to bytecode yet: it uses a value of type `&[]i32`",
+            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `&[]i32`",
         ]
     );
     assert!(lowered.module.function("fine").is_some());
+}
+
+#[test]
+fn arrays_are_built_indexed_and_written() {
+    let source = "fn sum() -> i64 {
+                      let xs: [4]i64 = [1, 2, 3, 4];
+                      let mut total: i64 = 0;
+                      let mut i: usize = 0;
+                      while i < 4 { total = total + xs[i]; i = i + 1; }
+                      total
+                  }
+                  fn bytes() -> i64 {
+                      let mut xs: [5]u8 = [0; 5];
+                      xs[2] = 200;
+                      xs[4] = 7;
+                      xs[2] as i64 + xs[4] as i64 + xs[0] as i64
+                  }
+                  fn grid() -> i64 {
+                      let mut g: [3][2]i64 = [[1; 2]; 3];
+                      g[2][1] = 40;
+                      g[2][1] + g[0][0]
+                  }
+                  fn at(i: usize) -> i64 {
+                      let xs: [3]i64 = [10, 20, 30];
+                      xs[i]
+                  }";
+    assert_eq!(run(source, "sum", &[]), Ok(vec![10]));
+    assert_eq!(run(source, "bytes", &[]), Ok(vec![207]));
+    assert_eq!(run(source, "grid", &[]), Ok(vec![41]));
+    assert_eq!(run(source, "at", &[2]), Ok(vec![30]));
+    assert_eq!(run(source, "at", &[3]), Err(Trap::OutOfBounds));
+}
+
+#[test]
+fn arrays_pass_by_value_and_by_reference() {
+    let source = "fn rev(xs: [3]i64) -> [3]i64 { [xs[2], xs[1], xs[0]] }
+                  fn digits() -> i64 {
+                      let ys = rev([1, 2, 3]);
+                      ys[0] * 100 + ys[1] * 10 + ys[2]
+                  }
+                  fn set(xs: &mut [3]i64, i: usize, v: i64) { xs[i] = v; }
+                  fn through() -> i64 {
+                      let mut xs: [3]i64 = [0; 3];
+                      set(&mut xs, 1, 9);
+                      xs[1] + xs[0]
+                  }
+                  fn untouched() -> i64 {
+                      let xs: [3]i64 = [1, 2, 3];
+                      let ys = rev(xs);
+                      xs[0] * 10 + ys[0]
+                  }";
+    assert_eq!(run(source, "digits", &[]), Ok(vec![321]));
+    assert_eq!(run(source, "through", &[]), Ok(vec![9]));
+    assert_eq!(run(source, "untouched", &[]), Ok(vec![13]));
+}
+
+#[test]
+fn values_in_memory_keep_their_layout() {
+    // An enum in an array moves its payload by variant; a borrowed
+    // scalar lives in the frame area; a tuple built from itself reads
+    // every part before writing any.
+    let source = "fn pick(xs: [2]Option(i64), i: usize) -> i64 {
+                      match xs[i] { Option::Some(v) => v, Option::None => -1 }
+                  }
+                  fn options(i: usize) -> i64 {
+                      let xs: [2]Option(i64) = [Option::Some(5), Option::None];
+                      pick(xs, i)
+                  }
+                  fn bump(x: &mut i32) { *x = *x + 1; }
+                  fn borrowed() -> i32 { let mut a: i32 = 41; bump(&mut a); a }
+                  fn swap() -> i64 {
+                      let mut t: (i64, i64) = (1, 2);
+                      t = (t.1, t.0);
+                      t.0 * 10 + t.1
+                  }";
+    assert_eq!(run(source, "options", &[0]), Ok(vec![5]));
+    assert_eq!(run(source, "options", &[1]), Ok(vec![i(-1)]));
+    assert_eq!(run(source, "borrowed", &[]), Ok(vec![42]));
+    assert_eq!(run(source, "swap", &[]), Ok(vec![21]));
 }
 
 #[test]
@@ -324,40 +405,102 @@ fn comparisons_through_ord() {
     assert_eq!(run(source, "sign", &[i(3), i(2)]), Ok(vec![1]));
 }
 
+/// A function of `area` bytes from what `build` assembles, returning one
+/// register.
+fn assembled(area: u32, build: impl Fn(&mut cyallo_bytecode::encode::Assembler)) -> Function {
+    let mut asm = cyallo_bytecode::encode::Assembler::new();
+    build(&mut asm);
+    asm.emit(Op::BrRet, &[]);
+    let code = asm.finish().expect("it lays out");
+    Function {
+        name: "f".to_owned(),
+        code: code.bytes.into_boxed_slice(),
+        registers: 4,
+        returns: 1,
+        params: 0,
+        area,
+        indirect_result: 0,
+        constants: code.constants.into_boxed_slice(),
+        tables: code.tables.into_boxed_slice(),
+        feedback_slots: 0,
+        locations: Box::new([]),
+        locals: Box::new([]),
+        area_locals: Box::new([]),
+        stack_maps: Box::new([]),
+    }
+}
+
+/// What calling each function of a module gives.
+fn results(functions: Vec<Function>) -> Vec<Result<Vec<u64>, Trap>> {
+    let module = Module { functions };
+    let mut vm = Vm::new(&module).expect("the bytecode verifies");
+    (0..module.functions.len())
+        .map(|f| vm.call(u32::try_from(f).expect("few functions"), &[]))
+        .collect()
+}
+
 #[test]
 fn loads_and_stores_check_their_address() {
-    use cyallo_bytecode::encode::{Arg, Assembler};
-    use cyallo_bytecode::{Function, Module, Op};
-    // r1 = &r2; *r1 = 7 through it; r0 = *r1; then a load far outside.
-    let function = |far: bool| {
-        let mut asm = Assembler::new();
-        asm.emit(Op::Addr, &[Arg::Reg(1), Arg::Reg(2)]);
-        asm.load(3, 7);
-        asm.emit(Op::Store, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(3)]);
-        if far {
-            asm.load(1, 1 << 40);
-        }
-        asm.emit(Op::Load, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
-        asm.emit(Op::BrRet, &[]);
-        let code = asm.finish().expect("it lays out");
-        Function {
-            name: "f".to_owned(),
-            code: code.bytes.into_boxed_slice(),
-            registers: 4,
-            returns: 1,
-            params: 0,
-            constants: code.constants.into_boxed_slice(),
-            tables: code.tables.into_boxed_slice(),
-            feedback_slots: 0,
-            locations: Box::new([]),
-            locals: Box::new([]),
-            stack_maps: Box::new([]),
-        }
+    // r1 = the area; store 7 there and load it back; then the same past
+    // the area's end.
+    let at = |offset: i64| {
+        assembled(16, move |asm| {
+            asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+            asm.load(3, 7);
+            asm.emit(Op::Store64, &[Arg::Reg(1), Arg::Imm(offset), Arg::Reg(3)]);
+            asm.emit(Op::Load64, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(offset)]);
+        })
     };
-    let module = Module {
-        functions: vec![function(false), function(true)],
+    assert_eq!(
+        results(vec![at(8), at(9)]),
+        vec![Ok(vec![7]), Err(Trap::BadAddress)]
+    );
+}
+
+#[test]
+fn narrow_loads_extend_as_registers_hold_them() {
+    // Store 0x1ff's low byte, then load it unsigned and signed.
+    let load = |op: Op| {
+        assembled(8, move |asm| {
+            asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+            asm.load(2, 0x1ff);
+            asm.emit(Op::Store8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2)]);
+            asm.emit(op, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
+        })
     };
-    let mut vm = Vm::new(&module).expect("the bytecode verifies");
-    assert_eq!(vm.call(0, &[]), Ok(vec![7]));
-    assert_eq!(vm.call(1, &[]), Err(Trap::BadAddress));
+    assert_eq!(
+        results(vec![load(Op::LoadU8), load(Op::LoadI8)]),
+        vec![Ok(vec![0xff]), Ok(vec![u64::MAX])]
+    );
+}
+
+#[test]
+fn splat_copy_and_index_work_on_arrays() {
+    // [5; 4] at 0, copied to 32; r0 = the element at index r2 of the copy.
+    let element = |index: u64| {
+        assembled(64, move |asm| {
+            asm.emit(Op::Area, &[Arg::Reg(1), Arg::Imm(0)]);
+            asm.load(2, 5);
+            asm.emit(Op::Store64, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2)]);
+            asm.emit(Op::Splat, &[Arg::Reg(1), Arg::Imm(8), Arg::Imm(4)]);
+            asm.emit(Op::Area, &[Arg::Reg(3), Arg::Imm(32)]);
+            asm.emit(Op::Copy, &[Arg::Reg(3), Arg::Reg(1), Arg::Imm(32)]);
+            asm.load(2, index);
+            asm.emit(
+                Op::Index,
+                &[
+                    Arg::Reg(3),
+                    Arg::Reg(3),
+                    Arg::Reg(2),
+                    Arg::Imm(8),
+                    Arg::Imm(4),
+                ],
+            );
+            asm.emit(Op::Load64, &[Arg::Reg(0), Arg::Reg(3), Arg::Imm(0)]);
+        })
+    };
+    assert_eq!(
+        results(vec![element(3), element(4)]),
+        vec![Ok(vec![5]), Err(Trap::OutOfBounds)]
+    );
 }

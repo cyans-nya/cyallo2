@@ -5,7 +5,7 @@
 //! two arguments, [`Ip`] and [`Fp`], as V8 and LLInt keep them pinned in
 //! machine registers. Everything else a handler may need is one load away.
 
-use cyallo_bytecode::{Function, Module};
+use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 
 use crate::Trap;
 
@@ -32,6 +32,8 @@ pub(crate) struct Frame {
     ret: usize,
     /// The caller's register 0, as an index into the stack.
     base: usize,
+    /// Where the caller's frame area starts.
+    area: usize,
 }
 
 /// The state of a run. The stack, frames and budgets belong to the
@@ -49,6 +51,13 @@ pub(crate) struct Cx<'m> {
     frames: Vec<Frame>,
     budgets: Box<[i64]>,
     limit: usize,
+    /// The frame areas, one above another as the frames are (Q39.7). An
+    /// address is an offset into it, so it may move when it grows.
+    pub(crate) area: Vec<u8>,
+    /// Where the running function's frame area starts.
+    pub(crate) area_base: usize,
+    /// How many bytes the frame areas may take.
+    area_limit: usize,
     /// How many interrupts the run may take.
     work_limit: u64,
     /// How many times a budget ran out.
@@ -65,10 +74,28 @@ pub(crate) fn full_budget(f: &Function) -> i64 {
     i64::try_from(f.code.len()).unwrap_or(i64::MAX) * BUDGET_FACTOR
 }
 
+/// How far a run may go.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    /// How many registers the stack may hold.
+    pub(crate) registers: usize,
+    /// How many bytes the frame areas may take.
+    pub(crate) area: usize,
+    /// How many interrupts a call may take.
+    pub(crate) work: u64,
+}
+
+/// Where a frame area above one that ends at `end` starts: aligned, so
+/// what the lowering aligned in a frame is aligned in memory.
+pub(crate) fn area_above(end: usize) -> usize {
+    end.next_multiple_of(AREA_ALIGN as usize)
+}
+
 /// What a [`Cx`] is made from and gives back.
 #[derive(Default)]
 pub(crate) struct Parts {
     pub(crate) stack: Vec<u64>,
+    pub(crate) area: Vec<u8>,
     /// Kept between runs so it is allocated once; empty between them.
     pub(crate) frames: Vec<Frame>,
     pub(crate) budgets: Box<[i64]>,
@@ -76,15 +103,10 @@ pub(crate) struct Parts {
 
 impl<'m> Cx<'m> {
     /// The state for running `function` of `module`, from the VM's parts.
-    pub(crate) fn new(
-        module: &'m Module,
-        function: u32,
-        parts: Parts,
-        limit: usize,
-        work_limit: u64,
-    ) -> Self {
+    pub(crate) fn new(module: &'m Module, function: u32, parts: Parts, limits: Limits) -> Self {
         let Parts {
             stack,
+            area,
             mut frames,
             budgets,
         } = parts;
@@ -96,8 +118,11 @@ impl<'m> Cx<'m> {
             stack,
             frames,
             budgets,
-            limit,
-            work_limit,
+            limit: limits.registers,
+            area,
+            area_base: 0,
+            area_limit: limits.area,
+            work_limit: limits.work,
             interrupts: 0,
         }
     }
@@ -106,6 +131,7 @@ impl<'m> Cx<'m> {
     pub(crate) fn into_parts(self) -> Parts {
         Parts {
             stack: self.stack,
+            area: self.area,
             frames: self.frames,
             budgets: self.budgets,
         }
@@ -144,32 +170,95 @@ impl<'m> Cx<'m> {
         (fp.addr() - self.stack.as_ptr().addr()) / size_of::<u64>()
     }
 
-    /// The stack index `pointer + offset` names, if it is in this frame or
-    /// below it. Addresses are checked on every access, whatever the
-    /// build: they come from values, not from verified operands.
+    /// Makes the frame areas at least `bytes` long, within the limit.
+    pub(crate) fn reserve_area(&mut self, bytes: usize) -> Result<(), Trap> {
+        if bytes <= self.area.len() {
+            return Ok(());
+        }
+        if bytes > self.area_limit {
+            return Err(Trap::StackOverflow);
+        }
+        self.grow_area(bytes);
+        Ok(())
+    }
+
+    /// Doubles the frame areas, or more, up to the limit.
+    #[cold]
+    #[inline(never)]
+    fn grow_area(&mut self, bytes: usize) {
+        let len = bytes.max(self.area.len() * 2).min(self.area_limit);
+        self.area.resize(len, 0);
+    }
+
+    /// Where the running function's frame area ends: every address below
+    /// it is in its area or a caller's.
     #[inline(always)]
-    pub(crate) fn address(&self, fp: Fp, pointer: u64, offset: i64) -> Option<usize> {
+    fn area_end(&self) -> usize {
+        self.area_base + self.function.area as usize
+    }
+
+    /// The offset `pointer + offset` names, if `bytes` bytes from it are in
+    /// this frame's area or one below it. Addresses are checked on every
+    /// access, whatever the build: they come from values, not from
+    /// verified operands.
+    #[inline(always)]
+    pub(crate) fn address(&self, pointer: u64, offset: i64, bytes: usize) -> Option<usize> {
         let at = usize::try_from(pointer.checked_add_signed(offset)?).ok()?;
-        let end = self.index_of(fp) + self.function.registers as usize;
-        (at < end).then_some(at)
+        (at.checked_add(bytes)? <= self.area_end()).then_some(at)
     }
 
-    /// The register at stack index `at`, which [`Self::address`] gave.
+    /// The `N` bytes at `at`, which [`Self::address`] gave.
     #[inline(always)]
-    pub(crate) fn load(&self, at: usize) -> u64 {
-        debug_assert!(at < self.stack.len());
-        // SAFETY: `address` only gives indices below the current frame's
-        // end, and the frame was reserved, so `at` is inside the stack.
-        unsafe { *self.stack.as_ptr().add(at) }
+    pub(crate) fn read<const N: usize>(&self, at: usize) -> [u8; N] {
+        debug_assert!(at + N <= self.area.len());
+        // SAFETY: `address` only gives offsets whose `N` bytes end at or
+        // below this frame's area end, and that much was reserved.
+        unsafe {
+            self.area
+                .as_ptr()
+                .add(at)
+                .cast::<[u8; N]>()
+                .read_unaligned()
+        }
     }
 
-    /// Sets the register at stack index `at`, which [`Self::address`]
-    /// gave.
+    /// Writes `bytes` at `at`, which [`Self::address`] gave.
     #[inline(always)]
-    pub(crate) fn store(&mut self, at: usize, value: u64) {
-        debug_assert!(at < self.stack.len());
-        // SAFETY: as for `load`.
-        unsafe { *self.stack.as_mut_ptr().add(at) = value }
+    pub(crate) fn write<const N: usize>(&mut self, at: usize, bytes: [u8; N]) {
+        debug_assert!(at + N <= self.area.len());
+        // SAFETY: as for `read`.
+        unsafe {
+            self.area
+                .as_mut_ptr()
+                .add(at)
+                .cast::<[u8; N]>()
+                .write_unaligned(bytes);
+        }
+    }
+
+    /// Copies `size` bytes from `src` to `dst`, checked as [`Self::address`]
+    /// checks.
+    pub(crate) fn copy(&mut self, dst: u64, src: u64, size: usize) -> Result<(), Trap> {
+        let (Some(to), Some(from)) = (self.address(dst, 0, size), self.address(src, 0, size))
+        else {
+            return Err(Trap::BadAddress);
+        };
+        self.area.copy_within(from..from + size, to);
+        Ok(())
+    }
+
+    /// Repeats the first `size` bytes at `ptr` until `count` copies of them
+    /// lie in a row, doubling what is copied each time.
+    pub(crate) fn splat(&mut self, ptr: u64, size: usize, count: usize) -> Result<(), Trap> {
+        let total = size.checked_mul(count).ok_or(Trap::BadAddress)?;
+        let at = self.address(ptr, 0, total).ok_or(Trap::BadAddress)?;
+        let mut done = size.min(total);
+        while done < total {
+            let more = done.min(total - done);
+            self.area.copy_within(at..at + more, at + done);
+            done += more;
+        }
+        Ok(())
     }
 
     /// Calls function `func`, whose frame starts `window` registers into
@@ -183,11 +272,19 @@ impl<'m> Cx<'m> {
         if let Err(trap) = self.reserve(base + callee.registers as usize) {
             return Step::Done(Err(trap));
         }
+        let area = area_above(self.area_end());
+        if callee.area > 0
+            && let Err(trap) = self.reserve_area(area + callee.area as usize)
+        {
+            return Step::Done(Err(trap));
+        }
         self.frames.push(Frame {
             function: self.current,
             ret: ret.addr() - self.function.code.as_ptr().addr(),
             base: caller,
+            area: self.area_base,
         });
+        self.area_base = area;
         self.current = u32::try_from(func).unwrap_or(u32::MAX);
         self.function = callee;
         if let Err(trap) = self.charge(callee.code.len()) {
@@ -204,6 +301,7 @@ impl<'m> Cx<'m> {
         };
         self.current = caller.function;
         self.function = &self.module.functions[caller.function as usize];
+        self.area_base = caller.area;
         let ip = self.function.code.as_ptr().wrapping_add(caller.ret);
         Step::Go(ip, self.frame(caller.base))
     }

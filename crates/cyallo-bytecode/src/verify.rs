@@ -46,6 +46,8 @@ pub enum VerifyErrorKind {
     FallsOff,
     /// The results and parameters take more registers than the frame has.
     Frame,
+    /// A size, count or length that is negative.
+    Negative,
 }
 
 impl fmt::Display for VerifyError {
@@ -69,6 +71,7 @@ impl fmt::Display for VerifyError {
             VerifyErrorKind::Frame => {
                 f.write_str("the results and parameters take more registers than the frame has")
             }
+            VerifyErrorKind::Negative => f.write_str("a size, count or length that is negative"),
         }
     }
 }
@@ -140,6 +143,18 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                 let end = insn.operand(1) + i64::from(callee.returns) + i64::from(callee.params);
                 if end > i64::from(function.registers) {
                     return Err(fail(insn.offset, VerifyErrorKind::CallWindow));
+                }
+            }
+            Op::Copy | Op::Splat | Op::Index => {
+                // Their immediates are sizes, counts and lengths.
+                let negative = insn
+                    .op
+                    .operands()
+                    .iter()
+                    .enumerate()
+                    .any(|(slot, &kind)| kind == OperandKind::Imm && insn.operand(slot) < 0);
+                if negative {
+                    return Err(fail(insn.offset, VerifyErrorKind::Negative));
                 }
             }
             Op::BrCase => {

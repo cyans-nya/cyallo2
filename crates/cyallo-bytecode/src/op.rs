@@ -88,15 +88,35 @@ opcodes! { $
     Imm = "imm" (Reg, Imm);
     /// `dst = constants[index]`, the raw 64 bits.
     Const = "const" (Reg, Const);
-    /// `dst = the address of register src`: its index in the VM's register
-    /// stack, which stays put while the frame lives (Q39.7).
-    Addr = "addr" (Reg, Reg);
-    /// `dst = memory[ptr + offset]`: reads a register through an address,
-    /// checking that the address is in the stack.
-    Load = "load" (Reg, Reg, Imm);
-    /// `memory[ptr + offset] = src`: writes a register through an address,
-    /// checking that the address is in the stack.
-    Store = "store" (Reg, Imm, Reg);
+    /// `dst = the address of byte `offset` of the frame's area`, where
+    /// values that live in memory are kept (Q39.7).
+    Area = "area" (Reg, Imm);
+    /// `dst = ptr + offset`: an address further into what `ptr` points to.
+    Offset = "offset" (Reg, Reg, Imm);
+    /// `dst = memory[ptr + offset]`, as many bytes as the name says, sign-
+    /// or zero-extended as a register holds them. Every address is checked
+    /// to be in the frame area of this frame or one below it.
+    LoadI8 = "load.i8" (Reg, Reg, Imm);
+    LoadU8 = "load.u8" (Reg, Reg, Imm);
+    LoadI16 = "load.i16" (Reg, Reg, Imm);
+    LoadU16 = "load.u16" (Reg, Reg, Imm);
+    LoadI32 = "load.i32" (Reg, Reg, Imm);
+    LoadU32 = "load.u32" (Reg, Reg, Imm);
+    Load64 = "load.64" (Reg, Reg, Imm);
+    /// `memory[ptr + offset] = src`, its low bytes as the name says.
+    Store8 = "store.8" (Reg, Imm, Reg);
+    Store16 = "store.16" (Reg, Imm, Reg);
+    Store32 = "store.32" (Reg, Imm, Reg);
+    Store64 = "store.64" (Reg, Imm, Reg);
+    /// `memory[dst..dst + size] = memory[src..src + size]`; the two may
+    /// overlap.
+    Copy = "copy" (Reg, Reg, Imm);
+    /// Repeats the first `size` bytes at `ptr` until `count` copies of
+    /// them lie in a row: `[x; count]` once `x` is written.
+    Splat = "splat" (Reg, Imm, Imm);
+    /// `dst = ptr + index * stride`: the address of an array's element,
+    /// trapping when `index` is not below `len`.
+    Index = "index" (Reg, Reg, Reg, Imm, Imm);
 
     /// Signed and unsigned arithmetic, trapping on overflow (Q17.3) and on
     /// a zero divisor.
@@ -287,6 +307,7 @@ mod tests {
         for (index, op) in Op::ALL.iter().enumerate() {
             assert_eq!(*op as usize, index);
             assert_eq!(Op::from_byte(*op as u8), Some(*op));
+            assert!(op.operands().len() <= crate::decode::MAX_OPERANDS, "{op:?}");
         }
     }
 }

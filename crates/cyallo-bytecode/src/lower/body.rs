@@ -12,12 +12,13 @@ use cyallo_mir::mir::{
 };
 
 use super::cty::{CTy, Subst, Types};
-use super::instance::{Builtin, Resolved, Target, param_ty, signature_params};
-use super::layout::{Scalar, TAG};
+use super::instance::{Resolved, param_ty, signature_params};
+use super::layout::{Mem, Scalar, TAG};
 use super::ops::{binary_op, f64_to_int, literal, to_u32, unary_op, wrap_op};
+use super::place::{At, Dir, Home, Loc, Regs};
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
-use crate::module::{Function, LocalRegs, MirLocation, TrapCode};
+use crate::module::{AREA_ALIGN, Function, LocalArea, LocalRegs, MirLocation, TrapCode};
 use crate::op::Op;
 
 /// Why a body doesn't lower, and where.
@@ -26,6 +27,9 @@ pub(super) type Failure = (Span, Unlowered);
 /// How many times the types of untyped locals are worked out again from
 /// what is assigned to them.
 const INFER_PASSES: usize = 8;
+
+/// How deeply types nest before a drop is taken to need a destructor.
+const MAX_DROP_DEPTH: u32 = 64;
 
 /// Lowers one instance.
 pub(super) fn lower_instance(
@@ -36,41 +40,38 @@ pub(super) fn lower_instance(
     let body = &mir.bodies[instance.body];
     let tys = local_types(driver, body, instance.def, &instance.subst);
     let types = driver.types;
-    let mut locals = Vec::with_capacity(body.locals.len());
-    let mut next = 0u32;
-    for (i, (decl, ty)) in body.locals.iter().zip(&tys).enumerate() {
-        let layout = types
-            .layout(ty)
-            .map_err(|t| (decl.span, Unlowered::Type(t)))?;
-        locals.push(LocalRegs {
-            local: to_u32(i),
-            first: next,
-            count: to_u32(layout.len()),
-        });
-        next += to_u32(layout.len());
-    }
-    let returns = locals[0].count;
-    let params = locals[1..=body.arg_count as usize]
-        .iter()
-        .map(|l| l.count)
-        .sum();
+    let frame = plan_frame(types, body, &tys)?;
+    let area_start = frame.area.next_multiple_of(u64::from(AREA_ALIGN));
     let mut lowerer = BodyLowerer {
         types,
         driver,
         body,
         tys,
         asm: Assembler::new(),
-        locals,
-        region: next,
+        homes: frame.homes,
+        base: frame.base,
+        region: frame.registers,
         region_size: 0,
         scratch: 0,
+        area_start,
+        area_scratch: 0,
+        area_scratch_size: 0,
         labels: Vec::new(),
         back_edges: back_edges(body),
     };
     lowerer.labels = body.block_ids().map(|_| lowerer.asm.label()).collect();
+    lowerer
+        .prologue(&frame.incoming)
+        .map_err(|what| (body.span, what))?;
     for block in body.block_ids() {
         lowerer.block(block)?;
     }
+    let area = area_start + lowerer.area_scratch_size;
+    let too_large = || (body.span, Unlowered::TooLarge);
+    let area = u32::try_from(area)
+        .ok()
+        .filter(|&a| i32::try_from(a).is_ok())
+        .ok_or_else(too_large)?;
     let code = lowerer
         .asm
         .finish()
@@ -79,15 +80,147 @@ pub(super) fn lower_instance(
         name: instance.name.clone(),
         code: code.bytes.into_boxed_slice(),
         registers: lowerer.region + lowerer.region_size,
-        returns,
-        params,
+        returns: frame.returns,
+        params: frame.params,
+        area,
+        indirect_result: frame.indirect_result,
         constants: code.constants.into_boxed_slice(),
         tables: code.tables.into_boxed_slice(),
         feedback_slots: 0,
         locations: code.locations.into_boxed_slice(),
-        locals: lowerer.locals.into_boxed_slice(),
+        locals: frame.locals.into_boxed_slice(),
+        area_locals: frame.area_locals.into_boxed_slice(),
         stack_maps: Box::new([]),
     })
+}
+
+/// Where each local of a body lives, and the frame around them.
+struct Frame {
+    homes: Vec<Home>,
+    /// The registers each result and parameter arrives or leaves in:
+    /// where it starts and how many.
+    incoming: Vec<(u32, u32)>,
+    returns: u32,
+    params: u32,
+    /// The register holding the frame area's address, if anything lives
+    /// there.
+    base: Option<u32>,
+    /// The registers the locals and the base take.
+    registers: u32,
+    /// The bytes the locals living in the area take.
+    area: u64,
+    indirect_result: u32,
+    locals: Vec<LocalRegs>,
+    area_locals: Vec<LocalArea>,
+}
+
+/// Plans the frame: the results and parameters first, in their registers
+/// or as an address, then every other local, each in registers unless
+/// its address is taken or it has none, when it lives in the frame area
+/// (Q39.7).
+fn plan_frame(types: Types<'_>, body: &Body, tys: &[CTy]) -> Result<Frame, Failure> {
+    let taken = address_taken(body);
+    let signature = body.arg_count as usize;
+    let mut next = 0u32;
+    let mut area = 0u64;
+    let mut frame = Frame {
+        homes: Vec::with_capacity(tys.len()),
+        incoming: Vec::with_capacity(signature + 1),
+        returns: 0,
+        params: 0,
+        base: None,
+        registers: 0,
+        area: 0,
+        indirect_result: 0,
+        locals: Vec::new(),
+        area_locals: Vec::new(),
+    };
+    for (i, (decl, ty)) in body.locals.iter().zip(tys).enumerate() {
+        let local = to_u32(i);
+        let in_signature = i <= signature;
+        let mut in_area = |mem: Mem, frame: &mut Frame| {
+            let offset = area.next_multiple_of(mem.align);
+            area = offset + mem.size;
+            let (offset, size) = (u32::try_from(offset).ok()?, u32::try_from(mem.size).ok()?);
+            frame.area_locals.push(LocalArea {
+                local,
+                offset,
+                size,
+            });
+            Some(Home::Area(offset))
+        };
+        let too_large = (decl.span, Unlowered::TooLarge);
+        let home = match types.layout(ty) {
+            Ok(scalars) => {
+                let count = to_u32(scalars.len());
+                if in_signature {
+                    frame.incoming.push((next, count));
+                }
+                if taken[i] {
+                    if in_signature {
+                        next += count;
+                    }
+                    let mem = types.mem(ty).map_err(|t| (decl.span, Unlowered::Type(t)))?;
+                    in_area(mem, &mut frame).ok_or(too_large)?
+                } else {
+                    frame.locals.push(LocalRegs {
+                        local,
+                        first: next,
+                        count,
+                    });
+                    next += count;
+                    Home::Regs(next - count)
+                }
+            }
+            Err(unlaid) => {
+                let mem = types
+                    .mem(ty)
+                    .map_err(|_| (decl.span, Unlowered::Type(unlaid)))?;
+                if in_signature {
+                    // Passed by address, in one register.
+                    frame.incoming.push((next, 1));
+                    frame.locals.push(LocalRegs {
+                        local,
+                        first: next,
+                        count: 1,
+                    });
+                    if i == 0 {
+                        frame.indirect_result = u32::try_from(mem.size).map_err(|_| too_large)?;
+                    }
+                    next += 1;
+                    Home::Indirect(next - 1)
+                } else {
+                    in_area(mem, &mut frame).ok_or(too_large)?
+                }
+            }
+        };
+        frame.homes.push(home);
+    }
+    frame.returns = frame.incoming.first().map_or(0, |&(_, n)| n);
+    frame.params = frame.incoming.iter().skip(1).map(|&(_, n)| n).sum();
+    if frame.homes.iter().any(|h| matches!(h, Home::Area(_))) {
+        frame.base = Some(next);
+        next += 1;
+    }
+    frame.registers = next;
+    frame.area = area;
+    Ok(frame)
+}
+
+/// Which locals have their own address taken: those must live in memory.
+/// A reference through a `*` points elsewhere, so it takes none.
+fn address_taken(body: &Body) -> Vec<bool> {
+    let mut taken = vec![false; body.locals.len()];
+    for block in &body.blocks {
+        for statement in &block.statements {
+            if let StatementKind::Assign(_, Rvalue::Ref { place, .. }) = &statement.kind
+                && !place.projection.contains(&Projection::Deref)
+            {
+                taken[place.local.index()] = true;
+            }
+        }
+    }
+    taken
 }
 
 /// The types of a body's results and parameters, for an instance: as MIR
@@ -233,12 +366,31 @@ fn rvalue_ty(types: Types<'_>, subst: &Subst, tys: &[CTy], rvalue: &Rvalue) -> O
         Rvalue::Aggregate(Aggregate::Record { ty, .. } | Aggregate::Variant { ty, .. }, _) => {
             types.concrete(*ty, subst)
         }
+        Rvalue::Aggregate(Aggregate::Array, operands) => CTy::Array {
+            elem: Box::new(
+                operands
+                    .iter()
+                    .map(|o| operand_ty(types, tys, o))
+                    .find(|t| !has_unknown(t))
+                    .unwrap_or(CTy::Unknown),
+            ),
+            len: Some(operands.len() as u64),
+        },
+        Rvalue::Repeat(value, count) => {
+            let Operand::Constant(Constant::Lit { kind, text }) = count else {
+                return None;
+            };
+            CTy::Array {
+                elem: Box::new(operand_ty(types, tys, value)),
+                len: Some(literal(*kind, text, Scalar::U64)?),
+            }
+        }
         _ => return None,
     })
 }
 
 /// An operand's type; [`CTy::Unknown`] for a literal.
-fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Operand) -> CTy {
+pub(super) fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Operand) -> CTy {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_ty(types, tys, place).0,
         Operand::Constant(Constant::Unit) => CTy::Tuple(Vec::new()),
@@ -249,7 +401,7 @@ fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Operand) -> CTy {
 /// A place's type, and whether a reference to it is an address alone:
 /// what a local holds lives in registers, so it has a size; what is
 /// reached through a reference has the size that reference knows.
-fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -> (CTy, bool) {
+pub(super) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -> (CTy, bool) {
     let mut ty = tys[place.local.index()].clone();
     let mut sized = true;
     for step in &place.projection {
@@ -265,6 +417,7 @@ fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -> (CTy, bool) {
                 types.payload(&t, *index).map_or(CTy::Unknown, |f| f.1),
                 true,
             ),
+            (Projection::Index(_), CTy::Array { elem, .. } | CTy::Slice(elem)) => (*elem, true),
             _ => (CTy::Unknown, true),
         };
     }
@@ -279,7 +432,7 @@ fn is_comparison(op: BinaryOp) -> bool {
 }
 
 /// What `callee` runs for these types.
-fn resolve(
+pub(super) fn resolve(
     driver: &Driver<'_>,
     callee: &Callee,
     args: &[CTy],
@@ -299,65 +452,29 @@ fn resolve(
     driver.index.resolve(driver.types, def, args, dest)
 }
 
-/// Where a place is: in registers of the frame, or behind an address held
-/// in a register.
-#[derive(Clone, Copy, Debug)]
-enum Loc {
-    Regs(u32),
-    Mem { ptr: u32, offset: i64 },
-}
-
-impl Loc {
-    fn offset(self, by: usize) -> Self {
-        match self {
-            Self::Regs(r) => Self::Regs(r + to_u32(by)),
-            Self::Mem { ptr, offset } => Self::Mem {
-                ptr,
-                offset: offset + i64::from(to_u32(by)),
-            },
-        }
-    }
-}
-
-/// A place: where it is, its type, and what each of its registers holds.
-#[derive(Clone, Debug)]
-struct At {
-    loc: Loc,
-    scalars: Vec<Scalar>,
-}
-
-/// Registers of the frame and what each holds.
-#[derive(Clone, Debug)]
-struct Regs {
-    first: u32,
-    scalars: Vec<Scalar>,
-}
-
-impl Regs {
-    /// The single scalar of a one-register value.
-    fn scalar(&self) -> Option<Scalar> {
-        match self.scalars.as_slice() {
-            [s] => Some(*s),
-            _ => None,
-        }
-    }
-}
-
-struct BodyLowerer<'d, 'a> {
-    types: Types<'a>,
-    driver: &'d mut Driver<'a>,
+pub(super) struct BodyLowerer<'d, 'a> {
+    pub(super) types: Types<'a>,
+    pub(super) driver: &'d mut Driver<'a>,
     body: &'a Body,
     /// Each local's type.
-    tys: Vec<CTy>,
-    asm: Assembler,
+    pub(super) tys: Vec<CTy>,
+    pub(super) asm: Assembler,
     /// Where each local lives.
-    locals: Vec<LocalRegs>,
+    pub(super) homes: Vec<Home>,
+    /// The register holding the frame area's address.
+    pub(super) base: Option<u32>,
     /// The first register of the scratch and call region.
-    region: u32,
+    pub(super) region: u32,
     /// How many registers the region needs, at most.
-    region_size: u32,
+    pub(super) region_size: u32,
     /// Scratch registers in use in the current statement.
-    scratch: u32,
+    pub(super) scratch: u32,
+    /// Where the frame area's scratch part starts, after the locals.
+    pub(super) area_start: u64,
+    /// Scratch bytes in use in the current statement.
+    pub(super) area_scratch: u64,
+    /// How many scratch bytes the area needs, at most.
+    pub(super) area_scratch_size: u64,
     /// Each block's label.
     labels: Vec<Label>,
     /// The edges that close a loop, as (from, to) blocks.
@@ -374,6 +491,7 @@ impl BodyLowerer<'_, '_> {
                 statement: to_u32(i),
             });
             self.scratch = 0;
+            self.area_scratch = 0;
             self.statement(&statement.kind)
                 .map_err(|what| (statement.span, what))?;
         }
@@ -382,6 +500,7 @@ impl BodyLowerer<'_, '_> {
             statement: to_u32(data.statements.len()),
         });
         self.scratch = 0;
+        self.area_scratch = 0;
         self.terminator(block, &data.terminator.kind)
             .map_err(|what| (data.terminator.span, what))
     }
@@ -390,149 +509,69 @@ impl BodyLowerer<'_, '_> {
         match kind {
             StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => Ok(()),
             StatementKind::SetProp { .. } => Err(Unlowered::SetProp),
-            StatementKind::Assign(place, rvalue) => {
-                let ty = place_ty(self.types, &self.tys, place).0;
-                let at = self.place(place)?;
-                let dest = self.target(&at);
-                self.rvalue(&dest, &ty, rvalue)?;
-                self.commit(&at, &dest);
-                Ok(())
-            }
+            StatementKind::Assign(place, rvalue) => self.assign_place(place, rvalue),
         }
     }
 
-    // ---- Places and operands ----
-
-    /// Takes `count` scratch registers.
-    fn scratch(&mut self, count: usize) -> u32 {
-        let first = self.region + self.scratch;
-        self.scratch += to_u32(count);
-        self.region_size = self.region_size.max(self.scratch);
-        first
-    }
-
-    /// Where a place is. Going through a reference held behind another
-    /// loads that reference's address into a scratch register.
-    fn place(&mut self, place: &Place) -> Result<At, Unlowered> {
-        let types = self.types;
-        let mut loc = Loc::Regs(self.locals[place.local.index()].first);
-        let mut ty = self.tys[place.local.index()].clone();
-        for step in &place.projection {
-            let (next_loc, next_ty) = match step {
-                Projection::Field(name) => {
-                    let (offset, t) = types.field(&ty, *name).map_err(Unlowered::Type)?;
-                    (loc.offset(offset), t)
-                }
-                Projection::TupleField(i) => {
-                    let (offset, t) = types.element(&ty, *i).map_err(Unlowered::Type)?;
-                    (loc.offset(offset), t)
-                }
-                Projection::Downcast { index, .. } => {
-                    let (offset, t) = types.payload(&ty, *index).map_err(Unlowered::Type)?;
-                    (loc.offset(offset), t)
-                }
-                Projection::Deref => {
-                    let CTy::Ref {
-                        inner, sized: true, ..
-                    } = ty
-                    else {
-                        return Err(Unlowered::Place);
-                    };
-                    let ptr = match loc {
-                        Loc::Regs(r) => r,
-                        Loc::Mem { ptr, offset } => {
-                            let s = self.scratch(1);
-                            self.asm
-                                .emit(Op::Load, &[Arg::Reg(s), Arg::Reg(ptr), Arg::Imm(offset)]);
-                            s
-                        }
-                    };
-                    (Loc::Mem { ptr, offset: 0 }, *inner)
-                }
-                Projection::Index(_) => return Err(Unlowered::Place),
-            };
-            loc = next_loc;
-            ty = next_ty;
-        }
-        let scalars = types.layout(&ty).map_err(Unlowered::Type)?;
-        Ok(At { loc, scalars })
-    }
-
-    /// The registers a place's value is in: its own, or scratch registers
-    /// loaded through its address.
-    fn read(&mut self, at: &At) -> Regs {
-        match at.loc {
-            Loc::Regs(first) => Regs {
-                first,
-                scalars: at.scalars.clone(),
-            },
-            Loc::Mem { ptr, offset } => {
-                let first = self.scratch(at.scalars.len());
-                for i in 0..at.scalars.len() {
-                    self.asm.emit(
-                        Op::Load,
-                        &[
-                            Arg::Reg(first + to_u32(i)),
-                            Arg::Reg(ptr),
-                            Arg::Imm(offset + i64::from(to_u32(i))),
-                        ],
-                    );
-                }
+    /// `place = rvalue`. A value is built where it goes unless what it is
+    /// built from may be there too, as in `t = (t.1, t.0)`: then it is
+    /// built apart and moved in.
+    fn assign_place(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), Unlowered> {
+        let at = self.place(place)?;
+        let apart = may_overlap(place, rvalue);
+        if self.types.layout(&at.ty).is_ok() {
+            let dest = if apart {
+                let scalars = self.types.layout(&at.ty).map_err(Unlowered::Type)?;
                 Regs {
-                    first,
-                    scalars: at.scalars.clone(),
+                    first: self.scratch(scalars.len()),
+                    scalars,
                 }
+            } else {
+                self.target(&at)?
+            };
+            self.rvalue(&dest, &at.ty, rvalue)?;
+            match at.loc {
+                Loc::Regs(first) if apart => self.copy(first, dest.first, dest.scalars.len()),
+                _ => self.commit(&at, &dest)?,
             }
+            return Ok(());
         }
-    }
-
-    /// The registers to compute a value for a place in: its own, or
-    /// scratch registers [`Self::commit`] stores through its address.
-    fn target(&mut self, at: &At) -> Regs {
-        let first = match at.loc {
-            Loc::Regs(first) => first,
-            Loc::Mem { .. } => self.scratch(at.scalars.len()),
+        let Loc::Mem { ptr, offset } = at.loc else {
+            return Err(Unlowered::Place);
         };
-        Regs {
-            first,
-            scalars: at.scalars.clone(),
+        if !apart {
+            return self.rvalue_in_memory(ptr, offset, &at.ty, rvalue);
         }
+        let mem = self.types.mem(&at.ty).map_err(Unlowered::Type)?;
+        let slot = self.area_slot(mem);
+        let built = self.scratch(1);
+        self.asm.emit(Op::Area, &[Arg::Reg(built), Arg::Imm(slot)]);
+        self.rvalue_in_memory(built, 0, &at.ty, rvalue)?;
+        let built = At {
+            loc: Loc::Mem {
+                ptr: built,
+                offset: 0,
+            },
+            ty: at.ty.clone(),
+        };
+        self.copy_memory(ptr, offset, &built, &at.ty)
     }
 
-    /// Stores what was computed in `regs` to a place behind an address.
-    fn commit(&mut self, at: &At, regs: &Regs) {
-        if let Loc::Mem { ptr, offset } = at.loc {
-            for i in 0..at.scalars.len() {
-                self.asm.emit(
-                    Op::Store,
-                    &[
-                        Arg::Reg(ptr),
-                        Arg::Imm(offset + i64::from(to_u32(i))),
-                        Arg::Reg(regs.first + to_u32(i)),
-                    ],
-                );
+    /// Before the first block: the frame area's address into its register,
+    /// and each parameter whose address is taken from its registers into
+    /// the area.
+    fn prologue(&mut self, incoming: &[(u32, u32)]) -> Result<(), Unlowered> {
+        let Some(base) = self.base else {
+            return Ok(());
+        };
+        self.asm.emit(Op::Area, &[Arg::Reg(base), Arg::Imm(0)]);
+        for (i, &(first, _)) in incoming.iter().enumerate().skip(1) {
+            if let Home::Area(offset) = self.homes[i] {
+                let ty = self.tys[i].clone();
+                self.transfer(Dir::Store, first, base, i64::from(offset), &ty)?;
             }
         }
-    }
-
-    /// The registers an operand is in, loading a constant into scratch
-    /// registers as `like` lays out.
-    fn operand(&mut self, operand: &Operand, like: &[Scalar]) -> Result<Regs, Unlowered> {
-        match operand {
-            Operand::Copy(place) | Operand::Move(place) => {
-                let at = self.place(place)?;
-                Ok(self.read(&at))
-            }
-            Operand::Constant(constant) => {
-                let first = self.scratch(like.len());
-                let regs = Regs {
-                    first,
-                    scalars: like.to_vec(),
-                };
-                self.constant(constant, &regs)?;
-                Ok(regs)
-            }
-        }
+        Ok(())
     }
 
     /// What an operand's registers hold, if its type shows it.
@@ -544,49 +583,28 @@ impl BodyLowerer<'_, '_> {
         self.types.layout(&ty).ok()
     }
 
-    /// Writes a constant into `dest`.
-    fn constant(&mut self, constant: &Constant, dest: &Regs) -> Result<(), Unlowered> {
-        match constant {
-            Constant::Unit => Ok(()),
-            Constant::Lit { kind, text } => {
-                let Some(scalar) = dest.scalar() else {
-                    return Err(Unlowered::Rvalue("a literal of a compound type"));
-                };
-                let bits = literal(*kind, text, scalar).ok_or(Unlowered::Rvalue("a literal"))?;
-                self.asm.load(dest.first, bits);
-                Ok(())
-            }
-            Constant::Const(_) => Err(Unlowered::Const),
-            Constant::Routine(_) => Err(Unlowered::Rvalue("a routine value")),
-            Constant::Param { .. } => Err(Unlowered::Rvalue("a value parameter")),
-            Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
-            Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
-            Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),
+    /// True if a value of type `ty` runs a destructor when dropped: it has
+    /// a `Drop` impl, or something it holds does.
+    fn needs_drop(&self, ty: &CTy, depth: u32) -> bool {
+        if depth > MAX_DROP_DEPTH {
+            return true;
         }
-    }
-
-    /// `dest = operand`.
-    fn assign(&mut self, dest: &Regs, operand: &Operand) -> Result<(), Unlowered> {
-        if let Operand::Constant(constant) = operand {
-            return self.constant(constant, dest);
+        let types = self.types;
+        if self.driver.index.has_impl(types, "Drop", ty) {
+            return true;
         }
-        let src = self.operand(operand, &dest.scalars)?;
-        self.copy(
-            dest.first,
-            src.first,
-            dest.scalars.len().min(src.scalars.len()),
-        );
-        Ok(())
-    }
-
-    /// Copies `count` registers.
-    fn copy(&mut self, dst: u32, src: u32, count: usize) {
-        if dst == src {
-            return;
-        }
-        for i in 0..to_u32(count) {
-            self.asm
-                .emit(Op::Mov, &[Arg::Reg(dst + i), Arg::Reg(src + i)]);
+        let inner = |t: &CTy| self.needs_drop(t, depth + 1);
+        match ty {
+            CTy::Array { elem, .. } => inner(elem),
+            CTy::Tuple(items) => items.iter().any(inner),
+            CTy::Prim(_) | CTy::Ref { .. } => false,
+            _ => match types.expand(ty) {
+                Some(CTy::Shape(_, fields)) => fields.iter().any(|(_, t)| inner(t)),
+                Some(CTy::Enum(variants)) => {
+                    variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
+                }
+                _ => false,
+            },
         }
     }
 
@@ -606,18 +624,20 @@ impl BodyLowerer<'_, '_> {
             Rvalue::Aggregate(kind, operands) => self.aggregate(dest, ty, kind, operands),
             Rvalue::Ref { place, .. } => self.address(dest, place),
             Rvalue::Discriminant(place) => {
-                // The tag is an enum's first register.
-                let at = self.place(place)?;
-                let tag = At {
-                    loc: at.loc,
-                    scalars: vec![TAG],
-                };
-                let regs = self.read(&tag);
-                self.copy(dest.first, regs.first, 1);
+                // The tag is an enum's first register, and first in memory.
+                match self.place(place)?.loc {
+                    Loc::Regs(r) => self.copy(dest.first, r, 1),
+                    Loc::Mem { ptr, offset } => self.load_scalar(dest.first, ptr, offset, TAG),
+                }
                 Ok(())
             }
             Rvalue::Repeat(..) => Err(Unlowered::Rvalue("an array")),
-            Rvalue::Len(_) => Err(Unlowered::Rvalue("an array's length")),
+            Rvalue::Len(place) => {
+                let ty = place_ty(self.types, &self.tys, place).0;
+                let array = self.types.array(&ty).map_err(Unlowered::Type)?;
+                self.asm.load(dest.first, array.len);
+                Ok(())
+            }
             Rvalue::Alloc(..) => Err(Unlowered::Rvalue("a `gc` or `rc` value")),
             Rvalue::GetProp { .. } | Rvalue::DeleteProp { .. } => {
                 Err(Unlowered::Rvalue("a property of an object or view"))
@@ -625,27 +645,6 @@ impl BodyLowerer<'_, '_> {
             Rvalue::Closure { .. } => Err(Unlowered::Rvalue("a closure")),
             Rvalue::Specialize(_) => Err(Unlowered::Rvalue("a specialization")),
         }
-    }
-
-    /// `&place`: the address of the register it starts at.
-    fn address(&mut self, dest: &Regs, place: &Place) -> Result<(), Unlowered> {
-        let at = self.place(place)?;
-        match at.loc {
-            Loc::Regs(r) => {
-                self.asm
-                    .emit(Op::Addr, &[Arg::Reg(dest.first), Arg::Reg(r)]);
-            }
-            Loc::Mem { ptr, offset: 0 } => self.copy(dest.first, ptr, 1),
-            Loc::Mem { ptr, offset } => {
-                let by = self.scratch(1);
-                self.asm.load(by, offset as u64);
-                self.asm.emit(
-                    Op::AddU64,
-                    &[Arg::Reg(dest.first), Arg::Reg(ptr), Arg::Reg(by)],
-                );
-            }
-        }
-        Ok(())
     }
 
     fn aggregate(
@@ -721,7 +720,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// `dst = a op b` on `scalar`.
-    fn emit_binary(
+    pub(super) fn emit_binary(
         &mut self,
         dst: u32,
         op: BinaryOp,
@@ -802,13 +801,19 @@ impl BodyLowerer<'_, '_> {
                 // A value with a destructor isn't lowered yet; the others
                 // need nothing.
                 let ty = place_ty(self.types, &self.tys, place).0;
-                if self.driver.index.has_impl(self.types, "Drop", &ty) {
+                if self.needs_drop(&ty, 0) {
                     return Err(Unlowered::Rvalue("a value with a destructor"));
                 }
                 self.goto(block, *target);
                 Ok(())
             }
             TerminatorKind::Return => {
+                // A result whose address was taken moves from the area to
+                // the result registers.
+                if let (Home::Area(offset), Some(base)) = (self.homes[0], self.base) {
+                    let ty = self.tys[0].clone();
+                    self.transfer(Dir::Load, 0, base, i64::from(offset), &ty)?;
+                }
                 self.asm.emit(Op::BrRet, &[]);
                 Ok(())
             }
@@ -893,180 +898,24 @@ impl BodyLowerer<'_, '_> {
         }
         Ok(())
     }
+}
 
-    // ---- Calls ----
-
-    fn call(&mut self, callee: &Callee, args: &[Operand], dest: &Place) -> Result<(), Unlowered> {
-        let types = self.types;
-        let arg_tys: Vec<CTy> = args
-            .iter()
-            .map(|a| operand_ty(types, &self.tys, a))
-            .collect();
-        let dest_ty = place_ty(types, &self.tys, dest).0;
-        let resolved = resolve(self.driver, callee, &arg_tys, &dest_ty)?;
-        match resolved.target {
-            Target::Body { def, subst } => self.call_body(def, subst, args, dest),
-            Target::Builtin(builtin) => {
-                let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
-                self.builtin(builtin, &self_ty, &resolved.ret, args, dest)
-            }
+/// True if what `rvalue` reads may be where `place` is, so building it in
+/// place could overwrite a part before it is read: it reads the same
+/// local, or both go through a reference.
+fn may_overlap(place: &Place, rvalue: &Rvalue) -> bool {
+    let operands: &[Operand] = match rvalue {
+        Rvalue::Aggregate(_, operands) => operands,
+        Rvalue::Repeat(value, _) => std::slice::from_ref(value),
+        _ => return false,
+    };
+    let through = |p: &Place| p.projection.contains(&Projection::Deref);
+    operands.iter().any(|operand| match operand {
+        Operand::Copy(p) | Operand::Move(p) => {
+            p.local == place.local || (through(p) && through(place))
         }
-    }
-
-    /// A call of an instance: its arguments into the window that starts
-    /// the region, `br.call`, then its results to `dest`.
-    fn call_body(
-        &mut self,
-        def: DefId,
-        subst: Subst,
-        args: &[Operand],
-        dest: &Place,
-    ) -> Result<(), Unlowered> {
-        let types = self.types;
-        let callee_body = &self.driver.mir.bodies[*self
-            .driver
-            .index
-            .body_of
-            .get(&def)
-            .ok_or_else(|| Unlowered::NoBody(types.name(def)))?];
-        let signature = signature_types(types, callee_body, def, &subst);
-        let mut layouts = Vec::with_capacity(signature.len());
-        for ty in &signature {
-            layouts.push(types.layout(ty).map_err(Unlowered::Type)?);
-        }
-        let function = self.driver.request(def, subst)?;
-        let returns = to_u32(layouts[0].len());
-        let params: u32 = layouts[1..].iter().map(|l| to_u32(l.len())).sum();
-        let window = self.region;
-        self.region_size = self.region_size.max(returns + params);
-        self.scratch = returns + params;
-        let mut at = window + returns;
-        for (arg, layout) in args.iter().zip(&layouts[1..]) {
-            let regs = Regs {
-                first: at,
-                scalars: layout.clone(),
-            };
-            self.assign(&regs, arg)?;
-            at += to_u32(layout.len());
-        }
-        self.asm
-            .emit(Op::BrCall, &[Arg::Func(function), Arg::Reg(window)]);
-        // The window's registers above the results are free again.
-        self.scratch = returns;
-        let at = self.place(dest)?;
-        let result = Regs {
-            first: window,
-            scalars: layouts[0].clone(),
-        };
-        match at.loc {
-            Loc::Regs(first) => self.copy(first, window, at.scalars.len().min(returns as usize)),
-            Loc::Mem { .. } => self.commit(&at, &result),
-        }
-        Ok(())
-    }
-
-    /// A built-in rule on a primitive, as instructions.
-    fn builtin(
-        &mut self,
-        builtin: Builtin,
-        self_ty: &CTy,
-        ret: &CTy,
-        args: &[Operand],
-        dest: &Place,
-    ) -> Result<(), Unlowered> {
-        let CTy::Prim(p) = self_ty else {
-            return Err(Unlowered::Callee("a built-in rule on a compound value"));
-        };
-        let scalar = Scalar::of(*p).ok_or(Unlowered::Callee("a built-in rule on this type"))?;
-        let one = [scalar];
-        let word = [Scalar::Word];
-        let at = self.place(dest)?;
-        let out = self.target(&at);
-        match builtin {
-            Builtin::Compare(op) | Builtin::Arith(op) => {
-                let by_ref = matches!(builtin, Builtin::Compare(_));
-                let a = self.value(&args[0], scalar, by_ref)?;
-                let b = self.value(&args[1], scalar, by_ref)?;
-                self.emit_binary(out.first, op, scalar, a, b)?;
-            }
-            Builtin::Cmp => {
-                let a = self.value(&args[0], scalar, true)?;
-                let b = self.value(&args[1], scalar, true)?;
-                let (less, equal, greater) = self.ordering(ret)?;
-                // `equal + (b < a) - (a < b)`, with the variants in order.
-                if (less + 1, equal + 1) != (equal, greater) {
-                    return Err(Unlowered::Callee("`cmp` with `Ordering` in another order"));
-                }
-                let lt = self.scratch(1);
-                let gt = self.scratch(1);
-                self.emit_binary(lt, BinaryOp::Lt, scalar, a, b)?;
-                self.emit_binary(gt, BinaryOp::Lt, scalar, b, a)?;
-                self.asm.load(out.first, u64::from(equal));
-                let tag = Scalar::of(Prim::U64).unwrap_or(TAG);
-                self.emit_binary(out.first, BinaryOp::Add, tag, out.first, gt)?;
-                self.emit_binary(out.first, BinaryOp::Sub, tag, out.first, lt)?;
-            }
-            Builtin::Assign(op) => {
-                let ptr = self.operand(&args[0], &word)?.first;
-                let b = self.operand(&args[1], &one)?.first;
-                let v = self.scratch(1);
-                self.asm
-                    .emit(Op::Load, &[Arg::Reg(v), Arg::Reg(ptr), Arg::Imm(0)]);
-                self.emit_binary(v, op, scalar, v, b)?;
-                self.asm
-                    .emit(Op::Store, &[Arg::Reg(ptr), Arg::Imm(0), Arg::Reg(v)]);
-            }
-            Builtin::Unary(op) => {
-                let a = self.operand(&args[0], &one)?.first;
-                let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue("this operator"))?;
-                self.asm.emit(op, &[Arg::Reg(out.first), Arg::Reg(a)]);
-            }
-            Builtin::Forward => {
-                let ptr = self.operand(&args[0], &word)?.first;
-                let v = self.scratch(1);
-                let step = self.scratch(1);
-                self.asm
-                    .emit(Op::Load, &[Arg::Reg(v), Arg::Reg(ptr), Arg::Imm(0)]);
-                self.copy(out.first, v, 1);
-                self.asm.load(step, 1);
-                self.emit_binary(v, BinaryOp::Add, scalar, v, step)?;
-                self.asm
-                    .emit(Op::Store, &[Arg::Reg(ptr), Arg::Imm(0), Arg::Reg(v)]);
-            }
-        }
-        self.commit(&at, &out);
-        Ok(())
-    }
-
-    /// The register holding an operand's scalar: the operand itself, or,
-    /// `by_ref`, what the reference it holds points to.
-    fn value(&mut self, operand: &Operand, scalar: Scalar, by_ref: bool) -> Result<u32, Unlowered> {
-        if !by_ref {
-            return Ok(self.operand(operand, &[scalar])?.first);
-        }
-        let ptr = self.operand(operand, &[Scalar::Word])?.first;
-        let v = self.scratch(1);
-        self.asm
-            .emit(Op::Load, &[Arg::Reg(v), Arg::Reg(ptr), Arg::Imm(0)]);
-        Ok(v)
-    }
-
-    /// The positions of `Ordering`'s `Less`, `Equal` and `Greater`.
-    fn ordering(&self, ret: &CTy) -> Result<(u32, u32, u32), Unlowered> {
-        let types = self.types;
-        let missing = Unlowered::Callee("`cmp` without an `Ordering`");
-        let Some(CTy::Enum(variants)) = types.expand(ret) else {
-            return Err(missing);
-        };
-        let position = |name: &str| {
-            let symbol = types.program.intern(name)?;
-            variants.iter().position(|(n, _)| *n == symbol).map(to_u32)
-        };
-        match (position("Less"), position("Equal"), position("Greater")) {
-            (Some(l), Some(e), Some(g)) => Ok((l, e, g)),
-            _ => Err(missing),
-        }
-    }
+        Operand::Constant(_) => false,
+    })
 }
 
 /// The edges of `body`'s graph that close a loop: those to a block still

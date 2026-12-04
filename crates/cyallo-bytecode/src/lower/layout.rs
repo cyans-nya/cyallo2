@@ -5,8 +5,15 @@
 //! An enum takes a tag, its variant's position, then as many registers as
 //! its largest payload needs; each variant lays its payload out from the
 //! first of them, as WebAssembly's multi-value results would (*Assumed*, a
-//! reading of Q39.7). What doesn't lay out yet (arrays, slices, pointers,
-//! routine values, fat references) is reported as not lowered.
+//! reading of Q39.7).
+//!
+//! A value in the frame area has a layout in bytes too, as C lays a
+//! struct out: each scalar at its own width and alignment, the fields of a
+//! tuple or record in order with padding between, an array's elements one
+//! after another, and an enum's tag in 8 bytes followed by the payload of
+//! whichever variant it is. An array has no register layout, only this.
+//! What doesn't lay out yet (slices, pointers, routine values, fat
+//! references) is reported as not lowered.
 
 use std::fmt;
 
@@ -67,6 +74,16 @@ impl Scalar {
         matches!(self, Self::F32 | Self::F64)
     }
 
+    /// The bytes it takes in memory, which is also its alignment.
+    pub fn bytes(self) -> u64 {
+        match self {
+            Self::Bool | Self::I8 | Self::U8 => 1,
+            Self::I16 | Self::U16 => 2,
+            Self::I32 | Self::U32 | Self::Char | Self::F32 => 4,
+            Self::I64 | Self::U64 | Self::F64 | Self::Word => 8,
+        }
+    }
+
     /// The width in bits.
     pub fn bits(self) -> u32 {
         match self {
@@ -112,6 +129,53 @@ const MAX_DEPTH: u32 = 64;
 
 /// The register an enum's tag takes.
 pub const TAG: Scalar = Scalar::U64;
+
+/// How a value lies in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mem {
+    /// Its size in bytes, a multiple of its alignment.
+    pub size: u64,
+    /// Its alignment in bytes.
+    pub align: u64,
+}
+
+impl Mem {
+    /// Nothing: `()` and `never`.
+    const EMPTY: Mem = Mem { size: 0, align: 1 };
+
+    fn scalar(scalar: Scalar) -> Mem {
+        Mem {
+            size: scalar.bytes(),
+            align: scalar.bytes(),
+        }
+    }
+}
+
+/// Fields laid out one after another: where each starts, and the whole.
+fn sequence(fields: impl IntoIterator<Item = Mem>, offsets: &mut Vec<u64>) -> Option<Mem> {
+    let (mut end, mut align) = (0u64, 1u64);
+    for field in fields {
+        let at = end.checked_next_multiple_of(field.align)?;
+        offsets.push(at);
+        end = at.checked_add(field.size)?;
+        align = align.max(field.align);
+    }
+    Some(Mem {
+        size: end.checked_next_multiple_of(align)?,
+        align,
+    })
+}
+
+/// An array type's element, its length and how far apart elements are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArrayLayout {
+    /// The element type.
+    pub elem: CTy,
+    /// How many elements.
+    pub len: u64,
+    /// The bytes from one element to the next.
+    pub stride: u64,
+}
 
 impl Types<'_> {
     fn unlaid(&self, ty: &CTy) -> Unlaid {
@@ -206,5 +270,135 @@ impl Types<'_> {
             Some((_, None)) => Ok((1, CTy::Tuple(Vec::new()))),
             None => Err(self.unlaid(ty)),
         }
+    }
+
+    /// How a value of type `ty` lies in memory.
+    pub fn mem(&self, ty: &CTy) -> Result<Mem, Unlaid> {
+        self.mem_at(ty, 0)
+    }
+
+    fn mem_at(&self, ty: &CTy, depth: u32) -> Result<Mem, Unlaid> {
+        if depth > MAX_DEPTH {
+            return Err(self.unlaid(ty));
+        }
+        let unlaid = || self.unlaid(ty);
+        Ok(match ty {
+            CTy::Prim(Prim::Never) => Mem::EMPTY,
+            CTy::Prim(p) => Mem::scalar(Scalar::of(*p).ok_or_else(unlaid)?),
+            CTy::Ref { sized: true, .. } => Mem::scalar(Scalar::Word),
+            CTy::Tuple(items) => {
+                let mut fields = Vec::with_capacity(items.len());
+                for item in items {
+                    fields.push(self.mem_at(item, depth + 1)?);
+                }
+                sequence(fields, &mut Vec::new()).ok_or_else(unlaid)?
+            }
+            CTy::Array {
+                elem,
+                len: Some(len),
+            } => {
+                let elem = self.mem_at(elem, depth + 1)?;
+                Mem {
+                    size: elem.size.checked_mul(*len).ok_or_else(unlaid)?,
+                    align: elem.align,
+                }
+            }
+            _ => match self.expand(ty) {
+                Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
+                    let mut mems = Vec::with_capacity(fields.len());
+                    for (_, field) in &fields {
+                        mems.push(self.mem_at(field, depth + 1)?);
+                    }
+                    sequence(mems, &mut Vec::new()).ok_or_else(unlaid)?
+                }
+                Some(CTy::Enum(variants)) => {
+                    let mut payload = Mem::EMPTY;
+                    for (_, p) in &variants {
+                        if let Some(p) = p {
+                            let m = self.mem_at(p, depth + 1)?;
+                            payload.size = payload.size.max(m.size);
+                            payload.align = payload.align.max(m.align);
+                        }
+                    }
+                    let tag = Mem::scalar(TAG);
+                    sequence([tag, payload], &mut Vec::new()).ok_or_else(unlaid)?
+                }
+                _ => return Err(unlaid()),
+            },
+        })
+    }
+
+    /// Where, from the start of a record of type `ty` in memory, its field
+    /// `name` starts, and the field's type.
+    pub fn mem_field(&self, ty: &CTy, name: Symbol) -> Result<(u64, CTy), Unlaid> {
+        let Some(CTy::Shape(_, fields)) = self.expand(ty) else {
+            return Err(self.unlaid(ty));
+        };
+        let index = fields
+            .iter()
+            .position(|(n, _)| *n == name)
+            .ok_or_else(|| self.unlaid(ty))?;
+        let at = self.offsets(ty, fields.iter().map(|(_, t)| t), index)?;
+        Ok((at, fields[index].1.clone()))
+    }
+
+    /// Where, from the start of a tuple of type `ty` in memory, its
+    /// element `index` starts, and the element's type.
+    pub fn mem_element(&self, ty: &CTy, index: u32) -> Result<(u64, CTy), Unlaid> {
+        let CTy::Tuple(items) = ty else {
+            return Err(self.unlaid(ty));
+        };
+        let item = items.get(index as usize).ok_or_else(|| self.unlaid(ty))?;
+        let at = self.offsets(ty, items.iter(), index as usize)?;
+        Ok((at, item.clone()))
+    }
+
+    /// Where, from the start of an enum of type `ty` in memory, the payload
+    /// of variant `index` starts, and its type: after the tag, aligned for
+    /// every payload.
+    pub fn mem_payload(&self, ty: &CTy, index: u32) -> Result<(u64, CTy), Unlaid> {
+        let (_, payload) = self.payload(ty, index)?;
+        let Some(CTy::Enum(variants)) = self.expand(ty) else {
+            return Err(self.unlaid(ty));
+        };
+        let mut align = 1;
+        for (_, p) in &variants {
+            if let Some(p) = p {
+                align = self.mem(p)?.align.max(align);
+            }
+        }
+        Ok((TAG.bytes().next_multiple_of(align), payload))
+    }
+
+    /// The element, length and stride of an array type.
+    pub fn array(&self, ty: &CTy) -> Result<ArrayLayout, Unlaid> {
+        let CTy::Array {
+            elem,
+            len: Some(len),
+        } = ty
+        else {
+            return Err(self.unlaid(ty));
+        };
+        Ok(ArrayLayout {
+            elem: (**elem).clone(),
+            len: *len,
+            stride: self.mem(elem)?.size,
+        })
+    }
+
+    /// Where field `index` of `fields`, laid out one after another, starts.
+    fn offsets<'t>(
+        &self,
+        ty: &CTy,
+        fields: impl Iterator<Item = &'t CTy>,
+        index: usize,
+    ) -> Result<u64, Unlaid> {
+        let mut mems = Vec::new();
+        for field in fields.take(index + 1) {
+            mems.push(self.mem(field)?);
+        }
+        let mut offsets = Vec::with_capacity(mems.len());
+        sequence(mems, &mut offsets).ok_or_else(|| self.unlaid(ty))?;
+        offsets.get(index).copied().ok_or_else(|| self.unlaid(ty))
     }
 }

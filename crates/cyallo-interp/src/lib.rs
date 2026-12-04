@@ -3,6 +3,10 @@
 //! It runs verified bytecode on a register stack of its own, not on Rust's
 //! stack: a frame is a window of 64-bit registers, and a call's frame starts
 //! at the caller's call window, so results and arguments never move twice.
+//! Beside it is a byte stack of frame areas, where values that live in
+//! memory are kept (Q39.7): those whose address is taken, and arrays. An
+//! address is an offset into it, checked on every access to be in the
+//! running frame's area or a caller's.
 //! Each function has a tier-up budget, as V8's: entering a function charges
 //! its size and each `br.loop` the loop's, and when the budget runs out its
 //! slow path is where the safepoint poll, the stack check and a request to
@@ -38,7 +42,7 @@ use std::fmt;
 
 use cyallo_bytecode::{Module, VerifyError, verify};
 
-use cx::{Cx, Parts, full_budget};
+use cx::{Cx, Limits, Parts, area_above, full_budget};
 
 pub use cx::BUDGET_FACTOR;
 
@@ -55,12 +59,15 @@ pub enum Trap {
     Unreachable,
     /// A call that never returns returned.
     NoReturn,
-    /// The register stack would grow past its limit.
+    /// The register stack or the frame areas would grow past their limit.
     StackOverflow,
     /// A call from the host with the wrong number of arguments.
     Arguments,
-    /// A `load` or `store` through an address outside the stack.
+    /// A load, store or copy through an address outside the frame areas
+    /// in use.
     BadAddress,
+    /// An array's index was not below its length.
+    OutOfBounds,
     /// The run went past its work limit ([`Vm::with_work_limit`]).
     WorkLimit,
 }
@@ -73,9 +80,10 @@ impl fmt::Display for Trap {
             Self::ShiftOverflow => "a shift by at least the width of its type",
             Self::Unreachable => "unreachable code was reached",
             Self::NoReturn => "a call that never returns returned",
-            Self::StackOverflow => "the register stack overflowed",
+            Self::StackOverflow => "the stack overflowed",
             Self::Arguments => "the call was given the wrong number of arguments",
             Self::BadAddress => "a load or store went outside the stack",
+            Self::OutOfBounds => "an index was out of bounds",
             Self::WorkLimit => "the run went past its work limit",
         })
     }
@@ -83,6 +91,9 @@ impl fmt::Display for Trap {
 
 /// The most registers the stack holds by default: 8 MiB of them.
 pub const DEFAULT_STACK_REGISTERS: usize = 1 << 20;
+
+/// The most bytes the frame areas take by default: 8 MiB.
+pub const DEFAULT_AREA_BYTES: usize = 8 << 20;
 
 /// What the VM counted while running.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,8 +108,7 @@ pub struct Vm<'m> {
     module: &'m Module,
     /// The register stack, the frames and the budgets, lent to each run.
     parts: Parts,
-    limit: usize,
-    work_limit: u64,
+    limits: Limits,
     /// What it counted.
     pub stats: Stats,
 }
@@ -111,18 +121,28 @@ impl<'m> Vm<'m> {
             module,
             parts: Parts {
                 stack: Vec::new(),
+                area: Vec::new(),
                 frames: Vec::new(),
                 budgets: module.functions.iter().map(full_budget).collect(),
             },
-            limit: DEFAULT_STACK_REGISTERS,
-            work_limit: u64::MAX,
+            limits: Limits {
+                registers: DEFAULT_STACK_REGISTERS,
+                area: DEFAULT_AREA_BYTES,
+                work: u64::MAX,
+            },
             stats: Stats::default(),
         })
     }
 
     /// Sets how many registers the stack may hold.
     pub fn with_stack_limit(mut self, registers: usize) -> Self {
-        self.limit = registers;
+        self.limits.registers = registers;
+        self
+    }
+
+    /// Sets how many bytes the frame areas may take.
+    pub fn with_area_limit(mut self, bytes: usize) -> Self {
+        self.limits.area = bytes;
         self
     }
 
@@ -131,12 +151,14 @@ impl<'m> Vm<'m> {
     /// [`BUDGET_FACTOR`], so this bounds the work a call does, checked on
     /// the slow path only, where V8 checks for a request to stop.
     pub fn with_work_limit(mut self, interrupts: u64) -> Self {
-        self.work_limit = interrupts;
+        self.limits.work = interrupts;
         self
     }
 
     /// Calls function `function` with `args`, one value per parameter
-    /// register, and gives its result registers.
+    /// register, and gives its result registers. A result that lives in
+    /// memory is left at the bottom of the frame areas, and the one result
+    /// register is its address, 0.
     pub fn call(&mut self, function: u32, args: &[u64]) -> Result<Vec<u64>, Trap> {
         let f = &self.module.functions[function as usize];
         if args.len() != f.params as usize {
@@ -144,7 +166,7 @@ impl<'m> Vm<'m> {
         }
         let returns = f.returns as usize;
         let parts = std::mem::take(&mut self.parts);
-        let mut cx = Cx::new(self.module, function, parts, self.limit, self.work_limit);
+        let mut cx = Cx::new(self.module, function, parts, self.limits);
         let result = run(&mut cx, args);
         let out = cx.stack[..returns].to_vec();
         self.stats.interrupts += cx.interrupts;
@@ -160,6 +182,13 @@ fn run(cx: &mut Cx<'_>, args: &[u64]) -> Result<(), Trap> {
     cx.reserve(f.registers as usize)?;
     let returns = f.returns as usize;
     cx.stack[returns..returns + args.len()].copy_from_slice(args);
+    // The room for a result in memory comes first, at address 0.
+    let result = f.indirect_result as usize;
+    if result > 0 {
+        cx.stack[0] = 0;
+    }
+    cx.area_base = area_above(result);
+    cx.reserve_area(cx.area_base + f.area as usize)?;
     cx.charge(f.code.len())?;
     let fp = cx.frame(0);
     dispatch::run(cx, f.code.as_ptr(), fp)

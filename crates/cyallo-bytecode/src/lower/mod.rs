@@ -11,12 +11,13 @@
 //! `Range(i64)::next`.
 //!
 //! **What is lowered so far:** bodies whose values are scalars, tuples,
-//! records, enums (a tag and the registers of the largest payload, Q39.7)
-//! and references to sized values, with arithmetic, comparisons, casts,
-//! branches, `match`, loops, `?`, `for` over ranges, and calls. A body
-//! using anything else (arrays, slices, `gc` values, objects and views,
-//! closures, a `const` item, a value with a destructor) is reported as not
-//! lowered yet, with what stopped it, and so is a body that calls one.
+//! records, enums (a tag and the registers of the largest payload, Q39.7),
+//! arrays and references to sized values, with arithmetic, comparisons,
+//! casts, branches, `match`, loops, `?`, `for` over ranges, indexing, and
+//! calls. A body using anything else (slices, `gc` values, objects and
+//! views, closures, a `const` item, a value with a destructor) is reported
+//! as not lowered yet, with what stopped it, and so is a body that calls
+//! one.
 //!
 //! **The frame.** The MIR locals come first, in order, so the results are
 //! at register 0 and the parameters right after, as the calling convention
@@ -25,17 +26,23 @@
 //! and arguments sit in. The callee's frame starts at that window, so its
 //! arguments are never copied twice, as LLInt's and Lua's frames slide.
 //!
-//! **References.** A reference is the address of the register its target
-//! starts at, an index into the VM's register stack, which never moves
-//! while the frame lives. `addr` takes one, and `load` and `store` go
-//! through one, checking it (Q39.7: what is borrowed lives where an
-//! address can reach it).
+//! **The frame area** (Q39.7). A local whose address is taken, or that has
+//! no registers, as an array, lives instead in the frame's area: bytes on
+//! a stack of their own, laid out as C lays a struct out, reached through
+//! a register holding the area's address. A reference is an address in
+//! those bytes, and loads and stores through one are typed and checked. A
+//! result or parameter that has no registers is passed by address: the
+//! caller copies an argument into its area's scratch, and passes where its
+//! result is to go ([`call`]). An array's element is found by `index`,
+//! which checks the index against the length.
 
 mod body;
+mod call;
 mod cty;
 mod instance;
 mod layout;
 mod ops;
+mod place;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -105,6 +112,8 @@ pub enum Unlowered {
     Cast,
     /// Laying out the code failed.
     Encode(EncodeError),
+    /// Its frame area would be too large to address.
+    TooLarge,
 }
 
 impl fmt::Display for LowerError {
@@ -130,6 +139,7 @@ impl fmt::Display for LowerError {
             Unlowered::SetProp => f.write_str("it writes a property of an object or view"),
             Unlowered::Cast => f.write_str("it casts between types with no instruction for it"),
             Unlowered::Encode(e) => write!(f, "{e}"),
+            Unlowered::TooLarge => f.write_str("its frame area would be too large"),
         }
     }
 }

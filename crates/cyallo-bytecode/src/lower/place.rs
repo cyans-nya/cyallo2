@@ -1,0 +1,619 @@
+//! Places and values: where a place is, reading and writing it, and moving
+//! values between registers and the frame area (Q39.7).
+//!
+//! A place is either in registers of the frame, or in memory at an address
+//! a register holds plus a byte offset. A local that lives in the frame
+//! area is in memory at the frame's base register; one passed by address,
+//! at the register holding that address. A scalar in memory is read and
+//! written at its own width; a value with registers moves to and from
+//! memory one scalar at a time, an enum's payload as its variant lays it
+//! out. A value that lives only in memory, as an array, moves by `copy`.
+
+use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
+
+use super::Unlowered;
+use super::body::BodyLowerer;
+use super::cty::CTy;
+use super::layout::{Mem, Scalar, TAG};
+use super::ops::{literal, to_u32};
+use crate::encode::{Arg, Label};
+use crate::op::Op;
+
+/// Where a local lives.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Home {
+    /// In registers, from this one.
+    Regs(u32),
+    /// In the frame area, at this byte.
+    Area(u32),
+    /// Behind the address this register holds: a result or parameter
+    /// passed by address.
+    Indirect(u32),
+}
+
+/// Where a place is: in registers of the frame, or in memory at the
+/// address a register holds plus a byte offset.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Loc {
+    Regs(u32),
+    Mem { ptr: u32, offset: i64 },
+}
+
+/// A place: where it is, and its type.
+#[derive(Clone, Debug)]
+pub(super) struct At {
+    pub(super) loc: Loc,
+    pub(super) ty: CTy,
+}
+
+/// Registers of the frame and what each holds.
+#[derive(Clone, Debug)]
+pub(super) struct Regs {
+    pub(super) first: u32,
+    pub(super) scalars: Vec<Scalar>,
+}
+
+impl Regs {
+    /// The single scalar of a one-register value.
+    pub(super) fn scalar(&self) -> Option<Scalar> {
+        match self.scalars.as_slice() {
+            [s] => Some(*s),
+            _ => None,
+        }
+    }
+}
+
+/// Which way a value moves between registers and memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Dir {
+    Load,
+    Store,
+}
+
+/// The instruction that reads a scalar from memory.
+fn load_op(scalar: Scalar) -> Op {
+    match scalar {
+        Scalar::I8 => Op::LoadI8,
+        Scalar::U8 | Scalar::Bool => Op::LoadU8,
+        Scalar::I16 => Op::LoadI16,
+        Scalar::U16 => Op::LoadU16,
+        Scalar::I32 => Op::LoadI32,
+        Scalar::U32 | Scalar::Char | Scalar::F32 => Op::LoadU32,
+        Scalar::I64 | Scalar::U64 | Scalar::F64 | Scalar::Word => Op::Load64,
+    }
+}
+
+/// The instruction that writes a scalar to memory.
+fn store_op(scalar: Scalar) -> Op {
+    match scalar.bytes() {
+        1 => Op::Store8,
+        2 => Op::Store16,
+        4 => Op::Store32,
+        _ => Op::Store64,
+    }
+}
+
+/// A byte count as an immediate.
+pub(super) fn imm(bytes: u64) -> i64 {
+    i64::try_from(bytes).unwrap_or(i64::MAX)
+}
+
+impl BodyLowerer<'_, '_> {
+    /// Takes `count` scratch registers.
+    pub(super) fn scratch(&mut self, count: usize) -> u32 {
+        let first = self.region + self.scratch;
+        self.scratch += to_u32(count);
+        self.region_size = self.region_size.max(self.scratch);
+        first
+    }
+
+    /// Takes room for a value laid out as `mem` in the frame area, for
+    /// this statement; gives where it starts.
+    pub(super) fn area_slot(&mut self, mem: Mem) -> i64 {
+        let at = self.area_scratch.next_multiple_of(mem.align);
+        self.area_scratch = at + mem.size;
+        self.area_scratch_size = self.area_scratch_size.max(self.area_scratch);
+        imm(self.area_start + at)
+    }
+
+    /// Where local `local` is.
+    fn home(&self, local: usize) -> Result<Loc, Unlowered> {
+        Ok(match self.homes[local] {
+            Home::Regs(r) => Loc::Regs(r),
+            Home::Area(offset) => Loc::Mem {
+                ptr: self.base.ok_or(Unlowered::Place)?,
+                offset: i64::from(offset),
+            },
+            Home::Indirect(r) => Loc::Mem { ptr: r, offset: 0 },
+        })
+    }
+
+    /// Where a place is. Going through a reference held in memory loads
+    /// it into a scratch register, and so does an element's address.
+    pub(super) fn place(&mut self, place: &Place) -> Result<At, Unlowered> {
+        let types = self.types;
+        let local = place.local.index();
+        let mut loc = self.home(local)?;
+        let mut ty = self.tys[local].clone();
+        for step in &place.projection {
+            let (next_loc, next_ty) = match (step, loc) {
+                (Projection::Field(name), Loc::Regs(r)) => {
+                    let (at, t) = types.field(&ty, *name).map_err(Unlowered::Type)?;
+                    (Loc::Regs(r + to_u32(at)), t)
+                }
+                (Projection::Field(name), Loc::Mem { ptr, offset }) => {
+                    let (at, t) = types.mem_field(&ty, *name).map_err(Unlowered::Type)?;
+                    (
+                        Loc::Mem {
+                            ptr,
+                            offset: offset + imm(at),
+                        },
+                        t,
+                    )
+                }
+                (Projection::TupleField(i), Loc::Regs(r)) => {
+                    let (at, t) = types.element(&ty, *i).map_err(Unlowered::Type)?;
+                    (Loc::Regs(r + to_u32(at)), t)
+                }
+                (Projection::TupleField(i), Loc::Mem { ptr, offset }) => {
+                    let (at, t) = types.mem_element(&ty, *i).map_err(Unlowered::Type)?;
+                    (
+                        Loc::Mem {
+                            ptr,
+                            offset: offset + imm(at),
+                        },
+                        t,
+                    )
+                }
+                (Projection::Downcast { index, .. }, Loc::Regs(r)) => {
+                    let (at, t) = types.payload(&ty, *index).map_err(Unlowered::Type)?;
+                    (Loc::Regs(r + to_u32(at)), t)
+                }
+                (Projection::Downcast { index, .. }, Loc::Mem { ptr, offset }) => {
+                    let (at, t) = types.mem_payload(&ty, *index).map_err(Unlowered::Type)?;
+                    (
+                        Loc::Mem {
+                            ptr,
+                            offset: offset + imm(at),
+                        },
+                        t,
+                    )
+                }
+                (Projection::Deref, loc) => {
+                    let CTy::Ref {
+                        inner, sized: true, ..
+                    } = &ty
+                    else {
+                        return Err(Unlowered::Place);
+                    };
+                    let ptr = match loc {
+                        Loc::Regs(r) => r,
+                        Loc::Mem { ptr, offset } => {
+                            let s = self.scratch(1);
+                            self.load_scalar(s, ptr, offset, Scalar::Word);
+                            s
+                        }
+                    };
+                    (Loc::Mem { ptr, offset: 0 }, (**inner).clone())
+                }
+                (Projection::Index(index), Loc::Mem { ptr, offset }) => {
+                    let array = types.array(&ty).map_err(Unlowered::Type)?;
+                    let i = self.index_register(*index)?;
+                    let s = self.scratch(1);
+                    self.asm.emit(
+                        Op::Index,
+                        &[
+                            Arg::Reg(s),
+                            Arg::Reg(ptr),
+                            Arg::Reg(i),
+                            Arg::Imm(imm(array.stride)),
+                            Arg::Imm(imm(array.len)),
+                        ],
+                    );
+                    (Loc::Mem { ptr: s, offset }, array.elem)
+                }
+                (Projection::Index(_), Loc::Regs(_)) => return Err(Unlowered::Place),
+            };
+            loc = next_loc;
+            ty = next_ty;
+        }
+        Ok(At { loc, ty })
+    }
+
+    /// The register holding the index in local `local`.
+    fn index_register(&mut self, local: cyallo_mir::mir::LocalId) -> Result<u32, Unlowered> {
+        if let Home::Regs(r) = self.homes[local.index()] {
+            return Ok(r);
+        }
+        let at = self.place(&Place::local(local))?;
+        Ok(self.read(&at)?.first)
+    }
+
+    /// The registers a place's value is in: its own, or scratch registers
+    /// loaded from memory.
+    pub(super) fn read(&mut self, at: &At) -> Result<Regs, Unlowered> {
+        let scalars = self.types.layout(&at.ty).map_err(Unlowered::Type)?;
+        let first = match at.loc {
+            Loc::Regs(first) => first,
+            Loc::Mem { ptr, offset } => {
+                let first = self.scratch(scalars.len());
+                self.transfer(Dir::Load, first, ptr, offset, &at.ty)?;
+                first
+            }
+        };
+        Ok(Regs { first, scalars })
+    }
+
+    /// The registers to compute a value for a place in: its own, or
+    /// scratch registers [`Self::commit`] stores to memory.
+    pub(super) fn target(&mut self, at: &At) -> Result<Regs, Unlowered> {
+        let scalars = self.types.layout(&at.ty).map_err(Unlowered::Type)?;
+        let first = match at.loc {
+            Loc::Regs(first) => first,
+            Loc::Mem { .. } => self.scratch(scalars.len()),
+        };
+        Ok(Regs { first, scalars })
+    }
+
+    /// Stores what was computed in `regs` to a place in memory.
+    pub(super) fn commit(&mut self, at: &At, regs: &Regs) -> Result<(), Unlowered> {
+        match at.loc {
+            Loc::Regs(_) => Ok(()),
+            Loc::Mem { ptr, offset } => self.transfer(Dir::Store, regs.first, ptr, offset, &at.ty),
+        }
+    }
+
+    /// `dst = memory[ptr + offset]`, a `scalar`.
+    pub(super) fn load_scalar(&mut self, dst: u32, ptr: u32, offset: i64, scalar: Scalar) {
+        self.asm.emit(
+            load_op(scalar),
+            &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
+        );
+    }
+
+    /// `memory[ptr + offset] = src`, a `scalar`.
+    pub(super) fn store_scalar(&mut self, src: u32, ptr: u32, offset: i64, scalar: Scalar) {
+        self.asm.emit(
+            store_op(scalar),
+            &[Arg::Reg(ptr), Arg::Imm(offset), Arg::Reg(src)],
+        );
+    }
+
+    /// Moves a value of type `ty` between the registers from `reg` and
+    /// memory at `ptr + offset`.
+    pub(super) fn transfer(
+        &mut self,
+        dir: Dir,
+        reg: u32,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let scalars = types.layout(ty).map_err(Unlowered::Type)?;
+        let scalar = |this: &mut Self, reg, offset, scalar| match dir {
+            Dir::Load => this.load_scalar(reg, ptr, offset, scalar),
+            Dir::Store => this.store_scalar(reg, ptr, offset, scalar),
+        };
+        match ty {
+            CTy::Prim(_) | CTy::Ref { .. } => {
+                if let [s] = scalars.as_slice() {
+                    scalar(self, reg, offset, *s);
+                }
+            }
+            CTy::Tuple(items) => {
+                for i in 0..to_u32(items.len()) {
+                    let (r, t) = types.element(ty, i).map_err(Unlowered::Type)?;
+                    let (m, _) = types.mem_element(ty, i).map_err(Unlowered::Type)?;
+                    self.transfer(dir, reg + to_u32(r), ptr, offset + imm(m), &t)?;
+                }
+            }
+            _ => match types.expand(ty) {
+                Some(CTy::Shape(_, fields)) => {
+                    for (name, _) in &fields {
+                        let (r, t) = types.field(ty, *name).map_err(Unlowered::Type)?;
+                        let (m, _) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
+                        self.transfer(dir, reg + to_u32(r), ptr, offset + imm(m), &t)?;
+                    }
+                }
+                Some(CTy::Enum(variants)) => {
+                    scalar(self, reg, offset, TAG);
+                    self.transfer_payload(dir, reg, ptr, offset, ty, &variants)?;
+                }
+                _ => return Err(Unlowered::Place),
+            },
+        }
+        Ok(())
+    }
+
+    /// Moves an enum's payload, its tag in `reg`, as its variant lays it
+    /// out: a `br.case` on the tag, to one arm per variant with a payload.
+    fn transfer_payload(
+        &mut self,
+        dir: Dir,
+        reg: u32,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        variants: &[(cyallo_lexer::Symbol, Option<CTy>)],
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let mut arms = Vec::new();
+        for (index, (_, payload)) in variants.iter().enumerate() {
+            let Some(payload) = payload else { continue };
+            if !types.layout(payload).map_err(Unlowered::Type)?.is_empty() {
+                arms.push((to_u32(index), payload.clone()));
+            }
+        }
+        if arms.is_empty() {
+            return Ok(());
+        }
+        let end = self.asm.label();
+        let labels: Vec<Label> = arms.iter().map(|_| self.asm.label()).collect();
+        let cases = arms
+            .iter()
+            .zip(&labels)
+            .map(|(&(index, _), &label)| (u64::from(index), label))
+            .collect();
+        let table = self.asm.table(cases, end);
+        self.asm
+            .emit(Op::BrCase, &[Arg::Reg(reg), Arg::Table(table)]);
+        for ((index, payload), label) in arms.iter().zip(labels) {
+            self.asm.bind(label);
+            let (r, _) = types.payload(ty, *index).map_err(Unlowered::Type)?;
+            let (m, _) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
+            self.transfer(dir, reg + to_u32(r), ptr, offset + imm(m), payload)?;
+            self.asm.emit(Op::Br, &[Arg::Target(end)]);
+        }
+        self.asm.bind(end);
+        Ok(())
+    }
+
+    /// The registers an operand is in, loading a constant into scratch
+    /// registers as `like` lays out.
+    pub(super) fn operand(
+        &mut self,
+        operand: &Operand,
+        like: &[Scalar],
+    ) -> Result<Regs, Unlowered> {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => {
+                let at = self.place(place)?;
+                self.read(&at)
+            }
+            Operand::Constant(constant) => {
+                let first = self.scratch(like.len());
+                let regs = Regs {
+                    first,
+                    scalars: like.to_vec(),
+                };
+                self.constant(constant, &regs)?;
+                Ok(regs)
+            }
+        }
+    }
+
+    /// Writes a constant into `dest`.
+    pub(super) fn constant(&mut self, constant: &Constant, dest: &Regs) -> Result<(), Unlowered> {
+        match constant {
+            Constant::Unit => Ok(()),
+            Constant::Lit { kind, text } => {
+                let Some(scalar) = dest.scalar() else {
+                    return Err(Unlowered::Rvalue("a literal of a compound type"));
+                };
+                let bits = literal(*kind, text, scalar).ok_or(Unlowered::Rvalue("a literal"))?;
+                self.asm.load(dest.first, bits);
+                Ok(())
+            }
+            Constant::Const(_) => Err(Unlowered::Const),
+            Constant::Routine(_) => Err(Unlowered::Rvalue("a routine value")),
+            Constant::Param { .. } => Err(Unlowered::Rvalue("a value parameter")),
+            Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
+            Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
+            Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),
+        }
+    }
+
+    /// `dest = operand`.
+    pub(super) fn assign(&mut self, dest: &Regs, operand: &Operand) -> Result<(), Unlowered> {
+        if let Operand::Constant(constant) = operand {
+            return self.constant(constant, dest);
+        }
+        let src = self.operand(operand, &dest.scalars)?;
+        self.copy(
+            dest.first,
+            src.first,
+            dest.scalars.len().min(src.scalars.len()),
+        );
+        Ok(())
+    }
+
+    /// Copies `count` registers.
+    pub(super) fn copy(&mut self, dst: u32, src: u32, count: usize) {
+        if dst == src {
+            return;
+        }
+        for i in 0..to_u32(count) {
+            self.asm
+                .emit(Op::Mov, &[Arg::Reg(dst + i), Arg::Reg(src + i)]);
+        }
+    }
+
+    /// `dst = ptr + offset`.
+    pub(super) fn set_address(&mut self, dst: u32, ptr: u32, offset: i64) {
+        if offset == 0 {
+            self.copy(dst, ptr, 1);
+        } else {
+            self.asm.emit(
+                Op::Offset,
+                &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
+            );
+        }
+    }
+
+    /// A register holding `ptr + offset`: `ptr` itself, or a scratch one.
+    fn address_register(&mut self, ptr: u32, offset: i64) -> u32 {
+        if offset == 0 {
+            return ptr;
+        }
+        let s = self.scratch(1);
+        self.set_address(s, ptr, offset);
+        s
+    }
+
+    /// `&place`: its address. Whatever has its address taken lives in
+    /// memory.
+    pub(super) fn address(&mut self, dest: &Regs, place: &Place) -> Result<(), Unlowered> {
+        match self.place(place)?.loc {
+            Loc::Mem { ptr, offset } => {
+                self.set_address(dest.first, ptr, offset);
+                Ok(())
+            }
+            Loc::Regs(_) => Err(Unlowered::Place),
+        }
+    }
+
+    /// Copies a value of type `ty` that lives in memory, from `src` to
+    /// `ptr + offset`.
+    pub(super) fn copy_memory(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        src: &At,
+        ty: &CTy,
+    ) -> Result<(), Unlowered> {
+        let Loc::Mem {
+            ptr: from,
+            offset: from_offset,
+        } = src.loc
+        else {
+            return Err(Unlowered::Place);
+        };
+        let size = self.types.mem(ty).map_err(Unlowered::Type)?.size;
+        if size == 0 {
+            return Ok(());
+        }
+        let to = self.address_register(ptr, offset);
+        let from = self.address_register(from, from_offset);
+        self.asm.emit(
+            Op::Copy,
+            &[Arg::Reg(to), Arg::Reg(from), Arg::Imm(imm(size))],
+        );
+        Ok(())
+    }
+
+    // ---- Values that live in memory ----
+
+    /// Computes `rvalue`, a value of type `ty` with no registers, into
+    /// memory at `ptr + offset`.
+    pub(super) fn rvalue_in_memory(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        rvalue: &Rvalue,
+    ) -> Result<(), Unlowered> {
+        match rvalue {
+            Rvalue::Use(operand) => self.write_operand(ptr, offset, ty, operand),
+            Rvalue::Aggregate(kind, operands) => {
+                self.aggregate_in_memory(ptr, offset, ty, kind, operands)
+            }
+            Rvalue::Repeat(value, _) => {
+                let array = self.types.array(ty).map_err(Unlowered::Type)?;
+                if array.len == 0 {
+                    return Ok(());
+                }
+                self.write_operand(ptr, offset, &array.elem, value)?;
+                if array.len > 1 && array.stride > 0 {
+                    let at = self.address_register(ptr, offset);
+                    self.asm.emit(
+                        Op::Splat,
+                        &[
+                            Arg::Reg(at),
+                            Arg::Imm(imm(array.stride)),
+                            Arg::Imm(imm(array.len)),
+                        ],
+                    );
+                }
+                Ok(())
+            }
+            _ => Err(Unlowered::Rvalue("this kind of value of an array type")),
+        }
+    }
+
+    /// Writes an operand of type `ty` to memory at `ptr + offset`.
+    fn write_operand(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        operand: &Operand,
+    ) -> Result<(), Unlowered> {
+        match self.types.layout(ty) {
+            Ok(scalars) => {
+                let regs = self.operand(operand, &scalars)?;
+                self.transfer(Dir::Store, regs.first, ptr, offset, ty)
+            }
+            Err(unlaid) => match operand {
+                Operand::Copy(place) | Operand::Move(place) => {
+                    let src = self.place(place)?;
+                    self.copy_memory(ptr, offset, &src, ty)
+                }
+                Operand::Constant(_) => Err(Unlowered::Type(unlaid)),
+            },
+        }
+    }
+
+    /// A tuple, record, variant or array built in memory, part by part.
+    fn aggregate_in_memory(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        kind: &Aggregate,
+        operands: &[Operand],
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let mut parts = Vec::with_capacity(operands.len());
+        match kind {
+            Aggregate::Tuple => {
+                for (i, operand) in operands.iter().enumerate() {
+                    let (at, t) = types.mem_element(ty, to_u32(i)).map_err(Unlowered::Type)?;
+                    parts.push((at, t, operand));
+                }
+            }
+            Aggregate::Record { fields, rest, .. } => {
+                if *rest {
+                    return Err(Unlowered::Rvalue("a record with a bare `..`"));
+                }
+                for (name, operand) in fields.iter().zip(operands) {
+                    let (at, t) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
+                    parts.push((at, t, operand));
+                }
+            }
+            Aggregate::Variant { index, .. } => {
+                let tag = self.scratch(1);
+                self.asm.load(tag, u64::from(*index));
+                self.store_scalar(tag, ptr, offset, TAG);
+                if let Some(operand) = operands.first() {
+                    let (at, t) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
+                    parts.push((at, t, operand));
+                }
+            }
+            Aggregate::Array => {
+                let array = types.array(ty).map_err(Unlowered::Type)?;
+                for (i, operand) in (0u64..).zip(operands) {
+                    parts.push((i * array.stride, array.elem.clone(), operand));
+                }
+            }
+        }
+        // Each part's scratch registers are free once it is written, so a
+        // long array takes no more than its largest element.
+        let mark = self.scratch;
+        for (at, t, operand) in parts {
+            self.write_operand(ptr, offset + imm(at), &t, operand)?;
+            self.scratch = mark;
+        }
+        Ok(())
+    }
+}

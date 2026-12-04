@@ -21,10 +21,19 @@ impl Module {
     }
 }
 
+/// How a frame's area is aligned: every frame's area starts at a multiple
+/// of this many bytes, so an offset in it aligned to this is aligned in
+/// memory.
+pub const AREA_ALIGN: u32 = 16;
+
 /// One function's code. Its frame is `registers` scalar registers: the
-/// results first, then the parameters, then the rest. The bytecode never
-/// changes once built; what changes while running (feedback, the tier-up
-/// budget) is kept apart (Q39.4).
+/// results first, then the parameters, then the rest; and an area of
+/// `area` bytes for values that live in memory, those whose address is
+/// taken or that don't fit in registers, as arrays (Q39.7). A result or
+/// parameter that lives in memory is passed by address: the caller makes
+/// the room and passes where it is. The bytecode never changes once built;
+/// what changes while running (feedback, the tier-up budget) is kept apart
+/// (Q39.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     /// Its name, for people and tests.
@@ -37,6 +46,11 @@ pub struct Function {
     pub returns: u32,
     /// How many registers the parameters take, after the results.
     pub params: u32,
+    /// How many bytes its frame area takes.
+    pub area: u32,
+    /// If its result lives in memory, how many bytes the caller makes room
+    /// for; register 0 holds their address. Zero for a result in registers.
+    pub indirect_result: u32,
     /// Values too large for an immediate, as raw 64 bits.
     pub constants: Box<[u64]>,
     /// The tables `br.case` jumps through.
@@ -47,8 +61,11 @@ pub struct Function {
     /// Where the instructions came from, by offset (Q39, "bytecode offset
     /// → MIR location").
     pub locations: Box<[(u32, MirLocation)]>,
-    /// Which registers hold each MIR local ("register → MIR local").
+    /// Which registers hold each MIR local ("register → MIR local"); for
+    /// one passed by address, the register holding it.
     pub locals: Box<[LocalRegs]>,
+    /// Where in the frame area each MIR local that lives there is.
+    pub area_locals: Box<[LocalArea]>,
     /// The registers that hold references at each safepoint, for the
     /// collector (Q39.8); empty while no reference type is lowered.
     pub stack_maps: Box<[StackMap]>,
@@ -82,6 +99,17 @@ pub struct LocalRegs {
     pub first: u32,
     /// How many registers it takes: one per scalar it splits into.
     pub count: u32,
+}
+
+/// Where a MIR local that lives in the frame area is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalArea {
+    /// The MIR local.
+    pub local: u32,
+    /// Its first byte, from the start of the area.
+    pub offset: u32,
+    /// How many bytes it takes.
+    pub size: u32,
 }
 
 /// The registers holding references at one safepoint.

@@ -14,11 +14,14 @@ fn function(asm: Assembler, registers: u32) -> Function {
         registers,
         returns: 1,
         params: 0,
+        area: 0,
+        indirect_result: 0,
         constants: code.constants.into_boxed_slice(),
         tables: code.tables.into_boxed_slice(),
         feedback_slots: 0,
         locations: Box::new([]),
         locals: Box::new([]),
+        area_locals: Box::new([]),
         stack_maps: Box::new([]),
     }
 }
@@ -165,4 +168,20 @@ fn the_text_form() {
   0016  br.ret
 "
     );
+}
+
+#[test]
+fn sizes_and_lengths_are_not_negative() {
+    let check = |size: i64| {
+        let mut asm = Assembler::new();
+        asm.emit(Op::Area, &[Arg::Reg(0), Arg::Imm(0)]);
+        asm.emit(Op::Copy, &[Arg::Reg(0), Arg::Reg(0), Arg::Imm(size)]);
+        asm.emit(Op::BrRet, &[]);
+        let module = Module {
+            functions: vec![function(asm, 1)],
+        };
+        verify(&module).map_err(|e| e.kind)
+    };
+    assert_eq!(check(8), Ok(()));
+    assert_eq!(check(-8), Err(VerifyErrorKind::Negative));
 }

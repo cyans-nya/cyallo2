@@ -504,15 +504,18 @@ mod tests {
               fn first(o: Option(i32)) -> i32 { match o { Some(n) => n, None => 0 } }
               fn top[T: Ord](a: T, b: T) -> T { if a > b { a } else { b } }
               fn use_top(n: i64) -> i64 { top(n, 3) }
-              fn listed(xs: [2]i32) -> i32 { xs[0] }",
+              fn listed(xs: [2]i32) -> i32 { xs[1] }
+              fn sliced(xs: &[]i32) -> i32 { xs[0] }",
             Entry::File,
         );
         assert!(report.contains("neg.i64"), "{report}");
         // An enum's tag is switched on; a generic routine runs per type.
         assert!(report.contains("br.case"), "{report}");
         assert!(report.contains(r#""name":"top[i64]""#), "{report}");
+        // An array is indexed in the frame area; a slice isn't lowered yet.
+        assert!(report.contains("index"), "{report}");
         assert!(
-            report.contains("`listed` isn't lowered to bytecode yet"),
+            report.contains("`sliced` isn't lowered to bytecode yet"),
             "{report}"
         );
         let none = analyze(b"1 + 2", Entry::Expression);
