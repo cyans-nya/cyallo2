@@ -15,7 +15,7 @@ use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 
 use super::Unlowered;
 use super::body::BodyLowerer;
-use super::cty::CTy;
+use super::cty::{CArg, CTy};
 use super::layout::{FAT_REF, Mem, Scalar, TAG, is_fat_ref};
 use super::ops::{const_bits, literal, to_u32};
 use crate::encode::{Arg, Label};
@@ -504,7 +504,19 @@ impl<'a> BodyLowerer<'_, 'a> {
                 }
             }
             Constant::Routine(_) => Err(Unlowered::Rvalue("a routine value")),
+            Constant::Param {
+                def,
+                index,
+                generic: false,
+            } => match (self.subst.consts.get(&(*def, *index)), dest.scalar()) {
+                (Some(&CArg::Value(bits)), Some(_)) => {
+                    self.asm.load(dest.first, bits);
+                    Ok(())
+                }
+                _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
+            },
             Constant::Param { .. } => Err(Unlowered::Rvalue("a value parameter")),
+            Constant::ConstArg(..) => Err(Unlowered::Rvalue("a `const` argument here")),
             Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
             Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
             Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),

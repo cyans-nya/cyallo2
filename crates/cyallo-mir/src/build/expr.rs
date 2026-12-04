@@ -859,7 +859,18 @@ impl<'a> Builder<'a, '_> {
     }
 
     fn arguments(&mut self, args: List<ExprId>) -> Vec<Operand> {
-        self.list(args).iter().map(|&a| self.argument(a)).collect()
+        self.list(args)
+            .iter()
+            .map(|&a| {
+                // What checking evaluated isn't computed again.
+                let key = (self.cx.file, a);
+                if self.cx.analysis.types.const_args.contains_key(&key) {
+                    Operand::Constant(Constant::ConstArg(key.0, key.1))
+                } else {
+                    self.argument(a)
+                }
+            })
+            .collect()
     }
 
     fn call_into(&mut self, dest: Place, expr: ExprId, callee: ExprId, args: List<ExprId>) {

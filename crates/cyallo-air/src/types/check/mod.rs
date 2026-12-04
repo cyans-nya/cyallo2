@@ -2508,6 +2508,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         }
                     }
                 }
+                self.note_const_args(callee, &typed);
                 self.check_unsafe_call(expr, kind);
                 if self.pure.is_some() {
                     let def = match self.b.resolution.exprs.get(&(self.file, callee)) {
@@ -2565,6 +2566,32 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return self.shallow(ty);
         }
         ty
+    }
+
+    /// Notes the arguments of the `const` parameters, other than types, of
+    /// the routine `callee` names, to be evaluated.
+    fn note_const_args(&mut self, callee: ExprId, typed: &[(ExprId, TyId, TyId)]) {
+        let Some(&Res::Def(def)) = self.b.resolution.exprs.get(&(self.file, callee)) else {
+            return;
+        };
+        let Some(sig) = self.b.table.routines.get(&def) else {
+            return;
+        };
+        // The parameters an argument is written for.
+        let params = sig.params.iter().filter(|p| {
+            !matches!(
+                p,
+                ParamSig::SelfShort(_) | ParamSig::SelfTyped(_) | ParamSig::Lifetime(_)
+            )
+        });
+        for (param, &(arg, ..)) in params.zip(typed) {
+            if let &ParamSig::Const {
+                ty, is_type: false, ..
+            } = param
+            {
+                self.b.const_args.push((self.file, arg, self.def, ty));
+            }
+        }
     }
 
     fn method_call(
@@ -3356,7 +3383,7 @@ pub(super) fn suffix(text: &str) -> Option<Prim> {
 
 /// True if the integer `value` is in the range of `ty`. A non-integer type
 /// always fits: the value converts to a float.
-fn value_fits(value: i128, ty: Prim) -> bool {
+pub(in crate::types) fn value_fits(value: i128, ty: Prim) -> bool {
     if !ty.is_int() {
         return true;
     }

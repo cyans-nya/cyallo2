@@ -4,6 +4,7 @@ use std::collections::HashSet;
 
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
+use cyallo_air::types::ParamSig;
 use cyallo_hir::hir::{BinaryOp, CastKind, UnaryOp};
 use cyallo_lexer::Span;
 use cyallo_mir::mir::{
@@ -11,10 +12,10 @@ use cyallo_mir::mir::{
     StatementKind, TerminatorKind,
 };
 
-use super::cty::{CTy, Subst, Types};
-use super::instance::{Resolved, param_ty, signature_params};
+use super::cty::{CArg, CTy, Subst, Types};
+use super::instance::{Resolved, const_positions, param_ty, signature_params};
 use super::layout::{Mem, Scalar, TAG};
-use super::ops::{binary_op, f64_to_int, literal, to_u32, unary_op, wrap_op};
+use super::ops::{binary_op, const_bits, f64_to_int, literal, to_u32, unary_op, wrap_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
@@ -47,6 +48,7 @@ pub(super) fn lower_instance(
         types,
         driver,
         body,
+        subst: instance.subst.clone(),
         tys,
         asm: Assembler::new(),
         homes: frame.homes,
@@ -295,7 +297,7 @@ fn local_types(driver: &Driver<'_>, body: &Body, def: DefId, subst: &Subst) -> V
                 if dest.projection.is_empty() && has_unknown(&tys[l]) {
                     let arg_tys: Vec<CTy> =
                         args.iter().map(|a| operand_ty(types, &tys, a)).collect();
-                    if let Ok(r) = resolve(driver, callee, &arg_tys, &tys[l])
+                    if let Ok(r) = resolve(driver, callee, args, subst, &arg_tys, &tys[l])
                         && improves(&r.ret, &tys[l])
                     {
                         tys[l] = r.ret;
@@ -327,7 +329,10 @@ fn has_unknown(ty: &CTy) -> bool {
             _ => false,
         }),
         CTy::Ref { inner, .. } | CTy::Pointer { inner, .. } => has_unknown(inner),
-        CTy::Array { elem, .. } | CTy::Slice(elem) => has_unknown(elem),
+        // A length that names a callee's `const` parameter isn't known
+        // here until the call says which instance it is.
+        CTy::Array { elem, len } => len.is_none() || has_unknown(elem),
+        CTy::Slice(elem) => has_unknown(elem),
         CTy::Shape(_, fields) => fields.iter().any(|(_, t)| has_unknown(t)),
         CTy::Enum(variants) => variants
             .iter()
@@ -378,12 +383,23 @@ fn rvalue_ty(types: Types<'_>, subst: &Subst, tys: &[CTy], rvalue: &Rvalue) -> O
             len: Some(operands.len() as u64),
         },
         Rvalue::Repeat(value, count) => {
-            let Operand::Constant(Constant::Lit { kind, text }) = count else {
-                return None;
+            let len = match count {
+                Operand::Constant(Constant::Lit { kind, text }) => {
+                    literal(*kind, text, Scalar::U64)?
+                }
+                Operand::Constant(Constant::Param {
+                    def,
+                    index,
+                    generic: false,
+                }) => match subst.consts.get(&(*def, *index)) {
+                    Some(&CArg::Value(v)) => v,
+                    _ => return None,
+                },
+                _ => return None,
             };
             CTy::Array {
                 elem: Box::new(operand_ty(types, tys, value)),
-                len: Some(literal(*kind, text, Scalar::U64)?),
+                len: Some(len),
             }
         }
         _ => return None,
@@ -443,6 +459,8 @@ fn is_comparison(op: BinaryOp) -> bool {
 pub(super) fn resolve(
     driver: &Driver<'_>,
     callee: &Callee,
+    operands: &[Operand],
+    subst: &Subst,
     args: &[CTy],
     dest: &CTy,
 ) -> Result<Resolved, Unlowered> {
@@ -457,13 +475,54 @@ pub(super) fn resolve(
         Callee::Init { .. } => return Err(Unlowered::Callee("an initializer")),
         Callee::Path(..) => return Err(Unlowered::Callee("a path not resolved yet")),
     };
-    driver.index.resolve(driver.types, def, args, dest)
+    let mut consts = vec![None; operands.len()];
+    for (arg, index) in const_positions(driver.types, def) {
+        if let (Some(slot), Some(operand)) = (consts.get_mut(arg), operands.get(arg)) {
+            *slot = const_argument(driver.types, subst, def, index, operand);
+        }
+    }
+    driver.index.resolve(driver.types, def, args, dest, &consts)
+}
+
+/// The bits `operand` gives the `const` parameter `index` of `def`: what
+/// checking evaluated it to, or the caller's own parameter.
+fn const_argument(
+    types: Types<'_>,
+    subst: &Subst,
+    def: DefId,
+    index: u32,
+    operand: &Operand,
+) -> Option<u64> {
+    match operand {
+        Operand::Constant(Constant::ConstArg(file, expr)) => {
+            let value = types.analysis.types.const_args.get(&(*file, *expr))?;
+            let param = types.analysis.types.routines.get(&def)?;
+            let &ParamSig::Const { ty, .. } = param.params.get(index as usize)? else {
+                return None;
+            };
+            let CTy::Prim(p) = types.concrete(ty, subst) else {
+                return None;
+            };
+            const_bits(value, Scalar::of(p)?)
+        }
+        Operand::Constant(Constant::Param {
+            def,
+            index,
+            generic: false,
+        }) => match subst.consts.get(&(*def, *index)) {
+            Some(&CArg::Value(v)) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub(super) struct BodyLowerer<'d, 'a> {
     pub(super) types: Types<'a>,
     pub(super) driver: &'d mut Driver<'a>,
     body: &'a Body,
+    /// What fills the instance's parameters.
+    pub(super) subst: Subst,
     /// Each local's type.
     pub(super) tys: Vec<CTy>,
     pub(super) asm: Assembler,

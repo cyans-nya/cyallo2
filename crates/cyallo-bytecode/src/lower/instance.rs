@@ -212,7 +212,7 @@ impl Index {
         {
             return true;
         }
-        !type_generics(types, def).is_empty()
+        !type_generics(types, def).is_empty() || has_const_params(types, def)
     }
 
     /// The lang name of `def`, as `Range`, if it has one.
@@ -258,8 +258,23 @@ impl Index {
         def: DefId,
         args: &[CTy],
         dest: &CTy,
+        consts: &[Option<u64>],
     ) -> Result<Resolved, Unlowered> {
         let mut subst = Subst::default();
+        // A `const` argument fills its parameter, and is not passed.
+        let positions = const_positions(types, def);
+        for &(arg, index) in &positions {
+            let value = consts.get(arg).copied().flatten();
+            let value = value.ok_or(Unlowered::Rvalue("a `const` argument of this kind"))?;
+            subst.consts.insert((def, index), CArg::Value(value));
+        }
+        let passed: Vec<CTy> = args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| positions.iter().all(|&(arg, _)| arg != *i))
+            .map(|(_, t)| t.clone())
+            .collect();
+        let args = passed.as_slice();
         bind_signature(types, def, args, dest, &mut subst)?;
         if let Some(&trait_def) = self.trait_of.get(&def) {
             return self.resolve_member(types, def, trait_def, args, dest, subst);
@@ -446,6 +461,39 @@ fn slice_native(types: Types<'_>, def: DefId, subst: &Subst) -> Option<Native> {
     };
     let name = types.name(def);
     natives.iter().find(|(n, _)| name == *n).map(|&(_, b)| b)
+}
+
+/// True if `def` has a `const` parameter that isn't a type: each value
+/// passed to it makes its own instance.
+fn has_const_params(types: Types<'_>, def: DefId) -> bool {
+    types.analysis.types.routines.get(&def).is_some_and(|sig| {
+        !sig.builds_type
+            && sig
+                .params
+                .iter()
+                .any(|p| matches!(p, ParamSig::Const { is_type: false, .. }))
+    })
+}
+
+/// The positions, among the arguments of a call of `def`, of those its
+/// `const` parameters take.
+pub(super) fn const_positions(types: Types<'_>, def: DefId) -> Vec<(usize, u32)> {
+    let Some(sig) = types.analysis.types.routines.get(&def) else {
+        return Vec::new();
+    };
+    sig.params
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| {
+            !matches!(
+                p,
+                ParamSig::SelfShort(_) | ParamSig::SelfTyped(_) | ParamSig::Lifetime(_)
+            )
+        })
+        .enumerate()
+        .filter(|(_, (_, p))| matches!(p, ParamSig::Const { is_type: false, .. }))
+        .map(|(arg, (index, _))| (arg, to_u32(index)))
+        .collect()
 }
 
 /// The positions of the type parameters of the routine or `impl` `def`.

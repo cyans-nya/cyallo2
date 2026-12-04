@@ -24,6 +24,7 @@ use cyallo_hir::{ExprId, PatId, TypeId};
 use cyallo_lexer::Span;
 use rustc_hash::FxHashMap as HashMap;
 
+use super::check::value_fits;
 use super::eval::{FUEL, Subst};
 use super::{Builder, TyArg, TyId, TyKind, Written};
 use crate::error::AirError;
@@ -152,6 +153,52 @@ impl Builder<'_> {
         for w in written {
             if let Some(n) = self.count(w) {
                 self.table.counts.insert(w, n);
+            }
+        }
+    }
+
+    /// Evaluates the arguments of `const` parameters, which must be known
+    /// while checking, into the table.
+    pub(super) fn record_const_args(&mut self) {
+        for (file, expr, caller, param) in std::mem::take(&mut self.const_args) {
+            if let Some(&Res::Local(Local::ConstParam { def, .. })) =
+                self.resolution.exprs.get(&(file, expr))
+                && def == caller
+            {
+                continue;
+            }
+            let span = self.hir(file).expr(expr).span;
+            let reported = self.errors.len();
+            match self.written_value(Written::Expr(file, expr)) {
+                Some(Value::Int { value, .. }) => {
+                    if let &TyKind::Prim(ty) = self.table.kind(param)
+                        && !value_fits(value, ty)
+                    {
+                        // A literal alone was reported as one already.
+                        if matches!(self.hir(file).expr(expr).kind, ExprKind::Lit(_)) {
+                            continue;
+                        }
+                        self.errors.push(AirError::ConstTooLarge {
+                            file,
+                            span,
+                            value,
+                            ty: ty.name().to_owned(),
+                        });
+                    } else {
+                        let ty = None;
+                        self.table
+                            .const_args
+                            .insert((file, expr), Value::Int { value, ty });
+                    }
+                }
+                Some(value) => {
+                    self.table.const_args.insert((file, expr), value);
+                }
+                // A panic or running out of fuel says why itself.
+                None if self.errors.len() > reported => {}
+                None => self
+                    .errors
+                    .push(AirError::ConstArgumentUnknown { file, span }),
             }
         }
     }

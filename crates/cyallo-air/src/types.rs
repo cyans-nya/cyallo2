@@ -349,6 +349,10 @@ pub struct TypeTable {
     /// What each `const` that is a value evaluated to, for the lowering.
     /// One the evaluator can't run yet has no entry.
     pub const_values: HashMap<DefId, Value>,
+    /// What each argument of a `const` parameter that isn't a type
+    /// evaluated to, by the argument. One that passes the caller's own
+    /// `const` parameter on has no entry: each instance has its own.
+    pub const_args: HashMap<(FileId, ExprId), Value>,
 }
 
 /// What a method call or an associated path resolved to.
@@ -771,6 +775,7 @@ pub fn build(
         trait_calls: HashMap::default(),
         const_values: HashMap::default(),
         written_values: HashMap::default(),
+        const_args: Vec::new(),
         eval_reported: HashSet::default(),
         marker_cache: HashMap::default(),
         marking: check::Marking::default(),
@@ -823,6 +828,7 @@ pub fn build(
     builder.record_sized(&cx);
     builder.check_type_args(&cx);
     // Last, so every type checking made is in the table.
+    builder.record_const_args();
     builder.record_counts();
     let table = builder.table;
     // The sweep runs backwards; report in source order.
@@ -881,6 +887,10 @@ struct Builder<'a> {
     const_values: HashMap<DefId, Option<value::Value>>,
     /// Values written as types' arguments and arrays' lengths, where known.
     written_values: HashMap<Written, Option<value::Value>>,
+    /// The arguments of `const` parameters found while checking, to
+    /// evaluate after: the argument, the routine it is written in, and the
+    /// parameter's type.
+    const_args: Vec<(FileId, ExprId, DefId, TyId)>,
     /// Where evaluation problems were reported, to report each once.
     eval_reported: HashSet<(FileId, u32, u32)>,
     /// Which types have which markers, for types with no variable.

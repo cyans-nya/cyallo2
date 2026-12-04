@@ -516,6 +516,14 @@ pub enum AirError {
         /// The fields left out, as `` `a`, `b` ``.
         names: String,
     },
+    /// An argument of a `const` parameter that can't be known while
+    /// checking.
+    ConstArgumentUnknown {
+        /// The file.
+        file: FileId,
+        /// The argument.
+        span: Span,
+    },
     /// An untyped integer `const` used where its value doesn't fit.
     ConstTooLarge {
         /// The file.
@@ -863,6 +871,7 @@ impl AirError {
             | Self::MissingFields { file, span, .. }
             | Self::LiteralTooLarge { file, span, .. }
             | Self::ConstTooLarge { file, span, .. }
+            | Self::ConstArgumentUnknown { file, span }
             | Self::UnfixedLiteral { file, span }
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
@@ -1090,6 +1099,10 @@ impl fmt::Display for AirError {
                 "`{name}` can't be deleted: `{ty}` guarantees it, so it always exists"
             ),
             Self::MissingFields { names, .. } => write!(f, "missing fields: {names}"),
+            Self::ConstArgumentUnknown { .. } => f.write_str(
+                "a `const` parameter's argument must be known while checking: \
+                 a literal, a `const`, arithmetic on them, or a `const` parameter on its own",
+            ),
             Self::ConstTooLarge { value, ty, .. } => {
                 write!(f, "this constant's value, {value}, doesn't fit in `{ty}`")
             }

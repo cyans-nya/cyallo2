@@ -285,6 +285,8 @@ pub enum Constant {
     Routine(DefId),
     /// A `const` item's value.
     Const(DefId),
+    /// An argument of a `const` parameter, as checking evaluated it.
+    ConstArg(FileId, ExprId),
     /// A `const` parameter or a generic value parameter, `N` in
     /// `[N: usize]`: known per instantiation, since MIR stays generic.
     Param {

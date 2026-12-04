@@ -288,3 +288,39 @@ fn a_pattern_out_of_its_type_s_range_is_reported() {
     let signed = "proc main() { let m: i8 = 0; match m { -128 => {} 127 => {} _ => {} } }";
     assert!(run_with(signed, Limits::default()).is_ok());
 }
+
+#[test]
+fn each_value_of_a_const_parameter_runs_its_own_instance() {
+    assert_eq!(
+        printed(
+            "const K = 5;
+             fn make(const N: usize) -> [N]u8 { [7u8; N] }
+             fn double(const N: usize) -> usize { N * 2 }
+             fn both(const N: usize) -> usize { double(N) + double(K + 1) }
+             fn signed(const N: i8) -> i8 { N }
+             proc main() {
+                 let a = make(K);
+                 debug::print(&a[4]);
+                 debug::print(\" \");
+                 debug::print(&both(10));
+                 debug::print(\" \");
+                 debug::print(&both(1));
+                 debug::print(\" \");
+                 debug::print(&signed(-3));
+             }"
+        ),
+        "7 32 14 -3"
+    );
+}
+
+#[test]
+fn a_const_parameter_takes_only_what_checking_knows() {
+    for source in [
+        "fn f(const N: usize) {} proc main() { let n: usize = 3; f(n); }",
+        "fn f(const N: usize) {} fn g(const N: usize) { f(N + 1) } proc main() { g(1); }",
+        "fn f(const N: u8) {} proc main() { f(200 + 100); }",
+    ] {
+        let ran = run_with(source, Limits::default());
+        assert!(ran.is_err(), "{source}: {ran:?}");
+    }
+}

@@ -15,7 +15,7 @@ use cyallo_mir::mir::{Callee, Constant, Operand, Place};
 use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
 use super::cty::{CTy, Subst};
-use super::instance::{Builtin, Native, Target};
+use super::instance::{Builtin, Native, Target, const_positions};
 use super::layout::{FAT_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
@@ -54,7 +54,7 @@ impl BodyLowerer<'_, '_> {
             .map(|a| operand_ty(types, &self.tys, a))
             .collect();
         let dest_ty = place_ty(types, &self.tys, dest).0;
-        let resolved = resolve(self.driver, callee, &arg_tys, &dest_ty)?;
+        let resolved = resolve(self.driver, callee, args, &self.subst, &arg_tys, &dest_ty)?;
         match resolved.target {
             Target::Body { def, subst } => self.call_body(def, subst, args, dest),
             Target::Builtin(builtin) => {
@@ -181,6 +181,13 @@ impl BodyLowerer<'_, '_> {
         dest: &Place,
     ) -> Result<(), Unlowered> {
         let types = self.types;
+        // A `const` argument made the instance; it isn't passed.
+        let consts = const_positions(types, def);
+        let args = args
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| consts.iter().all(|&(arg, _)| arg != *i))
+            .map(|(_, a)| a);
         // A native routine has no body; its stub takes what its signature
         // says.
         let signature = match self.driver.index.body_of.get(&def) {
@@ -204,7 +211,7 @@ impl BodyLowerer<'_, '_> {
         self.region_size = self.region_size.max(returns + params);
         self.scratch = returns + params;
         let mut at = window + returns;
-        for ((arg, pass), ty) in args.iter().zip(&passes[1..]).zip(&signature[1..]) {
+        for ((arg, pass), ty) in args.zip(&passes[1..]).zip(&signature[1..]) {
             match pass {
                 Pass::Regs(scalars) => {
                     let regs = Regs {

@@ -308,6 +308,7 @@ impl Printer<'_> {
             Constant::Lit { text, .. } => text.to_string(),
             Constant::Unit => "()".to_owned(),
             Constant::Routine(def) => def_name(self.program, *def),
+            Constant::ConstArg(..) => "const argument".to_owned(),
             Constant::Const(def) => format!("const {}", def_name(self.program, *def)),
             Constant::Param {
                 def,
