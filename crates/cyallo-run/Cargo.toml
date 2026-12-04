@@ -1,0 +1,12 @@
+[package]
+name = "cyallo-run"
+version = "0.1.0"
+edition = "2024"
+description = "Runs a checked program's `main` on the interpreter, for the command line and the playground."
+
+[dependencies]
+cyallo-air = { path = "../cyallo-air" }
+cyallo-bytecode = { path = "../cyallo-bytecode" }
+cyallo-hir = { path = "../cyallo-hir" }
+cyallo-interp = { path = "../cyallo-interp" }
+cyallo-mir = { path = "../cyallo-mir" }

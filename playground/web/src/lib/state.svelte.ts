@@ -1,7 +1,7 @@
 // Shared playground state: the source, the latest report, and what is
 // hovered or selected. Offsets in `hover` and `cursor` are byte offsets.
 
-import type { Analyzer, AstNode, Report } from "./analysis";
+import type { Analyzer, AstNode, Report, RunOutcome } from "./analysis";
 import { SourceMap, type ByteRange } from "./offsets";
 import { isOutputTab, type OutputTab, type TreeView } from "./output";
 import { ENTRIES, SAMPLES, type Entry } from "./sample";
@@ -65,10 +65,18 @@ function initialTab(): OutputTab {
 }
 
 /** Something that went wrong outside the report: the module did not load,
- *  or it failed while analysing. `cause` is what was thrown. */
+ *  or it failed while analysing or running. `cause` is what was thrown. */
 export type PlaygroundError =
   | { kind: "load"; cause: unknown }
-  | { kind: "analyze"; cause: unknown };
+  | { kind: "analyze"; cause: unknown }
+  | { kind: "run"; cause: unknown };
+
+/** The last run: what it did, how long it took, and the source it ran. */
+export interface LastRun {
+  outcome: RunOutcome;
+  millis: number;
+  source: string;
+}
 
 function initialState(): { entry: Entry; source: string } {
   const hash = new URLSearchParams(location.hash.slice(1));
@@ -93,6 +101,9 @@ class Playground {
   report = $state.raw<Report | null>(null);
   millis = $state(0);
   error = $state<PlaygroundError | null>(null);
+  /** The last time the Run button ran the source; runs happen only when
+   *  asked, since a program may take a while. */
+  lastRun = $state.raw<LastRun | null>(null);
   /** The output pane shown on the right. */
   tab = $state<OutputTab>(initialTab());
   /** Choices made inside the panes, kept while another pane is shown. */
@@ -164,6 +175,19 @@ class Playground {
       if (this.error?.kind === "analyze") this.error = null;
     } catch (cause) {
       this.error = { kind: "analyze", cause };
+    }
+  }
+
+  /** Runs `main` from the source, parsed as a whole file. */
+  runMain() {
+    if (!this.analyzer) return;
+    const source = this.source;
+    try {
+      const { outcome, millis } = this.analyzer.run(source);
+      this.lastRun = { outcome, millis, source };
+      if (this.error?.kind === "run") this.error = null;
+    } catch (cause) {
+      this.error = { kind: "run", cause };
     }
   }
 

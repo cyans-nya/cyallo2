@@ -6,6 +6,7 @@
   import AirView from '$lib/components/playground/AirView.svelte'
   import MirView from '$lib/components/playground/MirView.svelte'
   import BytecodeView from '$lib/components/playground/BytecodeView.svelte'
+  import RunView from '$lib/components/playground/RunView.svelte'
   import AstView from '$lib/components/playground/AstView.svelte'
   import Diagnostics from '$lib/components/playground/Diagnostics.svelte'
   import Editor from '$lib/components/playground/Editor.svelte'
@@ -36,6 +37,8 @@
         return `The WebAssembly module could not be loaded: ${error.cause}`
       case 'analyze':
         return `The compiler failed on this source: ${error.cause}`
+      case 'run':
+        return `The interpreter failed on this source: ${error.cause}`
     }
   }
 
@@ -92,6 +95,7 @@
             <Tabs.Content value="air" class="min-h-0 flex-1"><AirView /></Tabs.Content>
             <Tabs.Content value="mir" class="min-h-0 flex-1"><MirView /></Tabs.Content>
             <Tabs.Content value="bytecode" class="min-h-0 flex-1"><BytecodeView /></Tabs.Content>
+            <Tabs.Content value="run" class="min-h-0 flex-1"><RunView /></Tabs.Content>
             <Tabs.Content value="diagnostics" class="min-h-0 flex-1"><Diagnostics /></Tabs.Content>
             <Tabs.Content value="json" class="min-h-0 flex-1"><ReportJson /></Tabs.Content>
           {:else if playground.error?.kind === 'load'}

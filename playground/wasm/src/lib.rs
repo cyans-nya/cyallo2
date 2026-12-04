@@ -18,6 +18,7 @@ mod hir_tree;
 mod json;
 mod mir;
 mod report;
+mod run;
 mod tree;
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -61,13 +62,23 @@ pub extern "C" fn analyze(entry: u32) {
     b.input = input;
 }
 
-/// Address of the JSON report from the last [`analyze`].
+/// Runs `main` from the whole-file source in the input buffer and stores
+/// the outcome, as JSON, in the output buffer (see `run.rs`).
+#[unsafe(no_mangle)]
+pub extern "C" fn run() {
+    let mut b = buffers();
+    let input = std::mem::take(&mut b.input);
+    b.output = run::run_source(&input, run::WORK_LIMIT).into_bytes();
+    b.input = input;
+}
+
+/// Address of the JSON output from the last [`analyze`] or [`run`].
 #[unsafe(no_mangle)]
 pub extern "C" fn output_ptr() -> *const u8 {
     buffers().output.as_ptr()
 }
 
-/// Length in bytes of the JSON report from the last [`analyze`].
+/// Length in bytes of the JSON output from the last [`analyze`] or [`run`].
 #[unsafe(no_mangle)]
 pub extern "C" fn output_len() -> usize {
     buffers().output.len()

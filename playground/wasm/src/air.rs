@@ -9,8 +9,8 @@
 use cyallo_air::lang::ALL;
 use cyallo_air::resolve::item_name;
 use cyallo_air::{
-    Analysis, DefId, FileId, LangTarget, MemoryLoader, Options, Program, Res, analyze, describe,
-    load_with_core,
+    Analysis, ComponentId, DefId, FileId, LangTarget, MemoryLoader, Options, Program, Res, analyze,
+    describe, load_with_core,
 };
 use cyallo_lexer::Span;
 
@@ -20,8 +20,9 @@ use crate::report::MAX_TREE_HEIGHT;
 /// The path the source is loaded under.
 const ENTRY: &str = "main.ya";
 
-/// Writes the `air`, `mir` and `bytecode` objects for a whole-file source.
-pub fn write_air(j: &mut Json, source: &[u8]) {
+/// Loads a whole-file source with `core` and analyses it: the program,
+/// and its component with the analysis if the entry loaded.
+pub(crate) fn load(source: &[u8]) -> (Program, Option<(ComponentId, Analysis)>) {
     let loader = MemoryLoader::new().file(ENTRY, source.to_vec());
     let options = Options {
         max_tree_height: MAX_TREE_HEIGHT,
@@ -30,7 +31,13 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
     let (program, root) = load_with_core(&loader, ENTRY, options);
     // On WebAssembly no thread is started, so `analyze` cannot fail there.
     let analysed = root.and_then(|root| Some((root, analyze(&program).ok()?)));
-    let Some((root, analysis)) = analysed else {
+    (program, analysed)
+}
+
+/// Writes the `air`, `mir` and `bytecode` objects for a whole-file source.
+pub fn write_air(j: &mut Json, source: &[u8]) {
+    let (program, analysed) = load(source);
+    let Some((component, analysis)) = analysed else {
         j.key("air");
         j.null();
         j.key("mir");
@@ -39,7 +46,7 @@ pub fn write_air(j: &mut Json, source: &[u8]) {
         j.null();
         return;
     };
-    let entry = program.module(program.component(root).root).file;
+    let entry = program.module(program.component(component).root).file;
     let view = View {
         program: &program,
         analysis: &analysis,

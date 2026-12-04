@@ -83,6 +83,21 @@ fn loops_charge_the_budget() {
 }
 
 #[test]
+fn a_work_limit_stops_a_run_that_goes_on() {
+    let source = "fn spin() -> i64 { let mut i: i64 = 0; loop { i = i & 7; } }";
+    let (_, lowered) = lowered(source);
+    let spin = lowered.module.function("spin").expect("lowered");
+    let limit = 50;
+    let mut vm = Vm::new(&lowered.module)
+        .expect("the bytecode verifies")
+        .with_work_limit(limit);
+    assert_eq!(vm.call(spin, &[]), Err(Trap::WorkLimit));
+    assert_eq!(vm.stats.interrupts, limit + 1);
+    // The limit is per call.
+    assert_eq!(vm.call(spin, &[]), Err(Trap::WorkLimit));
+}
+
+#[test]
 fn tuples_and_records_split_into_registers() {
     let source = "const Point = record { x: i32, y: i32 };
                   fn swap(p: (i64, bool)) -> (bool, i64) { (p.1, p.0) }

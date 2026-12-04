@@ -10,6 +10,7 @@ export const OUTPUT_TABS = [
   { value: "air", label: "AIR" },
   { value: "mir", label: "MIR" },
   { value: "bytecode", label: "Bytecode" },
+  { value: "run", label: "Run" },
   { value: "diagnostics", label: "Diagnostics" },
   { value: "json", label: "JSON" },
 ] as const;

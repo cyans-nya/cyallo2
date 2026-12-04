@@ -155,17 +155,37 @@ export interface Report {
   error: string | null;
 }
 
+/** What running a whole file's `main` did (`playground/wasm/src/run.rs`). */
+export interface RunOutcome {
+  /** `returned`: `main` returned; `stopped`: a trap, or the work limit;
+   *  `not_run`: the program has errors, has no `main`, or uses what isn't
+   *  lowered yet. */
+  status: "returned" | "stopped" | "not_run";
+  /** What `main` returned, as Cyallo writes it: `()`, `42`, `true`. Null
+   *  when it returned a type not shown yet, or didn't return. */
+  value: string | null;
+  /** The type `main` returned when its value isn't shown yet. */
+  type: string | null;
+  /** Why it didn't run or stopped. */
+  message: string | null;
+  /** How many times a budget ran out: a measure of the work done. */
+  interrupts: number | null;
+}
+
 interface Exports {
   memory: WebAssembly.Memory;
   input_buffer(len: number): number;
   analyze(entry: number): void;
+  run(): void;
   output_ptr(): number;
   output_len(): number;
 }
 
-/** The loaded module, with one method: analyze a source text. */
+/** The loaded module: analyze a source text, or run it. */
 export interface Analyzer {
   analyze(source: string, entry: Entry): { report: Report; millis: number };
+  /** Runs `main` from a whole-file source, within a work limit. */
+  run(source: string): { outcome: RunOutcome; millis: number };
 }
 
 export async function loadAnalyzer(): Promise<Analyzer> {
@@ -173,18 +193,27 @@ export async function loadAnalyzer(): Promise<Analyzer> {
   const wasm = instance.exports as unknown as Exports;
   const encoder = new TextEncoder();
   const decoder = new TextDecoder();
+  /** Writes `source` into the input buffer, calls `call`, and gives the
+   *  JSON it wrote and how long it took. */
+  function exchange(source: string, call: () => void): { json: unknown; millis: number } {
+    const bytes = encoder.encode(source);
+    const t0 = performance.now();
+    const ptr = wasm.input_buffer(bytes.length);
+    // `memory.buffer` must be read after the call: it can grow inside it.
+    new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
+    call();
+    const out = new Uint8Array(wasm.memory.buffer, wasm.output_ptr(), wasm.output_len());
+    const millis = performance.now() - t0;
+    return { json: JSON.parse(decoder.decode(out)), millis };
+  }
   return {
     analyze(source: string, entry: Entry) {
-      const bytes = encoder.encode(source);
-      const t0 = performance.now();
-      const ptr = wasm.input_buffer(bytes.length);
-      // `memory.buffer` must be read after the call: it can grow inside it.
-      new Uint8Array(wasm.memory.buffer, ptr, bytes.length).set(bytes);
-      wasm.analyze(ENTRY_CODE[entry]);
-      const out = new Uint8Array(wasm.memory.buffer, wasm.output_ptr(), wasm.output_len());
-      const millis = performance.now() - t0;
-      const report = JSON.parse(decoder.decode(out)) as Report;
-      return { report, millis };
+      const { json, millis } = exchange(source, () => wasm.analyze(ENTRY_CODE[entry]));
+      return { report: json as Report, millis };
+    },
+    run(source: string) {
+      const { json, millis } = exchange(source, () => wasm.run());
+      return { outcome: json as RunOutcome, millis };
     },
   };
 }

@@ -3,6 +3,7 @@
 mod check;
 mod diagnostics;
 mod pretty;
+mod run;
 #[cfg(test)]
 mod test_sources;
 
@@ -39,6 +40,9 @@ const EXIT_PROBLEMS: u8 = 1;
 /// Exit status when a file could not be read or the output not written.
 const EXIT_IO_FAILURE: u8 = 2;
 
+/// Exit status when a program stopped with a trap.
+const EXIT_TRAPPED: u8 = 3;
+
 #[derive(Parser)]
 #[command(name = "cyallo", version, about = "The Cyallo language tools")]
 struct Cli {
@@ -61,6 +65,15 @@ enum Command {
     Check {
         /// A file or folder of the component to check: the nearest folder
         /// above it with a `cyallo.toml`, or the file alone if there is none.
+        file: PathBuf,
+        /// When to use colors.
+        #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
+        color: ColorChoice,
+    },
+    /// Check a program and, if it has no problems, run `main` from its entry
+    /// file on the interpreter and print what it returns.
+    Run {
+        /// A file or folder of the component to run, as for `check`.
         file: PathBuf,
         /// When to use colors.
         #[arg(long, value_enum, default_value_t = ColorChoice::Auto)]
@@ -155,6 +168,8 @@ enum Outcome {
     Clean,
     /// The source has problems, which were listed on stderr.
     HasProblems,
+    /// The program stopped with a trap, which was reported on stderr.
+    Trapped,
 }
 
 /// The number above zero written in `value`, if it is one.
@@ -190,6 +205,7 @@ fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
     match command {
         Command::Pretty { file, color } => pretty(&file, color),
         Command::Check { file, color } => check(&file, color, options),
+        Command::Run { file, color } => run_program(&file, color, options),
         Command::Lsp => lsp(options),
     }
 }
@@ -211,6 +227,7 @@ fn main() -> ExitCode {
     match result {
         Ok(Outcome::Clean) => ExitCode::SUCCESS,
         Ok(Outcome::HasProblems) => ExitCode::from(EXIT_PROBLEMS),
+        Ok(Outcome::Trapped) => ExitCode::from(EXIT_TRAPPED),
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::from(EXIT_IO_FAILURE)
@@ -236,6 +253,27 @@ fn check(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, C
     } else {
         Outcome::HasProblems
     })
+}
+
+/// `cyallo run`: reports the program's problems on stderr as `check` does
+/// and, if there are none, runs it and prints what `main` returns on
+/// stdout.
+fn run_program(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, CliError> {
+    // As for `check`: an entry file that can't be read is an I/O failure.
+    std::fs::read(file).map_err(|source| CliError::Read {
+        path: file.to_path_buf(),
+        source,
+    })?;
+    let stderr_color = color.enabled(io::stderr().is_terminal());
+    let mut stdout = io::stdout().lock();
+    let mut stderr = io::stderr().lock();
+    Ok(
+        match run::run(file, stderr_color, &mut stdout, &mut stderr, options)? {
+            run::RunOutcome::Returned => Outcome::Clean,
+            run::RunOutcome::NotRun => Outcome::HasProblems,
+            run::RunOutcome::Stopped => Outcome::Trapped,
+        },
+    )
 }
 
 /// `cyallo lsp`: serves an editor over standard input and output. Standard

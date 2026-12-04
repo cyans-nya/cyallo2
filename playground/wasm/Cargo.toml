@@ -15,6 +15,7 @@ cyallo-hir = { path = "../../crates/cyallo-hir" }
 cyallo-lexer = { path = "../../crates/cyallo-lexer" }
 cyallo-mir = { path = "../../crates/cyallo-mir" }
 cyallo-parser = { path = "../../crates/cyallo-parser" }
+cyallo-run = { path = "../../crates/cyallo-run" }
 
 [profile.release]
 lto = true

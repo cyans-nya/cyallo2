@@ -19,6 +19,7 @@ cyallo-lexer = { path = "crates/cyallo-lexer" }
 cyallo-parser = { path = "crates/cyallo-parser" }
 cyallo-lsp = { path = "crates/cyallo-lsp" }
 cyallo-manifest = { path = "crates/cyallo-manifest" }
+cyallo-run = { path = "crates/cyallo-run" }
 mimalloc = "0.1.52"
 oxc_diagnostics = "0.160.0"
 

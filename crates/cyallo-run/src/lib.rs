@@ -1,0 +1,214 @@
+//! Running a program: what `cyallo run` and the playground's Run button do.
+//!
+//! A program runs from `main`, which the host requires to be a plain `proc`
+//! with no parameters, found in the component's root module, imports
+//! included (the design note's "Entry points"). The program must check
+//! first: MIR is built only from a checked program. Then `main`'s file is
+//! lowered to bytecode with every instance it calls, and `main` is called
+//! on the interpreter (Q39).
+//!
+//! There is no I/O yet, so what a run shows is what `main` returns: nothing
+//! for `()`, a primitive's value, and the type of anything else, which
+//! isn't shown yet.
+
+use std::fmt;
+
+use cyallo_air::types::TyKind;
+use cyallo_air::{Analysis, ComponentId, Program, Res, ThreadError};
+use cyallo_bytecode::VerifyError;
+use cyallo_bytecode::lower::{LowerError, Scalar, Unlowered, lower};
+use cyallo_hir::hir::RoutineKind;
+use cyallo_interp::{DEFAULT_STACK_REGISTERS, Trap, Vm};
+use cyallo_mir::BuildError;
+
+/// The routine a program runs from.
+pub const MAIN: &str = "main";
+
+/// How far a run may go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// How many registers the interpreter's stack may hold.
+    pub stack_registers: usize,
+    /// How many times budgets may run out, which bounds the work done
+    /// ([`Vm::with_work_limit`]).
+    pub work: u64,
+}
+
+impl Default for Limits {
+    /// The interpreter's stack limit, and no work limit.
+    fn default() -> Self {
+        Self {
+            stack_registers: DEFAULT_STACK_REGISTERS,
+            work: u64::MAX,
+        }
+    }
+}
+
+/// A run that returned.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ran {
+    /// What `main` returned.
+    pub result: Returned,
+    /// How many times a budget ran out: a measure of the work done.
+    pub interrupts: u64,
+}
+
+/// What `main` returned, as a run shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Returned {
+    /// `()`.
+    Unit,
+    /// A primitive's value, as Cyallo writes it: `42`, `true`, `'a'`.
+    Value(String),
+    /// A value of a type not shown yet, named.
+    Unshown { ty: String },
+}
+
+/// Why a program didn't run, or stopped.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunError {
+    /// The program has errors to fix first.
+    Unchecked { errors: usize },
+    /// A thread to build MIR on couldn't be started.
+    Thread(ThreadError),
+    /// The root module has no `main`, or two `*` imports give it.
+    NoMain,
+    /// `main` is something other than a plain `proc` with no parameters.
+    BadMain,
+    /// `main`, or what it calls, isn't lowered to bytecode yet. Each error
+    /// is one step from `main` down to what stopped it.
+    NotLowered(Vec<LowerError>),
+    /// The bytecode doesn't verify: a bug in lowering.
+    Verify(VerifyError),
+    /// The run stopped.
+    Trap(Trap),
+}
+
+impl From<BuildError> for RunError {
+    fn from(error: BuildError) -> Self {
+        match error {
+            BuildError::Unchecked { errors } => Self::Unchecked { errors },
+            BuildError::Thread(error) => Self::Thread(error),
+        }
+    }
+}
+
+impl fmt::Display for RunError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unchecked { errors: 1 } => {
+                f.write_str("not run: the program has an error to fix first")
+            }
+            Self::Unchecked { errors } => {
+                write!(f, "not run: the program has {errors} errors to fix first")
+            }
+            Self::Thread(error) => write!(f, "{error}"),
+            Self::NoMain => write!(f, "nothing to run: the root module has no `{MAIN}`"),
+            Self::BadMain => write!(
+                f,
+                "`{MAIN}` can't be run: it must be a `proc` with no parameters"
+            ),
+            Self::NotLowered(errors) => {
+                write!(f, "`{MAIN}` can't be run yet")?;
+                for error in errors {
+                    write!(f, "\n  {error}")?;
+                }
+                Ok(())
+            }
+            Self::Verify(error) => write!(f, "the bytecode doesn't verify: {error}"),
+            Self::Trap(trap) => write!(f, "the run stopped: {trap}"),
+        }
+    }
+}
+
+/// Runs `main` from `component` of `program` within `limits`.
+pub fn run(
+    program: &Program,
+    analysis: &Analysis,
+    component: ComponentId,
+    limits: Limits,
+) -> Result<Ran, RunError> {
+    // First whether the program checks, which says more than a missing
+    // `main` when both are so.
+    let mir = cyallo_mir::build(program, analysis)?;
+    let root = analysis.scopes.module(program.component(component).root);
+    let main = match program.intern(MAIN).and_then(|name| root.get(name)) {
+        Some(Res::Def(def)) => def,
+        Some(_) => return Err(RunError::BadMain),
+        None => return Err(RunError::NoMain),
+    };
+    let sig = analysis
+        .types
+        .routines
+        .get(&main)
+        .ok_or(RunError::BadMain)?;
+    if sig.kind != RoutineKind::Proc || !sig.params.is_empty() || !sig.generics.is_empty() {
+        return Err(RunError::BadMain);
+    }
+    let lowered = lower(program, analysis, &mir, Some(&[main.file]));
+    let Some(function) = lowered.routines.iter().position(|&def| def == main) else {
+        return Err(RunError::NotLowered(why_not_lowered(&lowered.errors, MAIN)));
+    };
+    let function = u32::try_from(function).unwrap_or(u32::MAX);
+    let mut vm = Vm::new(&lowered.module)
+        .map_err(RunError::Verify)?
+        .with_stack_limit(limits.stack_registers)
+        .with_work_limit(limits.work);
+    let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
+    let result = match analysis.types.kind(sig.ret) {
+        TyKind::Tuple(items) if items.is_empty() => Returned::Unit,
+        TyKind::Prim(prim) => match (Scalar::of(*prim), registers.first()) {
+            (Some(scalar), Some(&bits)) => Returned::Value(show(scalar, bits)),
+            _ => unshown(program, analysis, sig.ret),
+        },
+        _ => unshown(program, analysis, sig.ret),
+    };
+    Ok(Ran {
+        result,
+        interrupts: vm.stats.interrupts,
+    })
+}
+
+/// The errors from `routine` down to what stopped it: an instance that
+/// isn't lowered because one it calls isn't is followed to that one.
+fn why_not_lowered(errors: &[LowerError], routine: &str) -> Vec<LowerError> {
+    let mut chain = Vec::new();
+    let mut name = routine;
+    // An instance is reported once, so the chain ends; the bound guards
+    // against a cycle all the same.
+    while chain.len() < errors.len() {
+        let Some(error) = errors.iter().find(|e| e.routine == name) else {
+            break;
+        };
+        chain.push(error.clone());
+        match &error.what {
+            Unlowered::Call(callee) => name = callee,
+            _ => break,
+        }
+    }
+    chain
+}
+
+/// A result of type `ty` that isn't shown yet.
+fn unshown(program: &Program, analysis: &Analysis, ty: cyallo_air::types::TyId) -> Returned {
+    Returned::Unshown {
+        ty: analysis.types.display(program, ty),
+    }
+}
+
+/// A register holding a `scalar`, as Cyallo writes the value.
+fn show(scalar: Scalar, bits: u64) -> String {
+    let bits = scalar.normalize(bits);
+    match scalar {
+        Scalar::Bool => (bits != 0).to_string(),
+        Scalar::Char => match u32::try_from(bits).ok().and_then(char::from_u32) {
+            Some(c) => format!("{c:?}"),
+            None => format!("{bits:#x}"),
+        },
+        // A float is shown with its point, `2.0`, as Rust's `Debug` does.
+        Scalar::F32 => format!("{:?}", f32::from_bits(bits as u32)),
+        Scalar::F64 => format!("{:?}", f64::from_bits(bits)),
+        s if s.signed() => (bits.cast_signed()).to_string(),
+        _ => bits.to_string(),
+    }
+}

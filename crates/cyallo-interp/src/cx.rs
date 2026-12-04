@@ -49,6 +49,8 @@ pub(crate) struct Cx<'m> {
     frames: Vec<Frame>,
     budgets: Box<[i64]>,
     limit: usize,
+    /// How many interrupts the run may take.
+    work_limit: u64,
     /// How many times a budget ran out.
     pub(crate) interrupts: u64,
 }
@@ -74,7 +76,13 @@ pub(crate) struct Parts {
 
 impl<'m> Cx<'m> {
     /// The state for running `function` of `module`, from the VM's parts.
-    pub(crate) fn new(module: &'m Module, function: u32, parts: Parts, limit: usize) -> Self {
+    pub(crate) fn new(
+        module: &'m Module,
+        function: u32,
+        parts: Parts,
+        limit: usize,
+        work_limit: u64,
+    ) -> Self {
         let Parts {
             stack,
             mut frames,
@@ -89,6 +97,7 @@ impl<'m> Cx<'m> {
             frames,
             budgets,
             limit,
+            work_limit,
             interrupts: 0,
         }
     }
@@ -214,7 +223,8 @@ impl<'m> Cx<'m> {
     /// The budget's slow path, as V8's: the stack check, and later the
     /// safepoint poll and a request to tier up. With no JIT yet, it counts
     /// and refills. Frames are checked here, not on every call: a call
-    /// whose callee takes no registers grows no stack, only frames.
+    /// whose callee takes no registers grows no stack, only frames. So is
+    /// the work limit, which is how a host stops a run that goes on.
     #[cold]
     #[inline(never)]
     fn interrupt(&mut self) -> Result<(), Trap> {
@@ -222,6 +232,9 @@ impl<'m> Cx<'m> {
         self.budgets[self.current as usize] = full_budget(self.function);
         if self.frames.len() >= self.limit {
             return Err(Trap::StackOverflow);
+        }
+        if self.interrupts > self.work_limit {
+            return Err(Trap::WorkLimit);
         }
         Ok(())
     }

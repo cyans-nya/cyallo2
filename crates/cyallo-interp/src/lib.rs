@@ -61,6 +61,8 @@ pub enum Trap {
     Arguments,
     /// A `load` or `store` through an address outside the stack.
     BadAddress,
+    /// The run went past its work limit ([`Vm::with_work_limit`]).
+    WorkLimit,
 }
 
 impl fmt::Display for Trap {
@@ -74,6 +76,7 @@ impl fmt::Display for Trap {
             Self::StackOverflow => "the register stack overflowed",
             Self::Arguments => "the call was given the wrong number of arguments",
             Self::BadAddress => "a load or store went outside the stack",
+            Self::WorkLimit => "the run went past its work limit",
         })
     }
 }
@@ -95,6 +98,7 @@ pub struct Vm<'m> {
     /// The register stack, the frames and the budgets, lent to each run.
     parts: Parts,
     limit: usize,
+    work_limit: u64,
     /// What it counted.
     pub stats: Stats,
 }
@@ -111,6 +115,7 @@ impl<'m> Vm<'m> {
                 budgets: module.functions.iter().map(full_budget).collect(),
             },
             limit: DEFAULT_STACK_REGISTERS,
+            work_limit: u64::MAX,
             stats: Stats::default(),
         })
     }
@@ -118,6 +123,15 @@ impl<'m> Vm<'m> {
     /// Sets how many registers the stack may hold.
     pub fn with_stack_limit(mut self, registers: usize) -> Self {
         self.limit = registers;
+        self
+    }
+
+    /// Stops each call with [`Trap::WorkLimit`] once budgets have run out
+    /// `interrupts` times in it. A budget is a function's size times
+    /// [`BUDGET_FACTOR`], so this bounds the work a call does, checked on
+    /// the slow path only, where V8 checks for a request to stop.
+    pub fn with_work_limit(mut self, interrupts: u64) -> Self {
+        self.work_limit = interrupts;
         self
     }
 
@@ -130,7 +144,7 @@ impl<'m> Vm<'m> {
         }
         let returns = f.returns as usize;
         let parts = std::mem::take(&mut self.parts);
-        let mut cx = Cx::new(self.module, function, parts, self.limit);
+        let mut cx = Cx::new(self.module, function, parts, self.limit, self.work_limit);
         let result = run(&mut cx, args);
         let out = cx.stack[..returns].to_vec();
         self.stats.interrupts += cx.interrupts;

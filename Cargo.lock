@@ -343,6 +343,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyallo-run"
+version = "0.1.0"
+dependencies = [
+ "cyallo-air",
+ "cyallo-bytecode",
+ "cyallo-hir",
+ "cyallo-interp",
+ "cyallo-mir",
+]
+
+[[package]]
 name = "cyallo2"
 version = "0.1.0"
 dependencies = [
@@ -354,6 +365,7 @@ dependencies = [
  "cyallo-lsp",
  "cyallo-manifest",
  "cyallo-parser",
+ "cyallo-run",
  "mimalloc",
  "oxc_diagnostics",
  "proptest",

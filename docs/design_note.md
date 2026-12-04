@@ -52,6 +52,8 @@ Cyallo is a *semi-dynamic* language. The syntax is like Rust's, but the language
 
 **The AIR crate knows no `main`.** What an entry point must be is the host's to require: for `main`, a plain `proc` with no type parameters.
 
+*Built so far:* `cyallo run` and the playground's Run tab are the first hosts, through the `cyallo-run` crate. They look `main` up in the component's root module, imports included, require a plain `proc` with no parameters, and run it on the interpreter, showing what it returns, since there is no I/O yet. Unlike steps 1 to 3, they check the whole component first, as `cyallo check` does, and run only if it has no problem anywhere: MIR is built for the whole program at once, so analysing only what `main` reaches waits until MIR can be built per declaration.
+
 ## Values and memory
 
 Two questions are independent of each other:

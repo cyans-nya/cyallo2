@@ -38,6 +38,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "cyallo-interp"
+version = "0.1.0"
+dependencies = [
+ "cyallo-bytecode",
+]
+
+[[package]]
 name = "cyallo-lexer"
 version = "0.1.0"
 dependencies = [
@@ -71,6 +78,18 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-mir",
  "cyallo-parser",
+ "cyallo-run",
+]
+
+[[package]]
+name = "cyallo-run"
+version = "0.1.0"
+dependencies = [
+ "cyallo-air",
+ "cyallo-bytecode",
+ "cyallo-hir",
+ "cyallo-interp",
+ "cyallo-mir",
 ]
 
 [[package]]

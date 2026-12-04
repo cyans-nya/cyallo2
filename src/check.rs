@@ -1,13 +1,13 @@
 //! `cyallo check`: loads a component from disk with `core` and what its
 //! manifest imports, checks every declaration in it, and reports every
 //! problem from every stage. It runs nothing, so it asks nothing about
-//! `main`.
+//! `main`. `cyallo run` loads and reports the same way.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use cyallo_air::{FileId, Options, ThreadError, analyze};
+use cyallo_air::{Analysis, FileId, Options, ThreadError, analyze};
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Span, lex};
 use cyallo_manifest::{Disk, Loaded, load, locate};
@@ -57,16 +57,83 @@ pub fn check(
     err: &mut dyn Write,
     options: Options,
 ) -> Result<Checked, CheckError> {
+    let Some(Analyzed { loaded, analysis }) = load_and_analyze(path, err, options)? else {
+        writeln!(out, "0 files checked: 1 problem")?;
+        return Ok(Checked { problems: 1 });
+    };
+    let Reported { problems, warnings } = report(&loaded, analysis.as_ref(), color, err)?;
+    let (program, component) = (&loaded.program, loaded.component);
+
+    // The program's own files; `core` is checked too, but not counted.
+    let files = (0..program.files.len())
+        .filter(|&i| {
+            let id = FileId(u32::try_from(i).unwrap_or(u32::MAX));
+            program
+                .modules
+                .iter()
+                .any(|m| m.file == id && Some(m.component) == component)
+        })
+        .count();
+    let counted = match problems {
+        0 => "no problems".to_owned(),
+        n => format!("{n} {}", plural(n, "problem", "problems")),
+    };
+    let warned = match warnings {
+        0 => String::new(),
+        n => format!(", {n} {}", plural(n, "warning", "warnings")),
+    };
+    writeln!(
+        out,
+        "{files} {} checked: {counted}{warned}",
+        plural(files, "file", "files")
+    )?;
+    Ok(Checked { problems })
+}
+
+/// A component loaded from disk, and its analysis if its entry file could
+/// be read.
+pub struct Analyzed {
+    pub loaded: Loaded,
+    pub analysis: Option<Analysis>,
+}
+
+/// Loads and analyzes the component `path` belongs to, as [`check`] says.
+/// `None` if there is no component to load, which is reported to `err`.
+pub fn load_and_analyze(
+    path: &Path,
+    err: &mut dyn Write,
+    options: Options,
+) -> Result<Option<Analyzed>, CheckError> {
     let root = match locate(path, &Disk) {
         Ok(root) => root,
         Err(problem) => {
             writeln!(err, "error: {}: {}", problem.path.display(), problem.error)?;
-            writeln!(out, "0 files checked: 1 problem")?;
-            return Ok(Checked { problems: 1 });
+            return Ok(None);
         }
     };
     let loaded = load(&root, &Disk, options);
-    let (program, component) = (&loaded.program, loaded.component);
+    let analysis = loaded
+        .component
+        .map(|_| analyze(&loaded.program))
+        .transpose()
+        .map_err(CheckError::Thread)?;
+    Ok(Some(Analyzed { loaded, analysis }))
+}
+
+/// How many problems and warnings [`report`] wrote.
+pub struct Reported {
+    pub problems: usize,
+    pub warnings: usize,
+}
+
+/// Reports every problem of every stage, and every warning, to `err`.
+pub fn report(
+    loaded: &Loaded,
+    analysis: Option<&Analysis>,
+    color: bool,
+    err: &mut dyn Write,
+) -> Result<Reported, CheckError> {
+    let program = &loaded.program;
     let mut found = Vec::new();
     for problem in &loaded.problems {
         found.push(Found {
@@ -105,10 +172,6 @@ pub fn check(
             });
         }
     }
-    let analysis = component
-        .map(|_| analyze(program))
-        .transpose()
-        .map_err(CheckError::Thread)?;
     let air_errors = program
         .errors
         .iter()
@@ -134,7 +197,7 @@ pub fn check(
                 let shown = prepared.entry(file).or_insert_with(|| {
                     let source = &program.file(file).source;
                     let spans = highlight(&lex(source, &program.interner));
-                    let name = shown_name(&loaded, file);
+                    let name = shown_name(loaded, file);
                     ShownSource::new(name, source.bytes(), &spans, color)
                 });
                 render_report(
@@ -152,33 +215,11 @@ pub fn check(
         };
         writeln!(err, "{report}")?;
     }
-
-    // The program's own files; `core` is checked too, but not counted.
-    let files = (0..program.files.len())
-        .filter(|&i| {
-            let id = FileId(u32::try_from(i).unwrap_or(u32::MAX));
-            program
-                .modules
-                .iter()
-                .any(|m| m.file == id && Some(m.component) == component)
-        })
-        .count();
     let warnings = found.iter().filter(|problem| problem.warning).count();
-    let problems = found.len() - warnings;
-    let counted = match problems {
-        0 => "no problems".to_owned(),
-        n => format!("{n} {}", plural(n, "problem", "problems")),
-    };
-    let warned = match warnings {
-        0 => String::new(),
-        n => format!(", {n} {}", plural(n, "warning", "warnings")),
-    };
-    writeln!(
-        out,
-        "{files} {} checked: {counted}{warned}",
-        plural(files, "file", "files")
-    )?;
-    Ok(Checked { problems })
+    Ok(Reported {
+        problems: found.len() - warnings,
+        warnings,
+    })
 }
 
 /// The name a file is shown under: its path on disk, or `<core>/path` for
