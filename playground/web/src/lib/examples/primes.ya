@@ -16,16 +16,16 @@ fn is_prime(n: u64) -> bool {
 }
 
 /// The sieve of Eratosthenes: cross out every multiple of each prime.
-proc sieve() {
-    let mut composite: [200]bool = [false; 200];
+proc sieve(const N: usize) {
+    let mut composite: [N]bool = [false; N];
     let mut count: usize = 0;
-    for n in 2..200 {
+    for n in 2..N {
         if !composite[n] {
             debug::print(&n);
             debug::print(" ");
             count += 1;
             let mut multiple = n * n;
-            while multiple < 200 {
+            while multiple < N {
                 composite[multiple] = true;
                 multiple += n;
             }
@@ -33,17 +33,19 @@ proc sieve() {
     }
     debug::print("\n");
     debug::print(&count);
-    debug::println(" primes below 200");
+    debug::print(" primes below ");
+    debug::println(&N);
 }
 
 proc main() {
+    const N: usize = 2000;
     debug::println("By trial division:");
-    for n in 2..=100u64 {
+    for n in 2..=N as u64 {
         if is_prime(n) {
             debug::print(&n);
             debug::print(" ");
         }
     }
     debug::println("\n\nBy sieve:");
-    sieve();
+    sieve(N);
 }
