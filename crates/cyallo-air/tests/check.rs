@@ -793,6 +793,7 @@ fn the_review_findings_stay_fixed() {
         assert_eq!(
             found,
             [
+                "`&i32`: a reference in a field needs a named lifetime: give the type one, as `fn S('a) -> type { record { r: &'a T } }`",
                 "`needs`: `A` doesn't implement `Owned`, which `T` requires here",
                 "`needs`: `B` doesn't implement `Owned`, which `T` requires here",
             ],

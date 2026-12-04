@@ -447,9 +447,9 @@ fn a_named_constraint_bounds_parameters() {
 fn references_know_whether_their_target_is_sized() {
     let (program, analysis) = check(
         "const Point = record { x: i32, y: i32 };
-         const Shown = record { name: &utf8 };
+         fn Shown('a) -> type { record { name: &'a utf8 } }
          use core::vec::Vec;
-         fn f(a: &i32, b: &utf8, c: &[]i32, d: &Point, e: &Shown, g: &Vec(i32), h: &[4]u8) {}",
+         fn f['a](a: &i32, b: &utf8, c: &[]i32, d: &Point, e: &Shown('a), g: &Vec(i32), h: &[4]u8) {}",
     );
     assert_eq!(errors(&program, &analysis), Vec::<String>::new());
     let sized = |text: &str| {
@@ -466,7 +466,27 @@ fn references_know_whether_their_target_is_sized() {
     assert!(!sized("utf8"));
     assert!(!sized("[]i32"));
     assert!(sized("Point"));
-    assert!(sized("Shown"));
+    assert!(sized("Shown('a)"));
     assert!(sized("Vec(i32)"));
     assert!(sized("[4]u8"));
+}
+
+#[test]
+fn a_reference_in_a_field_names_its_lifetime() {
+    // Q33.3: elision is for signatures only, so a field's reference is
+    // reported when elided or `'_`, in a named type and in one a `fn`
+    // builds.
+    let (program, analysis) = check(
+        "const S = record { r: &i32 };
+         fn E() -> type { enum { A: (i32, &'_ i32) } }
+         fn P('a) -> type { record { r: &'a i32, f: proc(&i32) -> &i32 } }",
+    );
+    let message = "a reference in a field needs a named lifetime: give the type one, as `fn S('a) -> type { record { r: &'a T } }`";
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`&i32`: {message}"),
+            format!("`&'_ i32`: {message}")
+        ]
+    );
 }

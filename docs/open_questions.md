@@ -331,7 +331,7 @@ Lifetimes exist (Q32), and S16 is settled with them.
 
 1. **References and declarations.** Decided: `&'a T` and `&'a mut T`, as in Rust. An ordinary routine or `impl` declares its lifetimes in the brackets with its inferred parameters, with outlives bounds there too: `fn first['a, T](xs: &'a List(T)) -> &'a T`, `['a, 'b: 'a, T: Ord]`, `impl['a] ..`. *Not yet:* a type bound on a lifetime, `T: 'a`.
 2. **A type-building `fn` that holds a reference.** Decided: the lifetime is an ordinary parameter, written bare: `fn Parser('a, const T: type) -> type`, used as `Parser('a, i32)`.
-3. **Elision.** Decided: Rust's three rules in signatures, and `'_` for an anonymous lifetime.
+3. **Elision.** Decided: Rust's three rules in signatures, and `'_` for an anonymous lifetime. A reference in a field names its lifetime, elided or `'_` being an error, as in Rust; a `fn` or `proc` type in a field is the exception (Q45.5).
 4. **`'static`.** Decided: there is none. `T: Owned`, a computed marker for values that hold no references, replaces Rust's `T: 'static`.
 
 ### Q34. Mutation through `gc` and `rc`, and sharing between tasks

@@ -31,6 +31,7 @@ use crate::resolve::Resolution;
 
 mod check;
 mod eval;
+mod fields;
 mod value;
 
 use eval::children as eval_children;
@@ -807,6 +808,7 @@ pub fn build(
                 builder.ty(file, ty);
             }
         }
+        fields::unnamed_lifetimes(program, file, builder.errors);
         for item in source.hir.item_ids() {
             let def = DefId { file, item };
             match source.hir.item(item).kind {

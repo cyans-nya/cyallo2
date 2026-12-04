@@ -462,6 +462,14 @@ pub enum AirError {
         /// The parameter.
         param: String,
     },
+    /// A reference in a field whose lifetime is elided or `'_`: elision
+    /// applies only to signatures (Q33.3).
+    UnnamedFieldLifetime {
+        /// The file.
+        file: FileId,
+        /// The reference, or the `'_`.
+        span: Span,
+    },
     /// A type-building `fn` whose return type doesn't say what it builds:
     /// a trait is a `constraint`, any other type a `type` (Q42.2).
     BuildsOtherKind {
@@ -861,6 +869,7 @@ impl AirError {
             | Self::NotSized { file, span, .. }
             | Self::MaybeNotSized { file, span }
             | Self::BuildsOtherKind { file, span, .. }
+            | Self::UnnamedFieldLifetime { file, span }
             | Self::MarkerImpl { file, span, .. }
             | Self::BadCopy { file, span, .. }
             | Self::NotOnType { file, span }
@@ -1050,6 +1059,9 @@ impl fmt::Display for AirError {
             Self::NotSized { ty, param, .. } => write!(
                 f,
                 "`{ty}` has no fixed size, so it can't fill `{param}`, which is `Sized` unless its bound says `?Sized`"
+            ),
+            Self::UnnamedFieldLifetime { .. } => f.write_str(
+                "a reference in a field needs a named lifetime: give the type one, as `fn S('a) -> type { record { r: &'a T } }`",
             ),
             Self::BuildsOtherKind {
                 trait_built: true, ..

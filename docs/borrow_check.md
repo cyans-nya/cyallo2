@@ -158,7 +158,7 @@ A closure's are its creator's plus its own (B4.8).
 
 Anything else elided in an output is an error that asks for a name.
 
-A `fn` or `proc` type's capture bound, what the closure it holds may borrow (Q32.4), is an elided lifetime too (Q45.5): in a parameter it is its own, in a result it follows rules 2 and 3, and where elision gives none (a field, or a result with several input lifetimes) the closure may borrow nothing. A lifetime elided in a field of a named type (`const S = record { r: &i64 }`) likewise holds nothing borrowed, so such a reference can't be made; a type that holds one takes a lifetime parameter (Q33.2). Inside a routine type, the elided lifetimes are bound in it (B4.5).
+A `fn` or `proc` type's capture bound, what the closure it holds may borrow (Q32.4), is an elided lifetime too (Q45.5): in a parameter it is its own, in a result it follows rules 2 and 3, and where elision gives none (a field, or a result with several input lifetimes) the closure may borrow nothing. A reference in a field must name its lifetime, as in Rust: elision is for signatures, so `const S = record { r: &i64 }` (or `&'_ i64`) is an error, reported while types are checked; a type that holds a reference takes a lifetime parameter (Q33.2). Inside a routine type, the elided lifetimes are bound in it (B4.5).
 
 **B4.3. Known facts.** A body knows:
 
