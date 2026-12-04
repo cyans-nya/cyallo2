@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { ArrowUpRight, ChevronDown, CircleAlert, TriangleAlert } from '@lucide/svelte'
+  import { ArrowUpRight, ChevronDown } from '@lucide/svelte'
   import type { AirName, AirNameKind } from '$lib/analysis'
   import { rowKeys } from '$lib/keyboard'
   import type { ByteRange } from '$lib/offsets'
@@ -10,12 +10,13 @@
   import { playground } from '$lib/state.svelte'
   import EmptyState from './EmptyState.svelte'
   import PaneToolbar from './PaneToolbar.svelte'
+  import StageProblemBanner from './StageProblemBanner.svelte'
 
   /** The kinds of name, in the order the filter shows them. Each is coloured
    *  by its `air-<kind>` class (see `app.css`). */
   const KINDS: AirNameKind[] = ['item', 'local', 'type', 'lang', 'module', 'deferred']
 
-  type SectionId = 'problems' | 'names' | 'types' | 'lang'
+  type SectionId = 'names' | 'types' | 'lang'
 
   const air = $derived(playground.report?.air ?? null)
   const warningCount = $derived(air?.errors.filter((e) => e.warning).length ?? 0)
@@ -31,10 +32,6 @@
   )
   const names = $derived(air?.names.filter((n) => !hiddenKinds.has(n.kind)) ?? [])
   const boundLang = $derived(air?.lang.filter((l) => l.target !== null).length ?? 0)
-
-  function place(start: number | null, end: number | null): ByteRange | null {
-    return start === null || end === null ? null : { start, end }
-  }
 
   function lineCol(range: ByteRange): string {
     const { line, col } = playground.map.lineCol(range.start)
@@ -90,14 +87,6 @@
   }
 </script>
 
-{#snippet icon(warning: boolean)}
-  {#if warning}
-    <TriangleAlert class="text-warning mt-0.5 size-3.5 shrink-0" aria-label="Warning" />
-  {:else}
-    <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" aria-label="Error" />
-  {/if}
-{/snippet}
-
 {#snippet section(id: SectionId, title: string, summary: string, tone: 'muted' | 'error' | 'warning', body: Snippet)}
   {@const open = !closed.has(id)}
   <section class="border-b last:border-b-0">
@@ -140,42 +129,15 @@
         <code class="text-foreground">main.ya</code>, with <code class="text-foreground">core</code>
       </span>
       <span class="ml-auto shrink-0 tabular-nums">
-        <span class={problemCount ? 'text-destructive' : ''}>{count(problemCount, 'problem')}</span>
-        {#if warningCount}<span class="text-warning">· {count(warningCount, 'warning')}</span>{/if}
-        <span class="hidden sm:inline">· {count(air.names.length, 'name')}</span>
+        <span>{count(air.names.length, 'name')}</span>
+        <span class="hidden sm:inline">· {count(air.signatures.length, 'signature')}</span>
       </span>
     </PaneToolbar>
 
+    <StageProblemBanner stage="air" errors={problemCount} warnings={warningCount} />
+
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
     <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="AIR" use:rowKeys>
-      {#snippet problems()}
-        {#if air.errors.length === 0}
-          {@render none('Every name resolves.')}
-        {:else}
-          <div>
-            {#each air.errors as e, i (i)}
-              {@const range = place(e.start, e.end)}
-              {#if range}
-                <div class="cy-row flex gap-2 px-3 py-1" role="button" tabindex="-1" data-row {...rowEvents(range)}>
-                  {@render icon(e.warning)}
-                  <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                    {e.message}
-                    <code class="bg-muted rounded px-1 font-mono">{playground.map.slice(range.start, range.end)}</code>
-                  </span>
-                  <span class="cy-link shrink-0 font-mono tabular-nums">{lineCol(range)}</span>
-                </div>
-              {:else}
-                <div class="flex gap-2 px-3 py-1">
-                  {@render icon(e.warning)}
-                  <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{e.message}</span>
-                  <span class="text-muted-foreground shrink-0">no place</span>
-                </div>
-              {/if}
-            {/each}
-          </div>
-        {/if}
-      {/snippet}
-
       {#snippet nameRows()}
         {#if air.names.length === 0}
           {@render none('There are no names in this source.')}
@@ -300,7 +262,6 @@
         {/if}
       {/snippet}
 
-      {@render section('problems', 'Problems', String(air.errors.length), problemCount ? 'error' : warningCount ? 'warning' : 'muted', problems)}
       {@render section(
         'names',
         'Resolved names',

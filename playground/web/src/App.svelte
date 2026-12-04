@@ -3,18 +3,12 @@
   import { CircleAlert } from '@lucide/svelte'
   import * as Resizable from '$lib/components/ui/resizable'
   import * as Tabs from '$lib/components/ui/tabs'
-  import AirView from '$lib/components/playground/AirView.svelte'
-  import MirView from '$lib/components/playground/MirView.svelte'
-  import BytecodeView from '$lib/components/playground/BytecodeView.svelte'
-  import RunView from '$lib/components/playground/RunView.svelte'
-  import AstView from '$lib/components/playground/AstView.svelte'
   import Diagnostics from '$lib/components/playground/Diagnostics.svelte'
   import Editor from '$lib/components/playground/Editor.svelte'
   import EmptyState from '$lib/components/playground/EmptyState.svelte'
   import Header from '$lib/components/playground/Header.svelte'
-  import HirView from '$lib/components/playground/HirView.svelte'
-  import ReportJson from '$lib/components/playground/ReportJson.svelte'
-  import TokenTable from '$lib/components/playground/TokenTable.svelte'
+  import PipelineView from '$lib/components/playground/PipelineView.svelte'
+  import RunView from '$lib/components/playground/RunView.svelte'
   import { loadAnalyzer } from '$lib/analysis'
   import { isOutputTab, OUTPUT_TABS } from '$lib/output'
   import { playground, type PlaygroundError } from '$lib/state.svelte'
@@ -29,7 +23,7 @@
   let narrow = $state(false)
 
   const report = $derived(playground.report)
-  const problemCount = $derived(report?.diagnostics.length ?? 0)
+  const problemCounts = $derived(playground.problemCounts)
 
   function describe(error: PlaygroundError): string {
     switch (error.kind) {
@@ -46,11 +40,21 @@
     const query = matchMedia(NARROW_QUERY)
     narrow = query.matches
     const onChange = (e: MediaQueryListEvent) => (narrow = e.matches)
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && playground.entry === 'file') {
+        e.preventDefault()
+        playground.runAndShow()
+      }
+    }
     query.addEventListener('change', onChange)
+    window.addEventListener('keydown', onKeyDown)
     loadAnalyzer()
       .then((a) => playground.attach(a))
       .catch((e) => playground.failToLoad(e))
-    return () => query.removeEventListener('change', onChange)
+    return () => {
+      query.removeEventListener('change', onChange)
+      window.removeEventListener('keydown', onKeyDown)
+    }
   })
 </script>
 
@@ -79,25 +83,33 @@
           <div class="border-b px-2 py-1.5 sm:px-3">
             <Tabs.List class="h-8 max-w-full justify-start overflow-x-auto">
               {#each OUTPUT_TABS as t (t.value)}
-                <Tabs.Trigger value={t.value} class="flex-none">
+                <Tabs.Trigger
+                  value={t.value}
+                  class="flex-none {t.value === 'run' && playground.entry !== 'file' && playground.tab !== 'run'
+                    ? 'opacity-50'
+                    : ''}"
+                >
                   {t.label}
-                  {#if t.value === 'diagnostics' && problemCount}
-                    <span class="text-destructive font-mono text-xs tabular-nums">{problemCount}</span>
+                  {#if t.value === 'run' && playground.running}
+                    <span class="bg-primary size-1.5 animate-pulse rounded-full" aria-label="Running"></span>
+                  {/if}
+                  {#if t.value === 'problems' && problemCounts.total > 0}
+                    <span
+                      class="font-mono text-xs tabular-nums {problemCounts.errors > 0
+                        ? 'text-destructive'
+                        : 'text-warning'}"
+                    >
+                      {problemCounts.total}
+                    </span>
                   {/if}
                 </Tabs.Trigger>
               {/each}
             </Tabs.List>
           </div>
           {#if report}
-            <Tabs.Content value="tokens" class="min-h-0 flex-1"><TokenTable /></Tabs.Content>
-            <Tabs.Content value="ast" class="min-h-0 flex-1"><AstView /></Tabs.Content>
-            <Tabs.Content value="hir" class="min-h-0 flex-1"><HirView /></Tabs.Content>
-            <Tabs.Content value="air" class="min-h-0 flex-1"><AirView /></Tabs.Content>
-            <Tabs.Content value="mir" class="min-h-0 flex-1"><MirView /></Tabs.Content>
-            <Tabs.Content value="bytecode" class="min-h-0 flex-1"><BytecodeView /></Tabs.Content>
             <Tabs.Content value="run" class="min-h-0 flex-1"><RunView /></Tabs.Content>
-            <Tabs.Content value="diagnostics" class="min-h-0 flex-1"><Diagnostics /></Tabs.Content>
-            <Tabs.Content value="json" class="min-h-0 flex-1"><ReportJson /></Tabs.Content>
+            <Tabs.Content value="pipeline" class="min-h-0 flex-1"><PipelineView /></Tabs.Content>
+            <Tabs.Content value="problems" class="min-h-0 flex-1"><Diagnostics /></Tabs.Content>
           {:else if playground.error?.kind === 'load'}
             <EmptyState title="Nothing to show" tone="error">
               <p>The compiler did not load, so the source was not analysed. Reload the page to try again.</p>

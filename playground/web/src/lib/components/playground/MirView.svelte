@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { ChevronDown, CircleAlert, TriangleAlert } from '@lucide/svelte'
+  import { ChevronDown } from '@lucide/svelte'
   import type { MirBody } from '$lib/analysis'
   import { rowKeys } from '$lib/keyboard'
   import type { ByteRange } from '$lib/offsets'
@@ -10,13 +10,14 @@
   import { playground } from '$lib/state.svelte'
   import EmptyState from './EmptyState.svelte'
   import PaneToolbar from './PaneToolbar.svelte'
+  import StageProblemBanner from './StageProblemBanner.svelte'
 
   const mir = $derived(playground.report?.mir ?? null)
   const warningCount = $derived(mir?.errors.filter((e) => e.warning).length ?? 0)
   const problemCount = $derived((mir?.errors.length ?? 0) - warningCount)
   const kindLabel = $derived(entryLabel(playground.entry))
 
-  /** Folded sections: `problems`, or a body by its name. */
+  /** Folded sections: a body by its name. */
   const closed = new SvelteSet<string>()
 
   /** One token of a body's text, and the class that colours it. */
@@ -40,10 +41,6 @@
     }
     if (last < text.length) out.push({ text: text.slice(last), cls: '' })
     return out
-  }
-
-  function place(start: number | null, end: number | null): ByteRange | null {
-    return start === null || end === null ? null : { start, end }
   }
 
   function lineCol(range: ByteRange): string {
@@ -74,14 +71,6 @@
     return `${count(b.blocks, 'block')} · ${count(b.locals, 'local')}`
   }
 </script>
-
-{#snippet icon(warning: boolean)}
-  {#if warning}
-    <TriangleAlert class="text-warning mt-0.5 size-3.5 shrink-0" aria-label="Warning" />
-  {:else}
-    <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" aria-label="Error" />
-  {/if}
-{/snippet}
 
 {#snippet section(id: string, title: Snippet, summary: string, tone: 'muted' | 'error', body: Snippet)}
   {@const open = !closed.has(id)}
@@ -126,50 +115,14 @@
         <code class="text-foreground">main.ya</code>, generic, drops elaborated
       </span>
       <span class="ml-auto shrink-0 tabular-nums">
-        <span class={problemCount ? 'text-destructive' : ''}>{count(problemCount, 'problem')}</span>
-        {#if warningCount}<span class="text-warning">· {count(warningCount, 'warning')}</span>{/if}
-        <span class="hidden sm:inline">· {count(mir.bodies.length, 'body', 'bodies')}</span>
+        <span>{count(mir.bodies.length, 'body', 'bodies')}</span>
       </span>
     </PaneToolbar>
 
+    <StageProblemBanner stage="mir" errors={problemCount} warnings={warningCount} />
+
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
     <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="MIR" use:rowKeys>
-      {#snippet problemsTitle()}
-        <span class="tracking-wide uppercase">Problems</span>
-      {/snippet}
-      {#snippet problems()}
-        {#if mir.errors.length === 0}
-          {@render none('No value is used after a move, and every match covers every value.')}
-        {:else}
-          {#each mir.errors as e, i (i)}
-            {@const range = place(e.start, e.end)}
-            {#if range}
-              <div class="cy-row flex gap-2 px-3 py-1" role="button" tabindex="-1" data-row {...rowEvents(range)}>
-                {@render icon(e.warning)}
-                <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  {e.message}
-                  <code class="bg-muted rounded px-1 font-mono">{playground.map.slice(range.start, range.end)}</code>
-                </span>
-                <span class="cy-link shrink-0 font-mono tabular-nums">{lineCol(range)}</span>
-              </div>
-            {:else}
-              <div class="flex gap-2 px-3 py-1">
-                {@render icon(e.warning)}
-                <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{e.message}</span>
-                <span class="text-muted-foreground shrink-0">no place</span>
-              </div>
-            {/if}
-          {/each}
-        {/if}
-      {/snippet}
-      {@render section(
-        'problems',
-        problemsTitle,
-        String(mir.errors.length),
-        problemCount ? 'error' : 'muted',
-        problems,
-      )}
-
       {#if mir.bodies.length === 0}
         {@render none('There are no routine bodies, const values or closures in this source.')}
       {/if}

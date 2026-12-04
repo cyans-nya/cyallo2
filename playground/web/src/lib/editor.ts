@@ -3,8 +3,10 @@
 // hovered in the output panes.
 
 import { basicSetup } from "codemirror";
+import { indentWithTab } from "@codemirror/commands";
+import { indentUnit } from "@codemirror/language";
 import { EditorState, StateEffect, StateField, type Range } from "@codemirror/state";
-import { Decoration, EditorView, hoverTooltip, type DecorationSet } from "@codemirror/view";
+import { Decoration, EditorView, hoverTooltip, keymap, type DecorationSet } from "@codemirror/view";
 
 /** A UTF-16 range with a CSS class. */
 export interface Mark {
@@ -18,6 +20,7 @@ export interface Problem {
   from: number;
   to: number;
   stage: string;
+  severity: "error" | "warning";
   message: string;
 }
 
@@ -96,7 +99,7 @@ const problemTooltip = hoverTooltip((view, pos) => {
         const row = dom.appendChild(document.createElement("div"));
         row.className = "cy-tooltip-row";
         const stage = row.appendChild(document.createElement("span"));
-        stage.className = "cy-tooltip-stage";
+        stage.className = `cy-tooltip-stage cy-tooltip-${h.severity}`;
         stage.textContent = h.stage;
         row.append(h.message);
       }
@@ -120,13 +123,30 @@ export function createEditor(
   doc: string,
   onChange: (text: string) => void,
   onCursor: (pos: number) => void,
+  onRun?: () => void,
 ): EditorHandle {
+  const customKeys = [
+    indentWithTab,
+    ...(onRun
+      ? [
+          {
+            key: "Mod-Enter",
+            run: () => {
+              onRun();
+              return true;
+            },
+          },
+        ]
+      : []),
+  ];
   const view = new EditorView({
     parent,
     state: EditorState.create({
       doc,
       extensions: [
+        keymap.of(customKeys),
         basicSetup,
+        indentUnit.of("    "),
         marksField,
         hoverField,
         problemsField,

@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { ChevronDown, CircleAlert } from '@lucide/svelte'
+  import { ChevronDown } from '@lucide/svelte'
   import type { BytecodeFunction } from '$lib/analysis'
   import { rowKeys } from '$lib/keyboard'
   import type { ByteRange } from '$lib/offsets'
@@ -10,11 +10,12 @@
   import { playground } from '$lib/state.svelte'
   import EmptyState from './EmptyState.svelte'
   import PaneToolbar from './PaneToolbar.svelte'
+  import StageProblemBanner from './StageProblemBanner.svelte'
 
   const bytecode = $derived(playground.report?.bytecode ?? null)
   const kindLabel = $derived(entryLabel(playground.entry))
 
-  /** Folded sections: `unlowered`, or a function by its name. */
+  /** Folded sections: a function by its name. */
   const closed = new SvelteSet<string>()
 
   /** One piece of a function's text, and the class that colours it. */
@@ -130,46 +131,17 @@
       </span>
       <span class="ml-auto shrink-0 tabular-nums">
         <span>{count(bytecode.functions.length, 'function')}</span>
-        {#if bytecode.errors.length}<span class="text-destructive"
-            >· {count(bytecode.errors.length, 'routine')} not lowered</span
-          >{/if}
       </span>
     </PaneToolbar>
 
+    <StageProblemBanner
+      stage="bytecode"
+      errors={bytecode.errors.length}
+      label={bytecode.errors.length ? `${count(bytecode.errors.length, 'routine')} not lowered` : undefined}
+    />
+
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
     <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="Bytecode" use:rowKeys>
-      {#snippet unloweredTitle()}
-        <span class="tracking-wide uppercase">Not lowered yet</span>
-      {/snippet}
-      {#snippet unlowered()}
-        {#if bytecode.errors.length === 0}
-          {@render none('Every routine is lowered.')}
-        {:else}
-          {#each bytecode.errors as e, i (i)}
-            {@const range = place(e.start, e.end)}
-            {#if range}
-              <div class="cy-row flex gap-2 px-3 py-1" role="button" tabindex="-1" data-row {...rowEvents(range)}>
-                <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" aria-label="Not lowered" />
-                <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{e.message}</span>
-                <span class="cy-link shrink-0 font-mono tabular-nums">{lineCol(range)}</span>
-              </div>
-            {:else}
-              <div class="flex gap-2 px-3 py-1">
-                <CircleAlert class="text-destructive mt-0.5 size-3.5 shrink-0" aria-label="Not lowered" />
-                <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{e.message}</span>
-              </div>
-            {/if}
-          {/each}
-        {/if}
-      {/snippet}
-      {@render section(
-        'unlowered',
-        unloweredTitle,
-        String(bytecode.errors.length),
-        bytecode.errors.length ? 'error' : 'muted',
-        unlowered,
-      )}
-
       {#if bytecode.functions.length === 0}
         {@render none('No routine in this source lowers yet.')}
       {/if}

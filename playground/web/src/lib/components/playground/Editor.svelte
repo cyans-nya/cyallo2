@@ -16,6 +16,7 @@
         // The editor reports UTF-16 positions; the report uses bytes.
         playground.cursor = new TextEncoder().encode(map().text.slice(0, pos)).length
       },
+      () => playground.runAndShow(),
     )
     playground.selectInEditor = (r) => editor?.select(map().utf16(r.start), map().utf16(r.end))
     // Replacing the whole text goes through the editor, which then reports
@@ -34,12 +35,13 @@
     for (const t of report.tokens) {
       if (t.class) marks.push({ from: map.utf16(t.start), to: map.utf16(t.end), class: `tok-${t.class}` })
     }
-    for (const d of report.diagnostics) {
+    for (const d of playground.problems) {
+      if (d.start === null || d.end === null) continue
       const from = map.utf16(d.start)
       // An empty span (such as at the end of input) still gets one character.
       const to = Math.max(map.utf16(d.end), from + 1)
-      marks.push({ from, to, class: 'cy-diagnostic' })
-      problems.push({ from, to, stage: d.stage, message: d.message })
+      marks.push({ from, to, class: d.severity === 'warning' ? 'cy-warning' : 'cy-diagnostic' })
+      problems.push({ from, to, stage: d.stage, severity: d.severity, message: d.message })
     }
     editor.setMarks(marks)
     editor.setProblems(problems)

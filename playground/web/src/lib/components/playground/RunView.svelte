@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ChevronDown, CircleAlert, LoaderCircle, Play, Square } from '@lucide/svelte'
+  import { ArrowRight, ChevronDown, CircleAlert, LoaderCircle, Play, Square } from '@lucide/svelte'
   import { Button, buttonVariants } from '$lib/components/ui/button'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
   import { count } from '$lib/output'
@@ -129,6 +129,16 @@
               <CircleAlert class="text-destructive mt-0.5 size-4 shrink-0" />
               <span class="min-w-0 font-mono text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{outcome.message}</span>
             </p>
+          {/if}
+          {#if outcome.status === 'not_run' && playground.problemCounts.errors > 0}
+            <button
+              type="button"
+              class="cy-link inline-flex items-center gap-1 text-xs font-medium"
+              onclick={() => playground.openProblems(null)}
+            >
+              View {count(playground.problemCounts.errors, 'error')} in Problems
+              <ArrowRight class="size-3" />
+            </button>
           {/if}
         {/if}
       </div>

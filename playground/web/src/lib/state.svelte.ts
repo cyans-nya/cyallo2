@@ -3,16 +3,25 @@
 
 import type { Analyzer, AstNode, Report, RunOutcome } from "./analysis";
 import { SourceMap, type ByteRange } from "./offsets";
-import { isOutputTab, type OutputTab, type TreeView } from "./output";
+import {
+  isOutputTab,
+  isPipelineStage,
+  type OutputTab,
+  type PipelineStage,
+  type TreeView,
+} from "./output";
+import { collectProblems, countBySeverity, type ProblemStage } from "./problems";
 import { ENTRIES, SAMPLES, type Entry } from "./sample";
 import type { RunMessage, RunRequest } from "./run.worker";
 
 const STORAGE_KEY = "cyallo-playground-source";
 const ENTRY_KEY = "cyallo-playground-entry";
 const WORK_LIMIT_KEY = "cyallo-playground-work-limit";
-/** Kept in session storage: a new browser tab starts on the first pane. */
+/** Kept in session storage: a new browser tab starts on the default pane. */
 const TAB_KEY = "cyallo-playground-tab";
-const DEFAULT_TAB: OutputTab = "tokens";
+const STAGE_KEY = "cyallo-playground-stage";
+const DEFAULT_TAB: OutputTab = "run";
+const DEFAULT_STAGE: PipelineStage = "ast";
 /** The share link is `#as=<entry>&code=<base64url of the UTF-8 source>`. */
 const DEFAULT_ENTRY: Entry = "file";
 
@@ -61,9 +70,15 @@ function writeStorage(key: string, value: string, kind: StorageKind = "local") {
   }
 }
 
-function initialTab(): OutputTab {
-  const saved = readStorage(TAB_KEY, "session");
-  return isOutputTab(saved) ? saved : DEFAULT_TAB;
+function initialNav(entry: Entry): { tab: OutputTab; stage: PipelineStage } {
+  const savedTab = readStorage(TAB_KEY, "session");
+  const rawStage = readStorage(STAGE_KEY, "session");
+  const savedStage: PipelineStage = isPipelineStage(rawStage) ? rawStage : DEFAULT_STAGE;
+
+  if (savedTab === "diagnostics") return { tab: "problems", stage: savedStage };
+  if (isPipelineStage(savedTab)) return { tab: "pipeline", stage: savedTab };
+  if (isOutputTab(savedTab)) return { tab: savedTab, stage: savedStage };
+  return { tab: entry === "file" ? DEFAULT_TAB : "pipeline", stage: savedStage };
 }
 
 /** Something that went wrong outside the report: the module did not load,
@@ -138,6 +153,7 @@ function initialState(): { entry: Entry; source: string } {
 }
 
 const initial = initialState();
+const initialNavState = initialNav(initial.entry);
 
 class Playground {
   entry = $state<Entry>(initial.entry);
@@ -145,6 +161,9 @@ class Playground {
   /** Raw, not deeply reactive: each run replaces the whole report, and
    *  proxying every node of a large one made each keystroke slow. */
   report = $state.raw<Report | null>(null);
+  /** Unified problems across lexer, parser, HIR, AIR, MIR and bytecode. */
+  problems = $derived(collectProblems(this.report));
+  problemCounts = $derived(countBySeverity(this.problems));
   millis = $state(0);
   error = $state<PlaygroundError | null>(null);
   /** The last time the Run button ran the source, or the run going on;
@@ -155,7 +174,11 @@ class Playground {
   /** A run is going on, on the worker. */
   running = $derived(this.lastRun !== null && this.lastRun.outcome === null);
   /** The output pane shown on the right. */
-  tab = $state<OutputTab>(initialTab());
+  tab = $state<OutputTab>(initialNavState.tab);
+  /** The compiler stage shown inside the Pipeline pane. */
+  stage = $state<PipelineStage>(initialNavState.stage);
+  /** Optional stage filter in the Problems pane. */
+  problemStageFilter = $state<ProblemStage | null>(null);
   /** Choices made inside the panes, kept while another pane is shown. */
   astView = $state<TreeView>("tree");
   hirView = $state<TreeView>("tree");
@@ -189,6 +212,27 @@ class Playground {
   setTab(tab: OutputTab) {
     this.tab = tab;
     writeStorage(TAB_KEY, tab, "session");
+  }
+
+  setStage(stage: PipelineStage) {
+    this.stage = stage;
+    writeStorage(STAGE_KEY, stage, "session");
+  }
+
+  openProblems(stage: ProblemStage | null = null) {
+    this.problemStageFilter = stage;
+    this.setTab("problems");
+  }
+
+  openPipeline(stage: PipelineStage) {
+    this.setStage(stage);
+    this.setTab("pipeline");
+  }
+
+  runAndShow() {
+    if (this.entry !== "file") return;
+    this.setTab("run");
+    this.runMain();
   }
 
   /** Set by the editor component, so a new sample can replace its text. */
@@ -333,10 +377,12 @@ class Playground {
 
   /** Loads an example program, parsed as a whole file, and opens the pane
    *  worth seeing first. */
-  loadExample(source: string, tab: OutputTab) {
+  loadExample(source: string, tab: OutputTab, stage?: PipelineStage) {
     this.entry = "file";
     writeStorage(ENTRY_KEY, "file");
     this.replaceEditorText(source);
+    if (stage) this.setStage(stage);
+    if (tab === "problems") this.problemStageFilter = null;
     this.setTab(tab);
   }
 }

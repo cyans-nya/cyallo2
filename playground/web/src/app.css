@@ -194,6 +194,10 @@
   text-decoration: underline wavy var(--destructive);
   text-underline-offset: 3px;
 }
+.cy-warning {
+  text-decoration: underline wavy var(--warning);
+  text-underline-offset: 3px;
+}
 .ast-type {
   color: var(--tok-keyword);
 }
@@ -345,4 +349,11 @@
 .cy-tooltip-stage {
   color: var(--muted-foreground);
   margin-right: 6px;
+  font-weight: 500;
+}
+.cy-tooltip-error {
+  color: var(--destructive);
+}
+.cy-tooltip-warning {
+  color: var(--warning);
 }

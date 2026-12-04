@@ -2,23 +2,69 @@
 // helpers the panes share for counts and positions.
 
 import type { AstNode } from "./analysis";
+import type { ProblemStage } from "./problems";
+import type { Entry } from "./sample";
 
 export const OUTPUT_TABS = [
-  { value: "tokens", label: "Tokens" },
-  { value: "ast", label: "AST" },
-  { value: "hir", label: "HIR" },
-  { value: "air", label: "AIR" },
-  { value: "mir", label: "MIR" },
-  { value: "bytecode", label: "Bytecode" },
   { value: "run", label: "Run" },
-  { value: "diagnostics", label: "Diagnostics" },
-  { value: "json", label: "JSON" },
+  { value: "pipeline", label: "Pipeline" },
+  { value: "problems", label: "Problems" },
 ] as const;
 
 export type OutputTab = (typeof OUTPUT_TABS)[number]["value"];
 
 export function isOutputTab(value: string | null): value is OutputTab {
   return OUTPUT_TABS.some((t) => t.value === value);
+}
+
+/** Compiler pipeline stages shown in order inside the Pipeline tab. */
+export const PIPELINE_STAGES = [
+  { value: "tokens", label: "Tokens", problemStage: "lexer" },
+  { value: "ast", label: "AST", problemStage: "parser" },
+  { value: "hir", label: "HIR", problemStage: "hir" },
+  { value: "air", label: "AIR", problemStage: "air" },
+  { value: "mir", label: "MIR", problemStage: "mir" },
+  { value: "bytecode", label: "Bytecode", problemStage: "bytecode" },
+] as const satisfies readonly { value: string; label: string; problemStage: ProblemStage }[];
+
+export type CompilerStage = (typeof PIPELINE_STAGES)[number]["value"];
+export type PipelineStage = CompilerStage | "json";
+
+export function isPipelineStage(value: string | null): value is PipelineStage {
+  return value === "json" || PIPELINE_STAGES.some((s) => s.value === value);
+}
+
+/** Whether a pipeline stage produces output for `entry`. */
+export function isStageAvailable(stage: PipelineStage, entry: Entry): boolean {
+  switch (stage) {
+    case "tokens":
+    case "json":
+      return true;
+    case "ast":
+      return entry !== "lex";
+    case "hir":
+      return entry === "file" || entry === "expression" || entry === "statements";
+    case "air":
+    case "mir":
+    case "bytecode":
+      return entry === "file";
+  }
+}
+
+/** Why a stage is unavailable for `entry`, for tooltips. */
+export function stageUnavailableReason(stage: CompilerStage): string {
+  switch (stage) {
+    case "tokens":
+      return "";
+    case "ast":
+      return "Not available for Tokens only";
+    case "hir":
+      return "Available for File, Expression and Statements";
+    case "air":
+    case "mir":
+    case "bytecode":
+      return "Available when parsing a whole File";
+  }
 }
 
 /** How a tree pane shows its tree: as rows, as an S-expression, or as JSON. */

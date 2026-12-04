@@ -2,7 +2,7 @@
 // `examples/`, parsed as a whole file; `playground/wasm` has a test that
 // every example except `recovery.ya` parses and lowers without a problem.
 
-import type { OutputTab } from "./output";
+import type { OutputTab, PipelineStage } from "./output";
 import closures from "./examples/closures.ya?raw";
 import desugar from "./examples/desugar.ya?raw";
 import generics from "./examples/generics.ya?raw";
@@ -23,6 +23,8 @@ export interface Example {
   blurb: string;
   /** The output tab worth opening first. */
   tab: OutputTab;
+  /** Which pipeline stage to open when `tab` is `'pipeline'`. */
+  stage?: PipelineStage;
   source: string;
 }
 
@@ -32,27 +34,59 @@ export const EXAMPLES: Example[] = [
   { title: "Fibonacci", blurb: "Recursion and a loop", tab: "run", source: fibonacci },
   { title: "Sorting and search", blurb: "Arrays, slices, Option", tab: "run", source: sorting },
   { title: "Shapes", blurb: "Records, enums and match", tab: "run", source: shapes },
-  { title: "Tour", blurb: "Records, enums, fn and proc", tab: "ast", source: tour },
+  {
+    title: "Tour",
+    blurb: "Records, enums, fn and proc",
+    tab: "pipeline",
+    stage: "ast",
+    source: tour,
+  },
   {
     title: "Generics and traits",
     blurb: "[T: Ord], ::[..], .[..], impl[T]",
-    tab: "ast",
+    tab: "pipeline",
+    stage: "ast",
     source: generics,
   },
   {
     title: "Components and worlds",
     blurb: "#![world(..)], world { .. }",
-    tab: "ast",
+    tab: "pipeline",
+    stage: "ast",
     source: worlds,
   },
-  { title: "Desugaring", blurb: "for, while, ranges and ? in HIR", tab: "hir", source: desugar },
-  { title: "Memory and views", blurb: "gc, rc, weak, dynamic, delete", tab: "ast", source: memory },
-  { title: "Closures", blurb: "fn closures and capture lists", tab: "ast", source: closures },
-  { title: "Patterns", blurb: "match, ranges, bindings", tab: "ast", source: patterns },
+  {
+    title: "Desugaring",
+    blurb: "for, while, ranges and ? in HIR",
+    tab: "pipeline",
+    stage: "hir",
+    source: desugar,
+  },
+  {
+    title: "Memory and views",
+    blurb: "gc, rc, weak, dynamic, delete",
+    tab: "pipeline",
+    stage: "ast",
+    source: memory,
+  },
+  {
+    title: "Closures",
+    blurb: "fn closures and capture lists",
+    tab: "pipeline",
+    stage: "ast",
+    source: closures,
+  },
+  {
+    title: "Patterns",
+    blurb: "match, ranges, bindings",
+    tab: "pipeline",
+    stage: "ast",
+    source: patterns,
+  },
   {
     title: "Error recovery",
     blurb: "Broken code and its diagnostics",
-    tab: "diagnostics",
+    tab: "problems",
     source: recovery,
   },
 ];

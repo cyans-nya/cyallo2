@@ -1,6 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { BookOpen, ChevronDown, Ellipsis, LoaderCircle, Moon, RotateCcw, Share2, Sun } from '@lucide/svelte'
+  import {
+    BookOpen,
+    ChevronDown,
+    Ellipsis,
+    LoaderCircle,
+    Moon,
+    Play,
+    RotateCcw,
+    Share2,
+    Square,
+    Sun,
+  } from '@lucide/svelte'
   import { Badge } from '$lib/components/ui/badge'
   import { Button, buttonVariants } from '$lib/components/ui/button'
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
@@ -25,7 +36,7 @@
 
   const report = $derived(playground.report)
   const tokenCount = $derived(report ? report.tokens.filter((t) => !t.trivia).length : 0)
-  const problemCount = $derived(report?.diagnostics.length ?? 0)
+  const problemCounts = $derived(playground.problemCounts)
 
   function applyTheme(next: boolean) {
     dark = next
@@ -38,7 +49,7 @@
   }
 
   function openExample(example: Example) {
-    playground.loadExample(example.source, example.tab)
+    playground.loadExample(example.source, example.tab, example.stage)
   }
 
   async function share() {
@@ -113,15 +124,37 @@
 
   <div class="ml-auto flex items-center gap-1 sm:gap-2">
     {#if report}
+      {#if playground.entry === 'file'}
+        {#if playground.running}
+          <Button size="xs" variant="destructive" onclick={() => playground.stopRun()} title="Stop the running program">
+            <Square />
+            <span>Stop</span>
+          </Button>
+        {:else}
+          <Button size="xs" onclick={() => playground.runAndShow()} title="Run main (⌘/Ctrl+Enter)">
+            <Play />
+            <span>Run</span>
+          </Button>
+        {/if}
+      {/if}
       <Badge variant="secondary" class="hidden font-mono lg:inline-flex">{count(tokenCount, 'token')}</Badge>
       <button
+        type="button"
         class="hidden rounded-4xl outline-none focus-visible:ring-3 focus-visible:ring-ring/50 sm:inline-flex"
-        title="Show the diagnostics"
-        onclick={() => playground.setTab('diagnostics')}
+        title="Show all compiler problems"
+        onclick={() => playground.openProblems(null)}
       >
-        <Badge variant={problemCount ? 'destructive' : 'secondary'} class="font-mono">
-          {count(problemCount, 'problem')}
-        </Badge>
+        {#if problemCounts.errors > 0}
+          <Badge variant="destructive" class="font-mono">
+            {count(problemCounts.errors, 'error')}{#if problemCounts.warnings > 0} · {problemCounts.warnings} warn{/if}
+          </Badge>
+        {:else if problemCounts.warnings > 0}
+          <Badge variant="outline" class="border-warning/40 text-warning font-mono">
+            {count(problemCounts.warnings, 'warning')}
+          </Badge>
+        {:else}
+          <Badge variant="secondary" class="font-mono">0 problems</Badge>
+        {/if}
       </button>
       <Badge variant="outline" class="hidden font-mono xl:inline-flex" title="Time to lex, parse and lower">
         {playground.millis.toFixed(2)} ms
