@@ -34,15 +34,16 @@
       <table class="w-full border-collapse" aria-label="Tokens">
         <thead class="bg-background text-muted-foreground sticky top-0 text-left">
           <tr class="border-b">
-            <th class="px-3 py-1 font-normal">#</th>
-            <th class="px-3 py-1 font-normal">Kind</th>
-            <th class="px-3 py-1 font-normal">Range</th>
-            <th class="px-3 py-1 font-normal">Text</th>
+            <th class="px-3 py-1.5 font-normal">#</th>
+            <th class="px-3 py-1.5 font-normal">Kind</th>
+            <th class="px-3 py-1.5 font-normal">Location</th>
+            <th class="px-3 py-1.5 font-normal">Text</th>
           </tr>
         </thead>
         <tbody>
           {#each rows.slice(0, limit) as { t, index } (index)}
             {@const active = contains(t, playground.cursor)}
+            {@const pos = playground.map.lineCol(t.start)}
             <tr
               class="cy-row border-b last:border-b-0"
               aria-current={active ? 'true' : undefined}
@@ -56,10 +57,13 @@
               onclick={() => playground.selectInEditor(t)}
               onkeydown={(e) => e.key === 'Enter' && playground.selectInEditor(t)}
             >
-              <td class="text-muted-foreground px-3 py-0.5 tabular-nums">{index}</td>
-              <td class="px-3 py-0.5"><span class="tok-{t.class ?? 'None'}">{t.kind}</span></td>
-              <td class="text-muted-foreground px-3 py-0.5 whitespace-nowrap tabular-nums">{t.start}..{t.end}</td>
-              <td class="max-w-80 truncate px-3 py-0.5 whitespace-pre">{text(t.start, t.end)}</td>
+              <td class="text-muted-foreground px-3 py-1 tabular-nums">{index}</td>
+              <td class="px-3 py-1"><span class="tok-{t.class ?? 'None'}">{t.kind}</span></td>
+              <td class="text-muted-foreground px-3 py-1 whitespace-nowrap tabular-nums">
+                <span>{pos.line}:{pos.col}</span>
+                <span class="opacity-60"> · {t.start}..{t.end}</span>
+              </td>
+              <td class="max-w-80 truncate px-3 py-1 whitespace-pre">{text(t.start, t.end)}</td>
             </tr>
           {/each}
         </tbody>

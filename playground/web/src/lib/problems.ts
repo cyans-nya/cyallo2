@@ -35,7 +35,13 @@ export interface ProblemCounts {
   total: number;
 }
 
-/** Collects every error and warning from a report in pipeline order. */
+/** Cascade message emitted by `playground/wasm` when MIR or bytecode is
+ *  skipped because an earlier stage already failed. Not a real error of its own. */
+export function isNotBuiltError(message: string): boolean {
+  return message.startsWith("not built:");
+}
+
+/** Collects every real error and warning from a report in pipeline order. */
 export function collectProblems(report: Report | null): UnifiedProblem[] {
   if (!report) return [];
   const out: UnifiedProblem[] = [];
@@ -80,6 +86,7 @@ export function collectProblems(report: Report | null): UnifiedProblem[] {
 
   if (report.mir) {
     for (const e of report.mir.errors) {
+      if (isNotBuiltError(e.message)) continue;
       out.push({
         stage: "mir",
         severity: e.warning ? "warning" : "error",
@@ -94,6 +101,7 @@ export function collectProblems(report: Report | null): UnifiedProblem[] {
 
   if (report.bytecode) {
     for (const e of report.bytecode.errors) {
+      if (isNotBuiltError(e.message)) continue;
       out.push({
         stage: "bytecode",
         severity: "error",

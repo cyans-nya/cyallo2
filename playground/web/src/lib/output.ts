@@ -11,10 +11,10 @@ export const OUTPUT_TABS = [
   { value: "problems", label: "Problems" },
 ] as const;
 
-export type OutputTab = (typeof OUTPUT_TABS)[number]["value"];
+export type OutputTab = (typeof OUTPUT_TABS)[number]["value"] | "json";
 
 export function isOutputTab(value: string | null): value is OutputTab {
-  return OUTPUT_TABS.some((t) => t.value === value);
+  return value === "json" || OUTPUT_TABS.some((t) => t.value === value);
 }
 
 /** Compiler pipeline stages shown in order inside the Pipeline tab. */
@@ -28,17 +28,16 @@ export const PIPELINE_STAGES = [
 ] as const satisfies readonly { value: string; label: string; problemStage: ProblemStage }[];
 
 export type CompilerStage = (typeof PIPELINE_STAGES)[number]["value"];
-export type PipelineStage = CompilerStage | "json";
+export type PipelineStage = CompilerStage;
 
 export function isPipelineStage(value: string | null): value is PipelineStage {
-  return value === "json" || PIPELINE_STAGES.some((s) => s.value === value);
+  return PIPELINE_STAGES.some((s) => s.value === value);
 }
 
 /** Whether a pipeline stage produces output for `entry`. */
 export function isStageAvailable(stage: PipelineStage, entry: Entry): boolean {
   switch (stage) {
     case "tokens":
-    case "json":
       return true;
     case "ast":
       return entry !== "lex";

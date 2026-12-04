@@ -191,12 +191,16 @@
   border-radius: 2px;
 }
 .cy-diagnostic {
+  background: color-mix(in oklch, var(--destructive) 12%, transparent);
   text-decoration: underline wavy var(--destructive);
   text-underline-offset: 3px;
+  border-radius: 2px;
 }
 .cy-warning {
+  background: color-mix(in oklch, var(--warning) 14%, transparent);
   text-decoration: underline wavy var(--warning);
   text-underline-offset: 3px;
+  border-radius: 2px;
 }
 .ast-type {
   color: var(--tok-keyword);
@@ -276,6 +280,33 @@
 .cm-content ::selection {
   background: color-mix(in oklch, var(--primary) 25%, transparent) !important;
 }
+/* Disable CodeMirror's naive substring selection-match highlight (selecting
+   a 1-letter identifier like `n` otherwise lights up every `n` in the file). */
+.cm-editor .cm-selectionMatch {
+  background: transparent !important;
+}
+/* Diagnostic gutter dots beside line numbers. */
+.cm-editor .cy-diag-gutter {
+  width: 14px;
+}
+.cm-editor .cy-diag-gutter .cm-gutterElement {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 2px;
+}
+.cy-gutter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  cursor: pointer;
+}
+.cy-gutter-error {
+  background: var(--destructive);
+}
+.cy-gutter-warning {
+  background: var(--warning);
+}
 
 /* Output panes: a row that maps to a range of the source, the pane that
    holds such rows (one tab stop; the arrow keys move between rows), and a
@@ -339,17 +370,48 @@
 }
 .cy-tooltip {
   max-width: 28rem;
-  padding: 4px 8px;
+  padding: 6px 10px;
   font-family: var(--font-sans);
   font-size: 12px;
+  line-height: 1.45;
 }
 .cy-tooltip-row + .cy-tooltip-row {
-  margin-top: 2px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+.cy-tooltip-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+.cy-tooltip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.cy-tooltip-dot-error {
+  background: var(--destructive);
+}
+.cy-tooltip-dot-warning {
+  background: var(--warning);
 }
 .cy-tooltip-stage {
   color: var(--muted-foreground);
-  margin-right: 6px;
-  font-weight: 500;
+  font-weight: 600;
+  font-size: 11px;
+}
+.cy-tooltip-code {
+  color: var(--muted-foreground);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  margin-left: auto;
+}
+.cy-tooltip-msg {
+  color: var(--popover-foreground);
+  overflow-wrap: anywhere;
 }
 .cy-tooltip-error {
   color: var(--destructive);

@@ -22,6 +22,8 @@ const TAB_KEY = "cyallo-playground-tab";
 const STAGE_KEY = "cyallo-playground-stage";
 const DEFAULT_TAB: OutputTab = "run";
 const DEFAULT_STAGE: PipelineStage = "ast";
+/** Wait this long before showing running/Stop indicators, so fast runs don't flash. */
+const RUNNING_INDICATOR_DELAY_MS = 150;
 /** The share link is `#as=<entry>&code=<base64url of the UTF-8 source>`. */
 const DEFAULT_ENTRY: Entry = "file";
 
@@ -116,11 +118,11 @@ export interface WorkLimit {
 }
 
 export const WORK_LIMITS: readonly WorkLimit[] = [
-  { work: 36_000_000, label: "36M", time: "about 0.05 s" },
-  { work: 360_000_000, label: "360M", time: "about 0.5 s" },
-  { work: 3_600_000_000, label: "3.6G", time: "about 5 s" },
-  { work: 36_000_000_000, label: "36G", time: "about 50 s" },
-  { work: null, label: "None", time: "until it ends or is stopped" },
+  { work: 36_000_000, label: "36M", time: "~0.05 s" },
+  { work: 360_000_000, label: "360M", time: "~0.5 s" },
+  { work: 3_600_000_000, label: "3.6G", time: "~5 s" },
+  { work: 36_000_000_000, label: "36G", time: "~50 s" },
+  { work: null, label: "None", time: "Unlimited" },
 ];
 
 const DEFAULT_WORK_LIMIT = WORK_LIMITS[1];
@@ -173,6 +175,9 @@ class Playground {
   workLimit = $state.raw<WorkLimit>(initialWorkLimit());
   /** A run is going on, on the worker. */
   running = $derived(this.lastRun !== null && this.lastRun.outcome === null);
+  /** True only once a run has lasted longer than `RUNNING_INDICATOR_DELAY_MS`,
+   *  avoiding flicker on sub-150ms runs. */
+  runningSlow = $state(false);
   /** The output pane shown on the right. */
   tab = $state<OutputTab>(initialNavState.tab);
   /** The compiler stage shown inside the Pipeline pane. */
@@ -199,6 +204,7 @@ class Playground {
    *  is printed, and they are shown together, once a frame. */
   private printedPending = "";
   private printedFrame = 0;
+  private runningTimer: ReturnType<typeof setTimeout> | undefined;
 
   attach(analyzer: Analyzer) {
     this.analyzer = analyzer;
@@ -294,10 +300,21 @@ class Playground {
         cut: false,
         started: performance.now(),
       };
+      this.clearRunningTimer();
+      this.runningTimer = setTimeout(() => {
+        if (this.running) this.runningSlow = true;
+      }, RUNNING_INDICATOR_DELAY_MS);
       this.worker.postMessage({ source, work: this.workLimit.work } satisfies RunRequest);
     } catch (cause) {
+      this.clearRunningTimer();
       this.error = { kind: "run", cause };
     }
+  }
+
+  private clearRunningTimer() {
+    clearTimeout(this.runningTimer);
+    this.runningTimer = undefined;
+    this.runningSlow = false;
   }
 
   setWorkLimit(limit: WorkLimit) {
@@ -305,9 +322,14 @@ class Playground {
     writeStorage(WORK_LIMIT_KEY, limit.label);
   }
 
+  clearRun() {
+    if (!this.running) this.lastRun = null;
+  }
+
   /** Ends the run going on, if any: the worker is dropped with it, and a
    *  new one made for the next run. */
   stopRun() {
+    this.clearRunningTimer();
     const run = this.showPrinted();
     if (!run || run.outcome) return;
     this.worker?.terminate();
@@ -346,6 +368,7 @@ class Playground {
     }
     const run = this.showPrinted();
     if (!run || run.outcome) return;
+    this.clearRunningTimer();
     switch (message.kind) {
       case "done":
         this.lastRun = {

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
   import { createEditor, type EditorHandle, type Mark, type Problem } from '$lib/editor'
+  import { STAGE_LABELS } from '$lib/problems'
   import { playground } from '$lib/state.svelte'
 
   let host: HTMLDivElement
@@ -41,7 +42,14 @@
       // An empty span (such as at the end of input) still gets one character.
       const to = Math.max(map.utf16(d.end), from + 1)
       marks.push({ from, to, class: d.severity === 'warning' ? 'cy-warning' : 'cy-diagnostic' })
-      problems.push({ from, to, stage: d.stage, severity: d.severity, message: d.message })
+      problems.push({
+        from,
+        to,
+        stage: STAGE_LABELS[d.stage],
+        severity: d.severity,
+        code: d.code,
+        message: d.message,
+      })
     }
     editor.setMarks(marks)
     editor.setProblems(problems)

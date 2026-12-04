@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { CircleAlert } from '@lucide/svelte'
+  import { Braces, CircleAlert } from '@lucide/svelte'
   import * as Resizable from '$lib/components/ui/resizable'
   import * as Tabs from '$lib/components/ui/tabs'
   import Diagnostics from '$lib/components/playground/Diagnostics.svelte'
@@ -8,6 +8,7 @@
   import EmptyState from '$lib/components/playground/EmptyState.svelte'
   import Header from '$lib/components/playground/Header.svelte'
   import PipelineView from '$lib/components/playground/PipelineView.svelte'
+  import ReportJson from '$lib/components/playground/ReportJson.svelte'
   import RunView from '$lib/components/playground/RunView.svelte'
   import { loadAnalyzer } from '$lib/analysis'
   import { isOutputTab, OUTPUT_TABS } from '$lib/output'
@@ -80,7 +81,7 @@
           onValueChange={(v) => isOutputTab(v) && playground.setTab(v)}
           class="flex h-full flex-col gap-0"
         >
-          <div class="border-b px-2 py-1.5 sm:px-3">
+          <div class="flex items-center gap-2 border-b px-2 py-1.5 sm:px-3">
             <Tabs.List class="h-8 max-w-full justify-start overflow-x-auto">
               {#each OUTPUT_TABS as t (t.value)}
                 <Tabs.Trigger
@@ -90,9 +91,6 @@
                     : ''}"
                 >
                   {t.label}
-                  {#if t.value === 'run' && playground.running}
-                    <span class="bg-primary size-1.5 animate-pulse rounded-full" aria-label="Running"></span>
-                  {/if}
                   {#if t.value === 'problems' && problemCounts.total > 0}
                     <span
                       class="font-mono text-xs tabular-nums {problemCounts.errors > 0
@@ -105,11 +103,26 @@
                 </Tabs.Trigger>
               {/each}
             </Tabs.List>
+
+            <button
+              type="button"
+              aria-pressed={playground.tab === 'json'}
+              aria-label="Full report JSON"
+              title="Full report JSON"
+              class="focus-visible:ring-ring/60 ml-auto inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 {playground.tab ===
+              'json'
+                ? 'bg-accent text-accent-foreground'
+                : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'}"
+              onclick={() => playground.setTab(playground.tab === 'json' ? 'pipeline' : 'json')}
+            >
+              <Braces class="size-3.5" />
+            </button>
           </div>
           {#if report}
             <Tabs.Content value="run" class="min-h-0 flex-1"><RunView /></Tabs.Content>
             <Tabs.Content value="pipeline" class="min-h-0 flex-1"><PipelineView /></Tabs.Content>
             <Tabs.Content value="problems" class="min-h-0 flex-1"><Diagnostics /></Tabs.Content>
+            <Tabs.Content value="json" class="min-h-0 flex-1"><ReportJson /></Tabs.Content>
           {:else if playground.error?.kind === 'load'}
             <EmptyState title="Nothing to show" tone="error">
               <p>The compiler did not load, so the source was not analysed. Reload the page to try again.</p>

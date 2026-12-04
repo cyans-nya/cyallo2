@@ -2,6 +2,7 @@
   import { onMount } from 'svelte'
   import {
     BookOpen,
+    Check,
     ChevronDown,
     Ellipsis,
     LoaderCircle,
@@ -37,6 +38,17 @@
   const report = $derived(playground.report)
   const tokenCount = $derived(report ? report.tokens.filter((t) => !t.trivia).length : 0)
   const problemCounts = $derived(playground.problemCounts)
+  const runnableExamples = EXAMPLES.filter((e) => e.group === 'runnable')
+  const languageExamples = EXAMPLES.filter((e) => e.group === 'language')
+  const activeExample = $derived(
+    playground.entry === 'file' ? (EXAMPLES.find((e) => e.source === playground.source) ?? null) : null,
+  )
+
+  function exampleBadge(example: Example): string {
+    if (example.tab === 'run') return 'Run'
+    if (example.tab === 'problems') return 'Problems'
+    return (example.stage ?? 'ast').toUpperCase()
+  }
 
   function applyTheme(next: boolean) {
     dark = next
@@ -125,7 +137,7 @@
   <div class="ml-auto flex items-center gap-1 sm:gap-2">
     {#if report}
       {#if playground.entry === 'file'}
-        {#if playground.running}
+        {#if playground.runningSlow}
           <Button size="xs" variant="destructive" onclick={() => playground.stopRun()} title="Stop the running program">
             <Square />
             <span>Stop</span>
@@ -166,20 +178,56 @@
     {/if}
 
     <DropdownMenu.Root>
-      <DropdownMenu.Trigger class={buttonVariants({ variant: 'ghost', size: 'sm' })} aria-label="Examples">
-        <BookOpen /> <span class="hidden lg:inline">Examples</span>
+      <DropdownMenu.Trigger
+        class={cn(buttonVariants({ variant: 'outline', size: 'sm' }), 'gap-1.5')}
+        aria-label="Examples"
+      >
+        <BookOpen class="size-3.5" />
+        <span class="hidden max-w-36 truncate lg:inline">{activeExample ? activeExample.title : 'Examples'}</span>
+        <ChevronDown class="text-muted-foreground hidden size-3.5 lg:inline" />
       </DropdownMenu.Trigger>
-      <DropdownMenu.Content align="end" class="w-72">
+      <DropdownMenu.Content align="end" class="max-h-[min(32rem,75vh)] w-80">
         <DropdownMenu.Item onclick={() => playground.resetToSample()}>
-          <RotateCcw />
-          <span>Sample for {entryLabel(playground.entry)}</span>
+          <RotateCcw class="text-muted-foreground size-3.5" />
+          <span>Reset to {entryLabel(playground.entry)} sample</span>
         </DropdownMenu.Item>
         <DropdownMenu.Separator />
-        <DropdownMenu.Label>Examples, parsed as a File</DropdownMenu.Label>
-        {#each EXAMPLES as example (example.title)}
-          <DropdownMenu.Item onclick={() => openExample(example)} class="flex-col items-start gap-0">
-            <span>{example.title}</span>
-            <span class="text-muted-foreground font-mono text-xs">{example.blurb}</span>
+        <DropdownMenu.Label>Runnable programs</DropdownMenu.Label>
+        {#each runnableExamples as example (example.title)}
+          {@const active = activeExample?.title === example.title}
+          <DropdownMenu.Item onclick={() => openExample(example)} class="items-start gap-2 py-2">
+            <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+              {#if active}
+                <Check class="text-foreground size-3.5" />
+              {:else}
+                <Play class="text-muted-foreground size-3" />
+              {/if}
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="block text-sm leading-tight font-medium">{example.title}</span>
+              <span class="text-muted-foreground mt-0.5 block truncate font-mono text-xs">{example.blurb}</span>
+            </span>
+          </DropdownMenu.Item>
+        {/each}
+        <DropdownMenu.Separator />
+        <DropdownMenu.Label>Language &amp; compiler</DropdownMenu.Label>
+        {#each languageExamples as example (example.title)}
+          {@const active = activeExample?.title === example.title}
+          <DropdownMenu.Item onclick={() => openExample(example)} class="items-start gap-2 py-2">
+            <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+              {#if active}
+                <Check class="text-foreground size-3.5" />
+              {/if}
+            </span>
+            <span class="min-w-0 flex-1">
+              <span class="flex items-center gap-2">
+                <span class="truncate text-sm leading-tight font-medium">{example.title}</span>
+                <span class="bg-muted text-muted-foreground ml-auto shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px]">
+                  {exampleBadge(example)}
+                </span>
+              </span>
+              <span class="text-muted-foreground mt-0.5 block truncate font-mono text-xs">{example.blurb}</span>
+            </span>
           </DropdownMenu.Item>
         {/each}
       </DropdownMenu.Content>

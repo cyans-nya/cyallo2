@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { CircleAlert, TriangleAlert } from '@lucide/svelte'
+  import { ChevronDown, ChevronUp, CircleAlert, TriangleAlert, Wrench } from '@lucide/svelte'
   import { Badge } from '$lib/components/ui/badge'
+  import { Button } from '$lib/components/ui/button'
   import { rowKeys } from '$lib/keyboard'
   import type { ByteRange } from '$lib/offsets'
   import { count } from '$lib/output'
@@ -30,13 +31,53 @@
   )
 
   const visible = $derived(activeStage ? problems.filter((p) => p.stage === activeStage) : problems)
+  const spanned = $derived(
+    visible.filter((p): p is typeof p & { start: number; end: number } => p.start !== null && p.end !== null),
+  )
+
+  let currentIdx = $state(-1)
 
   function toggleStage(stage: ProblemStage) {
     playground.problemStageFilter = activeStage === stage ? null : stage
+    currentIdx = -1
   }
 
   function place(start: number | null, end: number | null): ByteRange | null {
     return start === null || end === null ? null : { start, end }
+  }
+
+  function stepProblem(dir: 1 | -1) {
+    if (spanned.length === 0) return
+    currentIdx =
+      currentIdx < 0
+        ? dir === 1
+          ? 0
+          : spanned.length - 1
+        : (currentIdx + dir + spanned.length) % spanned.length
+    const target = spanned[currentIdx]
+    if (target) playground.selectInEditor({ start: target.start, end: target.end })
+  }
+
+  /** Splits the diagnostic's line into before / offending span / after, with
+   *  leading whitespace trimmed so deeply indented lines stay readable. */
+  function snippetParts(range: ByteRange): { line: number; before: string; hit: string; after: string } {
+    const map = playground.map
+    const startPos = map.lineCol(range.start)
+    const rawLine = map.lineText(startPos.line)
+    const lead = rawLine.length - rawLine.trimStart().length
+    const trimmed = rawLine.slice(lead)
+    const startUtf16 = map.utf16(range.start)
+    const endUtf16 = map.utf16(range.end)
+    const col0 = Math.max(0, startPos.col - 1 - lead)
+    const spanLen = Math.max(1, endUtf16 - startUtf16)
+    const clampedStart = Math.min(col0, trimmed.length)
+    const clampedEnd = Math.min(clampedStart + spanLen, trimmed.length)
+    return {
+      line: startPos.line,
+      before: trimmed.slice(0, clampedStart),
+      hit: trimmed.slice(clampedStart, clampedEnd),
+      after: trimmed.slice(clampedEnd),
+    }
   }
 </script>
 
@@ -54,7 +95,7 @@
       <div class="flex items-center gap-1" role="group" aria-label="Filter by stage">
         <button
           type="button"
-          class="focus-visible:ring-ring/60 rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {activeStage ===
+          class="focus-visible:ring-ring/60 cursor-pointer rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {activeStage ===
           null
             ? 'bg-accent text-accent-foreground border-border font-medium'
             : 'text-muted-foreground hover:text-foreground border-transparent'}"
@@ -67,7 +108,7 @@
           {@const selected = activeStage === s.stage}
           <button
             type="button"
-            class="focus-visible:ring-ring/60 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {selected
+            class="focus-visible:ring-ring/60 inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {selected
               ? 'bg-accent text-accent-foreground border-border font-medium'
               : 'text-muted-foreground hover:text-foreground border-transparent'}"
             aria-pressed={selected}
@@ -82,18 +123,42 @@
       <span class="shrink-0">All compiler stages</span>
     {/if}
 
-    <span class="ml-auto shrink-0 tabular-nums">
-      {#if counts.errors > 0}
-        <span class="text-destructive">{count(counts.errors, 'error')}</span>
-        {#if counts.warnings > 0}
-          <span class="text-warning"> · {count(counts.warnings, 'warning')}</span>
-        {/if}
-      {:else if counts.warnings > 0}
-        <span class="text-warning">{count(counts.warnings, 'warning')}</span>
-      {:else}
-        <span>0 problems</span>
+    <div class="ml-auto flex shrink-0 items-center gap-2 tabular-nums">
+      {#if spanned.length > 1}
+        <div class="flex items-center">
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            title="Previous problem (Shift+F8 in editor)"
+            aria-label="Previous problem"
+            onclick={() => stepProblem(-1)}
+          >
+            <ChevronUp class="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-xs"
+            title="Next problem (F8 in editor)"
+            aria-label="Next problem"
+            onclick={() => stepProblem(1)}
+          >
+            <ChevronDown class="size-3.5" />
+          </Button>
+        </div>
       {/if}
-    </span>
+      <span>
+        {#if counts.errors > 0}
+          <span class="text-destructive">{count(counts.errors, 'error')}</span>
+          {#if counts.warnings > 0}
+            <span class="text-warning"> · {count(counts.warnings, 'warning')}</span>
+          {/if}
+        {:else if counts.warnings > 0}
+          <span class="text-warning">{count(counts.warnings, 'warning')}</span>
+        {:else}
+          <span>0 problems</span>
+        {/if}
+      </span>
+    </div>
   </PaneToolbar>
 
   {#if problems.length === 0}
@@ -105,10 +170,12 @@
     <div class="cy-pane min-h-0 flex-1 overflow-auto text-sm" tabindex="0" aria-label="Problems" use:rowKeys>
       {#each visible as d, i (i)}
         {@const range = place(d.start, d.end)}
+        {@const borderTone = d.severity === 'warning' ? 'border-l-warning' : 'border-l-destructive'}
         {#if range}
           {@const pos = playground.map.lineCol(range.start)}
+          {@const snip = snippetParts(range)}
           <div
-            class="cy-row flex flex-col gap-1 border-b px-3 py-2"
+            class="cy-row flex flex-col gap-1.5 border-b border-l-2 {borderTone} px-3 py-2.5"
             role="button"
             tabindex="-1"
             data-row
@@ -121,47 +188,63 @@
           >
             <div class="flex items-start gap-2">
               {@render severityIcon(d.severity)}
-              <span class="cy-link shrink-0 font-mono text-xs tabular-nums" title="Select in the editor">
-                {pos.line}:{pos.col}
+              <span class="text-foreground min-w-0 flex-1 text-[13px] leading-snug font-medium [overflow-wrap:anywhere]">
+                {d.message}
               </span>
-              <Badge variant="outline" class="shrink-0">{STAGE_LABELS[d.stage]}</Badge>
-              <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{d.message}</span>
-              {#if d.code}
-                <code class="text-muted-foreground hidden shrink-0 text-xs sm:inline">{d.code}</code>
-              {/if}
+              <div class="flex shrink-0 items-center gap-2">
+                {#if d.code}
+                  <code class="text-muted-foreground hidden font-mono text-[11px] sm:inline">{d.code}</code>
+                {/if}
+                <Badge variant="outline" class="h-5 px-1.5 text-[11px] font-normal">{STAGE_LABELS[d.stage]}</Badge>
+                <span class="cy-link min-w-10 text-right font-mono text-xs tabular-nums" title="Select in editor">
+                  {pos.line}:{pos.col}
+                </span>
+              </div>
             </div>
-            <code class="text-muted-foreground truncate pl-5 font-mono text-xs whitespace-pre"
-              >{playground.map.lineText(pos.line).trim() || ' '}</code
-            >
+
+            <div class="bg-muted/45 ml-5 flex items-baseline gap-2.5 overflow-x-auto rounded px-2.5 py-1 font-mono text-xs">
+              <span class="text-muted-foreground/70 shrink-0 select-none tabular-nums">{snip.line}</span>
+              <code class="whitespace-pre"
+                >{snip.before}{#if snip.hit}<span
+                    class="rounded-xs px-0.5 {d.severity === 'warning'
+                      ? 'bg-warning/20 text-foreground underline decoration-warning decoration-wavy underline-offset-2'
+                      : 'bg-destructive/20 text-foreground underline decoration-destructive decoration-wavy underline-offset-2'}"
+                    >{snip.hit}</span
+                  >{/if}{snip.after || (snip.before || snip.hit ? '' : ' ')}</code
+              >
+            </div>
+
             {#if d.fix}
               {@const fix = d.fix}
-              <div class="flex items-baseline gap-2 pl-5 text-xs">
-                <span class="text-muted-foreground shrink-0">Fix:</span>
-                <code class="min-w-0 flex-1 truncate font-mono"
-                  >{fix.map((e) => playground.map.slice(e.start, e.end)).join(' … ')} → {fix
-                    .map((e) => e.text)
-                    .join(' … ')}</code
+              <div class="ml-5 flex items-center gap-2 text-xs">
+                <Wrench class="text-muted-foreground size-3 shrink-0" />
+                <code class="text-muted-foreground min-w-0 flex-1 truncate font-mono"
+                  >{fix.map((e) => playground.map.slice(e.start, e.end)).join(' … ')} →
+                  <span class="text-foreground">{fix.map((e) => e.text).join(' … ')}</span></code
                 >
-                <button
-                  type="button"
-                  class="cy-link shrink-0"
+                <Button
+                  size="xs"
+                  variant="outline"
                   onclick={(e) => {
                     e.stopPropagation()
                     playground.applyFix(fix)
-                  }}>Apply</button
+                  }}>Apply fix</Button
                 >
               </div>
             {/if}
           </div>
         {:else}
-          <div class="flex items-start gap-2 border-b px-3 py-2">
+          <div class="flex items-start gap-2 border-b border-l-2 {borderTone} px-3 py-2.5">
             {@render severityIcon(d.severity)}
-            <span class="text-muted-foreground shrink-0 font-mono text-xs">no place</span>
-            <Badge variant="outline" class="shrink-0">{STAGE_LABELS[d.stage]}</Badge>
-            <span class="min-w-0 flex-1 [overflow-wrap:anywhere]">{d.message}</span>
-            {#if d.code}
-              <code class="text-muted-foreground hidden shrink-0 text-xs sm:inline">{d.code}</code>
-            {/if}
+            <span class="text-foreground min-w-0 flex-1 text-[13px] leading-snug font-medium [overflow-wrap:anywhere]">
+              {d.message}
+            </span>
+            <div class="flex shrink-0 items-center gap-2">
+              {#if d.code}
+                <code class="text-muted-foreground hidden font-mono text-[11px] sm:inline">{d.code}</code>
+              {/if}
+              <Badge variant="outline" class="h-5 px-1.5 text-[11px] font-normal">{STAGE_LABELS[d.stage]}</Badge>
+            </div>
           </div>
         {/if}
       {/each}

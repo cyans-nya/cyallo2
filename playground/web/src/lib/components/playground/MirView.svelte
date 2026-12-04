@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { Snippet } from 'svelte'
   import { SvelteSet } from 'svelte/reactivity'
-  import { ChevronDown } from '@lucide/svelte'
+  import { ArrowRight, ArrowUpRight, ChevronDown, ChevronsDownUp, ChevronsUpDown } from '@lucide/svelte'
+  import { Button } from '$lib/components/ui/button'
   import type { MirBody } from '$lib/analysis'
-  import { rowKeys } from '$lib/keyboard'
   import type { ByteRange } from '$lib/offsets'
   import { count } from '$lib/output'
+  import { isNotBuiltError } from '$lib/problems'
   import { entryLabel } from '$lib/sample'
   import { playground } from '$lib/state.svelte'
   import EmptyState from './EmptyState.svelte'
@@ -13,21 +13,29 @@
   import StageProblemBanner from './StageProblemBanner.svelte'
 
   const mir = $derived(playground.report?.mir ?? null)
-  const warningCount = $derived(mir?.errors.filter((e) => e.warning).length ?? 0)
-  const problemCount = $derived((mir?.errors.length ?? 0) - warningCount)
+  const realErrors = $derived(mir ? mir.errors.filter((e) => !isNotBuiltError(e.message)) : [])
+  const warningCount = $derived(realErrors.filter((e) => e.warning).length)
+  const problemCount = $derived(realErrors.length - warningCount)
+  const skippedDueToErrors = $derived(
+    mir !== null && mir.bodies.length === 0 && mir.errors.length > 0 && realErrors.length === 0,
+  )
   const kindLabel = $derived(entryLabel(playground.entry))
 
-  /** Folded sections: a body by its name. */
+  /** Folded body ids. */
   const closed = new SvelteSet<string>()
+  const allClosed = $derived(
+    mir !== null && mir.bodies.length > 0 && mir.bodies.every((b, i) => closed.has(bodyKey(i, b.name))),
+  )
 
   /** One token of a body's text, and the class that colours it. */
   type Piece = { text: string; cls: string }
 
-  /** The parts of MIR text worth colouring, with the classes `app.css`
-   *  gives the AIR names: blocks as items, locals as locals, the
-   *  operations as lang items, and comments muted. */
   const TOKEN =
     /(\/\/[^\n]*)|\b(bb\d+)\b|\b(_\d+)\b|\b(StorageLive|StorageDead|switch|goto|return|unreachable|drop|copy|move|get_prop|set_prop|delete_prop|call_prop|discriminant)\b/g
+
+  function bodyKey(index: number, name: string): string {
+    return `body:${index}:${name}`
+  }
 
   function pieces(text: string): Piece[] {
     const out: Piece[] = []
@@ -53,17 +61,14 @@
     else closed.add(id)
   }
 
-  /** Hover, focus and click on a row act on its range, like the AST tree. */
-  function rowEvents(range: ByteRange) {
-    return {
-      onmouseenter: () => (playground.hover = range),
-      onmouseleave: () => (playground.hover = null),
-      onfocus: () => (playground.hover = range),
-      onblur: () => (playground.hover = null),
-      onclick: () => playground.selectInEditor(range),
-      onkeydown: (e: KeyboardEvent) => {
-        if (e.key === 'Enter') playground.selectInEditor(range)
-      },
+  function toggleAll() {
+    if (!mir) return
+    if (allClosed) {
+      closed.clear()
+    } else {
+      for (let i = 0; i < mir.bodies.length; i++) {
+        closed.add(bodyKey(i, mir.bodies[i].name))
+      }
     }
   }
 
@@ -71,34 +76,6 @@
     return `${count(b.blocks, 'block')} · ${count(b.locals, 'local')}`
   }
 </script>
-
-{#snippet section(id: string, title: Snippet, summary: string, tone: 'muted' | 'error', body: Snippet)}
-  {@const open = !closed.has(id)}
-  <section class="border-b last:border-b-0">
-    <h3 class="bg-background sticky top-0 z-10">
-      <button
-        class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/60 flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset"
-        aria-expanded={open}
-        onclick={() => toggle(id)}
-      >
-        <ChevronDown class="size-3.5 shrink-0 transition-transform {open ? '' : '-rotate-90'}" />
-        {@render title()}
-        <span
-          class="ml-auto shrink-0 rounded px-1.5 font-mono tracking-normal normal-case tabular-nums {tone === 'error'
-            ? 'bg-destructive/10 text-destructive'
-            : 'bg-muted'}">{summary}</span
-        >
-      </button>
-    </h3>
-    {#if open}
-      <div class="pb-2">{@render body()}</div>
-    {/if}
-  </section>
-{/snippet}
-
-{#snippet none(text: string)}
-  <p class="text-muted-foreground px-3 py-1 text-xs">{text}</p>
-{/snippet}
 
 {#if !mir}
   <EmptyState title="No MIR for {kindLabel}">
@@ -108,12 +85,34 @@
       <code>match</code> exhaustiveness are checked there, and drops are elaborated.
     </p>
   </EmptyState>
+{:else if skippedDueToErrors}
+  <EmptyState title="MIR not built">
+    <p>MIR construction is skipped while earlier compiler stages have errors.</p>
+    {#if playground.problemCounts.errors > 0}
+      <div class="pt-2">
+        <Button size="xs" variant="outline" onclick={() => playground.openProblems(null)}>
+          View {count(playground.problemCounts.errors, 'error')} in Problems
+          <ArrowRight class="size-3.5" />
+        </Button>
+      </div>
+    {/if}
+  </EmptyState>
 {:else}
   <div class="flex h-full flex-col">
     <PaneToolbar>
-      <span class="shrink-0">
-        <code class="text-foreground">main.ya</code>, generic, drops elaborated
-      </span>
+      {#if mir.bodies.length > 1}
+        <Button variant="ghost" size="xs" onclick={toggleAll}>
+          {#if allClosed}
+            <ChevronsUpDown class="size-3.5" />
+            Expand all
+          {:else}
+            <ChevronsDownUp class="size-3.5" />
+            Collapse all
+          {/if}
+        </Button>
+      {:else}
+        <span class="shrink-0">Generic, drops elaborated</span>
+      {/if}
       <span class="ml-auto shrink-0 tabular-nums">
         <span>{count(mir.bodies.length, 'body', 'bodies')}</span>
       </span>
@@ -121,25 +120,50 @@
 
     <StageProblemBanner stage="mir" errors={problemCount} warnings={warningCount} />
 
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
-    <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="MIR" use:rowKeys>
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled) -->
+    <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="MIR">
       {#if mir.bodies.length === 0}
-        {@render none('There are no routine bodies, const values or closures in this source.')}
+        <p class="text-muted-foreground px-3 py-3 text-xs">
+          There are no routine bodies, const values or closures in this source.
+        </p>
       {/if}
       {#each mir.bodies as b, i (i)}
-        {#snippet title()}
-          <span class="air-item truncate font-mono normal-case">{b.name}</span>
-        {/snippet}
-        {#snippet text()}
-          <div class="cy-row px-3 py-0.5" role="button" tabindex="-1" data-row {...rowEvents(b)}>
-            <span class="text-muted-foreground">Written at</span>
-            <span class="cy-link font-mono tabular-nums">{lineCol(b)}</span>
+        {@const key = bodyKey(i, b.name)}
+        {@const open = !closed.has(key)}
+        <section class="border-b last:border-b-0">
+          <div class="bg-background sticky top-0 z-10 flex items-center gap-1.5 border-b border-transparent px-3 py-2 {open ? 'border-border/50' : ''}">
+            <button
+              type="button"
+              class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/60 flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left font-medium outline-none focus-visible:ring-2"
+              aria-expanded={open}
+              onclick={() => toggle(key)}
+            >
+              <ChevronDown class="size-3.5 shrink-0 transition-transform {open ? '' : '-rotate-90'}" />
+              <span class="air-item truncate font-mono">{b.name}</span>
+            </button>
+
+            <button
+              type="button"
+              class="cy-link focus-visible:ring-ring/60 inline-flex shrink-0 cursor-pointer items-center gap-0.5 rounded px-1 py-0.5 font-mono tabular-nums outline-none focus-visible:ring-2"
+              title="Jump to definition at {lineCol(b)}"
+              onmouseenter={() => (playground.hover = b)}
+              onmouseleave={() => (playground.hover = null)}
+              onclick={() => playground.selectInEditor(b)}
+            >
+              {lineCol(b)}<ArrowUpRight class="size-3" />
+            </button>
+
+            <span class="bg-muted text-muted-foreground shrink-0 rounded px-1.5 py-0.5 font-mono tabular-nums">
+              {bodySummary(b)}
+            </span>
           </div>
-          <pre class="overflow-x-auto px-3 py-1 font-mono leading-relaxed">{#each pieces(b.text) as p, k (k)}{#if p.cls}<span
-                  class={p.cls}>{p.text}</span
-                >{:else}{p.text}{/if}{/each}</pre>
-        {/snippet}
-        {@render section(`body:${i}:${b.name}`, title, bodySummary(b), 'muted', text)}
+
+          {#if open}
+            <pre class="overflow-x-auto px-3 py-2 font-mono leading-relaxed">{#each pieces(b.text) as p, k (k)}{#if p.cls}<span
+                    class={p.cls}>{p.text}</span
+                  >{:else}{p.text}{/if}{/each}</pre>
+          {/if}
+        </section>
       {/each}
     </div>
   </div>

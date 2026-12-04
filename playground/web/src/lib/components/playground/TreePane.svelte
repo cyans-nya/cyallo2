@@ -1,6 +1,8 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
+  import { Check, Copy } from '@lucide/svelte'
   import type { AstNode } from '$lib/analysis'
+  import { Button } from '$lib/components/ui/button'
   import * as Tabs from '$lib/components/ui/tabs'
   import { rowKeys } from '$lib/keyboard'
   import { count, nodeCount, type TreeView } from '$lib/output'
@@ -9,6 +11,8 @@
   import EmptyState from './EmptyState.svelte'
   import PaneToolbar from './PaneToolbar.svelte'
   import SexprText from './SexprText.svelte'
+
+  const COPIED_MS = 1500
 
   /** A tree shown three ways: as rows, as the S-expression dump, and as
    *  JSON. The AST and HIR panes both use it. */
@@ -34,12 +38,31 @@
 
   const path = $derived(root ? pathTo(root, playground.cursor) : new Set<AstNode>())
   const nodes = $derived(root ? nodeCount(root) : 0)
+
+  let copied = $state(false)
+
+  async function copyView() {
+    const content = view === 'text' ? (text ?? '') : JSON.stringify(root, null, 2)
+    if (!content) return
+    try {
+      await navigator.clipboard.writeText(content)
+      copied = true
+      setTimeout(() => (copied = false), COPIED_MS)
+    } catch {
+      // Clipboard unavailable.
+    }
+  }
 </script>
 
 <Tabs.Root bind:value={view} class="flex h-full flex-col gap-0">
   <PaneToolbar>
     {@render toolbar()}
     <span class="ml-auto hidden shrink-0 tabular-nums sm:inline">{count(nodes, 'node')}</span>
+    {#if view !== 'tree'}
+      <Button variant="ghost" size="xs" onclick={copyView} title="Copy {view === 'text' ? 'text' : 'JSON'}">
+        {#if copied}<Check class="size-3.5" /> Copied{:else}<Copy class="size-3.5" /> Copy{/if}
+      </Button>
+    {/if}
     <Tabs.List class="ml-auto h-7 shrink-0 sm:ml-0">
       <Tabs.Trigger value="tree" class="text-xs">Tree</Tabs.Trigger>
       <Tabs.Trigger value="text" class="text-xs" disabled={!text}>Text</Tabs.Trigger>

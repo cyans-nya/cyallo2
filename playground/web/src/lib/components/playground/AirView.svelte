@@ -92,7 +92,8 @@
   <section class="border-b last:border-b-0">
     <h3 class="bg-background sticky top-0 z-10">
       <button
-        class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/60 flex w-full items-center gap-1.5 px-3 py-2 text-left text-xs font-medium tracking-wide uppercase outline-none focus-visible:ring-2 focus-visible:ring-inset"
+        type="button"
+        class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/60 flex w-full cursor-pointer items-center gap-1.5 px-3 py-2 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset"
         aria-expanded={open}
         onclick={() => toggle(closed, id)}
       >
@@ -227,7 +228,7 @@
             {/each}
           </div>
           {#if air.expansions.length > 0}
-            <h4 class="text-muted-foreground px-3 pt-2 pb-1 text-[0.7rem] font-medium tracking-wide uppercase">
+            <h4 class="text-muted-foreground px-3 pt-2 pb-1 text-xs font-medium">
               Calls expand to
             </h4>
             <div class="grid grid-cols-[minmax(3rem,max-content)_minmax(0,1fr)_auto] gap-x-3">

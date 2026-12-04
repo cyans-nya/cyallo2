@@ -1,12 +1,26 @@
-// The CodeMirror editor: token colours from the lexer, wavy underlines for
-// diagnostics with their messages on hover, and a highlight for the range
-// hovered in the output panes.
+// The CodeMirror editor: token colours from the lexer, wavy underlines and
+// gutter markers for diagnostics with rich hover tooltips, F8 problem cycling,
+// and a highlight for the range hovered in the output panes.
 
 import { basicSetup } from "codemirror";
 import { indentWithTab } from "@codemirror/commands";
 import { indentUnit } from "@codemirror/language";
-import { EditorState, StateEffect, StateField, type Range } from "@codemirror/state";
-import { Decoration, EditorView, hoverTooltip, keymap, type DecorationSet } from "@codemirror/view";
+import {
+  EditorState,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+  type Range,
+} from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  gutter,
+  GutterMarker,
+  hoverTooltip,
+  keymap,
+  type DecorationSet,
+} from "@codemirror/view";
 
 /** A UTF-16 range with a CSS class. */
 export interface Mark {
@@ -15,12 +29,13 @@ export interface Mark {
   class: string;
 }
 
-/** A diagnostic in UTF-16 offsets, for the tooltip. */
+/** A diagnostic in UTF-16 offsets, for the gutter, tooltips and F8 cycling. */
 export interface Problem {
   from: number;
   to: number;
   stage: string;
   severity: "error" | "warning";
+  code: string | null;
   message: string;
 }
 
@@ -85,6 +100,77 @@ const problemsField = StateField.define<Problem[]>({
   },
 });
 
+class ProblemGutterMarker extends GutterMarker {
+  severity: "error" | "warning";
+  count: number;
+  title: string;
+
+  constructor(severity: "error" | "warning", count: number, title: string) {
+    super();
+    this.severity = severity;
+    this.count = count;
+    this.title = title;
+  }
+
+  eq(other: ProblemGutterMarker): boolean {
+    return (
+      this.severity === other.severity && this.count === other.count && this.title === other.title
+    );
+  }
+
+  toDOM() {
+    const dot = document.createElement("span");
+    dot.className = `cy-gutter-dot cy-gutter-${this.severity}`;
+    dot.title = this.title;
+    dot.setAttribute("aria-label", this.title);
+    return dot;
+  }
+}
+
+const problemGutter = gutter({
+  class: "cy-diag-gutter",
+  markers(view) {
+    const problems = view.state.field(problemsField);
+    if (problems.length === 0) return new RangeSetBuilder<GutterMarker>().finish();
+    const doc = view.state.doc;
+    const byLine = new Map<number, { severity: "error" | "warning"; messages: string[] }>();
+    for (const p of problems) {
+      const pos = Math.min(Math.max(0, p.from), doc.length);
+      const lineStart = doc.lineAt(pos).from;
+      const entry = byLine.get(lineStart);
+      if (entry) {
+        if (p.severity === "error") entry.severity = "error";
+        entry.messages.push(`[${p.stage}] ${p.message}`);
+      } else {
+        byLine.set(lineStart, { severity: p.severity, messages: [`[${p.stage}] ${p.message}`] });
+      }
+    }
+    const builder = new RangeSetBuilder<GutterMarker>();
+    const sorted = [...byLine.entries()].sort((a, b) => a[0] - b[0]);
+    for (const [lineFrom, info] of sorted) {
+      builder.add(
+        lineFrom,
+        lineFrom,
+        new ProblemGutterMarker(info.severity, info.messages.length, info.messages.join("\n")),
+      );
+    }
+    return builder.finish();
+  },
+  domEventHandlers: {
+    mousedown(view, line) {
+      const problems = view.state.field(problemsField);
+      const hit = problems.find((p) => p.from >= line.from && p.from <= line.to);
+      if (!hit) return false;
+      const docLen = view.state.doc.length;
+      view.dispatch({
+        selection: { anchor: Math.min(hit.from, docLen), head: Math.min(hit.to, docLen) },
+        scrollIntoView: true,
+      });
+      return true;
+    },
+  },
+});
+
 const problemTooltip = hoverTooltip((view, pos) => {
   const hits = view.state.field(problemsField).filter((p) => p.from <= pos && pos <= p.to);
   if (hits.length === 0) return null;
@@ -98,15 +184,50 @@ const problemTooltip = hoverTooltip((view, pos) => {
       for (const h of hits) {
         const row = dom.appendChild(document.createElement("div"));
         row.className = "cy-tooltip-row";
-        const stage = row.appendChild(document.createElement("span"));
+
+        const header = row.appendChild(document.createElement("div"));
+        header.className = "cy-tooltip-header";
+
+        const dot = header.appendChild(document.createElement("span"));
+        dot.className = `cy-tooltip-dot cy-tooltip-dot-${h.severity}`;
+
+        const stage = header.appendChild(document.createElement("span"));
         stage.className = `cy-tooltip-stage cy-tooltip-${h.severity}`;
         stage.textContent = h.stage;
-        row.append(h.message);
+
+        if (h.code) {
+          const code = header.appendChild(document.createElement("code"));
+          code.className = "cy-tooltip-code";
+          code.textContent = h.code;
+        }
+
+        const msg = row.appendChild(document.createElement("div"));
+        msg.className = "cy-tooltip-msg";
+        msg.textContent = h.message;
       }
       return { dom };
     },
   };
 });
+
+/** Jumps to the next or previous diagnostic in the editor (F8 / Shift+F8). */
+function jumpProblem(view: EditorView, dir: 1 | -1): boolean {
+  const problems = [...view.state.field(problemsField)].sort((a, b) => a.from - b.from);
+  if (problems.length === 0) return false;
+  const cursor = view.state.selection.main.head;
+  let target: Problem | undefined;
+  if (dir === 1) {
+    target = problems.find((p) => p.from > cursor) ?? problems[0];
+  } else {
+    target = [...problems].reverse().find((p) => p.from < cursor) ?? problems[problems.length - 1];
+  }
+  const docLen = view.state.doc.length;
+  view.dispatch({
+    selection: { anchor: Math.min(target.from, docLen), head: Math.min(target.to, docLen) },
+    scrollIntoView: true,
+  });
+  return true;
+}
 
 export interface EditorHandle {
   view: EditorView;
@@ -127,6 +248,8 @@ export function createEditor(
 ): EditorHandle {
   const customKeys = [
     indentWithTab,
+    { key: "F8", run: (v: EditorView) => jumpProblem(v, 1) },
+    { key: "Shift-F8", run: (v: EditorView) => jumpProblem(v, -1) },
     ...(onRun
       ? [
           {
@@ -145,6 +268,7 @@ export function createEditor(
       doc,
       extensions: [
         keymap.of(customKeys),
+        problemGutter,
         basicSetup,
         indentUnit.of("    "),
         marksField,
