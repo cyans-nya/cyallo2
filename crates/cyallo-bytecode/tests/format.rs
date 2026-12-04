@@ -185,7 +185,8 @@ fn the_text_form() {
   0010  math.neg.i64    r1, r1
   0013  move.reg        r0, r1
   0016  br.ret
-");
+"
+    );
 }
 
 #[test]

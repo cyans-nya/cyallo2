@@ -30,7 +30,7 @@ fn lowered(source: &str) -> (Program, Lowered) {
         .position(|f| f.path == "main.ya")
         .map(|i| cyallo_air::FileId(i as u32))
         .expect("main.ya is loaded");
-    let lowered = lower(&program, &analysis, &mir, Some(&[main]));
+    let lowered = lower(&program, &analysis, &mir, Some(&[main])).expect("it has no errors");
     (program, lowered)
 }
 
@@ -113,7 +113,11 @@ fn tuples_and_records_split_into_registers() {
     let source = "const Point = record { x: i32, y: i32 };
                   fn swap(p: (i64, bool)) -> (bool, i64) { (p.1, p.0) }
                   fn add(a: Point, b: Point) -> Point { Point{ y: a.y + b.y, x: a.x + b.x } }
-                  fn length2(a: Point) -> i32 { let p = add(a, a); p.x * p.x + p.y * p.y }";
+                  fn length2(a: Point) -> i32 {
+                      let b = Point{ x: a.x, y: a.y };
+                      let p = add(a, b);
+                      p.x * p.x + p.y * p.y
+                  }";
     assert_eq!(run(source, "swap", &[7, 1]), Ok(vec![1, 7]));
     assert_eq!(run(source, "add", &[1, 2, 10, 20]), Ok(vec![11, 22]));
     assert_eq!(run(source, "length2", &[3, 4]), Ok(vec![100]));
@@ -491,13 +495,16 @@ fn slice_references_move_as_two_words() {
                       let xs: [2]i64 = [40, 1];
                       let v: S = .{ xs: pass(&xs), k: 5 };
                       let w = &v;
-                      scaled(*w)
+                      scaled(S{ xs: w.xs, k: w.k })
                   }
                   fn in_enum() -> i64 {
                       let xs: [2]i64 = [40, 1];
                       let mut o: Option(&[]i64) = Option::Some(&xs);
                       let r = &mut o;
-                      head(*r)
+                      match r {
+                          Option::Some(xs) => head(Option::Some(xs)),
+                          Option::None => -1,
+                      }
                   }";
     assert_eq!(run(source, "in_record", &[]), Ok(vec![5]));
     assert_eq!(run(source, "in_enum", &[]), Ok(vec![42]));

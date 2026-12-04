@@ -6,7 +6,7 @@ const Shape = enum {
     Circle: f64,
 };
 
-fn area(shape: Shape) -> f64 {
+fn area(shape: &Shape) -> f64 {
     match shape {
         Shape::Square(side) => side * side,
         Shape::Rect(r) => r.w * r.h,
@@ -22,7 +22,7 @@ proc main() {
     ];
     let mut total: f64 = 0.0;
     for i in 0..3 {
-        let a = area(shapes[i]);
+        let a = area(&shapes[i]);
         debug::print("area: ");
         debug::println(&a);
         total += a;

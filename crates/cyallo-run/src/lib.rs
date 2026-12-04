@@ -3,7 +3,8 @@
 //! A program runs from `main`, which the host requires to be a plain `proc`
 //! with no parameters, found in the component's root module, imports
 //! included (the design note's "Entry points"). The program must check
-//! first: MIR is built only from a checked program. Then `main`'s file is
+//! first, MIR's checks included: MIR is built only from a checked program,
+//! and one it rejects isn't run. Then `main`'s file is
 //! lowered to bytecode with every instance it calls, and `main` is called
 //! on the interpreter (Q39).
 //!
@@ -18,12 +19,12 @@ use std::io;
 
 use cyallo_air::types::TyKind;
 use cyallo_air::{Analysis, ComponentId, Program, Res, ThreadError};
-use cyallo_bytecode::lower::{LowerError, Scalar, Unlowered, lower};
+use cyallo_bytecode::lower::{LowerError, Rejected, Scalar, Unlowered, gate, lower};
 use cyallo_hir::hir::RoutineKind;
 use cyallo_interp::{
     DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
 };
-use cyallo_mir::BuildError;
+use cyallo_mir::{BuildError, MirError};
 
 /// The routine a program runs from.
 pub const MAIN: &str = "main";
@@ -73,6 +74,8 @@ pub enum Returned {
 pub enum RunError {
     /// The program has errors to fix first.
     Unchecked { errors: usize },
+    /// MIR's checks found problems, such as a use after a move.
+    Mir(Vec<MirError>),
     /// A thread to build MIR on couldn't be started.
     Thread(ThreadError),
     /// The root module has no `main`, or two `*` imports give it.
@@ -87,6 +90,15 @@ pub enum RunError {
     Load(LoadError),
     /// The run stopped.
     Trap(Trap),
+}
+
+impl From<Rejected> for RunError {
+    fn from(rejected: Rejected) -> Self {
+        match rejected {
+            Rejected::Earlier { errors } => Self::Unchecked { errors },
+            Rejected::Mir(errors) => Self::Mir(errors),
+        }
+    }
 }
 
 impl From<BuildError> for RunError {
@@ -106,6 +118,13 @@ impl fmt::Display for RunError {
             }
             Self::Unchecked { errors } => {
                 write!(f, "not run: the program has {errors} errors to fix first")
+            }
+            Self::Mir(errors) => {
+                f.write_str("not run: the program has problems to fix first")?;
+                for error in errors {
+                    write!(f, "\n  {error}")?;
+                }
+                Ok(())
             }
             Self::Thread(error) => write!(f, "{error}"),
             Self::NoMain => write!(f, "nothing to run: the root module has no `{MAIN}`"),
@@ -138,6 +157,7 @@ pub fn run(
     // First whether the program checks, which says more than a missing
     // `main` when both are so.
     let mir = cyallo_mir::build(program, analysis)?;
+    gate(program, analysis, &mir)?;
     let root = analysis.scopes.module(program.component(component).root);
     let main = match program.intern(MAIN).and_then(|name| root.get(name)) {
         Some(Res::Def(def)) => def,
@@ -152,7 +172,7 @@ pub fn run(
     if sig.kind != RoutineKind::Proc || !sig.params.is_empty() || !sig.generics.is_empty() {
         return Err(RunError::BadMain);
     }
-    let lowered = lower(program, analysis, &mir, Some(&[main.file]));
+    let lowered = lower(program, analysis, &mir, Some(&[main.file]))?;
     let Some(function) = lowered.routines.iter().position(|&def| def == main) else {
         return Err(RunError::NotLowered(why_not_lowered(&lowered.errors, MAIN)));
     };

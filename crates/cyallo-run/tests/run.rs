@@ -324,3 +324,55 @@ fn a_const_parameter_takes_only_what_checking_knows() {
         assert!(ran.is_err(), "{source}: {ran:?}");
     }
 }
+
+#[test]
+fn a_program_mir_rejects_is_not_run() {
+    let source = "const E = enum { A: i64 };
+                  fn take(e: E) {}
+                  proc main() { let all: [1]E = [E::A(1)]; take(all[0]); }";
+    let ran = run_with(source, Limits::default());
+    assert!(
+        matches!(&ran, Err(RunError::Mir(errors)) if errors.len() == 1),
+        "{ran:?}"
+    );
+}
+
+#[test]
+fn the_playground_s_runnable_examples_run() {
+    for source in [
+        include_str!("../../../playground/web/src/lib/examples/primes.ya"),
+        include_str!("../../../playground/web/src/lib/examples/fizzbuzz.ya"),
+        include_str!("../../../playground/web/src/lib/examples/fibonacci.ya"),
+        include_str!("../../../playground/web/src/lib/examples/sorting.ya"),
+        include_str!("../../../playground/web/src/lib/examples/shapes.ya"),
+    ] {
+        printed(source);
+    }
+}
+
+/// One program for each stage that keeps problems of its own. Each has a
+/// `main` that would run if its stage's list were not read.
+#[test]
+fn a_problem_from_any_stage_stops_a_run() {
+    for (stage, source) in [
+        ("lexer", r#"proc main() {} const S: &utf8 = "\q";"#),
+        ("parser", "proc main() {} fn broken( {}"),
+        (
+            "HIR",
+            "proc main() {} fn f() { for i in 0..3 { break 1; } }",
+        ),
+        ("loading", "proc main() {} mod gone;"),
+        ("analysis", "proc main() {} fn f() { nope; }"),
+    ] {
+        let ran = run_with(source, Limits::default());
+        assert!(
+            matches!(ran, Err(RunError::Unchecked { .. })),
+            "{stage}: {ran:?}"
+        );
+    }
+    let ran = run_with(
+        "proc main() {} fn f() { let x: i64; let y = x; }",
+        Limits::default(),
+    );
+    assert!(matches!(ran, Err(RunError::Mir(_))), "MIR: {ran:?}");
+}

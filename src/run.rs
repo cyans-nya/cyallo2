@@ -1,6 +1,7 @@
-//! `cyallo run`: loads and checks a component as `cyallo check` does, and
-//! if it has no problems, runs its `main` on the interpreter and prints
-//! what it returned. What it prints through `debug` goes to standard
+//! `cyallo run`: loads and checks a component, failing fast: it stops at
+//! the first stage with a problem (loading and syntax, then AIR, then MIR)
+//! and reports that stage's. With none, it runs `main` on the interpreter
+//! and prints what it returned. What it prints through `debug` goes to standard
 //! error (Q43.5).
 
 use std::io::Write;
@@ -9,7 +10,10 @@ use std::path::Path;
 use cyallo_air::Options;
 use cyallo_run::{Limits, Returned, RunError};
 
-use crate::check::{Analyzed, CheckError, Reported, load_and_analyze, report};
+use crate::check::{
+    CheckError, Reported, air, analyze_component, front_end, has_problem, load_component, mir,
+    report,
+};
 
 /// How a run ended.
 pub enum RunOutcome {
@@ -48,19 +52,26 @@ pub fn run(
     err: &mut dyn Write,
     options: Options,
 ) -> Result<RunOutcome, CheckError> {
-    let Some(Analyzed { loaded, analysis }) = load_and_analyze(path, err, options)? else {
+    let Some(loaded) = load_component(path, err, options)? else {
         return Ok(RunOutcome::NotRun);
     };
-    let Reported { problems, .. } = report(&loaded, analysis.as_ref(), color, err)?;
-    let program = &loaded.program;
-    let (Some(analysis), Some(component)) = (analysis, loaded.component) else {
-        return Ok(RunOutcome::NotRun);
-    };
-    if problems > 0 {
+    let mut found = front_end(&loaded);
+    let mut analysis = None;
+    if !has_problem(&found) {
+        analysis = analyze_component(&loaded)?;
+        found.extend(analysis.iter().flat_map(air));
+    }
+    let failed = has_problem(&found);
+    let Reported { problems, .. } = report(&loaded, found, color, err)?;
+    if failed {
         let error = RunError::Unchecked { errors: problems };
         writeln!(err, "error: {error}")?;
         return Ok(RunOutcome::NotRun);
     }
+    let program = &loaded.program;
+    let (Some(analysis), Some(component)) = (analysis, loaded.component) else {
+        return Ok(RunOutcome::NotRun);
+    };
     let limits = Limits {
         work: work_limit.unwrap_or(u64::MAX),
         ..Limits::default()
@@ -79,6 +90,13 @@ pub fn run(
         Err(error @ RunError::Trap(_)) => {
             writeln!(err, "error: {error}")?;
             Ok(RunOutcome::Stopped)
+        }
+        // MIR's problems are shown in the source, as the others are.
+        Err(RunError::Mir(errors)) => {
+            let Reported { problems, .. } = report(&loaded, mir(&errors), color, err)?;
+            let error = RunError::Unchecked { errors: problems };
+            writeln!(err, "error: {error}")?;
+            Ok(RunOutcome::NotRun)
         }
         Err(error) => {
             writeln!(err, "error: {error}")?;
@@ -153,6 +171,29 @@ mod tests {
         let (outcome, _, err) = run_at(&root.join("trap.ya"));
         assert!(matches!(outcome, RunOutcome::Stopped));
         assert!(err.contains("overflowed"), "{err}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_run_stops_at_the_first_stage_with_a_problem() {
+        // `check` would report each of these; `run` only the earliest.
+        let root = tree(
+            "failfast",
+            &[
+                ("syntax.ya", "proc main() { nope; } fn broken( {}\n"),
+                (
+                    "air.ya",
+                    "proc main() { nope; } fn f() { let x: i64; let y = x; }\n",
+                ),
+            ],
+        );
+        let (outcome, _, err) = run_at(&root.join("syntax.ya"));
+        assert!(matches!(outcome, RunOutcome::NotRun));
+        assert!(!err.contains("cannot find this name"), "{err}");
+        let (outcome, _, err) = run_at(&root.join("air.ya"));
+        assert!(matches!(outcome, RunOutcome::NotRun));
+        assert!(err.contains("cannot find this name"), "{err}");
+        assert!(err.contains("an error to fix first"), "{err}");
         let _ = std::fs::remove_dir_all(root);
     }
 

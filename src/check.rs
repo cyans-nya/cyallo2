@@ -1,21 +1,24 @@
 //! `cyallo check`: loads a component from disk with `core` and what its
 //! manifest imports, checks every declaration in it, and reports every
-//! problem from every stage. It runs nothing, so it asks nothing about
-//! `main`. `cyallo run` loads and reports the same way.
+//! problem from every stage: each recovers and goes on, so one check says
+//! as much as it can. It runs nothing, so it asks nothing about `main`.
+//! `cyallo run` loads and reports the same way, but stops at the first
+//! stage with a problem.
 
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use cyallo_air::{Analysis, FileId, Options, ThreadError, analyze};
+use cyallo_air::{AirError, Analysis, FileId, Options, ThreadError, analyze};
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Span, lex};
 use cyallo_manifest::{Disk, Loaded, load, locate};
+use cyallo_mir::{BuildError, MirError};
 
 use crate::diagnostics::{ShownSource, render_report};
 
 /// A problem to report: where, if it has a place, and what.
-struct Found {
+pub struct Found {
     at: Option<(FileId, Span)>,
     message: String,
     /// A suggested replacement, in words: `replace `(..)` with `[..]``.
@@ -61,8 +64,19 @@ pub fn check(
         writeln!(out, "0 files checked: 1 problem")?;
         return Ok(Checked { problems: 1 });
     };
-    let Reported { problems, warnings } = report(&loaded, analysis.as_ref(), color, err)?;
     let (program, component) = (&loaded.program, loaded.component);
+    let mut found = front_end(&loaded);
+    if let Some(analysis) = &analysis {
+        found.extend(air(analysis));
+        // MIR goes on past syntax problems, but not past AIR's.
+        match cyallo_mir::build(program, analysis) {
+            Ok(built) => found.extend(mir(&built.errors)),
+            Err(BuildError::Thread(error)) => return Err(CheckError::Thread(error)),
+            // AIR's errors are in `found` already.
+            Err(BuildError::Unchecked { .. }) => {}
+        }
+    }
+    let Reported { problems, warnings } = report(&loaded, found, color, err)?;
 
     // The program's own files; `core` is checked too, but not counted.
     let files = (0..program.files.len())
@@ -97,13 +111,14 @@ pub struct Analyzed {
     pub analysis: Option<Analysis>,
 }
 
-/// Loads and analyzes the component `path` belongs to, as [`check`] says.
-/// `None` if there is no component to load, which is reported to `err`.
-pub fn load_and_analyze(
+/// Loads the component `path` belongs to, as [`check`] says: its files
+/// lexed, parsed and lowered to HIR. `None` if there is no component to
+/// load, which is reported to `err`.
+pub fn load_component(
     path: &Path,
     err: &mut dyn Write,
     options: Options,
-) -> Result<Option<Analyzed>, CheckError> {
+) -> Result<Option<Loaded>, CheckError> {
     let root = match locate(path, &Disk) {
         Ok(root) => root,
         Err(problem) => {
@@ -111,12 +126,28 @@ pub fn load_and_analyze(
             return Ok(None);
         }
     };
-    let loaded = load(&root, &Disk, options);
-    let analysis = loaded
+    Ok(Some(load(&root, &Disk, options)))
+}
+
+/// AIR for `loaded`, if its entry file could be read.
+pub fn analyze_component(loaded: &Loaded) -> Result<Option<Analysis>, CheckError> {
+    loaded
         .component
         .map(|_| analyze(&loaded.program))
         .transpose()
-        .map_err(CheckError::Thread)?;
+        .map_err(CheckError::Thread)
+}
+
+/// [`load_component`], then [`analyze_component`].
+fn load_and_analyze(
+    path: &Path,
+    err: &mut dyn Write,
+    options: Options,
+) -> Result<Option<Analyzed>, CheckError> {
+    let Some(loaded) = load_component(path, err, options)? else {
+        return Ok(None);
+    };
+    let analysis = analyze_component(&loaded)?;
     Ok(Some(Analyzed { loaded, analysis }))
 }
 
@@ -126,13 +157,8 @@ pub struct Reported {
     pub warnings: usize,
 }
 
-/// Reports every problem of every stage, and every warning, to `err`.
-pub fn report(
-    loaded: &Loaded,
-    analysis: Option<&Analysis>,
-    color: bool,
-    err: &mut dyn Write,
-) -> Result<Reported, CheckError> {
+/// What loading, the lexer, the parser and HIR lowering found.
+pub fn front_end(loaded: &Loaded) -> Vec<Found> {
     let program = &loaded.program;
     let mut found = Vec::new();
     for problem in &loaded.problems {
@@ -172,18 +198,50 @@ pub fn report(
             });
         }
     }
-    let air_errors = program
-        .errors
+    found.extend(program.errors.iter().map(air_problem));
+    found
+}
+
+/// What AIR found.
+pub fn air(analysis: &Analysis) -> Vec<Found> {
+    analysis.errors.iter().map(air_problem).collect()
+}
+
+/// What MIR's checks found.
+pub fn mir(errors: &[MirError]) -> Vec<Found> {
+    errors
         .iter()
-        .chain(analysis.iter().flat_map(|a| a.errors.iter()));
-    for error in air_errors {
-        found.push(Found {
+        .map(|error| Found {
             at: error.place(),
             message: error.to_string(),
             help: None,
             warning: error.is_warning(),
-        });
+        })
+        .collect()
+}
+
+fn air_problem(error: &AirError) -> Found {
+    Found {
+        at: error.place(),
+        message: error.to_string(),
+        help: None,
+        warning: error.is_warning(),
     }
+}
+
+/// True if any of `found` is more than a warning.
+pub fn has_problem(found: &[Found]) -> bool {
+    found.iter().any(|problem| !problem.warning)
+}
+
+/// Writes every problem and warning in `found` to `err`.
+pub fn report(
+    loaded: &Loaded,
+    mut found: Vec<Found>,
+    color: bool,
+    err: &mut dyn Write,
+) -> Result<Reported, CheckError> {
+    let program = &loaded.program;
 
     // One file's reports together, in the order of its text, whichever stage
     // found them. Problems with no place come first.
@@ -348,6 +406,19 @@ mod tests {
             .map(|place| err.find(place).unwrap_or_else(|| panic!("{place}: {err}")))
             .collect();
         assert!(places.is_sorted(), "{err}");
+    }
+
+    #[test]
+    fn mir_is_checked_past_a_syntax_problem() {
+        let root = tree(
+            "recover",
+            &[(
+                "main.ya",
+                "fn f() { let x: i64; let y = x; }\nfn broken( {}\n",
+            )],
+        );
+        let (problems, _, err) = run(&root);
+        assert_eq!(problems, 2, "{err}");
     }
 
     #[test]

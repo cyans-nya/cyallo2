@@ -27,7 +27,13 @@ pub fn write_bytecode(j: &mut Json, program: &Program, analysis: &Analysis, entr
             return;
         }
     };
-    let lowered = lower(program, analysis, &mir, Some(&[entry]));
+    let lowered = match lower(program, analysis, &mir, Some(&[entry])) {
+        Ok(lowered) => lowered,
+        Err(rejected) => {
+            write_not_built(j, &rejected, "functions");
+            return;
+        }
+    };
     let verified = verify(&lowered.module);
     j.begin_object();
     j.key("errors");

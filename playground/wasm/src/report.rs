@@ -375,6 +375,20 @@ fn write_hir_diagnostics(j: &mut Json, diagnostics: &[LowerError]) {
 mod tests {
     use super::{Entry, analyze, variant_name};
 
+    /// A syntax error or a MIR one: earlier stages go on, bytecode doesn't.
+    #[test]
+    fn a_program_with_an_error_is_not_lowered() {
+        for source in [
+            "proc main() {} fn broken( {}",
+            "proc main() { let x: i64; let y = x; }",
+        ] {
+            let out = analyze(source.as_bytes(), Entry::File);
+            let bytecode = &out[out.find(r#""bytecode":"#).expect(&out)..];
+            assert!(bytecode.contains("to fix first"), "{bytecode}");
+            assert!(bytecode.contains(r#""functions":[]"#), "{bytecode}");
+        }
+    }
+
     #[test]
     fn variant_names() {
         assert_eq!(

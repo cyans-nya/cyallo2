@@ -364,6 +364,7 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-lsp",
  "cyallo-manifest",
+ "cyallo-mir",
  "cyallo-parser",
  "cyallo-run",
  "mimalloc",

@@ -92,7 +92,7 @@ fn compile(source: &str) -> Module {
         .position(|f| f.path == "main.ya")
         .map(|i| cyallo_air::FileId(u32::try_from(i).expect("few files")))
         .expect("main.ya is loaded");
-    let lowered = lower(&program, &analysis, &mir, Some(&[main]));
+    let lowered = lower(&program, &analysis, &mir, Some(&[main])).expect("it has no errors");
     assert!(lowered.errors.is_empty(), "{:?}", lowered.errors);
     lowered.module
 }

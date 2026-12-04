@@ -49,6 +49,7 @@
 mod body;
 mod call;
 mod cty;
+mod gate;
 mod instance;
 mod layout;
 mod ops;
@@ -65,6 +66,7 @@ use cyallo_mir::Mir;
 use cyallo_mir::mir::BodyOwner;
 
 pub use cty::{CArg, CTy, Subst, Types};
+pub use gate::{Rejected, gate};
 pub use layout::{Scalar, Unlaid};
 
 use crate::encode::EncodeError;
@@ -325,12 +327,15 @@ impl Driver<'_> {
 /// Lowers the routines written in `files` (all, if `None`), and every
 /// instance they call. `mir` must hold the bodies of every routine called,
 /// `core`'s included.
+///
+/// Fails, lowering nothing, if [`gate`] does.
 pub fn lower(
     program: &Program,
     analysis: &Analysis,
     mir: &Mir,
     files: Option<&[FileId]>,
-) -> Lowered {
+) -> Result<Lowered, Rejected> {
+    gate(program, analysis, mir)?;
     let types = Types { program, analysis };
     let index = Index::new(types, mir);
     let roots: Vec<(DefId, Subst)> = mir
@@ -408,7 +413,7 @@ pub fn lower(
             errors.sort_by(|a, b| {
                 (a.file, a.span.start, &a.routine).cmp(&(b.file, b.span.start, &b.routine))
             });
-            return Lowered {
+            return Ok(Lowered {
                 module: Module {
                     functions,
                     data,
@@ -417,7 +422,7 @@ pub fn lower(
                 },
                 errors,
                 routines,
-            };
+            });
         }
         bad.extend(failed);
     }
