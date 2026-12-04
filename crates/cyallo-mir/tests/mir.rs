@@ -1,5 +1,7 @@
-//! MIR: building, the text form, moves, drops and exhaustiveness.
+//! MIR: building, the text form, moves, borrows, drops and exhaustiveness.
 
+#[path = "mir/borrows.rs"]
+mod borrows;
 mod common;
 
 use common::{air_errors, errors, load, text};

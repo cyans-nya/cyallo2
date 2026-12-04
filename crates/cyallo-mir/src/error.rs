@@ -1,4 +1,4 @@
-//! Typed MIR diagnostics: moves and `match` exhaustiveness.
+//! Typed MIR diagnostics: moves, borrows and `match` exhaustiveness.
 
 use std::fmt;
 
@@ -25,6 +25,44 @@ impl Behind {
             Self::Index => "an array or slice",
         }
     }
+}
+
+/// What an access that conflicts with a loan does (`docs/borrow_check.md`,
+/// B2.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Reads it: copies it, or tests it.
+    Use,
+    /// Moves out of it.
+    Move,
+    /// Borrows it as `&`.
+    BorrowShared,
+    /// Borrows it as `&mut`, or uses a two-phase `&mut` of it.
+    BorrowMut,
+    /// Sets it.
+    Assign,
+    /// Its storage ends: it goes out of scope.
+    StorageEnd,
+    /// Drops it.
+    Drop,
+}
+
+/// What a loan lends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoanKind {
+    /// A `&`, or a two-phase `&mut` not used yet.
+    Shared,
+    /// A `&mut`.
+    Mutable,
+}
+
+/// A change `mut` or a `&` forbids (B2.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Change {
+    /// Setting it.
+    Assign,
+    /// Borrowing it as `&mut`.
+    BorrowMut,
 }
 
 /// A problem found while building or checking MIR.
@@ -62,6 +100,38 @@ pub enum MirError {
         /// Its type, as Cyallo writes it.
         ty: String,
     },
+    /// An access that conflicts with a loan still in scope (B2.3).
+    Borrowed {
+        /// The file.
+        file: FileId,
+        /// The access.
+        span: Span,
+        /// The place, as written; `None` for a temporary value.
+        name: Option<String>,
+        /// What the access does.
+        access: Access,
+        /// What the loan lends.
+        loan: LoanKind,
+        /// Where the loan was made.
+        borrowed: Span,
+        /// A later use that keeps the loan in scope, if one was found.
+        later: Option<Span>,
+    },
+    /// A change to a place that isn't declared `mut`, or that is behind a
+    /// `&` (B2.5).
+    NotMutable {
+        /// The file.
+        file: FileId,
+        /// The change.
+        span: Span,
+        /// The place, as written.
+        name: String,
+        /// What the change is.
+        change: Change,
+        /// The variable not declared `mut`; `None` when the place is
+        /// behind a `&`.
+        base: Option<String>,
+    },
     /// A `match` that doesn't cover every value.
     NonExhaustive {
         /// The file.
@@ -94,6 +164,8 @@ impl MirError {
             Self::UseAfterMove { file, span, .. }
             | Self::Uninitialized { file, span, .. }
             | Self::MoveOutOfBorrow { file, span, .. }
+            | Self::Borrowed { file, span, .. }
+            | Self::NotMutable { file, span, .. }
             | Self::NonExhaustive { file, span, .. }
             | Self::RefutableLet { file, span, .. } => Some((file, span)),
         }
@@ -129,6 +201,56 @@ impl fmt::Display for MirError {
                 "a `{ty}` can't be moved out from behind {}: it isn't `Copy`",
                 behind.describe()
             ),
+            Self::Borrowed {
+                name, access, loan, ..
+            } => {
+                let name = name
+                    .as_ref()
+                    .map_or_else(|| "a temporary value".to_owned(), |n| format!("`{n}`"));
+                match (access, loan) {
+                    (Access::Use, _) => {
+                        write!(f, "{name} can't be used while it is borrowed as mutable")
+                    }
+                    (Access::Move, _) => write!(f, "{name} can't be moved while it is borrowed"),
+                    (Access::BorrowShared, _) => write!(
+                        f,
+                        "{name} can't be borrowed as shared while it is borrowed as mutable"
+                    ),
+                    (Access::BorrowMut, LoanKind::Shared) => write!(
+                        f,
+                        "{name} can't be borrowed as mutable while it is borrowed as shared"
+                    ),
+                    (Access::BorrowMut, LoanKind::Mutable) => write!(
+                        f,
+                        "{name} can't be borrowed as mutable more than once at a time"
+                    ),
+                    (Access::Assign, _) => {
+                        write!(f, "{name} can't be assigned while it is borrowed")
+                    }
+                    (Access::StorageEnd, _) => write!(
+                        f,
+                        "{name} doesn't live long enough: it is still borrowed where it goes out of scope"
+                    ),
+                    (Access::Drop, _) => write!(f, "{name} is dropped while it is still borrowed"),
+                }
+            }
+            Self::NotMutable {
+                name, change, base, ..
+            } => {
+                let what = match change {
+                    Change::Assign => "assigned",
+                    Change::BorrowMut => "borrowed as mutable",
+                };
+                match base {
+                    None => write!(f, "`{name}` can't be {what}: it is behind a `&` reference"),
+                    Some(base) if base == name && *change == Change::Assign => {
+                        write!(f, "`{name}` is assigned twice, but isn't declared `mut`")
+                    }
+                    Some(base) => {
+                        write!(f, "`{name}` can't be {what}: `{base}` isn't declared `mut`")
+                    }
+                }
+            }
             Self::NonExhaustive { missing, .. } => {
                 write!(f, "this `match` doesn't cover {}", patterns(missing))
             }

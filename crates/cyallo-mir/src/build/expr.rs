@@ -246,7 +246,11 @@ impl<'a> Builder<'a, '_> {
                     }
                 );
                 let place = self.as_place_value(operand);
-                Rvalue::Ref { mutable, place }
+                Rvalue::Ref {
+                    mutable,
+                    place,
+                    two_phase: false,
+                }
             }
             ExprKind::Alloc { kind, value } => Rvalue::Alloc(kind, self.as_operand(value)),
             ExprKind::Delete(target) => match self.cx.hir.expr(target).kind {
@@ -490,6 +494,7 @@ impl<'a> Builder<'a, '_> {
                         Rvalue::Ref {
                             mutable: false,
                             place,
+                            two_phase: false,
                         },
                         span,
                     );
@@ -846,6 +851,7 @@ impl<'a> Builder<'a, '_> {
             Access::Place(place) => Rvalue::Ref {
                 mutable: true,
                 place: place.project(Projection::Deref),
+                two_phase: false,
             },
             Access::Prop { object, name } => Rvalue::GetProp {
                 object,
@@ -1017,7 +1023,17 @@ impl<'a> Builder<'a, '_> {
                 Receiver::Ref | Receiver::RefMut => {
                     let mutable = mode == Receiver::RefMut;
                     let temp = self.temp(TyId::NONE, span);
-                    self.assign(Place::local(temp), Rvalue::Ref { mutable, place }, span);
+                    // The automatic `&mut self` is two-phase (B2.6).
+                    let two_phase = mutable;
+                    self.assign(
+                        Place::local(temp),
+                        Rvalue::Ref {
+                            mutable,
+                            place,
+                            two_phase,
+                        },
+                        span,
+                    );
                     Operand::Move(Place::local(temp))
                 }
             });
@@ -1111,6 +1127,7 @@ impl<'a> Builder<'a, '_> {
             Rvalue::Ref {
                 mutable: false,
                 place,
+                two_phase: false,
             },
             span,
         );
@@ -1161,6 +1178,8 @@ impl<'a> Builder<'a, '_> {
                     Rvalue::Ref {
                         mutable: true,
                         place: target,
+                        // A compound assignment's `&mut` is two-phase (B2.6).
+                        two_phase: true,
                     },
                     span,
                 );

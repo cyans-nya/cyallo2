@@ -352,6 +352,7 @@ impl<'a> Builder<'a, '_> {
                         Rvalue::Ref {
                             mutable: false,
                             place: bind.place.clone(),
+                            two_phase: false,
                         },
                         bind.span,
                     );
@@ -484,10 +485,12 @@ impl<'a> Builder<'a, '_> {
                 BindingMode::Ref => Rvalue::Ref {
                     mutable: false,
                     place: bind.place.clone(),
+                    two_phase: false,
                 },
                 BindingMode::RefMut => Rvalue::Ref {
                     mutable: true,
                     place: bind.place.clone(),
+                    two_phase: false,
                 },
                 BindingMode::Value | BindingMode::ValueMut => {
                     Rvalue::Use(self.read(bind.place.clone(), bind.ty))

@@ -1,0 +1,201 @@
+//! Borrow checking, step 1 of `docs/borrow_check.md` (Q45.1): loans and
+//! the accesses that conflict with them, inside each body (B1–B3).
+//!
+//! 1. [`regions`]: each local's references get region variables, related
+//!    by how values flow (B1.2) and by reborrows (B1.5), and each holds
+//!    the points where its local is live (B1.3). Solving gives each
+//!    region its points (B1.6).
+//! 2. [`check`]: each `&` is a loan, in scope while its region holds the
+//!    point (B2.1); every access is checked against the loans in scope
+//!    (B2.3), with two-phase borrows (B2.6), drops (B3) and `mut`
+//!    (B2.5).
+//!
+//! Signatures come in step 2 (B4): until then every lifetime from outside
+//! the body counts as one region that holds every point, and a call
+//! relates its arguments and result as if any could borrow from any.
+
+mod bits;
+mod check;
+mod regions;
+mod types;
+
+use cyallo_air::Analysis;
+use cyallo_air::program::Program;
+use cyallo_lexer::Span;
+
+use crate::error::MirError;
+use crate::mir::{
+    BlockId, Body, BodyOwner, LocalId, LocalKind, LocalName, Operand, Place, Projection, Rvalue,
+    Statement, Terminator,
+};
+use crate::ty::Types;
+
+pub use types::Destructors;
+
+/// Checks the borrows of `body`, adding what it finds to `errors`.
+pub fn check(
+    program: &Program,
+    analysis: &Analysis,
+    destructors: &Destructors,
+    body: &Body,
+    errors: &mut impl Extend<MirError>,
+) {
+    let types = Types {
+        program,
+        table: &analysis.types,
+    };
+    let mut facts = types::TypeFacts::new(types, destructors);
+    let points = Points::new(body);
+    let regions = regions::solve(body, &points, &mut facts);
+    check::run(program, body, &points, &regions, &mut facts, errors);
+}
+
+/// Every point of a body in one numbering: a block's statements, then its
+/// terminator, block after block.
+pub(super) struct Points {
+    start: Vec<usize>,
+    count: usize,
+}
+
+/// What is at a point.
+pub(super) enum At<'a> {
+    Statement(&'a Statement),
+    Terminator(&'a Terminator),
+}
+
+impl At<'_> {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Statement(s) => s.span,
+            Self::Terminator(t) => t.span,
+        }
+    }
+}
+
+impl Points {
+    fn new(body: &Body) -> Self {
+        let mut start = Vec::with_capacity(body.blocks.len());
+        let mut count = 0;
+        for block in &body.blocks {
+            start.push(count);
+            count += block.statements.len() + 1;
+        }
+        Self { start, count }
+    }
+
+    /// How many points there are.
+    pub fn count(&self) -> usize {
+        self.count
+    }
+
+    /// The first point of `block`.
+    pub fn entry(&self, block: BlockId) -> usize {
+        self.start[block.index()]
+    }
+
+    /// The points of `block`, in order: its statements, then its
+    /// terminator.
+    pub fn of_block<'a>(
+        &self,
+        body: &'a Body,
+        block: BlockId,
+    ) -> impl Iterator<Item = (usize, At<'a>)> + use<'a> {
+        let data = body.block(block);
+        let first = self.entry(block);
+        data.statements
+            .iter()
+            .map(At::Statement)
+            .chain(std::iter::once(At::Terminator(&data.terminator)))
+            .enumerate()
+            .map(move |(i, at)| (first + i, at))
+    }
+
+    /// The points that may come right after `point`, the last of `block`
+    /// if it is its terminator.
+    pub fn successors(&self, body: &Body, block: BlockId, point: usize) -> Vec<usize> {
+        let last = self.entry(block) + body.block(block).statements.len();
+        if point < last {
+            vec![point + 1]
+        } else {
+            body.block(block)
+                .terminator
+                .kind
+                .successors()
+                .into_iter()
+                .map(|b| self.entry(b))
+                .collect()
+        }
+    }
+}
+
+/// The operands an rvalue reads, in order.
+pub(super) fn rvalue_operands(value: &Rvalue) -> Vec<&Operand> {
+    match value {
+        Rvalue::Use(op)
+        | Rvalue::Unary(_, op)
+        | Rvalue::Cast { operand: op, .. }
+        | Rvalue::Alloc(_, op)
+        | Rvalue::Specialize(op)
+        | Rvalue::GetProp { object: op, .. }
+        | Rvalue::DeleteProp { object: op, .. } => vec![op],
+        Rvalue::Binary(_, a, b) | Rvalue::Repeat(a, b) => vec![a, b],
+        Rvalue::Aggregate(_, ops) => ops.iter().collect(),
+        Rvalue::Closure { captures, .. } => captures.iter().map(|c| &c.operand).collect(),
+        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) => Vec::new(),
+    }
+}
+
+/// The place an operand reads, if it reads one.
+pub(super) fn operand_place(op: &Operand) -> Option<&Place> {
+    match op {
+        Operand::Copy(p) | Operand::Move(p) => Some(p),
+        Operand::Constant(_) => None,
+    }
+}
+
+/// The locals a place's indexes read.
+pub(super) fn index_locals(place: &Place) -> impl Iterator<Item = LocalId> + '_ {
+    place.projection.iter().filter_map(|step| match step {
+        Projection::Index(local) => Some(*local),
+        _ => None,
+    })
+}
+
+/// A place as the user wrote it, if it starts at a variable the user
+/// named or at a closure's capture: `v`, `p.x`, `*r`, `xs[_]`. A
+/// dereference shows only as the last step; earlier ones, as in `r.x`,
+/// are implied.
+pub(super) fn place_name(program: &Program, body: &Body, place: &Place) -> Option<String> {
+    let local = body.local(place.local);
+    let mut steps = place.projection.iter().peekable();
+    let mut text = match (local.kind, local.name) {
+        (LocalKind::User | LocalKind::Arg, Some(LocalName::Ident(sym))) => program.name(sym),
+        (LocalKind::Arg, Some(LocalName::SelfValue)) => "self".to_owned(),
+        (LocalKind::Arg, None)
+            if place.local == LocalId(1) && matches!(body.owner, BodyOwner::Closure { .. }) =>
+        {
+            match steps.next() {
+                Some(Projection::Field(f)) => program.name(*f),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    while let Some(step) = steps.next() {
+        match step {
+            Projection::Field(f) => {
+                text.push('.');
+                text.push_str(&program.name(*f));
+            }
+            Projection::TupleField(i) => {
+                text.push('.');
+                text.push_str(&i.to_string());
+            }
+            Projection::Index(_) => text.push_str("[_]"),
+            Projection::Deref if steps.peek().is_none() => text.insert(0, '*'),
+            Projection::Deref => {}
+            Projection::Downcast { .. } => break,
+        }
+    }
+    Some(text)
+}

@@ -4,6 +4,7 @@
 | --- | --- |
 | [Design note](./design_note.md) | The language and its implementation: pipeline, IRs, desugarings, backend rules |
 | [Syntax](./syntax.md) | The surface syntax the parser follows (the settled questions, numbered S1 onward), and the few points still open |
+| [Borrow checking](./borrow_check.md) | The rules the borrow checker enforces, written before the code: loans, regions, two-phase borrows, drops, signatures and the gc-effect rule, with the guarantee they give |
 | [Open questions](./open_questions.md) | Design decisions not made yet, and the list of settled ones |
 | [Lexer reference](./lexer_reference.md) | Research notes: SIMD scanning and keyword lookup in pierre's highlighter, and what carries over to Cyallo's lexer |
 | [Collector comparison](./gc_comparison.md) | Research notes: how Go, V8 and the JVM collect garbage, and what Cyallo takes from each |

@@ -55,7 +55,7 @@ pub fn write_mir(j: &mut Json, program: &Program, analysis: &Analysis, entry: Fi
 
 /// Writes `{ errors: [why], <list>: [] }` for a stage that wasn't run
 /// because the program has errors.
-pub(crate) fn write_not_built(j: &mut Json, error: &BuildError, list: &str) {
+pub(crate) fn write_not_built(j: &mut Json, error: &dyn std::fmt::Display, list: &str) {
     j.begin_object();
     j.key("errors");
     j.begin_array();

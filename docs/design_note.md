@@ -1224,8 +1224,7 @@ Expressions are lowered as rustc lowers THIR: an expression is written into a pl
 1. **Exhaustiveness** (Q37.5), while building: each `match` with Rust's usefulness algorithm (Maranget's, as rustc runs it on THIR), with integer and `char` ranges split into the ranges the patterns name. A guarded arm covers nothing. A variant whose payload has no values (`Ok` of a `Result(never, E)`) needs no arm. A `let` pattern without `else`, and a parameter's, must match every value. The report names up to three patterns of values not covered: `` this `match` doesn't cover patterns `Some(Some(false))` and `Some(None)` ``.
 2. **Moves** (Q37.1, step a): a dataflow over **move paths** (a local, or a field or tuple element of one; never through a reference, pointer or index) of what may be set, may not be set, and may have been moved. Reported: a variable used after a move on some path (`` `v` is used after it was moved ``), one read where it may not be set yet, and a value that isn't `Copy` moved out from behind a reference, a pointer or an index. Moving out of a variant's payload moves the whole enum value. Only variables the user named, and a closure's captures, are reported.
 3. **Drop elaboration** (Q37.3), from the same dataflow: a value set on every path to its `drop` is dropped; one set on none isn't; one set on some paths gets a **drop flag**, a `bool` local set where the value is set and cleared where it is moved, and the `drop` runs if the flag says so. A record or tuple some of whose fields were moved out is dropped field by field.
-
-Borrows, NLL-style inside each body with signatures' lifetimes as written, come next, and the gc-effect rule (Q34.1) with them (Q37.1, Q37.2).
+4. **Borrows** (Q37.1, step b; Q45), after drop elaboration: the rules of [Borrow checking](./borrow_check.md), written before the code. Step 1 is built: loans and the accesses that conflict with them inside a body, two-phase borrows, drop check and `mut`. Signatures (step 2) and the gc-effect rule (step 3, Q34.1, Q37.2) come next.
 
 #### Example
 
@@ -1294,7 +1293,7 @@ These are named in the features above or in [Ingredients](./ingredients.md), but
 - Tiering policy: when to move code from the interpreter to each JIT tier, on-stack replacement, and deoptimization back to the interpreter
 - Feedback vector and inline caches: slot kinds, shapes / hidden classes, invalidation
 - The concurrent collector's implementation: span allocator, mark loop, sweeper
-- Borrow checking past moves. The rules are decided, Rust's ([Q32](./open_questions.md#q32-references-and-moves)), and so is the order ([Q37](./open_questions.md#q37-mir)): moves are checked on MIR now; borrows, NLL-style inside each body with signatures' lifetimes as written, come next, together with the gc-effect rule
+- Borrow checking past step 1: designed in [Borrow checking](./borrow_check.md) ([Q45](./open_questions.md#q45-borrow-checking)). Loans inside a body are checked now; signatures and the gc-effect rule are not built yet
 - Type reflection: what is reflectable and how it is represented at runtime
 - Type checking past stage 4: evaluating records, enums and strings while checking ([Q26](./open_questions.md#q26-type-checking))
 - How `core::panicking::catch` and `core::panicking::panic` reach the runtime, which waits for native declarations ([Q28](./open_questions.md#q28-panics-and-cleanup))

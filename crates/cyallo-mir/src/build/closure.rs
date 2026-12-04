@@ -83,6 +83,7 @@ impl Builder<'_, '_> {
                             Rvalue::Ref {
                                 mutable: mode == CaptureMode::RefMut,
                                 place,
+                                two_phase: false,
                             },
                             span,
                         );

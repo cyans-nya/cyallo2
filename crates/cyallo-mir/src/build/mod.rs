@@ -314,6 +314,7 @@ impl<'a, 'm> Builder<'a, 'm> {
                     let simple = self.simple_binding(pat);
                     let name = simple.map(LocalName::Ident);
                     let local = self.new_local(LocalKind::Arg, ty, name, span);
+                    self.body.locals[local.index()].mutable = simple.is_some() && self.is_mut(pat);
                     self.body.arg_count += 1;
                     self.scope_local(local);
                     match simple {
@@ -379,6 +380,15 @@ impl<'a, 'm> Builder<'a, 'm> {
     }
 
     /// The name a pattern binds, if it is just `x` or `mut x`.
+    /// True if `pat` is `mut name`, through parentheses.
+    fn is_mut(&self, pat: PatId) -> bool {
+        match self.cx.hir.pat(pat).kind {
+            PatKind::Binding { mode, .. } => mode == BindingMode::ValueMut,
+            PatKind::Paren(inner) => self.is_mut(inner),
+            _ => false,
+        }
+    }
+
     fn simple_binding(&self, pat: PatId) -> Option<Symbol> {
         if self
             .cx

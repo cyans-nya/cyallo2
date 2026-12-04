@@ -349,7 +349,7 @@ impl Printer<'_> {
     fn rvalue(&self, value: &Rvalue) -> String {
         match value {
             Rvalue::Use(op) => self.operand(op),
-            Rvalue::Ref { mutable, place } => {
+            Rvalue::Ref { mutable, place, .. } => {
                 let m = if *mutable { "mut " } else { "" };
                 format!("&{m}{}", self.place(place))
             }

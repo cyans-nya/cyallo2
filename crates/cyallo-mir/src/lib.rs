@@ -15,10 +15,13 @@
 //!    the first step).
 //! 4. **Drop elaboration** ([`drops`]): each `drop` stays, goes, or runs
 //!    only if a drop flag says the value is still there (Q37.3).
+//! 5. **Borrows** ([`borrows`]): loans, and the accesses that conflict with
+//!    them, inside each body, as `docs/borrow_check.md` writes them: step
+//!    1 of Q45.1. Signatures and the gc-effect rule come next.
 //!
-//! [`print`] writes MIR as text, for people to read. Borrows, and the
-//! gc-effect rule with them, come next (Q37.1, Q37.2).
+//! [`print`] writes MIR as text, for people to read.
 
+pub mod borrows;
 pub mod build;
 mod dataflow;
 pub mod drops;
@@ -32,7 +35,7 @@ mod ty;
 use cyallo_air::program::FileId;
 use cyallo_air::{Analysis, Program};
 
-pub use error::{Behind, BuildError, MirError};
+pub use error::{Access, Behind, BuildError, Change, LoanKind, MirError};
 pub use mir::{Body, BodyId, BodyOwner};
 
 /// The MIR of a program, and the problems found building and checking it.
@@ -91,10 +94,12 @@ fn checked(analysis: &Analysis) -> Result<(), BuildError> {
 /// [`build`], on the caller's stack.
 fn build_here(program: &Program, analysis: &Analysis, only: Option<FileId>) -> Mir {
     let mut mir = build::build_all(program, analysis, only);
+    let destructors = borrows::Destructors::find(program, analysis);
     for index in 0..mir.bodies.len() {
         let body = &mut mir.bodies[index];
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
+        borrows::check(program, analysis, &destructors, body, &mut mir.errors);
     }
     mir.errors
         .sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));

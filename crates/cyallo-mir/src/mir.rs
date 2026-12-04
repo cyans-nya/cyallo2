@@ -324,6 +324,10 @@ pub enum Rvalue {
         mutable: bool,
         /// What is borrowed.
         place: Place,
+        /// True for a two-phase `&mut` (`docs/borrow_check.md`, B2.6): a
+        /// method's automatic `&mut self`, or the `&mut` a compound
+        /// assignment's operator method takes.
+        two_phase: bool,
     },
     /// `left op right` on primitive types. `&&` and `||` never appear:
     /// they branch.

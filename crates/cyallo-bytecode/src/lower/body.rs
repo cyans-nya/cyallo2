@@ -345,7 +345,7 @@ fn has_unknown(ty: &CTy) -> bool {
 fn rvalue_ty(types: Types<'_>, subst: &Subst, tys: &[CTy], rvalue: &Rvalue) -> Option<CTy> {
     Some(match rvalue {
         Rvalue::Use(operand) | Rvalue::Unary(_, operand) => operand_ty(types, tys, operand),
-        Rvalue::Ref { mutable, place } => {
+        Rvalue::Ref { mutable, place, .. } => {
             let (inner, sized) = place_ty(types, tys, place);
             CTy::Ref {
                 mutable: *mutable,

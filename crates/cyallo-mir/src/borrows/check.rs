@@ -1,0 +1,628 @@
+//! Loans, and the accesses that conflict with them (B2, B3), and `mut`
+//! (B2.5).
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use cyallo_air::program::Program;
+use cyallo_lexer::Span;
+
+use super::bits::BitSet;
+use super::regions::{Regions, Var, drop_acts};
+use super::types::TypeFacts;
+use super::{At, Points, index_locals, operand_place, place_name, rvalue_operands};
+use crate::dataflow::{self, Flow, State};
+use crate::error::{Access, Change, LoanKind, MirError};
+use crate::mir::{
+    BlockId, Body, Callee, LocalKind, LocalName, Operand, Place, Projection, Rvalue, StatementKind,
+    TerminatorKind,
+};
+use crate::ty::place_ty;
+
+/// A loan: what one `&` or `&mut` lends, and for how long (B2.1).
+struct Loan {
+    point: usize,
+    place: Place,
+    mutable: bool,
+    region: Var,
+    span: Span,
+    /// For a two-phase borrow (B2.6): the point of its one use, where it
+    /// becomes a `&mut`, and the local that holds it until then.
+    two_phase: Option<(Option<usize>, crate::mir::LocalId)>,
+}
+
+/// Whether an access reads or changes what it touches (B2.3).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Read,
+    Write,
+}
+
+/// How far an access reaches (B2.2): through references in the place
+/// (`Deep`), or only the place itself and what is inside it (`Shallow`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Depth {
+    Shallow,
+    Deep,
+}
+
+/// One access at a point.
+struct Touch {
+    place: Place,
+    kind: Kind,
+    depth: Depth,
+    access: Access,
+    /// A two-phase loan being activated, which doesn't conflict with
+    /// itself.
+    activates: Option<usize>,
+}
+
+pub(super) fn run(
+    program: &Program,
+    body: &Body,
+    points: &Points,
+    regions: &Regions,
+    facts: &mut TypeFacts<'_>,
+    errors: &mut impl Extend<MirError>,
+) {
+    let loans = loans(body, points, regions);
+    let mut checker = Checker {
+        program,
+        body,
+        points,
+        regions,
+        facts,
+        at_point: loans
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (l.point, i))
+            .collect(),
+        loans,
+        reported: HashSet::new(),
+        found: Vec::new(),
+    };
+    let entry = checker.in_scope();
+    let flow = dataflow::analyze(body);
+    for block in body.block_ids() {
+        let mut state = entry[block.index()].clone();
+        let mut init = flow.entry[block.index()].clone();
+        let at: Vec<_> = points.of_block(body, block).collect();
+        for (point, at) in at {
+            checker.leave_regions(&mut state, point);
+            checker.mutability(&at, &init, &flow);
+            for touch in checker.touches(&at, point) {
+                checker.check(&state, &touch, point, block, at.span());
+            }
+            checker.transfer(&mut state, &at, point);
+            advance(&mut init, &flow, &at);
+        }
+    }
+    errors.extend(checker.found);
+}
+
+/// Every loan of the body, with where each two-phase one is used.
+fn loans(body: &Body, points: &Points, regions: &Regions) -> Vec<Loan> {
+    let mut out = Vec::new();
+    for block in body.block_ids() {
+        for (point, at) in points.of_block(body, block) {
+            let At::Statement(stmt) = at else { continue };
+            let StatementKind::Assign(
+                dest,
+                Rvalue::Ref {
+                    mutable,
+                    place,
+                    two_phase,
+                },
+            ) = &stmt.kind
+            else {
+                continue;
+            };
+            let Some(&region) = regions.borrows.get(&point) else {
+                continue;
+            };
+            let two_phase = (*two_phase && dest.projection.is_empty())
+                .then(|| (use_of(body, points, dest), dest.local));
+            out.push(Loan {
+                point,
+                place: place.clone(),
+                mutable: *mutable,
+                region,
+                span: stmt.span,
+                two_phase,
+            });
+        }
+    }
+    out
+}
+
+/// The point of the first operand that reads `holder` whole.
+fn use_of(body: &Body, points: &Points, holder: &Place) -> Option<usize> {
+    for block in body.block_ids() {
+        for (point, at) in points.of_block(body, block) {
+            if operands(&at)
+                .into_iter()
+                .any(|op| operand_place(op) == Some(holder))
+            {
+                return Some(point);
+            }
+        }
+    }
+    None
+}
+
+/// The operands a point reads.
+fn operands<'a>(at: &At<'a>) -> Vec<&'a Operand> {
+    match at {
+        At::Statement(stmt) => match &stmt.kind {
+            StatementKind::Assign(_, value) => rvalue_operands(value),
+            StatementKind::SetProp { object, value, .. } => vec![object, value],
+            _ => Vec::new(),
+        },
+        At::Terminator(term) => match &term.kind {
+            TerminatorKind::Switch { discr, .. } => vec![discr],
+            TerminatorKind::Call { callee, args, .. } => {
+                let mut out: Vec<&Operand> = Vec::new();
+                if let Callee::Value(op) | Callee::Prop { object: op, .. } = callee {
+                    out.push(op);
+                }
+                out.extend(args);
+                out
+            }
+            _ => Vec::new(),
+        },
+    }
+}
+
+/// Moves the initialization state past one point.
+fn advance(state: &mut State, flow: &Flow, at: &At<'_>) {
+    let events = match at {
+        At::Statement(stmt) => dataflow::statement_events(&stmt.kind),
+        At::Terminator(term) => dataflow::terminator_events(&term.kind),
+    };
+    for e in &events {
+        state.apply(&flow.paths, e);
+    }
+}
+
+/// True if an access to `access` reaches the loan of `loan` (B2.4).
+fn conflicts(loan: &Place, access: &Place, depth: Depth) -> bool {
+    if loan.local != access.local {
+        return false;
+    }
+    for (a, b) in loan.projection.iter().zip(&access.projection) {
+        let disjoint = match (a, b) {
+            (Projection::Field(x), Projection::Field(y)) => x != y,
+            (Projection::TupleField(x), Projection::TupleField(y)) => x != y,
+            (Projection::Downcast { index: x, .. }, Projection::Downcast { index: y, .. }) => {
+                x != y
+            }
+            _ => false,
+        };
+        if disjoint {
+            return false;
+        }
+    }
+    let shared = access.projection.len();
+    if loan.projection.len() <= shared {
+        return true;
+    }
+    depth == Depth::Deep || !loan.projection[shared..].contains(&Projection::Deref)
+}
+
+struct Checker<'a, 'f, 't> {
+    program: &'a Program,
+    body: &'a Body,
+    points: &'a Points,
+    regions: &'a Regions,
+    facts: &'f mut TypeFacts<'t>,
+    loans: Vec<Loan>,
+    at_point: HashMap<usize, usize>,
+    reported: HashSet<(u32, u32)>,
+    found: Vec<MirError>,
+}
+
+impl Checker<'_, '_, '_> {
+    /// The loans in scope as each block begins (B2.1).
+    fn in_scope(&mut self) -> Vec<BitSet> {
+        let count = self.loans.len();
+        let body = self.body;
+        let mut entry: Vec<Option<BitSet>> = vec![None; body.blocks.len()];
+        entry[BlockId::START.index()] = Some(BitSet::new(count));
+        let mut work = vec![BlockId::START];
+        while let Some(block) = work.pop() {
+            let Some(mut state) = entry[block.index()].clone() else {
+                continue;
+            };
+            for (point, at) in self.points.of_block(body, block) {
+                self.leave_regions(&mut state, point);
+                self.transfer(&mut state, &at, point);
+            }
+            for next in body.block(block).terminator.kind.successors() {
+                let changed = match &mut entry[next.index()] {
+                    Some(s) => s.union(&state),
+                    slot @ None => {
+                        *slot = Some(state.clone());
+                        true
+                    }
+                };
+                if changed && !work.contains(&next) {
+                    work.push(next);
+                }
+            }
+        }
+        entry
+            .into_iter()
+            .map(|s| s.unwrap_or_else(|| BitSet::new(count)))
+            .collect()
+    }
+
+    /// A loan whose region doesn't hold `point` is out of scope there,
+    /// and on every path on from it.
+    fn leave_regions(&self, state: &mut BitSet, point: usize) {
+        let gone: Vec<usize> = state
+            .iter()
+            .filter(|&i| !self.regions.contains(self.loans[i].region, point))
+            .collect();
+        for i in gone {
+            state.remove(i);
+        }
+    }
+
+    /// What a point does to the loans in scope: a borrow adds one, and
+    /// setting a whole local ends the loans through it (B2.1).
+    fn transfer(&self, state: &mut BitSet, at: &At<'_>, point: usize) {
+        let set = match at {
+            At::Statement(stmt) => match &stmt.kind {
+                StatementKind::Assign(dest, _) if dest.projection.is_empty() => Some(dest.local),
+                StatementKind::StorageDead(l) => Some(*l),
+                _ => None,
+            },
+            At::Terminator(term) => match &term.kind {
+                TerminatorKind::Call { dest, .. } if dest.projection.is_empty() => Some(dest.local),
+                _ => None,
+            },
+        };
+        if let Some(local) = set {
+            let ended: Vec<usize> = state
+                .iter()
+                .filter(|&i| {
+                    let place = &self.loans[i].place;
+                    place.local == local && place.has_deref()
+                })
+                .collect();
+            for i in ended {
+                state.remove(i);
+            }
+        }
+        if let Some(&loan) = self.at_point.get(&point) {
+            state.insert(loan);
+        }
+    }
+
+    /// The accesses a point makes, in order (B2.2).
+    fn touches(&mut self, at: &At<'_>, point: usize) -> Vec<Touch> {
+        let mut out = Vec::new();
+        for op in operands(at) {
+            if let Some(place) = operand_place(op) {
+                let (kind, access) = match op {
+                    Operand::Move(_) => (Kind::Write, Access::Move),
+                    _ => (Kind::Read, Access::Use),
+                };
+                self.index_reads(place, &mut out);
+                out.push(Touch {
+                    place: place.clone(),
+                    kind,
+                    depth: Depth::Deep,
+                    access,
+                    activates: None,
+                });
+                // The one use of a two-phase borrow activates it (B2.6).
+                for (i, loan) in self.loans.iter().enumerate() {
+                    if let Some((Some(used), holder)) = loan.two_phase
+                        && used == point
+                        && place.projection.is_empty()
+                        && place.local == holder
+                    {
+                        out.push(Touch {
+                            place: loan.place.clone(),
+                            kind: Kind::Write,
+                            depth: Depth::Deep,
+                            access: Access::BorrowMut,
+                            activates: Some(i),
+                        });
+                    }
+                }
+            }
+        }
+        match at {
+            At::Statement(stmt) => match &stmt.kind {
+                StatementKind::Assign(dest, value) => {
+                    match value {
+                        Rvalue::Ref {
+                            mutable,
+                            place,
+                            two_phase,
+                        } => {
+                            self.index_reads(place, &mut out);
+                            let writes = *mutable && !*two_phase;
+                            out.push(Touch {
+                                place: place.clone(),
+                                kind: if writes { Kind::Write } else { Kind::Read },
+                                depth: Depth::Deep,
+                                access: if *mutable {
+                                    Access::BorrowMut
+                                } else {
+                                    Access::BorrowShared
+                                },
+                                activates: None,
+                            });
+                        }
+                        Rvalue::Discriminant(place) | Rvalue::Len(place) => {
+                            self.index_reads(place, &mut out);
+                            out.push(Touch {
+                                place: place.clone(),
+                                kind: Kind::Read,
+                                depth: Depth::Shallow,
+                                access: Access::Use,
+                                activates: None,
+                            });
+                        }
+                        _ => {}
+                    }
+                    self.index_reads(dest, &mut out);
+                    out.push(Touch {
+                        place: dest.clone(),
+                        kind: Kind::Write,
+                        depth: Depth::Shallow,
+                        access: Access::Assign,
+                        activates: None,
+                    });
+                }
+                StatementKind::StorageDead(local) => out.push(Touch {
+                    place: Place::local(*local),
+                    kind: Kind::Write,
+                    depth: Depth::Shallow,
+                    access: Access::StorageEnd,
+                    activates: None,
+                }),
+                _ => {}
+            },
+            At::Terminator(term) => match &term.kind {
+                TerminatorKind::Call { dest, .. } => {
+                    self.index_reads(dest, &mut out);
+                    out.push(Touch {
+                        place: dest.clone(),
+                        kind: Kind::Write,
+                        depth: Depth::Shallow,
+                        access: Access::Assign,
+                        activates: None,
+                    });
+                }
+                TerminatorKind::Drop { place, .. }
+                    if drop_acts(self.body, place, self.facts, &self.regions.locals) =>
+                {
+                    out.push(Touch {
+                        place: place.clone(),
+                        kind: Kind::Write,
+                        depth: Depth::Deep,
+                        access: Access::Drop,
+                        activates: None,
+                    });
+                }
+                _ => {}
+            },
+        }
+        out
+    }
+
+    /// The reads of the locals a place indexes by.
+    fn index_reads(&self, place: &Place, out: &mut Vec<Touch>) {
+        for local in index_locals(place) {
+            out.push(Touch {
+                place: Place::local(local),
+                kind: Kind::Read,
+                depth: Depth::Shallow,
+                access: Access::Use,
+                activates: None,
+            });
+        }
+    }
+
+    /// Checks one access against the loans in scope (B2.3).
+    fn check(&mut self, state: &BitSet, touch: &Touch, point: usize, block: BlockId, span: Span) {
+        for i in state.iter() {
+            if touch.activates == Some(i) {
+                continue;
+            }
+            let loan = &self.loans[i];
+            if !conflicts(&loan.place, &touch.place, touch.depth) {
+                continue;
+            }
+            let lends_mut = loan.mutable && !self.reserved(loan, point);
+            if touch.kind == Kind::Read && !lends_mut {
+                continue;
+            }
+            let name = place_name(self.program, self.body, &touch.place)
+                .or_else(|| place_name(self.program, self.body, &loan.place));
+            // A value that doesn't live long enough is shown at its
+            // borrow, as Rust does: the scope's end is the whole block.
+            let span = if touch.access == Access::StorageEnd {
+                loan.span
+            } else {
+                span
+            };
+            if !self.reported.insert((span.start, span.end)) {
+                return;
+            }
+            let later = self.later_use(loan.region, point, block);
+            self.found.push(MirError::Borrowed {
+                file: self.body.file,
+                span,
+                name,
+                access: touch.access,
+                loan: if lends_mut {
+                    LoanKind::Mutable
+                } else {
+                    LoanKind::Shared
+                },
+                borrowed: loan.span,
+                later,
+            });
+            return;
+        }
+    }
+
+    /// True if a two-phase loan is only reserved at `point` (B2.6): its
+    /// holder is still waiting for its one use.
+    fn reserved(&self, loan: &Loan, point: usize) -> bool {
+        match loan.two_phase {
+            Some((used, holder)) => {
+                used != Some(point) && self.regions.liveness.live_in[point].contains(holder.index())
+            }
+            None => false,
+        }
+    }
+
+    /// The first point after `point` that uses a reference keeping
+    /// `region` alive, for the report.
+    fn later_use(&self, region: Var, point: usize, block: BlockId) -> Option<Span> {
+        let vars: HashSet<Var> = self.regions.outlived_by(region).into_iter().collect();
+        let keeps = |local: usize| {
+            let r = &self.regions.locals[local];
+            r.outer.iter().chain(&r.inner).any(|v| vars.contains(v))
+        };
+        let spans = self.point_spans();
+        let mut seen = HashSet::new();
+        let mut queue: VecDeque<usize> = self
+            .points
+            .successors(self.body, block, point)
+            .into_iter()
+            .collect();
+        while let Some(p) = queue.pop_front() {
+            if !seen.insert(p) || !self.regions.contains(region, p) {
+                continue;
+            }
+            if self.regions.liveness.uses[p]
+                .iter()
+                .any(|l| keeps(l.index()))
+            {
+                return spans.get(&p).map(|&(s, _)| s);
+            }
+            if let Some(&(_, b)) = spans.get(&p) {
+                queue.extend(self.points.successors(self.body, b, p));
+            }
+        }
+        None
+    }
+
+    /// Each point's span and block.
+    fn point_spans(&self) -> HashMap<usize, (Span, BlockId)> {
+        let mut out = HashMap::new();
+        for block in self.body.block_ids() {
+            for (p, at) in self.points.of_block(self.body, block) {
+                out.insert(p, (at.span(), block));
+            }
+        }
+        out
+    }
+
+    /// B2.5: a local not declared `mut` is set only once, and nothing is
+    /// changed through a `&`.
+    fn mutability(&mut self, at: &At<'_>, init: &State, flow: &Flow) {
+        let At::Statement(stmt) = at else { return };
+        let StatementKind::Assign(dest, value) = &stmt.kind else {
+            return;
+        };
+        if let Rvalue::Ref {
+            mutable: true,
+            place,
+            ..
+        } = value
+        {
+            self.changed(place, Change::BorrowMut, None, stmt.span);
+        }
+        self.changed(dest, Change::Assign, Some((init, flow)), stmt.span);
+    }
+
+    /// Reports a change to `place` that its local or a `&` forbids.
+    fn changed(
+        &mut self,
+        place: &Place,
+        change: Change,
+        init: Option<(&State, &Flow)>,
+        span: Span,
+    ) {
+        let body = self.body;
+        let Some(name) = place_name(self.program, body, place) else {
+            return;
+        };
+        if self.behind_shared(place) {
+            self.not_mutable(name, change, None, span);
+            return;
+        }
+        if place.has_deref() {
+            return;
+        }
+        let local = body.local(place.local);
+        if local.mutable || !matches!(local.name, Some(LocalName::Ident(_))) {
+            return;
+        }
+        if !matches!(local.kind, LocalKind::User | LocalKind::Arg) {
+            return;
+        }
+        let whole = place.projection.is_empty();
+        if change == Change::Assign && whole {
+            // A first assignment is fine: only one to a local that may
+            // already be set is a second.
+            let Some((state, flow)) = init else { return };
+            let Some(path) = flow.paths.of_local(place.local) else {
+                return;
+            };
+            let set = flow
+                .paths
+                .with_children(path)
+                .into_iter()
+                .any(|p| state.maybe_init.contains(p));
+            if !set {
+                return;
+            }
+        }
+        let base = place_name(self.program, body, &Place::local(place.local));
+        self.not_mutable(name, change, base, span);
+    }
+
+    /// True if `place` goes through a `&`.
+    fn behind_shared(&self, place: &Place) -> bool {
+        for (i, step) in place.projection.iter().enumerate() {
+            if *step != Projection::Deref {
+                continue;
+            }
+            let prefix = Place {
+                local: place.local,
+                projection: place.projection[..i].to_vec(),
+            };
+            let ty = place_ty(self.facts.types, self.body, &prefix);
+            let mutable = match self.facts.reference(ty) {
+                Some(m) => Some(m),
+                None if i == 0 => self.regions.locals[place.local.index()].reference,
+                None => None,
+            };
+            if mutable == Some(false) {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn not_mutable(&mut self, name: String, change: Change, base: Option<String>, span: Span) {
+        if !self.reported.insert((span.start, span.end)) {
+            return;
+        }
+        self.found.push(MirError::NotMutable {
+            file: self.body.file,
+            span,
+            name,
+            change,
+            base,
+        });
+    }
+}
