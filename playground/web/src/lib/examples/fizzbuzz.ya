@@ -1,0 +1,15 @@
+// FizzBuzz: loops, `if` chains and printing. Press Run to see it.
+
+proc main() {
+    for n in 1..=30u32 {
+        if n % 15 == 0 {
+            debug::println("FizzBuzz");
+        } else if n % 3 == 0 {
+            debug::println("Fizz");
+        } else if n % 5 == 0 {
+            debug::println("Buzz");
+        } else {
+            debug::println(&n);
+        }
+    }
+}

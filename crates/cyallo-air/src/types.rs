@@ -343,6 +343,12 @@ pub struct TypeTable {
     /// reference is an address alone rather than an address and a length.
     /// The target of every reference type in the table is here.
     pub sized: HashMap<TyId, bool>,
+    /// Each array length and value argument written in a type that can be
+    /// known while checking, for the lowering.
+    pub counts: HashMap<Written, u64>,
+    /// What each `const` that is a value evaluated to, for the lowering.
+    /// One the evaluator can't run yet has no entry.
+    pub const_values: HashMap<DefId, Value>,
 }
 
 /// What a method call or an associated path resolved to.
@@ -816,6 +822,8 @@ pub fn build(
     builder.check_markers(&cx);
     builder.record_sized(&cx);
     builder.check_type_args(&cx);
+    // Last, so every type checking made is in the table.
+    builder.record_counts();
     let table = builder.table;
     // The sweep runs backwards; report in source order.
     found.sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));

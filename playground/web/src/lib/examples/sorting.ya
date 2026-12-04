@@ -1,0 +1,56 @@
+// Insertion sort, then binary search in the result. Press Run.
+
+proc show(xs: &[]i32) {
+    for x in xs.iter() {
+        debug::print(x);
+        debug::print(" ");
+    }
+    debug::print("\n");
+}
+
+/// Returns a sorted copy: arrays are values.
+fn sorted(input: [10]i32) -> [10]i32 {
+    let mut xs = input;
+    for i in 1..10 {
+        let value = xs[i];
+        let mut j = i;
+        while j > 0 && xs[j - 1] > value {
+            xs[j] = xs[j - 1];
+            j -= 1;
+        }
+        xs[j] = value;
+    }
+    xs
+}
+
+/// Where `wanted` is in the sorted `xs`, if it is there.
+fn binary_search(xs: &[]i32, wanted: i32) -> Option(usize) {
+    let mut low: usize = 0;
+    let mut high = xs.len();
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if xs[middle] == wanted {
+            return Some(middle);
+        } else if xs[middle] < wanted {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    None
+}
+
+proc main() {
+    let numbers: [10]i32 = [42, 7, 19, -3, 88, 0, 56, 23, 7, 11];
+    show(&numbers);
+    let ordered = sorted(numbers);
+    show(&ordered);
+
+    match binary_search(&ordered, 23) {
+        Some(at) => {
+            debug::print("23 is at index ");
+            debug::println(&at);
+        }
+        None => debug::println("23 is missing"),
+    }
+}

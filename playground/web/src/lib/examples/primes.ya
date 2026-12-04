@@ -1,0 +1,49 @@
+// Prime numbers, two ways. Press Run to see them.
+
+/// Trial division: try every divisor up to the square root.
+fn is_prime(n: u64) -> bool {
+    if n < 2 {
+        return false;
+    }
+    let mut d: u64 = 2;
+    while d * d <= n {
+        if n % d == 0 {
+            return false;
+        }
+        d += 1;
+    }
+    true
+}
+
+/// The sieve of Eratosthenes: cross out every multiple of each prime.
+proc sieve() {
+    let mut composite: [200]bool = [false; 200];
+    let mut count: usize = 0;
+    for n in 2..200 {
+        if !composite[n] {
+            debug::print(&n);
+            debug::print(" ");
+            count += 1;
+            let mut multiple = n * n;
+            while multiple < 200 {
+                composite[multiple] = true;
+                multiple += n;
+            }
+        }
+    }
+    debug::print("\n");
+    debug::print(&count);
+    debug::println(" primes below 200");
+}
+
+proc main() {
+    debug::println("By trial division:");
+    for n in 2..=100u64 {
+        if is_prime(n) {
+            debug::print(&n);
+            debug::print(" ");
+        }
+    }
+    debug::println("\n\nBy sieve:");
+    sieve();
+}

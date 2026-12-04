@@ -178,3 +178,113 @@ fn a_work_limit_stops_a_run_that_goes_on() {
         );
     }
 }
+
+#[test]
+fn for_over_an_inclusive_range_gives_its_last() {
+    assert_eq!(
+        printed(
+            r#"proc main() {
+                for i in 1..=4i64 { debug::print(&i); }
+                debug::print("|");
+                // Ends at the type's largest value without stepping past it.
+                for b in 253..=255u8 { debug::print(&b); debug::print(" "); }
+                debug::print("|");
+                for e in 3..=1i64 { debug::print(&e); }
+                debug::print("|");
+                for one in 7..=7i64 { debug::print(&one); }
+            }"#
+        ),
+        "1234|253 254 255 ||7"
+    );
+}
+
+#[test]
+fn an_array_length_may_be_a_const() {
+    assert_eq!(
+        printed(
+            r#"const N: usize = 3;
+            const M = N * 2;
+            const Row = record { cells: [M]u8 };
+            fn first(xs: [N]i64) -> i64 { xs[0] }
+            proc main() {
+                let xs: [N]i64 = [-4, 16, 7];
+                debug::print(&first(xs));
+                let zeros: [N * 2]u8 = [0; M];
+                debug::print(&zeros[5]);
+                let ys = [1u8; N];
+                debug::print(&ys[2]);
+                let r = Row { cells: [9; M] };
+                debug::print(&r.cells[5]);
+            }"#
+        ),
+        "-4019"
+    );
+}
+
+#[test]
+fn a_const_is_read_as_the_value_checking_found() {
+    assert_eq!(
+        printed(
+            r#"const N = 3;
+            const M = N * 2;
+            const PAIR: (u8, i64) = (7, -8);
+            const ARR: [N]i32 = [10, 20, 30];
+            const NEST: [2](u8, [2]u8) = [(1, [2, 3]), (4, [5, 6])];
+            fn second(xs: &[]i32) -> i32 { xs[1] }
+            fn last(xs: [N]i32) -> i32 { xs[2] }
+            proc main() {
+                for i in 0..N { debug::print(&i); }
+                debug::print("|");
+                debug::print(&PAIR.1);
+                debug::print(&second(&ARR));
+                debug::print(&last(ARR));
+                let nest = NEST;
+                debug::print(&nest[1].1[1]);
+                debug::print("|");
+                for k in 2..8u8 {
+                    match k {
+                        N => debug::print("n"),
+                        4..=M => debug::print("m"),
+                        _ => debug::print("_"),
+                    }
+                }
+            }"#
+        ),
+        "012|-820306|_nmmm_"
+    );
+}
+
+#[test]
+fn a_const_that_does_not_fit_its_use_is_reported() {
+    let source = "const BIG = 300; proc main() -> u8 { BIG }";
+    assert_eq!(
+        run_with(source, Limits::default()),
+        Err(RunError::Unchecked { errors: 1 })
+    );
+    let fits = "const A = 255; const M = -128;
+                proc main() -> i64 { let a: u8 = A; let m: i8 = M; a as i64 + m as i64 }";
+    assert_eq!(returned(fits), value("127"));
+}
+
+#[test]
+fn a_pattern_out_of_its_type_s_range_is_reported() {
+    let check = |pattern: &str| {
+        let source = format!(
+            "const BIG = 300; mod limits {{ pub const LOW = -1; }}
+             proc main() {{ let b: u8 = 1; match b {{ {pattern} => {{}} _ => {{}} }} }}"
+        );
+        run_with(&source, Limits::default())
+    };
+    for bad in ["300", "-1", "0..=300", "BIG", "0..=BIG", "limits::LOW"] {
+        assert!(
+            matches!(check(bad), Err(RunError::Unchecked { errors: 1 })),
+            "{bad}: {:?}",
+            check(bad)
+        );
+    }
+    for good in ["0", "255", "0..=255"] {
+        assert!(check(good).is_ok(), "{good}: {:?}", check(good));
+    }
+    let signed = "proc main() { let m: i8 = 0; match m { -128 => {} 127 => {} _ => {} } }";
+    assert!(run_with(signed, Limits::default()).is_ok());
+}

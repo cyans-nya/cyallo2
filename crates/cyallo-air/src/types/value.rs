@@ -130,6 +130,32 @@ impl Builder<'_> {
         }
     }
 
+    /// Records in the table the number each array length and value argument
+    /// of its types stands for, so that no later stage evaluates its own.
+    /// One that depends on a generic parameter has no number here.
+    pub(super) fn record_counts(&mut self) {
+        let written: Vec<Written> = self
+            .table
+            .ids()
+            .flat_map(|ty| match self.table.kind(ty) {
+                TyKind::Array { len, .. } => vec![*len],
+                TyKind::Apply { args, .. } => args
+                    .iter()
+                    .filter_map(|arg| match arg {
+                        TyArg::Value(w) => Some(*w),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        for w in written {
+            if let Some(n) = self.count(w) {
+                self.table.counts.insert(w, n);
+            }
+        }
+    }
+
     /// The value of something written as a type's argument or an array's
     /// length, evaluated once.
     fn written_value(&mut self, written: Written) -> Option<Value> {
@@ -186,11 +212,16 @@ impl Builder<'_> {
                     self.table.consts.get(&def),
                     Some(super::ConstClass::Value | super::ConstClass::Computed)
                 ) {
-                    let value = self.const_value(def);
-                    if let Some(Value::Type(t)) = value
-                        && self.table.consts.get(&def) == Some(&super::ConstClass::Computed)
-                    {
-                        self.table.computed.insert(def, t);
+                    match self.const_value(def) {
+                        Some(Value::Type(t)) => {
+                            if self.table.consts.get(&def) == Some(&super::ConstClass::Computed) {
+                                self.table.computed.insert(def, t);
+                            }
+                        }
+                        Some(value) => {
+                            self.table.const_values.insert(def, value);
+                        }
+                        None => {}
                     }
                 }
             }

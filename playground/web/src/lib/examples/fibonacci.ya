@@ -1,0 +1,31 @@
+// Fibonacci numbers, by recursion and by a loop. Press Run.
+
+/// Simple, but takes exponential time.
+fn fib_recursive(n: u32) -> u64 {
+    if n < 2 {
+        n as u64
+    } else {
+        fib_recursive(n - 1) + fib_recursive(n - 2)
+    }
+}
+
+/// One pass, keeping the last two numbers.
+fn fib_loop(n: u32) -> u64 {
+    let mut a: u64 = 0;
+    let mut b: u64 = 1;
+    for _ in 0..n {
+        let next = a + b;
+        a = b;
+        b = next;
+    }
+    a
+}
+
+proc main() {
+    for n in 0..=20u32 {
+        debug::print(&fib_recursive(n));
+        debug::print(" ");
+    }
+    debug::print("\nfib(90) = ");
+    debug::println(&fib_loop(90));
+}

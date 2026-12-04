@@ -11,11 +11,11 @@ const PROPERTY_CASES: u32 = 2000;
 
 /// A decimal literal: digits, an optional fraction, an optional exponent
 /// (underscores allowed before its first digit), an optional suffix. The
-/// suffixes have no `e`, `E` or `.`, so those characters mean a float.
-const DECIMAL_LITERAL: &str = r"[0-9][0-9_]{0,5}(\.[0-9][0-9_]{0,3})?([eE][+-]?[0-9_]{0,2}[0-9][0-9_]{0,2})?(i32|u8|f64|i64)?";
+/// suffixes have no `E` or `.`, and `e` only at the end of `size`.
+const DECIMAL_LITERAL: &str = r"[0-9][0-9_]{0,5}(\.[0-9][0-9_]{0,3})?([eE][+-]?[0-9_]{0,2}[0-9][0-9_]{0,2})?(i32|u8|f64|i64|usize|isize)?";
 
 /// A `0x`, `0o` or `0b` literal with at least one digit and an optional suffix.
-const BASED_LITERAL: &str = r"0(x[0-9a-fA-F_]{0,3}[0-9a-fA-F][0-9a-fA-F_]{0,3}|o[0-7_]{0,3}[0-7][0-7_]{0,3}|b[01_]{0,3}[01][01_]{0,3})(u8|i64)?";
+const BASED_LITERAL: &str = r"0(x[0-9a-fA-F_]{0,3}[0-9a-fA-F][0-9a-fA-F_]{0,3}|o[0-7_]{0,3}[0-7][0-7_]{0,3}|b[01_]{0,3}[01][01_]{0,3})(u8|i64|usize|isize)?";
 
 /// Scans `text` as one number and returns its parts.
 fn parts(text: &str) -> (usize, usize) {
@@ -64,7 +64,9 @@ proptest! {
     /// Well-formed decimal literals are one `Int` or `Float` token.
     #[test]
     fn decimal_literals_are_one_token(text in DECIMAL_LITERAL) {
-        let kind = if text.contains(['.', 'e', 'E']) { K::Float } else { K::Int };
+        // The `e` of a `size` suffix is not an exponent.
+        let digits = text.trim_end_matches("size");
+        let kind = if digits.contains(['.', 'e', 'E']) { K::Float } else { K::Int };
         check_one_number(&text, kind);
     }
 

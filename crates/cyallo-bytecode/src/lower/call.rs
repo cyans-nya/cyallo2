@@ -10,7 +10,7 @@
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_hir::hir::BinaryOp;
-use cyallo_mir::mir::{Callee, Operand, Place};
+use cyallo_mir::mir::{Callee, Constant, Operand, Place};
 
 use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
@@ -254,6 +254,10 @@ impl BodyLowerer<'_, '_> {
             Operand::Copy(place) | Operand::Move(place) => {
                 let src = self.place(place)?;
                 self.copy_memory(reg, 0, &src, ty)
+            }
+            Operand::Constant(Constant::Const(def)) => {
+                let value = self.types.analysis.types.const_values.get(def);
+                self.const_in_memory(reg, 0, ty, value.ok_or(Unlowered::Const)?)
             }
             Operand::Constant(_) => Err(Unlowered::Rvalue("a constant of an array type")),
         }

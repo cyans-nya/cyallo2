@@ -516,6 +516,17 @@ pub enum AirError {
         /// The fields left out, as `` `a`, `b` ``.
         names: String,
     },
+    /// An untyped integer `const` used where its value doesn't fit.
+    ConstTooLarge {
+        /// The file.
+        file: FileId,
+        /// The use.
+        span: Span,
+        /// The `const`'s value.
+        value: i128,
+        /// The type the use gives it.
+        ty: String,
+    },
     /// An integer literal too large, or negative, for its type.
     LiteralTooLarge {
         /// The file.
@@ -851,6 +862,7 @@ impl AirError {
             | Self::ViewFieldNever { file, span, .. }
             | Self::MissingFields { file, span, .. }
             | Self::LiteralTooLarge { file, span, .. }
+            | Self::ConstTooLarge { file, span, .. }
             | Self::UnfixedLiteral { file, span }
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
@@ -1078,6 +1090,9 @@ impl fmt::Display for AirError {
                 "`{name}` can't be deleted: `{ty}` guarantees it, so it always exists"
             ),
             Self::MissingFields { names, .. } => write!(f, "missing fields: {names}"),
+            Self::ConstTooLarge { value, ty, .. } => {
+                write!(f, "this constant's value, {value}, doesn't fit in `{ty}`")
+            }
             Self::LiteralTooLarge { ty, .. } => write!(f, "this literal doesn't fit in `{ty}`"),
             Self::UnfixedLiteral { .. } => f.write_str(
                 "nothing fixes this number's type; write it, as in `let x: i32 = ..`",

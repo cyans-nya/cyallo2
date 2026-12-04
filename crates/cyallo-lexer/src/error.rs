@@ -89,7 +89,8 @@ pub enum LexError {
     MissingExponentDigits { span: Span },
     /// A number suffix with a non-ASCII character.
     NonAsciiNumberSuffix { span: Span },
-    /// A number suffix that is not `f`, `i` or `u` followed by digits.
+    /// A number suffix that is not `f`, `i` or `u` followed by digits, nor
+    /// `isize` or `usize`.
     InvalidNumberSuffix { span: Span },
     /// The interner ran out of symbol numbers.
     SymbolTableFull { span: Span },
@@ -173,9 +174,9 @@ impl fmt::Display for LexError {
             }
             Self::MissingExponentDigits { .. } => f.write_str("exponent has no digits"),
             Self::NonAsciiNumberSuffix { .. } => f.write_str("number suffix must be ASCII"),
-            Self::InvalidNumberSuffix { .. } => {
-                f.write_str("number suffix must be `f`, `i` or `u` followed by digits")
-            }
+            Self::InvalidNumberSuffix { .. } => f.write_str(
+                "number suffix must be `f`, `i` or `u` followed by digits, or `isize` or `usize`",
+            ),
             Self::SymbolTableFull { .. } => f.write_str("too many distinct identifiers"),
             Self::CarriageReturn { count: 1, .. } => {
                 f.write_str("a carriage return: line breaks must be `\\n` only")

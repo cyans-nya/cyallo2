@@ -9,13 +9,15 @@
 //! memory one scalar at a time, an enum's payload as its variant lays it
 //! out. A value that lives only in memory, as an array, moves by `mem.copy`.
 
+use cyallo_air::DefId;
+use cyallo_air::types::Value;
 use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::CTy;
 use super::layout::{FAT_REF, Mem, Scalar, TAG, is_fat_ref};
-use super::ops::{literal, to_u32};
+use super::ops::{const_bits, literal, to_u32};
 use crate::encode::{Arg, Label};
 use crate::op::Op;
 
@@ -100,7 +102,7 @@ pub(super) fn imm(bytes: u64) -> i64 {
     i64::try_from(bytes).unwrap_or(i64::MAX)
 }
 
-impl BodyLowerer<'_, '_> {
+impl<'a> BodyLowerer<'_, 'a> {
     /// Takes `count` scratch registers.
     pub(super) fn scratch(&mut self, count: usize) -> u32 {
         let first = self.region + self.scratch;
@@ -490,13 +492,100 @@ impl BodyLowerer<'_, '_> {
                 self.asm.load(dest.first, bits);
                 Ok(())
             }
-            Constant::Const(_) => Err(Unlowered::Const),
+            Constant::Const(def) => {
+                let value = self.const_value(*def)?;
+                let mut next = 0;
+                self.const_registers(value, dest, &mut next)?;
+                // A value of another shape than its destination.
+                if next == dest.scalars.len() {
+                    Ok(())
+                } else {
+                    Err(Unlowered::Const)
+                }
+            }
             Constant::Routine(_) => Err(Unlowered::Rvalue("a routine value")),
             Constant::Param { .. } => Err(Unlowered::Rvalue("a value parameter")),
             Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
             Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
             Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),
         }
+    }
+
+    /// What checking evaluated the `const` `def` to.
+    fn const_value<'v>(&self, def: DefId) -> Result<&'v Value, Unlowered>
+    where
+        'a: 'v,
+    {
+        let types = self.types;
+        types
+            .analysis
+            .types
+            .const_values
+            .get(&def)
+            .ok_or(Unlowered::Const)
+    }
+
+    /// Writes `value` into the registers of `dest` from `next` on.
+    fn const_registers(
+        &mut self,
+        value: &Value,
+        dest: &Regs,
+        next: &mut usize,
+    ) -> Result<(), Unlowered> {
+        match value {
+            Value::Unit => Ok(()),
+            Value::Tuple(items) => items
+                .iter()
+                .try_for_each(|item| self.const_registers(item, dest, next)),
+            _ => {
+                let scalar = *dest.scalars.get(*next).ok_or(Unlowered::Const)?;
+                let bits = const_bits(value, scalar).ok_or(Unlowered::Const)?;
+                self.asm.load(dest.first + to_u32(*next), bits);
+                *next += 1;
+                Ok(())
+            }
+        }
+    }
+
+    /// Writes `value`, of type `ty`, into memory at `ptr + offset`.
+    pub(super) fn const_in_memory(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        value: &Value,
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let mark = self.scratch;
+        match value {
+            Value::Unit => {}
+            Value::Tuple(items) => {
+                for (i, item) in (0u32..).zip(items) {
+                    let (at, t) = types.mem_element(ty, i).map_err(Unlowered::Type)?;
+                    self.const_in_memory(ptr, offset + imm(at), &t, item)?;
+                }
+            }
+            Value::Array(items) => {
+                let array = types.array(ty).map_err(Unlowered::Type)?;
+                for (i, item) in (0u64..).zip(items) {
+                    let at = offset + imm(i * array.stride);
+                    self.const_in_memory(ptr, at, &array.elem, item)?;
+                }
+            }
+            _ => {
+                let scalars = types.layout(ty).map_err(Unlowered::Type)?;
+                let regs = Regs {
+                    first: self.scratch(scalars.len()),
+                    scalars,
+                };
+                self.const_registers(value, &regs, &mut 0)?;
+                self.transfer(Dir::Store, regs.first, ptr, offset, ty)?;
+            }
+        }
+        // As for an aggregate, a long array takes no more scratch than one
+        // item.
+        self.scratch = mark;
+        Ok(())
     }
 
     /// `dest = operand`.
@@ -651,6 +740,10 @@ impl BodyLowerer<'_, '_> {
                 Operand::Copy(place) | Operand::Move(place) => {
                     let src = self.place(place)?;
                     self.copy_memory(ptr, offset, &src, ty)
+                }
+                Operand::Constant(Constant::Const(def)) => {
+                    let value = self.const_value(*def)?;
+                    self.const_in_memory(ptr, offset, ty, value)
                 }
                 Operand::Constant(_) => Err(Unlowered::Type(unlaid)),
             },

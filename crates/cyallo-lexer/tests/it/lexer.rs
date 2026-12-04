@@ -261,6 +261,8 @@ fn numbers() {
     // A suffix is `f`, `i` or `u` plus digits; the width is not checked here.
     assert_eq!(sig("1f32"), [(K::Int, "1f32")]);
     assert_eq!(sig("1u128"), [(K::Int, "1u128")]);
+    assert_eq!(sig("200usize"), [(K::Int, "200usize")]);
+    assert_eq!(sig("0xFFisize"), [(K::Int, "0xFFisize")]);
     assert_eq!(sig("1.5f32"), [(K::Float, "1.5f32")]);
     assert_eq!(sig("0b1010i8"), [(K::Int, "0b1010i8")]);
 }
@@ -906,6 +908,9 @@ fn error_invalid_number_suffix() {
         ("1u", K::Int, 1, 2),
         ("1x8", K::Int, 1, 3),
         ("1i32x", K::Int, 1, 5),
+        ("1fsize", K::Int, 1, 6),
+        ("1usizes", K::Int, 1, 7),
+        ("1siz", K::Int, 1, 4),
         ("0xFFz", K::Int, 4, 5),
         ("1.5f", K::Float, 3, 4),
     ] {

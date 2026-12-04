@@ -5,8 +5,8 @@
 //! prefix, an upper-case prefix, an exponent with no digits, a bad suffix)
 //! keeps its `Int` or `Float` kind, and the problem is a diagnostic.
 //!
-//! A suffix is `f`, `i` or `u` followed by digits, such as `u8` or `f64`.
-//! Which widths exist is for a later stage to decide.
+//! A suffix is `f`, `i` or `u` followed by digits, such as `u8` or `f64`,
+//! or is `isize` or `usize`. Which widths exist is for a later stage to decide.
 
 use crate::error::{LexError, Span};
 use crate::simd::ident_run;
@@ -47,13 +47,16 @@ fn starts_ident(b: u8) -> bool {
     b.is_ascii_alphabetic() || b == b'_' || !b.is_ascii()
 }
 
-/// True if `suffix` is `f`, `i` or `u` followed by at least one digit.
+/// True if `suffix` is `f`, `i` or `u` followed by at least one digit, or
+/// `i` or `u` followed by `size`.
 fn is_valid_suffix(suffix: &[u8]) -> bool {
-    matches!(
-        suffix,
-        [b'f' | b'i' | b'u', digits @ ..]
-            if !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
-    )
+    match suffix {
+        [b'i' | b'u', b's', b'i', b'z', b'e'] => true,
+        [b'f' | b'i' | b'u', digits @ ..] => {
+            !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)
+        }
+        _ => false,
+    }
 }
 
 /// Skips an ASCII suffix such as `i32` or `u8`.
@@ -151,8 +154,8 @@ pub fn scan_number(
     (number.kind, number.end)
 }
 
-/// Adds the suffix that starts at `suffix_start`. A suffix that is not `f`,
-/// `i` or `u` plus digits is reported. A non-ASCII character in a suffix is
+/// Adds the suffix that starts at `suffix_start`. A suffix that
+/// [`is_valid_suffix`] rejects is reported. A non-ASCII character in a suffix is
 /// reported too, and the whole identifier-like run is taken as the suffix, so
 /// one mistake gives one error.
 fn with_suffix(

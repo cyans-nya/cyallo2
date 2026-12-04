@@ -547,7 +547,27 @@ mod tests {
     /// without a problem, except `recovery.ya`, which is broken on purpose.
     #[test]
     fn examples_parse_cleanly() {
-        let examples: [(&str, &str); 7] = [
+        let examples: [(&str, &str); 12] = [
+            (
+                "primes",
+                include_str!("../../web/src/lib/examples/primes.ya"),
+            ),
+            (
+                "fizzbuzz",
+                include_str!("../../web/src/lib/examples/fizzbuzz.ya"),
+            ),
+            (
+                "fibonacci",
+                include_str!("../../web/src/lib/examples/fibonacci.ya"),
+            ),
+            (
+                "sorting",
+                include_str!("../../web/src/lib/examples/sorting.ya"),
+            ),
+            (
+                "shapes",
+                include_str!("../../web/src/lib/examples/shapes.ya"),
+            ),
             ("tour", include_str!("../../web/src/lib/examples/tour.ya")),
             (
                 "generics",

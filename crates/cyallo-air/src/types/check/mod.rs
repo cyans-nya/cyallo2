@@ -21,6 +21,7 @@
 //! trait members. Such an expression gets an unknown type, which is never
 //! reported, so nothing here complains about what 3b will accept.
 
+use crate::types::Value;
 use cyallo_hir::hir::{
     AllocKind, BinaryOp, BindingName, CastKind, ExprKind, FieldName, ItemKind, LitKind, ParamKind,
     PatKind, PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
@@ -188,9 +189,12 @@ struct Checker<'c, 'b, 'a> {
     generated: HashMap<u32, TyId>,
     /// The loops and labeled blocks being checked.
     loops: HashMap<ExprId, LoopTy>,
+    /// Uses of an untyped integer `const`, to check its value fits the
+    /// type each use gives it: the use, that type and the value.
+    const_uses: Vec<(Span, TyId, i128)>,
     /// Integer literals, to check their values fit: the literal, its type,
     /// and whether a `-` came first.
-    literals: Vec<(ExprId, TyId, bool)>,
+    literals: Vec<(Span, TyId, bool)>,
     /// `let` bindings with no annotation, to report one whose literal type
     /// nothing fixed.
     lets: Vec<(PatId, Span)>,
@@ -263,7 +267,8 @@ pub(in crate::types) struct Buffers {
     locals: HashMap<PatId, TyId>,
     generated: HashMap<u32, TyId>,
     loops: HashMap<ExprId, LoopTy>,
-    literals: Vec<(ExprId, TyId, bool)>,
+    const_uses: Vec<(Span, TyId, i128)>,
+    literals: Vec<(Span, TyId, bool)>,
     lets: Vec<(PatId, Span)>,
     exprs: Vec<(ExprId, TyId)>,
     view_notes: Vec<view::ViewNote>,
@@ -285,6 +290,7 @@ impl Buffers {
         self.generated.clear();
         self.loops.clear();
         self.literals.clear();
+        self.const_uses.clear();
         self.lets.clear();
         self.exprs.clear();
         self.view_notes.clear();
@@ -307,6 +313,7 @@ impl Drop for Checker<'_, '_, '_> {
             generated: std::mem::take(&mut self.generated),
             loops: std::mem::take(&mut self.loops),
             literals: std::mem::take(&mut self.literals),
+            const_uses: std::mem::take(&mut self.const_uses),
             lets: std::mem::take(&mut self.lets),
             exprs: std::mem::take(&mut self.exprs),
             view_notes: std::mem::take(&mut self.view_notes),
@@ -343,6 +350,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             generated: buffers.generated,
             loops: buffers.loops,
             literals: buffers.literals,
+            const_uses: buffers.const_uses,
             lets: buffers.lets,
             exprs: buffers.exprs,
             incomplete: false,
@@ -1011,10 +1019,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.b.table.self_types.insert(self.def, ty);
             self.record_copy(ty);
         }
-        for (expr, ty, negative) in std::mem::take(&mut self.literals) {
+        for (span, ty, negative) in std::mem::take(&mut self.literals) {
             let ty = self.resolve(ty);
             if let TyKind::Prim(name) = self.kind(ty) {
-                let span = self.b.program.file(self.file).hir.expr(expr).span;
                 let program = self.b.program;
                 if !int_fits(literal_text(program, self.file, span), negative, name) {
                     self.b.errors.push(AirError::LiteralTooLarge {
@@ -1023,6 +1030,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         ty: name.to_string(),
                     });
                 }
+            }
+        }
+        for (span, ty, value) in std::mem::take(&mut self.const_uses) {
+            let ty = self.resolve(ty);
+            if let TyKind::Prim(name) = self.kind(ty)
+                && !value_fits(value, name)
+            {
+                self.b.errors.push(AirError::ConstTooLarge {
+                    file: self.file,
+                    span,
+                    value,
+                    ty: name.to_string(),
+                });
             }
         }
         if !self.incomplete {
@@ -1539,7 +1559,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     None => self.fresh(VarKind::Float),
                 };
                 if kind == LitKind::Int {
-                    self.literals.push((expr, ty, negative));
+                    self.literals.push((span, ty, negative));
                 }
                 ty
             }
@@ -1633,6 +1653,27 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
+    /// Notes that the use at `span` gives the untyped integer `const` `def`
+    /// the type `ty`, to check its value fits once the type is known.
+    fn check_const_use(&mut self, span: Span, ty: TyId, def: DefId) {
+        if let Some(Value::Int { value, .. }) = self.b.table.const_values.get(&def) {
+            self.const_uses.push((span, ty, *value));
+        }
+    }
+
+    /// A pattern that names a value, such as a `const`, matched against `ty`.
+    fn value_pattern(&mut self, span: Span, res: Res, ty: TyId) {
+        let found = self.res(None, res, Some(ty));
+        // Only an untyped `const` is still a variable here; a typed one has
+        // its type already, and `coerce` reports a mismatch.
+        if let Res::Def(def) = res
+            && matches!(self.kind(found), TyKind::Var(_))
+        {
+            self.check_const_use(span, found, def);
+        }
+        self.coerce(found, ty, span);
+    }
+
     /// The value an item names: a routine, or a `const`.
     fn def_value(&mut self, at: Option<ExprId>, def: DefId) -> TyId {
         match self.b.program.file(def.file).hir.item(def.item).kind {
@@ -1657,7 +1698,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         // A literal nothing fixed stays a literal at each
                         // use (Q26.3): `const N = 1;` fits any integer type.
                         Some(t) => match self.kind(t) {
-                            TyKind::Literal(LitTy::Int) => self.fresh(VarKind::Int),
+                            TyKind::Literal(LitTy::Int) => {
+                                let var = self.fresh(VarKind::Int);
+                                if let Some(at) = at {
+                                    let span = self.span(at);
+                                    self.check_const_use(span, var, def);
+                                }
+                                var
+                            }
                             TyKind::Literal(LitTy::Float) => self.fresh(VarKind::Float),
                             _ => t,
                         },
@@ -2980,8 +3028,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 // A capitalised name may be a `const`, which resolution
                 // recorded as a path pattern.
                 if let Some(&res) = self.b.resolution.pats.get(&(self.file, pat)) {
-                    let found = self.res(None, res, Some(ty));
-                    self.coerce(found, ty, node.span);
+                    self.value_pattern(node.span, res, ty);
                     return;
                 }
                 let bound = match mode {
@@ -3016,7 +3063,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     LitKind::Str => self.fresh(VarKind::Str),
                     LitKind::ByteStr => return,
                 };
-                let _ = negative;
+                if kind == LitKind::Int {
+                    self.literals.push((span, lit_ty, negative));
+                }
                 self.coerce(lit_ty, ty, span);
             }
             PatKind::Range { start, end, .. } => {
@@ -3106,9 +3155,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                 }
             }
-            PatKind::Path(path) => {
-                self.variant_payload(pat, path, ty, node.span);
-            }
+            PatKind::Path(path) => match self.b.resolution.pats.get(&(self.file, pat)) {
+                // A `const` named by a longer path, as `limits::MAX`.
+                Some(&res @ Res::Def(_)) => self.value_pattern(node.span, res, ty),
+                _ => {
+                    self.variant_payload(pat, path, ty, node.span);
+                }
+            },
             PatKind::Struct { fields, rest, .. } | PatKind::AnonStruct { fields, rest } => {
                 let fields = self.b.program.file(self.file).hir.list(fields);
                 let t = self.deref_pattern(ty);
@@ -3301,6 +3354,20 @@ pub(super) fn suffix(text: &str) -> Option<Prim> {
     })
 }
 
+/// True if the integer `value` is in the range of `ty`. A non-integer type
+/// always fits: the value converts to a float.
+fn value_fits(value: i128, ty: Prim) -> bool {
+    if !ty.is_int() {
+        return true;
+    }
+    let bits = ty.bits();
+    if ty.is_signed() {
+        bits >= i128::BITS || (-(1i128 << (bits - 1))..1i128 << (bits - 1)).contains(&value)
+    } else {
+        value >= 0 && (bits >= 127 || value < 1i128 << bits)
+    }
+}
+
 /// True if the integer literal `text` (with a `-` before it if
 /// `negative`) fits the integer type `ty`. A non-integer type always
 /// fits: the literal converts to a float.
@@ -3308,7 +3375,8 @@ fn int_fits(text: &str, negative: bool, ty: Prim) -> bool {
     if !ty.is_int() {
         return true;
     }
-    let mut body = text.replace('_', "");
+    // A pattern's span may take in its `-`, which `negative` already says.
+    let mut body = text.trim_start_matches('-').trim_start().replace('_', "");
     if let Some(s) = suffix(&body) {
         body.truncate(body.len() - s.name().len());
     }

@@ -230,6 +230,11 @@ impl<'a> Types<'a> {
 
     /// A count written in a type, as a number.
     fn written(&self, written: Written, subst: &Subst) -> Option<u64> {
+        // What checking evaluated: a literal, a `const`, or arithmetic on
+        // them.
+        if let Some(&n) = self.analysis.types.counts.get(&written) {
+            return Some(n);
+        }
         match written {
             Written::Count(n) => Some(u64::from(n)),
             Written::Expr(file, expr) => {

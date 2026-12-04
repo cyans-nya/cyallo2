@@ -1,6 +1,7 @@
 //! Choosing instructions, and reading literals.
 
 use cyallo_air::prim::Prim;
+use cyallo_air::types::Value;
 use cyallo_hir::hir::{BinaryOp, LitKind, UnaryOp};
 
 use super::layout::Scalar;
@@ -224,6 +225,28 @@ pub(super) fn literal(kind: LitKind, text: &str, scalar: Scalar) -> Option<u64> 
         LitKind::Char => char_literal(text).map(u64::from),
         _ => None,
     }
+}
+
+/// A `const`'s value as a register of type `scalar` holds it. `None` for
+/// an integer that doesn't fit, which is never cut short.
+pub(super) fn const_bits(value: &Value, scalar: Scalar) -> Option<u64> {
+    Some(match *value {
+        Value::Bool(b) => u64::from(b),
+        Value::Char(c) => u64::from(u32::from(c)),
+        Value::Float(f) => match scalar {
+            Scalar::F32 => u64::from((f as f32).to_bits()),
+            _ => f.to_bits(),
+        },
+        // An untyped `const N = 3;` may be used as a float.
+        Value::Int { value, .. } if scalar == Scalar::F32 => u64::from((value as f32).to_bits()),
+        Value::Int { value, .. } if scalar == Scalar::F64 => (value as f64).to_bits(),
+        Value::Int { value, .. } => {
+            let bits = scalar.normalize(value as u64);
+            let kept = i128::from(bits) == value || i128::from(bits as i64) == value;
+            kept.then_some(bits)?
+        }
+        _ => return None,
+    })
 }
 
 /// The value of an integer literal, as written.

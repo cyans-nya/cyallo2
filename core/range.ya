@@ -4,8 +4,8 @@
 //! `a..b` is `<lang Range>{ start: a, end: b }`, and so on.
 
 use crate::cmp::{Ord, PartialOrd};
-use crate::iter::Iterator;
-use crate::marker::Plain;
+use crate::iter::{IntoIterator, Iterator};
+use crate::marker::{Copy, Plain};
 use crate::option::Option;
 
 /// A value that can move to the next one, so a range of it can be
@@ -116,6 +116,42 @@ impl[Idx: Step] Iterator for Range(Idx) {
             Option::Some(self.start.forward())
         } else {
             Option::None
+        }
+    }
+}
+
+/// What `for` steps through for `start..=last`, as Rust's
+/// `RangeInclusiveIter`: a `RangeInclusive` is not an iterator itself. It
+/// remembers when it gave `last`, so a range that ends at its type's
+/// largest value, `0..=255u8`, never steps past it.
+pub fn RangeInclusiveIter(const Idx: type) -> type {
+    record { priv start: Idx, priv last: Idx, priv exhausted: bool }
+}
+
+/// `for i in start..=last`.
+impl[Idx: Step + Copy] IntoIterator for RangeInclusive(Idx) {
+    const Item = Idx;
+    const IntoIter = RangeInclusiveIter(Idx);
+
+    fn into_iter(self) -> RangeInclusiveIter(Idx) {
+        .{ start: self.start, last: self.last, exhausted: false }
+    }
+}
+
+/// `start..=last` gives `start`, then each next value up to and including
+/// `last`.
+impl[Idx: Step + Copy] Iterator for RangeInclusiveIter(Idx) {
+    const Item = Idx;
+
+    fn next(&mut self) -> Option(Idx) {
+        if self.exhausted {
+            Option::None
+        } else if self.start < self.last {
+            Option::Some(self.start.forward())
+        } else {
+            // `last`, given without stepping past it, or an empty range.
+            self.exhausted = true;
+            if self.start == self.last { Option::Some(self.start) } else { Option::None }
         }
     }
 }

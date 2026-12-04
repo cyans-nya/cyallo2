@@ -1074,7 +1074,7 @@ loop { if let Some(item) = iter.next() { … } else { break } }
 | `..=b` | `<lang RangeToInclusive> { last: b }` |
 | `..` | `<lang RangeFull> {}` |
 
-The set and the field names follow Rust's new `core::range` types, which use `last` for an inclusive end.
+The set and the field names follow Rust's new `core::range` types, which use `last` for an inclusive end. So does iterating them (*Assumed*, follows Rust): `Range` is an `Iterator`, and `RangeInclusive` is not but converts through `IntoIterator` to a `RangeInclusiveIter`, which remembers when it gave `last`, so `for b in 0..=255u8` never steps past the type's largest value.
 
 #### The `?` operator
 

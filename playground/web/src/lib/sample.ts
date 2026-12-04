@@ -1,7 +1,7 @@
 // The sources shown on first visit, one per entry kind. Longer programs are
 // in the Examples menu (`examples.ts`).
 
-import tour from "./examples/tour.ya?raw";
+import primes from "./examples/primes.ya?raw";
 
 export type Entry = "file" | "expression" | "statements" | "type" | "pattern" | "lex";
 
@@ -28,7 +28,7 @@ export const ENTRY_CODE: Record<Entry, number> = {
   file: 5,
 };
 
-const FILE_SAMPLE = tour;
+const FILE_SAMPLE = primes;
 
 export const SAMPLES: Record<Entry, string> = {
   statements: `// The inside of a block: statements, then an optional tail value.

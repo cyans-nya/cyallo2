@@ -1,0 +1,32 @@
+// Records, enums and `match`. Press Run.
+
+const Shape = enum {
+    Square: f64,
+    Rect: record { w: f64, h: f64 },
+    Circle: f64,
+};
+
+fn area(shape: Shape) -> f64 {
+    match shape {
+        Shape::Square(side) => side * side,
+        Shape::Rect(r) => r.w * r.h,
+        Shape::Circle(radius) => 3.14159 * radius * radius,
+    }
+}
+
+proc main() {
+    let shapes: [3]Shape = [
+        Shape::Square(2.0),
+        Shape::Rect(.{ w: 3.0, h: 1.5 }),
+        Shape::Circle(1.0),
+    ];
+    let mut total: f64 = 0.0;
+    for i in 0..3 {
+        let a = area(shapes[i]);
+        debug::print("area: ");
+        debug::println(&a);
+        total += a;
+    }
+    debug::print("total: ");
+    debug::println(&total);
+}

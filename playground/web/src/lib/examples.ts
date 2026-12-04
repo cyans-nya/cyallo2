@@ -7,8 +7,13 @@ import closures from "./examples/closures.ya?raw";
 import desugar from "./examples/desugar.ya?raw";
 import generics from "./examples/generics.ya?raw";
 import memory from "./examples/memory.ya?raw";
+import fibonacci from "./examples/fibonacci.ya?raw";
+import fizzbuzz from "./examples/fizzbuzz.ya?raw";
 import patterns from "./examples/patterns.ya?raw";
+import primes from "./examples/primes.ya?raw";
 import recovery from "./examples/recovery.ya?raw";
+import shapes from "./examples/shapes.ya?raw";
+import sorting from "./examples/sorting.ya?raw";
 import tour from "./examples/tour.ya?raw";
 import worlds from "./examples/worlds.ya?raw";
 
@@ -22,6 +27,11 @@ export interface Example {
 }
 
 export const EXAMPLES: Example[] = [
+  { title: "Prime numbers", blurb: "Trial division and a sieve", tab: "run", source: primes },
+  { title: "FizzBuzz", blurb: "for, if and printing", tab: "run", source: fizzbuzz },
+  { title: "Fibonacci", blurb: "Recursion and a loop", tab: "run", source: fibonacci },
+  { title: "Sorting and search", blurb: "Arrays, slices, Option", tab: "run", source: sorting },
+  { title: "Shapes", blurb: "Records, enums and match", tab: "run", source: shapes },
   { title: "Tour", blurb: "Records, enums, fn and proc", tab: "ast", source: tour },
   {
     title: "Generics and traits",
