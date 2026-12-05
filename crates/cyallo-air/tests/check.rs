@@ -859,3 +859,48 @@ fn delete_needs_mutable_access() {
         "Result(Option(i32), Fixed)"
     );
 }
+
+#[test]
+fn a_compound_assignment_uses_its_own_trait() {
+    // `a += b` calls `AddAssign`, as Rust's does; `Add` alone isn't
+    // enough, and `AddAssign` alone is.
+    let (program, analysis) = check(
+        "use core::ops::{Add, AddAssign};
+         const Only = record { n: i32 };
+         impl Add(i32) for Only { const Output = Only; fn add(self, r: i32) -> Only { self } }
+         const Acc = record { n: i32 };
+         impl AddAssign(i32) for Acc { fn add_assign(&mut self, r: i32) { self.n += r; } }
+         proc main() {
+             let mut o = Only{ n: 0 };
+             o += 1;
+             let mut a = Acc{ n: 0 };
+             a += 1;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        ["`o += 1`: `+=` doesn't apply to `Only`"]
+    );
+}
+
+#[test]
+fn a_view_never_holds_a_borrow() {
+    // Q45.6: a `dynamic` value holds no borrowed lifetime, since `as?`
+    // may cast it back where no lifetime can be checked.
+    let (program, analysis) = check(
+        "fn H('a) -> type { record { v: &'a i64 } }
+         const Plain = record { n: i64 };
+         proc f['a](x: &'a i64) {
+             let r: H('a) = .{ v: x };
+             let d: &dynamic { v: &'a i64 } = &r;
+             let p = Plain{ n: 1 };
+             let e: &dynamic { n: i64 } = &p;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`&r`: `H('a)` holds a reference, so it can't be seen as `dynamic`: a `dynamic` value holds no borrow"
+        ]
+    );
+}

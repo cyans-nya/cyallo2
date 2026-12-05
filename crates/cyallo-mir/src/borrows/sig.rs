@@ -6,9 +6,12 @@
 use std::collections::HashMap;
 
 use cyallo_air::DefId;
+use cyallo_air::program::FileId;
 use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyId, TyKind};
 use cyallo_hir::ItemId;
-use cyallo_hir::hir::{ExprKind, GenericParamKind, ItemKind, SelfMode, TypeKind};
+use cyallo_hir::hir::{
+    ExprId, ExprKind, GenericParamKind, ItemKind, PathRef, SegmentName, SelfMode, TypeKind,
+};
 use cyallo_lexer::Symbol;
 
 use super::layout::{Cx, Layouts};
@@ -192,13 +195,9 @@ pub(super) fn instantiate(
     let types = layouts.types;
     let sig: &RoutineSig = types.table.routines.get(&def)?;
     let mut cx = SigCx::new(mode, layouts.owned);
-    let self_ty = types
-        .table
-        .self_types
-        .get(&def)
-        .copied()
-        .or_else(|| impl_of(layouts, def).and_then(|(_, ty)| ty));
-    if let Some(ty) = self_ty {
+    // `Self` is the `impl`'s self type; AIR's `self_types` holds the type
+    // of the `self` value, which may be `&Self`.
+    if let Some((_, Some(ty))) = impl_of(layouts, def) {
         let rty = layouts.layout(g, ty, &mut cx);
         cx.self_rty = Some(rty);
     }
@@ -325,6 +324,46 @@ fn impl_written(layouts: &Layouts<'_>, def: DefId) -> Written {
     out
 }
 
+/// The name a call's callee goes by: the last segment of the path `path`.
+pub(super) fn path_name(layouts: &Layouts<'_>, (file, path): (FileId, ExprId)) -> Option<Symbol> {
+    let at = &layouts.types.program.file(file).hir;
+    let ExprKind::Path(PathRef::Written(p)) = at.expr(path).kind else {
+        return None;
+    };
+    match at.list(p.segments).last()?.name {
+        SegmentName::Ident(name) => Some(name),
+        _ => None,
+    }
+}
+
+/// The name of `def`, if it is a member of a trait, not of an `impl`.
+pub(super) fn trait_member_name(layouts: &Layouts<'_>, def: DefId) -> Option<Symbol> {
+    if impl_of(layouts, def).is_some() {
+        return None;
+    }
+    match layouts.types.program.file(def.file).hir.item(def.item).kind {
+        ItemKind::Routine(r) => Some(r.name.name),
+        _ => None,
+    }
+}
+
+/// The routine named `name` among the members of the `impl` item `def`.
+pub(super) fn impl_member(layouts: &Layouts<'_>, def: DefId, name: Symbol) -> Option<DefId> {
+    let hir = &layouts.types.program.file(def.file).hir;
+    let ItemKind::Impl { items, .. } = hir.item(def.item).kind else {
+        return None;
+    };
+    hir.list(items)
+        .iter()
+        .find_map(|&item| match hir.item(item).kind {
+            ItemKind::Routine(r) if r.name.name == name => Some(DefId {
+                file: def.file,
+                item,
+            }),
+            _ => None,
+        })
+}
+
 /// B4.6: the `impl` item `def` where it is chosen: its self type, its
 /// lifetimes fresh variables and its type parameters holes, and the facts
 /// its brackets write among them.
@@ -352,6 +391,14 @@ pub(super) fn impl_header(
 }
 
 /// The `impl` that `def` is an item of, with its self type.
+/// The `impl` item `def` is a member of.
+pub(super) fn impl_item(layouts: &Layouts<'_>, def: DefId) -> Option<DefId> {
+    impl_of(layouts, def).map(|(item, _)| DefId {
+        file: def.file,
+        item,
+    })
+}
+
 fn impl_of(layouts: &Layouts<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> {
     let hir = &layouts.types.program.file(def.file).hir;
     hir.item_ids().find_map(|item| match hir.item(item).kind {

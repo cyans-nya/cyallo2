@@ -187,6 +187,19 @@ pub enum MirError {
         /// The region it assumes is outlived.
         shorter: RegionName,
     },
+    /// A `Drop` impl whose header writes a fact its self type doesn't
+    /// imply: a value is dropped wherever it ends, where nothing proves
+    /// it (B4.6).
+    DropAssumesMore {
+        /// The file.
+        file: FileId,
+        /// The `drop` method.
+        span: Span,
+        /// The region it assumes outlives `shorter`.
+        longer: RegionName,
+        /// The region it assumes is outlived.
+        shorter: RegionName,
+    },
     /// An elided lifetime of a result that no rule of elision gives one
     /// (B4.2).
     ElisionNeedsName {
@@ -231,6 +244,7 @@ impl MirError {
             | Self::NotMutable { file, span, .. }
             | Self::LifetimeTooShort { file, span, .. }
             | Self::ImplAssumesMore { file, span, .. }
+            | Self::DropAssumesMore { file, span, .. }
             | Self::ElisionNeedsName { file, span }
             | Self::NonExhaustive { file, span, .. }
             | Self::RefutableLet { file, span, .. } => Some((file, span)),
@@ -355,6 +369,12 @@ impl fmt::Display for MirError {
             } => write!(
                 f,
                 "this `impl`'s method assumes {longer} outlives {shorter}, which its trait's method doesn't give"
+            ),
+            Self::DropAssumesMore {
+                longer, shorter, ..
+            } => write!(
+                f,
+                "this `Drop` impl assumes {longer} outlives {shorter}, which its type doesn't imply"
             ),
             Self::ElisionNeedsName { .. } => write!(
                 f,

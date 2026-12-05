@@ -361,13 +361,23 @@ pub struct TypeTable {
     pub chosen: HashMap<(FileId, ExprId), Vec<Chosen>>,
 }
 
+/// What an `impl` was chosen for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ChosenFor {
+    /// A type parameter of the routine or `impl`, by its index among its
+    /// generics.
+    Param(u32),
+    /// The `Self` of a trait's member called here: an operator, a lang
+    /// item such as `for`'s `next`, a method found in an `impl`.
+    SelfType,
+}
+
 /// The `impl` that met a bound of a generic routine's type parameter, or
-/// of an `impl`'s.
+/// of an `impl`'s, or that a call of a trait's member chose for `Self`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Chosen {
-    /// The parameter, by its index among the routine's or `impl`'s
-    /// generics.
-    pub param: u32,
+    /// What it was chosen for.
+    pub of: ChosenFor,
     /// The `impl` item.
     pub impl_def: DefId,
     /// The `impl`s that met the bounds of its own type parameters, where

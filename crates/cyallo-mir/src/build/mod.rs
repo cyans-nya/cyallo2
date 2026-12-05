@@ -654,7 +654,9 @@ impl<'a, 'm> Builder<'a, 'm> {
     fn effect(&mut self, expr: ExprId) {
         let node = *self.cx.hir.expr(expr);
         match node.kind {
-            ExprKind::Assign { op, place, value } => self.assign_expr(op, place, value, node.span),
+            ExprKind::Assign { op, place, value } => {
+                self.assign_expr(expr, (op, place, value), node.span);
+            }
             ExprKind::Paren(inner) => self.effect(inner),
             _ => {
                 let temp = self.temp(self.cx.ty(expr), node.span);

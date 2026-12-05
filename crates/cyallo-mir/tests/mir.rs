@@ -2,6 +2,8 @@
 
 #[path = "mir/borrows.rs"]
 mod borrows;
+#[path = "mir/chosen.rs"]
+mod chosen;
 mod common;
 #[path = "mir/signatures.rs"]
 mod signatures;

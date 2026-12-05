@@ -203,6 +203,24 @@ Relating two routine types makes the bound lifetimes of the supertype placeholde
 - at a call, against the type the call gives the parameter, with its lifetimes. So `run(p)`, with `run[T: Flush]`, `p: Pair('l, 's)` and `impl['a, 'b: 'a] Flush for Pair('a, 'b)`, needs `'s: 'l`, and so does `run(w)` with `w: Wrap(Pair('l, 's))` and `impl[T: Flush] Flush for Wrap(T)`;
 - where a generic routine is made a value (B4.5): the parameter is that layout, its lifetimes fixed there, rather than one opaque variable, so `let f = run; f(p)` needs `'s: 'l` and no more.
 
+Every place AIR chooses an `impl` records it the same way, and the borrow checker proves it against the type it was chosen for:
+- a method's own type parameters, called as a method (`u.go(p)`) or by its path (`Unit::go(&u, p)`), and the `impl` the method belongs to, with the `impl`s its header's bounds needed (`w.go()`, with `impl[T: Flush] Wrap(T)`);
+- a trait's member called by path, `Flush::flush(p)`, and the lang items behind `for` (`IntoIterator::into_iter`, `Iterator::next`) and `?`: the `impl` chosen for `Self`. The call is checked as a call to that `impl`'s member of the same name, so its signature, not the trait's, relates the arguments and the result;
+- an operator (`-p`, `p[i]`, `a + b`, `a += b`, comparisons): the `impl` chosen for the receiver's type, by value or behind its references, which, like an argument, may be seen at a subtype;
+- a bound's supertraits: meeting `T: Sub` also chooses `Base`'s `impl` for `T`, since the body may call `Base`'s members.
+
+**`Drop`.** A value is dropped wherever it ends, including inside code generic over it, where nothing can prove a header. So a `Drop` impl's header must follow from its self type, as Rust's E0367 requires: `impl['a, 'b: 'a] Drop for Two('a, 'b)` is rejected (`` this `Drop` impl assumes `'b` outlives `'a`, which its type doesn't imply ``) unless `Two('a, 'b)` implies `'b: 'a`, as a field `&'a &'b i64` does. Its `drop` method knows the header, which then holds at every drop.
+
+**No proof needed.**
+- The computed markers (`Sized`, `Plain`, `Owned`, `Send`, `Sync`): only `core` writes their `impl`s (Q36.2), with no lifetime facts in their headers.
+- `Copy`: a copy runs no code, so a fact in a `Copy` impl's header guards nothing and isn't proven where a value is copied. Whether such a header should be an error, or follow from its type as `Drop`'s must, is Q45.7.
+- An associated type reached through an `impl` (`T::Item`, `Self::Output`): a value of it comes from a call to a member of that `impl`, which proves the header.
+- An associated const: reading `T::C` calls nothing, but the const's initializer is checked knowing no fact of the `impl`'s header, so its value relies on none.
+- `as? dyn Trait` on `dynamic`: a `dynamic` value can't hold a borrowed lifetime (Q45.6), so an `impl` found for it at runtime has no lifetime of the caller's to prove. AIR enforces it where a value becomes a view: its type must be `Owned` (`` `H('a)` holds a reference, so it can't be seen as `dynamic` ``).
+- A witness table across components: it is chosen statically, the same way, where the generic code is called.
+
+*Not built:* coercion to `dyn Trait`. AIR has none yet, and rejects `let d: &dyn Flush = &p;` as a type mismatch whatever the lifetimes. When it is built, the coercion chooses an `impl`, and AIR, matching without lifetimes, would accept it for any `Pair`. So the coercion must record the `impl` it chooses, and the borrow checker must prove that `impl`'s header there, against the coerced value's type. Once the type is erased, nothing is left to prove it, and a call through `dyn` needs no proof of its own. A coercion whose header doesn't hold is an error at the coercion: with `p: Pair('l, 's)` and `impl['a, 'b: 'a] Flush for Pair('a, 'b)`, `&p` as `&dyn Flush` is rejected unless `'s: 'l` is known. The test `a_coercion_to_dyn_needs_its_impls_header` asserts that this is rejected; today it is rejected by the mismatch.
+
 A method whose trait could not be found keeps its own facts, as an inherent method does.
 
 **B4.7. Variance.** Computed from structure, as Rust computes it ([dev guide: variance](https://rustc-dev-guide.rust-lang.org/variance.html)), for each parameter of a type-building `fn`:

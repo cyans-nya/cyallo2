@@ -245,17 +245,31 @@ struct Checker<'c, 'b, 'a> {
 
 /// A generic parameter's bound to check at a use of its routine.
 struct BoundCheck {
-    /// The path that names the routine.
+    /// The path that names the routine, or the call or operator.
     expr: ExprId,
-    /// The parameter, by its index among the routine's generics.
-    index: u32,
-    /// The variable standing for the parameter.
+    /// What an `impl` met here is chosen for.
+    of: super::ChosenFor,
+    /// The variable standing for the parameter, or `Self`.
     ty: TyId,
-    /// Its bound, with the routine's other parameters put in. With none,
-    /// only the implicit `Sized` is checked.
-    bound: Option<TyId>,
-    /// The parameter's name.
-    param: Symbol,
+    /// What is wanted of it.
+    wanted: Wanted,
+}
+
+/// What a [`BoundCheck`] wants.
+enum Wanted {
+    /// The bound of the generic parameter `param`, with the routine's
+    /// other parameters put in, reported if it isn't met. With none, only
+    /// the implicit `Sized` is checked.
+    Bound { bound: Option<TyId>, param: Symbol },
+    /// The `impl` of `trait_def` for `Self`, asked as `asked` says, only
+    /// recorded: what doesn't meet it is reported where it is used.
+    Impl {
+        trait_def: DefId,
+        asked: traits::Inst,
+    },
+    /// The `impl` at `index` already chosen, matched with `inst`, only
+    /// recorded.
+    Known { index: usize, inst: traits::Inst },
 }
 
 /// The working lists of a [`Checker`], kept in the builder between
@@ -1205,8 +1219,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.expect(value, target);
                 } else {
                     let found = self.expr(value, Some(target));
-                    let span = self.span(expr);
-                    self.arithmetic(span, assign_op(op), target, found);
+                    self.compound_assign(expr, op, target, found);
                 }
                 self.unit()
             }
@@ -1277,6 +1290,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             // By a range: through `Index`, as the slice an
                             // array is seen as.
                             let slice = self.intern(TyKind::Slice(elem));
+                            self.want_operator(expr, "Index", slice, Some(index_ty));
                             match self.operator_output("Index", slice, Some(index_ty)) {
                                 Some(out) => out,
                                 None => {
@@ -1297,6 +1311,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     _ => {
                         let index_ty = self.expr(index, None);
+                        self.want_operator(expr, "Index", base_ty, Some(index_ty));
                         match self.operator_output("Index", base_ty, Some(index_ty)) {
                             Some(out) => {
                                 let span = self.span(expr);
@@ -1786,10 +1801,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let bound = bound.map(|b| self.generic_in(b, def, &fresh, 0));
                 self.bound_checks.push(BoundCheck {
                     expr,
-                    index: crate::program::to_index(i),
+                    of: super::ChosenFor::Param(crate::program::to_index(i)),
                     ty: var,
-                    bound,
-                    param: *name,
+                    wanted: Wanted::Bound {
+                        bound,
+                        param: *name,
+                    },
                 });
             }
         }
@@ -2194,7 +2211,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     TyKind::Prim(p) if p.is_signed() || p.is_float() => ty,
                     TyKind::Var(_) => ty,
                     TyKind::Prim(p) => self.bad_operand(expr, "-", p),
-                    _ => self.unary_trait(expr, "Neg", "-", t),
+                    _ => {
+                        self.want_operator(expr, "Neg", t, None);
+                        self.unary_trait(expr, "Neg", "-", t)
+                    }
                 }
             }
             UnaryOp::Not => {
@@ -2204,7 +2224,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     TyKind::Prim(p) if p == Prim::Bool || p.is_int() => ty,
                     TyKind::Var(_) => ty,
                     TyKind::Prim(p) => self.bad_operand(expr, "!", p),
-                    _ => self.unary_trait(expr, "Not", "!", t),
+                    _ => {
+                        self.want_operator(expr, "Not", t, None);
+                        self.unary_trait(expr, "Not", "!", t)
+                    }
                 }
             }
             UnaryOp::Deref => {
@@ -2296,6 +2319,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         "PartialOrd"
                     };
                     self.comparable(span, term.op, left, trait_name);
+                    let peeled = self.peel_refs(left);
+                    self.want_operator(term.operand, trait_name, peeled, Some(peeled));
                     self.prim(Prim::Bool)
                 }
                 BinaryOp::Shl | BinaryOp::Shr => {
@@ -2306,6 +2331,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 op => {
                     let right = self.expr(term.operand, Some(left));
+                    self.want_operator(term.operand, operator_trait_name(op), left, Some(right));
                     self.arithmetic(span, op, left, right)
                 }
             };
@@ -2636,7 +2662,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 derefs,
             },
         );
-        let Some((self_param, params, ret)) = self.found_signature(&found) else {
+        let Some((self_param, params, ret)) = self.found_signature(&found, Some(expr)) else {
             return self.unknown();
         };
         let ret = self.check_args(expr, &params, args, ret, expected);
@@ -2684,6 +2710,24 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// inferred for it doesn't meet. A type not inferred meets any.
     fn check_bounds(&mut self) {
         for check in std::mem::take(&mut self.bound_checks) {
+            let (bound, param) = match check.wanted {
+                Wanted::Bound { bound, param } => (bound, param),
+                Wanted::Known { index, inst } => {
+                    let def = self.b.impls.all[index].def;
+                    let nested = self.chosen_for(def, &inst, 0);
+                    self.record_chosen(check.expr, check.of, def, nested);
+                    continue;
+                }
+                Wanted::Impl { trait_def, asked } => {
+                    let ty = self.shallow(check.ty);
+                    if let Some((index, inst)) = self.impl_for(ty, trait_def, &asked) {
+                        let def = self.b.impls.all[index].def;
+                        let nested = self.chosen_for(def, &inst, 0);
+                        self.record_chosen(check.expr, check.of, def, nested);
+                    }
+                    continue;
+                }
+            };
             let ty = self.shallow(check.ty);
             if matches!(
                 self.kind(ty),
@@ -2691,7 +2735,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ) {
                 continue;
             }
-            let bound = check.bound.map(|b| self.resolve(b));
+            let bound = bound.map(|b| self.resolve(b));
             let lifted = bound.is_some_and(|b| self.lifts_sized(b));
             if !lifted && !self.has_marker(ty, marker::Marker::Sized) {
                 let shown = self.resolve(ty);
@@ -2700,7 +2744,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         file: self.file,
                         span: self.span(check.expr),
                         ty: self.b.table.display(self.b.program, shown),
-                        param: self.b.program.name(check.param),
+                        param: self.b.program.name(param),
                     });
                 }
             }
@@ -2708,16 +2752,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             for trait_ty in self.bound_traits(bound) {
                 if let Some(found) = self.implementing(ty, trait_ty, 0) {
                     if let Some((impl_def, nested)) = found {
-                        self.b
-                            .table
-                            .chosen
-                            .entry((self.file, check.expr))
-                            .or_default()
-                            .push(super::Chosen {
-                                param: check.index,
-                                impl_def,
-                                nested,
-                            });
+                        self.record_chosen(check.expr, check.of, impl_def, nested);
+                    }
+                    // Code generic over the bound may use its supertraits
+                    // too: their `impl`s are chosen here as well.
+                    for s in self.supertraits(trait_ty) {
+                        if let Some(Some((impl_def, nested))) = self.implementing(ty, s, 0) {
+                            self.record_chosen(check.expr, check.of, impl_def, nested);
+                        }
                     }
                     continue;
                 }
@@ -2730,10 +2772,75 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     span: self.span(check.expr),
                     ty: self.b.table.display(self.b.program, shown),
                     bound: self.b.table.display(self.b.program, trait_ty),
-                    param: self.b.program.name(check.param),
+                    param: self.b.program.name(param),
                 });
             }
         }
+    }
+
+    /// Asks, once inference is done, for the `impl` of the operator trait
+    /// `trait_name` chosen for `ty` at `at`, to record it; `rhs` is the
+    /// trait's parameter, for one built by a `fn` (`Add(Rhs)`). A
+    /// primitive type has none to record.
+    fn want_operator(&mut self, at: ExprId, trait_name: &str, ty: TyId, rhs: Option<TyId>) {
+        let ty = self.shallow(ty);
+        if matches!(self.kind(ty), TyKind::Prim(_)) {
+            return;
+        }
+        let Some(trait_def) = self.operator_trait(trait_name) else {
+            return;
+        };
+        let mut asked = traits::Inst::default();
+        let built = matches!(
+            self.b
+                .program
+                .file(trait_def.file)
+                .hir
+                .item(trait_def.item)
+                .kind,
+            ItemKind::Routine(_)
+        );
+        if built && let Some(rhs) = rhs {
+            asked.const_params.insert((trait_def, 0), rhs);
+        }
+        self.bound_checks.push(BoundCheck {
+            expr: at,
+            of: super::ChosenFor::SelfType,
+            ty,
+            wanted: Wanted::Impl { trait_def, asked },
+        });
+    }
+
+    /// `ty` with the references around it taken off.
+    fn peel_refs(&mut self, ty: TyId) -> TyId {
+        let mut t = self.shallow(ty);
+        for _ in 0..crate::types::MAX_NESTING {
+            match self.kind(t) {
+                TyKind::Ref { inner, .. } => t = self.shallow(inner),
+                _ => break,
+            }
+        }
+        t
+    }
+
+    /// Records that the `impl` `def` was chosen at `expr` for `of`.
+    fn record_chosen(
+        &mut self,
+        expr: ExprId,
+        of: super::ChosenFor,
+        impl_def: DefId,
+        nested: Vec<super::Chosen>,
+    ) {
+        self.b
+            .table
+            .chosen
+            .entry((self.file, expr))
+            .or_default()
+            .push(super::Chosen {
+                of,
+                impl_def,
+                nested,
+            });
     }
 
     /// The traits in scope for the member `expr` names, as resolution saw
@@ -2865,7 +2972,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     derefs: 0,
                 },
             );
-            let Some((receiver, params, ret)) = self.found_signature(&found) else {
+            let Some((receiver, params, ret)) = self.found_signature(&found, Some(expr)) else {
                 return self.unknown();
             };
             let kind = self
@@ -2897,11 +3004,45 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// `left op right` on types that aren't primitive: through the
     /// operator's trait.
+    /// `target op= found`: built in on primitives, otherwise through the
+    /// operator's own assignment trait, `AddAssign` for `+=`, as MIR
+    /// calls it. Kept out of [`Self::expr`], which recurses.
+    #[inline(never)]
+    fn compound_assign(
+        &mut self,
+        expr: ExprId,
+        op: cyallo_hir::hir::AssignOp,
+        target: TyId,
+        found: TyId,
+    ) {
+        let span = self.span(expr);
+        self.want_operator(expr, compound_trait_name(op), target, Some(found));
+        let (l, r) = (self.shallow(target), self.shallow(found));
+        let primitive = |c: &Self, t: TyId| matches!(c.kind(t), TyKind::Prim(_) | TyKind::Var(_));
+        if primitive(self, l) && primitive(self, r) {
+            self.arithmetic(span, assign_op(op), target, found);
+        } else {
+            let text = assign_op_text(op);
+            self.trait_operator(span, (compound_trait_name(op), text), l, r);
+        }
+    }
+
     fn user_operator(&mut self, span: Span, op: BinaryOp, left: TyId, right: TyId) -> TyId {
-        let trait_name = operator_trait_name(op);
+        self.trait_operator(span, (operator_trait_name(op), op_text(op)), left, right)
+    }
+
+    /// `left op right` through the operator trait `trait_name`, whose
+    /// operator is written `text`.
+    fn trait_operator(
+        &mut self,
+        span: Span,
+        (trait_name, text): (&str, &str),
+        left: TyId,
+        right: TyId,
+    ) -> TyId {
         match self.operator_output(trait_name, left, Some(right)) {
             Some(out) => {
-                self.note_operator(span, op_text(op), left);
+                self.note_operator(span, text, left);
                 out
             }
             None => {
@@ -2917,7 +3058,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.b.errors.push(AirError::BadOperand {
                     file: self.file,
                     span,
-                    op: op_text(op).to_owned(),
+                    op: text.to_owned(),
                     ty,
                 });
                 self.intern(TyKind::Error)
@@ -3308,6 +3449,24 @@ fn is_arithmetic(op: BinaryOp) -> bool {
     )
 }
 
+/// How the compound assignment `op` is written.
+fn assign_op_text(op: cyallo_hir::hir::AssignOp) -> &'static str {
+    use cyallo_hir::hir::AssignOp as A;
+    match op {
+        A::Assign => "=",
+        A::Add => "+=",
+        A::Sub => "-=",
+        A::Mul => "*=",
+        A::Div => "/=",
+        A::Rem => "%=",
+        A::BitXor => "^=",
+        A::BitAnd => "&=",
+        A::BitOr => "|=",
+        A::Shl => "<<=",
+        A::Shr => ">>=",
+    }
+}
+
 fn op_text(op: BinaryOp) -> &'static str {
     match op {
         BinaryOp::Mul => "*",
@@ -3346,6 +3505,23 @@ fn operator_trait_name(op: BinaryOp) -> &'static str {
         BinaryOp::Shr => "Shr",
         BinaryOp::Eq | BinaryOp::Ne => "PartialEq",
         _ => "PartialOrd",
+    }
+}
+
+/// The trait of a compound assignment, as MIR calls it.
+fn compound_trait_name(op: cyallo_hir::hir::AssignOp) -> &'static str {
+    use cyallo_hir::hir::AssignOp as A;
+    match op {
+        A::Sub => "SubAssign",
+        A::Mul => "MulAssign",
+        A::Div => "DivAssign",
+        A::Rem => "RemAssign",
+        A::BitXor => "BitXorAssign",
+        A::BitAnd => "BitAndAssign",
+        A::BitOr => "BitOrAssign",
+        A::Shl => "ShlAssign",
+        A::Shr => "ShrAssign",
+        _ => "AddAssign",
     }
 }
 

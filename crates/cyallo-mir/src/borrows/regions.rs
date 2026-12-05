@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use cyallo_air::program::Program;
-use cyallo_air::types::{Chosen, Region, TyId, TyKind};
+use cyallo_air::types::{Chosen, ChosenFor, Region, TyId, TyKind};
 use cyallo_lexer::{Span, Symbol};
 
 use super::bits::BitSet;
@@ -36,6 +36,8 @@ use crate::mir::{
 use crate::ty::place_ty;
 
 mod chosen;
+
+use chosen::{by_value, peel_refs};
 
 pub(super) use super::rty::Var;
 
@@ -121,6 +123,7 @@ pub(super) fn solve(
         names: HashMap::new(),
         known: Vec::new(),
         unproven: Vec::new(),
+        drop_unproven: Vec::new(),
         captures: HashMap::new(),
         slots: HashMap::new(),
     };
@@ -181,20 +184,35 @@ pub(super) fn solve(
     // B4.6: what a trait `impl`'s member writes must follow from what it
     // knows; it is then assumed, so the body isn't blamed for it again.
     let known = known_facts(&g.universals, &builder.known);
-    for &(sup, sub) in &builder.unproven {
+    let unproven = builder.unproven.iter().map(|f| (f, false));
+    let drops = builder.drop_unproven.iter().map(|f| (f, true));
+    for (&(sup, sub), drop) in unproven.chain(drops) {
         let at = |v: Var| g.universals.iter().position(|u| u.0 == v);
         if let (Some(i), Some(j)) = (at(sup), at(sub))
             && !known[i][j]
         {
-            errors.push(MirError::ImplAssumesMore {
-                file: body.file,
-                span: body.span,
-                longer: region_name(program, g.universals[i].1),
-                shorter: region_name(program, g.universals[j].1),
+            let (file, span) = (body.file, body.span);
+            let longer = region_name(program, g.universals[i].1);
+            let shorter = region_name(program, g.universals[j].1);
+            errors.push(if drop {
+                MirError::DropAssumesMore {
+                    file,
+                    span,
+                    longer,
+                    shorter,
+                }
+            } else {
+                MirError::ImplAssumesMore {
+                    file,
+                    span,
+                    longer,
+                    shorter,
+                }
             });
         }
     }
     builder.known.extend(&builder.unproven);
+    builder.known.extend(&builder.drop_unproven);
     let known = known_facts(&g.universals, &builder.known);
     let (found, needs) = Universals {
         program,
@@ -309,6 +327,9 @@ struct Builder<'b, 'f, 'a> {
     /// Facts a trait `impl`'s member writes, each to be implied by
     /// `known` (B4.6).
     unproven: Vec<(Var, Var)>,
+    /// The header facts of a `Drop` impl, whose member this is, each to
+    /// be implied by `known` (B4.6).
+    drop_unproven: Vec<(Var, Var)>,
     /// In a closure's body, each capture's layout, its regions universal
     /// (B4.8).
     captures: HashMap<Symbol, RTy>,
@@ -337,7 +358,15 @@ impl Builder<'_, '_, '_> {
                         self.names = inst.names;
                         if let Some(Some(member)) = sig::trait_member(&self.layouts, def) {
                             self.impl_member(member, &inst.params, &inst.ret);
-                            self.known.extend(inst.header_written);
+                            // B4.6: a `Drop` impl's header must follow from
+                            // its self type, for a drop can't prove it.
+                            let drop = sig::impl_item(&self.layouts, def)
+                                .is_some_and(|i| self.facts.is_drop_impl(i));
+                            if drop {
+                                self.drop_unproven = inst.header_written;
+                            } else {
+                                self.known.extend(inst.header_written);
+                            }
                             self.unproven = inst.own_written;
                             if let Some(rty) = &inst.self_rty {
                                 self.layouts.implied(&mut self.g, rty, &mut self.known);
@@ -811,6 +840,23 @@ impl Builder<'_, '_, '_> {
     /// B4.4: a call relates its arguments and result through the
     /// callee's signature, and proves the callee's facts.
     fn call(&mut self, callee: &Callee, args: &[Operand], dest: &Place, chosen: &[Chosen]) {
+        // B4.6: a trait's member, by path (`Trait::member(x)`) or by lang
+        // item (`for`), whose `impl` was chosen for `Self`: that `impl`'s
+        // member of the same name is what is called, where it has one.
+        let name = match callee {
+            Callee::Path(file, expr) => sig::path_name(&self.layouts, (*file, *expr)),
+            Callee::Routine(def) => sig::trait_member_name(&self.layouts, *def),
+            _ => None,
+        };
+        if let Some(name) = name
+            && let Some(member) = chosen.iter().find_map(|c| {
+                (c.of == ChosenFor::SelfType)
+                    .then(|| sig::impl_member(&self.layouts, c.impl_def, name))
+                    .flatten()
+            })
+        {
+            return self.call(&Callee::Routine(member), args, dest, chosen);
+        }
         let args: Vec<RTy> = args.iter().map(|a| self.operand(a)).collect();
         let d = self.place(dest);
         match callee {
@@ -849,8 +895,16 @@ impl Builder<'_, '_, '_> {
                 for (sup, sub) in facts {
                     self.g.outlives(sup, sub);
                 }
+                // B4.6: each `impl` chosen here, against what it was
+                // chosen for: a type parameter, or `Self`.
+                let self_rty = inst.self_rty.as_ref().map(|r| r.fill(&fill));
                 for c in chosen {
-                    if let Some(given) = unify.bindings.get(&Key::Param(*def, c.param)) {
+                    let key = chosen::key(*def, c.of);
+                    let given = unify.bindings.get(&key).or(match key {
+                        Key::SelfTy => self_rty.as_ref(),
+                        _ => None,
+                    });
+                    if let Some(given) = given {
                         self.chosen_impl(c, given);
                     }
                 }
@@ -879,6 +933,24 @@ impl Builder<'_, '_, '_> {
                 let mut all = args.clone();
                 all.push(self.operand(object));
                 self.worst(&all, &d);
+            }
+            Callee::Operator { trait_name, .. } => {
+                self.worst(&args, &d);
+                // B4.6: an operator's `impl` is chosen for its receiver's
+                // type, taken by value or behind a reference.
+                // As for an argument, the value may be seen at a subtype.
+                if let Some(receiver) = args.first() {
+                    let receiver = if by_value(trait_name) {
+                        receiver.clone()
+                    } else {
+                        peel_refs(receiver)
+                    };
+                    let given = self.g.fresh_copy(&receiver);
+                    self.g.relate(&receiver, &given, Variance::Co);
+                    for c in chosen {
+                        self.chosen_impl(c, &given);
+                    }
+                }
             }
             _ => self.worst(&args, &d),
         }

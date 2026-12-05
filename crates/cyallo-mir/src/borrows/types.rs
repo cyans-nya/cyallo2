@@ -19,16 +19,19 @@ use crate::ty::Types;
 const DROP: &str = "Drop";
 
 /// The types with a `Drop` impl: a named type, or a type-building routine
-/// whose every instance has one.
+/// whose every instance has one; and those `impl` items.
 #[derive(Debug, Default)]
-pub struct Destructors(HashSet<DefId>);
+pub struct Destructors {
+    heads: HashSet<DefId>,
+    impls: HashSet<DefId>,
+}
 
 impl Destructors {
     /// Finds every `impl Drop for ..` in `program`.
     pub fn find(program: &Program, analysis: &Analysis) -> Self {
-        let mut found = HashSet::new();
+        let mut found = Self::default();
         let Some(&drop) = analysis.lang.decls.get(DROP) else {
-            return Self(found);
+            return found;
         };
         let table = &analysis.types;
         for (index, file) in program.files.iter().enumerate() {
@@ -54,10 +57,14 @@ impl Destructors {
                         TyKind::Named(def) | TyKind::Apply { def, .. } => Some(*def),
                         _ => None,
                     });
-                found.extend(head);
+                found.heads.extend(head);
+                found.impls.insert(DefId {
+                    file: file_id,
+                    item,
+                });
             }
         }
-        Self(found)
+        found
     }
 }
 
@@ -75,6 +82,11 @@ impl<'a> TypeFacts<'a> {
             destructors,
             destructor: HashMap::new(),
         }
+    }
+
+    /// True if `def` is an `impl Drop for ..` item.
+    pub(super) fn is_drop_impl(&self, def: DefId) -> bool {
+        self.destructors.impls.contains(&def)
     }
 
     /// True if `ty` has a destructor anywhere inside it (B3.2): a `Drop`
@@ -102,11 +114,11 @@ impl<'a> TypeFacts<'a> {
             TyKind::Tuple(items) => items.iter().any(|&t| self.has_destructor(t)),
             TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.has_destructor(*elem),
             TyKind::Named(def) => {
-                self.destructors.0.contains(def)
+                self.destructors.heads.contains(def)
                     || self.parts(ty, Self::has_destructor).unwrap_or(false)
             }
             TyKind::Apply { def, args } => {
-                self.destructors.0.contains(def) || self.applied(ty, args, Self::has_destructor)
+                self.destructors.heads.contains(def) || self.applied(ty, args, Self::has_destructor)
             }
             TyKind::Shape { .. } | TyKind::Enum(_) => {
                 self.parts(ty, Self::has_destructor).unwrap_or(false)

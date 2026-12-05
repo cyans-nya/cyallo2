@@ -29,6 +29,10 @@ pub(super) enum ViewNote {
     MayBeMissing { field: Symbol, source: TyId },
     /// An optional field a record can never have as written.
     Never { field: Symbol, source: TyId },
+    /// The source holds a borrowed lifetime, which a `dynamic` value
+    /// can't (Q45.6): a view may be cast back with `as?`, where no
+    /// lifetime can be checked.
+    Borrows { source: TyId },
     /// A conversion between a named record and a structural one, where a
     /// field of the named one is hidden (Q30.3).
     Hidden { field: Symbol, named: TyId },
@@ -114,6 +118,10 @@ impl Checker<'_, '_, '_> {
         // A field hidden here is absent (Q30.4).
         let fields = self.visible_fields(f, fields);
         let mut notes = Vec::new();
+        // A view's source is a view already, which holds no borrow.
+        if kind != ShapeKind::Dynamic && !self.has_marker(f, super::marker::Marker::Owned) {
+            notes.push(ViewNote::Borrows { source: f });
+        }
         for want in &view_fields {
             let have = fields.iter().find(|f| f.name == want.name).cloned();
             match have {
@@ -216,6 +224,14 @@ impl Checker<'_, '_, '_> {
                         span,
                         field: self.b.program.name(field),
                         ty: self.shown(named),
+                    }
+                }
+                ViewNote::Borrows { source } => {
+                    reported_error = true;
+                    crate::error::AirError::ViewOfBorrowed {
+                        file: self.file,
+                        span,
+                        source: self.shown(source),
                     }
                 }
                 ViewNote::Never { field, source } => crate::error::AirError::ViewFieldNever {

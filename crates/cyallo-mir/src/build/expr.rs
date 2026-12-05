@@ -131,7 +131,7 @@ impl<'a> Builder<'a, '_> {
                 self.call(dest, callee, vec![Operand::Move(Place::local(arg))], span);
             }
             ExprKind::Assign { op, place, value } => {
-                self.assign_expr(op, place, value, span);
+                self.assign_expr(expr, (op, place, value), span);
                 self.assign(dest, Rvalue::Use(Operand::Constant(Constant::Unit)), span);
             }
             ExprKind::Binary { rest, .. }
@@ -157,10 +157,12 @@ impl<'a> Builder<'a, '_> {
                         UnaryOp::Neg => ("Neg", "neg"),
                         _ => ("Not", "not"),
                     };
-                    self.call(
+                    let chosen = self.chosen_at(expr);
+                    self.call_chosen(
                         dest,
                         Callee::Operator { trait_name, method },
                         vec![value],
+                        chosen,
                         span,
                     );
                 }
@@ -500,13 +502,15 @@ impl<'a> Builder<'a, '_> {
                     );
                     let at = self.as_operand(index);
                     let result = self.temp(TyId::NONE, span);
-                    self.call(
+                    let chosen = self.chosen_at(expr);
+                    self.call_chosen(
                         Place::local(result),
                         Callee::Operator {
                             trait_name: "Index",
                             method: "index",
                         },
                         vec![Operand::Move(Place::local(borrowed)), at],
+                        chosen,
                         span,
                     );
                     Access::Place(Place::local(result).project(Projection::Deref))
@@ -626,16 +630,7 @@ impl<'a> Builder<'a, '_> {
                 let kind = self.cx.program.file(def.file).hir.item(def.item).kind;
                 PathValue::Constant(match kind {
                     // B4.6: the `impl`s that met its bounds here.
-                    ItemKind::Routine(_) => Constant::Routine(
-                        def,
-                        self.cx
-                            .analysis
-                            .types
-                            .chosen
-                            .get(&(self.cx.file, expr))
-                            .cloned()
-                            .unwrap_or_default(),
-                    ),
+                    ItemKind::Routine(_) => Constant::Routine(def, self.chosen_at(expr)),
                     ItemKind::Const { .. }
                         if self.cx.analysis.types.consts.get(&def)
                             == Some(&cyallo_air::types::ConstClass::Value) =>
@@ -648,7 +643,7 @@ impl<'a> Builder<'a, '_> {
             Some(Res::Variant { index, .. }) => self.variant_value(ty, index),
             Some(Res::Primitive(_) | Res::SelfType | Res::Deferred { .. }) => {
                 if let Some(r) = self.cx.analysis.types.resolved.get(&(self.cx.file, expr)) {
-                    return PathValue::Constant(Constant::Routine(r.def, Vec::new()));
+                    return PathValue::Constant(Constant::Routine(r.def, self.chosen_at(expr)));
                 }
                 let segments = self.cx.hir.list(path.segments);
                 let last = segments.last().and_then(|s| match s.name {
@@ -840,9 +835,20 @@ impl<'a> Builder<'a, '_> {
         self.call_chosen(dest, callee, args, Vec::new(), span);
     }
 
+    /// The `impl`s AIR recorded as chosen at `expr` (B4.6).
+    pub(crate) fn chosen_at(&self, expr: ExprId) -> Vec<Chosen> {
+        self.cx
+            .analysis
+            .types
+            .chosen
+            .get(&(self.cx.file, expr))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// A call whose generic callee's bounds were met by the `impl`s
     /// `chosen`.
-    fn call_chosen(
+    pub(crate) fn call_chosen(
         &mut self,
         dest: Place,
         callee: Callee,
@@ -963,14 +969,18 @@ impl<'a> Builder<'a, '_> {
                     );
                     return;
                 }
-                PathValue::Constant(Constant::Routine(def, chosen)) => {
+                PathValue::Constant(Constant::Routine(def, mut chosen)) => {
+                    // What the call chose, for a trait's member (B4.6).
+                    chosen.extend(self.chosen_at(expr));
                     let args = self.arguments(args);
                     self.call_chosen(dest, Callee::Routine(def), args, chosen, span);
                     return;
                 }
                 PathValue::Constant(Constant::Error) if self.is_written_path(path) => {
+                    // AIR chose the `impl` for `Self` at the call (B4.6).
+                    let chosen = self.chosen_at(expr);
                     let args = self.arguments(args);
-                    self.call(dest, Callee::Path(self.cx.file, target), args, span);
+                    self.call_chosen(dest, Callee::Path(self.cx.file, target), args, chosen, span);
                     return;
                 }
                 _ => {}
@@ -1068,7 +1078,8 @@ impl<'a> Builder<'a, '_> {
             });
         }
         operands.extend(self.arguments(args));
-        self.call(dest, Callee::Routine(resolved.def), operands, span);
+        let chosen = self.chosen_at(expr);
+        self.call_chosen(dest, Callee::Routine(resolved.def), operands, chosen, span);
     }
 
     // ---- Operators and assignment ----
@@ -1110,10 +1121,12 @@ impl<'a> Builder<'a, '_> {
                 let (trait_name, method) = comparison(term.op);
                 let ra = self.borrow(a, span);
                 let rb = self.borrow(b, span);
-                self.call(
+                let chosen = self.chosen_at(term.operand);
+                self.call_chosen(
                     target.clone(),
                     Callee::Operator { trait_name, method },
                     vec![ra, rb],
+                    chosen,
                     span,
                 );
             } else {
@@ -1123,10 +1136,12 @@ impl<'a> Builder<'a, '_> {
                 };
                 let b = self.as_operand(term.operand);
                 let (trait_name, method) = arithmetic(term.op);
-                self.call(
+                let chosen = self.chosen_at(term.operand);
+                self.call_chosen(
                     target.clone(),
                     Callee::Operator { trait_name, method },
                     vec![a, b],
+                    chosen,
                     span,
                 );
             }
@@ -1164,7 +1179,13 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// `place = value` or `place op= value`.
-    pub(crate) fn assign_expr(&mut self, op: AssignOp, place: ExprId, value: ExprId, span: Span) {
+    /// The assignment `expr`, `place op value`.
+    pub(crate) fn assign_expr(
+        &mut self,
+        expr: ExprId,
+        (op, place, value): (AssignOp, ExprId, ExprId),
+        span: Span,
+    ) {
         let target = *self.cx.hir.expr(place);
         if op == AssignOp::Assign {
             match target.kind {
@@ -1215,10 +1236,12 @@ impl<'a> Builder<'a, '_> {
                 let b = self.as_operand(value);
                 let (trait_name, method) = compound(op);
                 let unit = self.temp(TyId::NONE, span);
-                self.call(
+                let chosen = self.chosen_at(expr);
+                self.call_chosen(
                     Place::local(unit),
                     Callee::Operator { trait_name, method },
                     vec![Operand::Move(Place::local(temp)), b],
+                    chosen,
                     span,
                 );
             }

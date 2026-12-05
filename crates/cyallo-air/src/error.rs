@@ -294,6 +294,16 @@ pub enum AirError {
         /// The source's type.
         source: String,
     },
+    /// A conversion to a `dynamic` view of a value that holds a borrowed
+    /// lifetime (Q45.6).
+    ViewOfBorrowed {
+        /// The file.
+        file: FileId,
+        /// The value converted.
+        span: Span,
+        /// The source's type.
+        source: String,
+    },
     /// A warning: a view's optional field a record can never have.
     ViewFieldNever {
         /// The file.
@@ -877,6 +887,7 @@ impl AirError {
             | Self::ViewFieldType { file, span, .. }
             | Self::ViewFieldMayBeMissing { file, span, .. }
             | Self::ViewFieldNever { file, span, .. }
+            | Self::ViewOfBorrowed { file, span, .. }
             | Self::MissingFields { file, span, .. }
             | Self::LiteralTooLarge { file, span, .. }
             | Self::ConstTooLarge { file, span, .. }
@@ -1101,6 +1112,10 @@ impl fmt::Display for AirError {
             Self::ViewFieldMayBeMissing { field, source, .. } => write!(
                 f,
                 "field `{field}` may be missing at runtime: `{source}` doesn't guarantee it; mark it optional (`{field}?`) and handle the `Option`, or convert with `as?`"
+            ),
+            Self::ViewOfBorrowed { source, .. } => write!(
+                f,
+                "`{source}` holds a reference, so it can't be seen as `dynamic`: a `dynamic` value holds no borrow"
             ),
             Self::ViewFieldNever { field, source, .. } => write!(
                 f,

@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use cyallo_air::types::Chosen;
+use cyallo_air::DefId;
+use cyallo_air::types::{Chosen, ChosenFor};
 
 use super::Builder;
 use crate::borrows::regions::Var;
@@ -26,7 +27,7 @@ impl Builder<'_, '_, '_> {
         // self type, its lifetimes fixed here and its header proven here.
         let mut chosen_vars = Vec::new();
         for c in chosen {
-            let Some(&var) = inst.keyed.get(&Key::Param(def, c.param)) else {
+            let Some(&var) = inst.keyed.get(&key(def, c.of)) else {
                 continue;
             };
             let Some(rty) = self.chosen_layout(c.impl_def, &c.nested, &mut facts) else {
@@ -111,11 +112,11 @@ impl Builder<'_, '_, '_> {
             let Some(r) = self.chosen_layout(c.impl_def, &c.nested, facts) else {
                 continue;
             };
-            match inner.get(&Key::Param(def, c.param)) {
+            match inner.get(&key(def, c.of)) {
                 // Two bounds of one parameter met: one type.
                 Some(first) => self.g.relate(first, &r, Variance::Inv),
                 None => {
-                    inner.insert(Key::Param(def, c.param), r);
+                    inner.insert(key(def, c.of), r);
                 }
             }
         }
@@ -123,5 +124,32 @@ impl Builder<'_, '_, '_> {
             k.and_then(|k| inner.get(&k).cloned())
                 .unwrap_or(RTy::Hole(k))
         }))
+    }
+}
+
+/// The key a borrow-checked signature of `def` gives what an `impl` was
+/// chosen for.
+pub(super) fn key(def: DefId, of: ChosenFor) -> Key {
+    match of {
+        ChosenFor::Param(index) => Key::Param(def, index),
+        ChosenFor::SelfType => Key::SelfTy,
+    }
+}
+
+/// True if the operator trait `trait_name`'s method takes `self` by value:
+/// the arithmetic ones and `Neg`, `Not`. The comparisons, `Index` and the
+/// compound assignments take it behind a reference.
+pub(super) fn by_value(trait_name: &str) -> bool {
+    !matches!(trait_name, "PartialEq" | "PartialOrd" | "Index") && !trait_name.ends_with(ASSIGN)
+}
+
+/// The suffix of a compound assignment's trait: `AddAssign`.
+const ASSIGN: &str = "Assign";
+
+/// `rty` with the references around it taken off.
+pub(super) fn peel_refs(rty: &RTy) -> RTy {
+    match rty {
+        RTy::Ref { inner, .. } => peel_refs(inner),
+        other => other.clone(),
     }
 }

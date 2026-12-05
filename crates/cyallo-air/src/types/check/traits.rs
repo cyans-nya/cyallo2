@@ -523,7 +523,12 @@ impl Checker<'_, '_, '_> {
 
     /// The `impl`s that met the bounds of the generic parameters of the
     /// `impl` `def`, matched with `inst`.
-    fn chosen_for(&mut self, def: DefId, inst: &Inst, depth: u32) -> Vec<super::super::Chosen> {
+    pub(super) fn chosen_for(
+        &mut self,
+        def: DefId,
+        inst: &Inst,
+        depth: u32,
+    ) -> Vec<super::super::Chosen> {
         let mut out = Vec::new();
         if depth >= MAX_BOUND_DEPTH {
             return out;
@@ -545,14 +550,43 @@ impl Checker<'_, '_, '_> {
                 continue;
             };
             let bound = self.b.ty(def.file, bound);
-            for trait_ty in self.bound_traits(bound) {
+            let mut wanted = self.bound_traits(bound);
+            for t in wanted.clone() {
+                wanted.extend(self.supertraits(t));
+            }
+            for trait_ty in wanted {
                 if let Some(Some((impl_def, nested))) = self.implementing(var, trait_ty, depth + 1)
                 {
                     out.push(super::super::Chosen {
-                        param: index,
+                        of: super::super::ChosenFor::Param(index),
                         impl_def,
                         nested,
                     });
+                }
+            }
+        }
+        out
+    }
+
+    /// The supertraits of the trait `trait_ty` names, and theirs, as
+    /// written.
+    pub(super) fn supertraits(&mut self, trait_ty: TyId) -> Vec<TyId> {
+        let mut out: Vec<TyId> = Vec::new();
+        let mut work = vec![trait_ty];
+        while let Some(t) = work.pop() {
+            if out.len() > MAX_BOUND_DEPTH as usize {
+                break;
+            }
+            let Some(def) = self.trait_def_of(t) else {
+                continue;
+            };
+            let (_, supers) = self.b.trait_parts(def);
+            for s in supers {
+                for s in self.bound_traits(s) {
+                    if !out.contains(&s) {
+                        out.push(s);
+                        work.push(s);
+                    }
                 }
             }
         }
@@ -975,13 +1009,20 @@ impl Checker<'_, '_, '_> {
     /// The parameter types, the receiver's (if the routine takes `self`),
     /// and the return type of the routine `found` names, with its
     /// substitution and fresh variables for its own generic parameters.
+    /// `found`'s receiver, parameters and result. Used at `at`, the `impl`
+    /// it was found in and the bounds of its own generic parameters are
+    /// checked and recorded there once inference is done (B4.6).
     pub(super) fn found_signature(
         &mut self,
         found: &Found,
+        at: Option<ExprId>,
     ) -> Option<(Option<TyId>, Vec<TyId>, TyId)> {
         let sig = self.b.table.routines.get(&found.def)?.clone();
         let mut inst = found.inst.clone();
         self.fresh_generics(found.def, &mut inst);
+        if let Some(at) = at {
+            self.want_found(at, found, &inst, &sig);
+        }
         let self_ty = inst.self_ty;
         let mut receiver = None;
         let mut params = Vec::new();
@@ -1008,6 +1049,49 @@ impl Checker<'_, '_, '_> {
         Some((receiver, params, ret))
     }
 
+    /// What a member found by lookup and used at `at` wants: the `impl` it
+    /// was found in, and its own generic parameters' bounds.
+    fn want_found(
+        &mut self,
+        at: ExprId,
+        found: &Found,
+        inst: &Inst,
+        sig: &crate::types::RoutineSig,
+    ) {
+        if let Some(index) = found.inst.impl_index {
+            self.bound_checks.push(super::BoundCheck {
+                expr: at,
+                of: super::super::ChosenFor::SelfType,
+                ty: inst.self_ty.unwrap_or(TyId::NONE),
+                wanted: super::Wanted::Known {
+                    index,
+                    inst: inst.clone(),
+                },
+            });
+        }
+        for (i, g) in sig.generics.iter().enumerate() {
+            let &crate::types::GenericSig::Type {
+                is_type: true,
+                bound,
+                name,
+            } = g
+            else {
+                continue;
+            };
+            let index = crate::program::to_index(i);
+            let Some(&var) = inst.params.get(&(found.def, index)) else {
+                continue;
+            };
+            let bound = bound.map(|b| self.inst(b, inst));
+            self.bound_checks.push(super::BoundCheck {
+                expr: at,
+                of: super::super::ChosenFor::Param(index),
+                ty: var,
+                wanted: super::Wanted::Bound { bound, param: name },
+            });
+        }
+    }
+
     /// A call of a trait member, as `Try::branch(x)`: `Self` and the trait's
     /// parameters come from the arguments, then the `impl` found refines the
     /// result. The arguments are checked in this small frame, since `?`
@@ -1023,6 +1107,7 @@ impl Checker<'_, '_, '_> {
         let Some(call) = self.trait_call_start(trait_def, member) else {
             return self.unknown();
         };
+        self.want_self_impl(expr, trait_def, &call);
         if let Some(e) = expected {
             self.coerces(call.ret, e);
         }
@@ -1063,6 +1148,21 @@ impl Checker<'_, '_, '_> {
         ret
     }
 
+    /// B4.6: the `impl` chosen for `Self` at `expr`, once it is known.
+    /// Kept out of [`Self::trait_member_call`], which recurses.
+    #[inline(never)]
+    fn want_self_impl(&mut self, expr: ExprId, trait_def: DefId, call: &TraitCall) {
+        self.bound_checks.push(super::BoundCheck {
+            expr,
+            of: super::super::ChosenFor::SelfType,
+            ty: call.self_var,
+            wanted: super::Wanted::Impl {
+                trait_def,
+                asked: call.inst.clone(),
+            },
+        });
+    }
+
     /// The member's signature with `Self` and the trait's parameters as
     /// fresh variables.
     #[inline(never)]
@@ -1090,7 +1190,7 @@ impl Checker<'_, '_, '_> {
             }
         }
         let found = Found { def: member, inst };
-        let (receiver, params, ret) = self.found_signature(&found)?;
+        let (receiver, params, ret) = self.found_signature(&found, None)?;
         let params = receiver.into_iter().chain(params).collect();
         Some(Box::new(TraitCall {
             self_var,
@@ -1154,7 +1254,7 @@ impl Checker<'_, '_, '_> {
             },
             None => member,
         };
-        let (_, _, ret) = self.found_signature(&Found { def, inst })?;
+        let (_, _, ret) = self.found_signature(&Found { def, inst }, None)?;
         Some(ret)
     }
 
