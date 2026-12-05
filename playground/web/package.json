@@ -25,6 +25,7 @@
     "@tsconfig/svelte": "^5.0.9",
     "@types/node": "^26.6.11",
     "bits-ui": "^2.20.0",
+    "cf": "1.0.0-rc.7",
     "cn": "^0.5.0",
     "paneforge": "^1.0.2",
     "shadcn-svelte": "^1.8.2",
