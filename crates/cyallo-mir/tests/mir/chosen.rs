@@ -3,11 +3,7 @@
 //! type it is chosen for. Each case is rejected where `'s: 'l` isn't
 //! known and accepted where it is.
 
-use cyallo_air::{MemoryLoader, Options, analyze, load_with_core};
-use cyallo_mir::build;
-
 use super::borrows::{accepts, rejects};
-use crate::common::{air_errors, errors};
 
 /// A type with two lifetimes and an `impl` that applies only where the
 /// second outlives the first.
@@ -192,31 +188,22 @@ fn a_question_mark_proves_its_impl() {
 
 #[test]
 fn a_coercion_to_dyn_needs_its_impls_header() {
-    // B4.6: `&p` as `&dyn Flush` chooses `Flush`'s `impl` for
-    // `Pair('l, 's)`, which holds only where `'s: 'l`; once the type is
+    // B4.6: `&p` as `&dyn Flushes` chooses `Flushes`'s `impl` for
+    // `Pair('l, 's)`, which holds only where `'s: 'l`. Once the type is
     // erased nothing is left to prove it, so the coercion is rejected.
-    // Today AIR has no coercion to `dyn`, and rejects it as a mismatch:
-    // when that coercion is built, it must record the `impl` it chooses
-    // and the borrow checker prove its header there, or this fails.
-    let source = format!(
-        "use core::vec::Vec;\n{PAIR}\
-         const Flushes = trait {{ fn flushes(&self); }};\n\
-         impl['a, 'b: 'a] Flushes for Pair('a, 'b) {{ fn flushes(&self) {{ }} }}\n\
-         proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{\n\
-             let p: Pair('l, 's) = .{{ out: out, val: x }};\n\
-             let d: &dyn Flushes = &p;\n\
-             d.flushes();\n\
-         }}\n"
+    // Today the coercion is rejected for a blunter reason: it relates all
+    // of `Pair`'s lifetimes to the trait object's, so it needs `'s: 'l`
+    // even for an `impl` with no header fact, which Rust would accept.
+    // Making it precise must also prove the chosen `impl`'s header here.
+    let items = "const Flushes = trait { fn flushes(&self); };\n\
+                 impl['a, 'b: 'a] Flushes for Pair('a, 'b) { fn flushes(&self) { } }\n";
+    let body = "let p = Pair { out: out, val: x }; let d: &dyn Flushes = &p;";
+    rejects(
+        &format!("{PAIR}{items}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ {body} }}"),
+        // Reported where `p`'s inferred type is made.
+        &["`Pair { out: out, val: x }`: lifetime may not live long enough: `'s` must outlive `'l`"],
     );
-    let loader = MemoryLoader::new().file("main.ya", source.as_str());
-    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
-    root.expect("the entry file loads");
-    let analysis = analyze(&program).expect("a thread starts");
-    let rejected = if air_errors(&program, &analysis).is_empty() {
-        let mir = build(&program, &analysis).expect("MIR builds");
-        !errors(&program, &mir).is_empty()
-    } else {
-        true
-    };
-    assert!(rejected, "`bad`'s coercion to `dyn` was accepted");
+    accepts(&format!(
+        "{PAIR}{items}proc good['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'s i64) {{ {body} }}"
+    ));
 }
