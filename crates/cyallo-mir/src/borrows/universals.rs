@@ -1,0 +1,152 @@
+//! B1.7, B4.3: which universal region is known to outlive which, and
+//! the ones that must outlive one they aren't known to.
+
+use std::collections::{HashMap, VecDeque};
+
+use cyallo_air::program::Program;
+use cyallo_lexer::Span;
+
+use super::closures::{Need, Slot};
+use super::regions::Regions;
+use super::rty::{Universal, Var};
+use crate::error::{MirError, RegionName};
+use crate::mir::Body;
+
+/// Which universal region is known to outlive which (B4.3), by their
+/// positions: written and implied facts, then what holds of every body:
+/// each region from outside outlives `'body`, and nothing outlives
+/// [`Universal::Owned`] that it doesn't outlive in turn.
+pub(super) fn known_facts(universals: &[(Var, Universal)], facts: &[(Var, Var)]) -> Vec<Vec<bool>> {
+    let n = universals.len();
+    let index: HashMap<Var, usize> = universals
+        .iter()
+        .enumerate()
+        .map(|(i, &(v, _))| (v, i))
+        .collect();
+    let mut known = vec![vec![false; n]; n];
+    let body = universals.iter().position(|u| u.1 == Universal::Body);
+    for (i, &(_, kind)) in universals.iter().enumerate() {
+        known[i][i] = true;
+        match kind {
+            Universal::Owned => known[i].iter_mut().for_each(|k| *k = true),
+            Universal::Named(_) | Universal::Elided(_) | Universal::Captures(_) => {
+                if let Some(b) = body {
+                    known[i][b] = true;
+                }
+            }
+            Universal::Body | Universal::Placeholder => {}
+        }
+    }
+    for (sup, sub) in facts {
+        if let (Some(&i), Some(&j)) = (index.get(sup), index.get(sub)) {
+            known[i][j] = true;
+        }
+    }
+    for k in 0..n {
+        for i in 0..n {
+            if known[i][k] {
+                for j in 0..n {
+                    if known[k][j] {
+                        known[i][j] = true;
+                    }
+                }
+            }
+        }
+    }
+    known
+}
+
+/// B1.7: the universal regions that must outlive one they aren't known
+/// to.
+pub(super) struct Universals<'r> {
+    pub program: &'r Program,
+    pub body: &'r Body,
+    pub regions: &'r Regions,
+    pub spans: &'r HashMap<(Var, Var), Span>,
+    pub universals: &'r [(Var, Universal)],
+    pub known: &'r [Vec<bool>],
+    /// Where each region of a closure's capture is (B4.8).
+    pub slots: &'r HashMap<Var, Slot>,
+    pub count: usize,
+}
+
+impl Universals<'_> {
+    /// The errors, and what a closure's body needs of its captures.
+    pub fn violations(&self) -> (Vec<MirError>, Vec<Need>) {
+        let mut out = Vec::new();
+        let mut needs = Vec::new();
+        let mut seen = Vec::new();
+        for (i, &(var, longer)) in self.universals.iter().enumerate() {
+            for (j, &(sub, shorter)) in self.universals.iter().enumerate() {
+                if i == j || self.known[i][j] || !self.regions.values[var].contains(self.count + j)
+                {
+                    continue;
+                }
+                if let (Some(&longer), Some(&shorter)) =
+                    (self.slots.get(&var), self.slots.get(&sub))
+                {
+                    needs.push(Need { longer, shorter });
+                    continue;
+                }
+                let span = self.blame(var, sub).unwrap_or(self.body.span);
+                if seen.contains(&span) {
+                    continue;
+                }
+                seen.push(span);
+                out.push(MirError::LifetimeTooShort {
+                    file: self.body.file,
+                    span,
+                    longer: self.name(longer),
+                    shorter: self.name(shorter),
+                });
+            }
+        }
+        (out, needs)
+    }
+
+    /// The code that made `from` outlive `to`: the first spanned edge on
+    /// a shortest path.
+    fn blame(&self, from: Var, to: Var) -> Option<Span> {
+        let mut parent: HashMap<Var, Var> = HashMap::new();
+        let mut queue = VecDeque::from([from]);
+        while let Some(v) = queue.pop_front() {
+            if v == to {
+                break;
+            }
+            for &next in &self.regions.outlives[v] {
+                if next != from && !parent.contains_key(&next) {
+                    parent.insert(next, v);
+                    queue.push_back(next);
+                }
+            }
+        }
+        let mut path = vec![to];
+        let mut at = to;
+        while let Some(&p) = parent.get(&at) {
+            path.push(p);
+            at = p;
+            if p == from {
+                break;
+            }
+        }
+        path.reverse();
+        path.windows(2)
+            .find_map(|w| self.spans.get(&(w[0], w[1])).copied())
+    }
+
+    fn name(&self, kind: Universal) -> RegionName {
+        region_name(self.program, kind)
+    }
+}
+
+/// How a message names a universal region.
+pub(super) fn region_name(program: &Program, kind: Universal) -> RegionName {
+    match kind {
+        Universal::Named(sym) => RegionName::Named(program.name(sym)),
+        Universal::Elided(n) => RegionName::Elided(n),
+        Universal::Body => RegionName::Body,
+        Universal::Owned => RegionName::Owned,
+        Universal::Captures(sym) => RegionName::Captured(program.name(sym)),
+        Universal::Placeholder => RegionName::Bound,
+    }
+}

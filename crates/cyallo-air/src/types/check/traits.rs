@@ -521,6 +521,44 @@ impl Checker<'_, '_, '_> {
         self.bounds_hold(entry.def, inst, depth)
     }
 
+    /// The `impl`s that met the bounds of the generic parameters of the
+    /// `impl` `def`, matched with `inst`.
+    fn chosen_for(&mut self, def: DefId, inst: &Inst, depth: u32) -> Vec<super::super::Chosen> {
+        let mut out = Vec::new();
+        if depth >= MAX_BOUND_DEPTH {
+            return out;
+        }
+        let hir = &self.b.program.file(def.file).hir;
+        let ItemKind::Impl { generics, .. } = hir.item(def.item).kind else {
+            return out;
+        };
+        let params = hir.list(generics);
+        for (i, p) in params.iter().enumerate() {
+            let cyallo_hir::hir::GenericParamKind::Type {
+                bound: Some(bound), ..
+            } = p.kind
+            else {
+                continue;
+            };
+            let index = crate::program::to_index(i);
+            let Some(&var) = inst.params.get(&(def, index)) else {
+                continue;
+            };
+            let bound = self.b.ty(def.file, bound);
+            for trait_ty in self.bound_traits(bound) {
+                if let Some(Some((impl_def, nested))) = self.implementing(var, trait_ty, depth + 1)
+                {
+                    out.push(super::super::Chosen {
+                        param: index,
+                        impl_def,
+                        nested,
+                    });
+                }
+            }
+        }
+        out
+    }
+
     /// True if every generic parameter of `def` meets its trait bounds.
     fn bounds_hold(&mut self, def: DefId, inst: &Inst, depth: u32) -> bool {
         if depth >= MAX_BOUND_DEPTH {
@@ -585,24 +623,38 @@ impl Checker<'_, '_, '_> {
     /// bound of a generic parameter, or by the built-in rules for primitive
     /// types.
     pub(super) fn implements(&mut self, ty: TyId, trait_ty: TyId, depth: u32) -> bool {
+        self.implementing(ty, trait_ty, depth).is_some()
+    }
+
+    /// How `ty` implements the trait `trait_ty`: `Some(Some(impl))` by an
+    /// `impl` item, with the `impl`s that met its own bounds, `Some(None)`
+    /// otherwise (a bound, a built-in rule, a type not known), and `None`
+    /// if it doesn't.
+    pub(super) fn implementing(
+        &mut self,
+        ty: TyId,
+        trait_ty: TyId,
+        depth: u32,
+    ) -> Option<Option<(DefId, Vec<super::super::Chosen>)>> {
         let Some(trait_def) = self.trait_def_of(trait_ty) else {
-            return true;
+            return Some(None);
         };
         if let Some(m) = self.marker_of(trait_def) {
-            return self.has_marker(ty, m);
+            return self.has_marker(ty, m).then_some(None);
         }
         let ty = self.shallow(ty);
         match self.kind(ty) {
             // A primitive has the built-in rules, and the `impl`s written
             // for it, as `impl Num for f64`.
-            TyKind::Prim(p) if self.builtin(trait_def, p) => return true,
+            TyKind::Prim(p) if self.builtin(trait_def, p) => return Some(None),
             TyKind::Param { def, index } => {
                 return self
                     .bounds_of(def, index)
                     .into_iter()
-                    .any(|b| self.trait_includes(b, trait_def, 0));
+                    .any(|b| self.trait_includes(b, trait_def, 0))
+                    .then_some(None);
             }
-            TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return true,
+            TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return Some(None),
             _ => {}
         }
         for index in self.candidates(ty) {
@@ -624,10 +676,11 @@ impl Checker<'_, '_, '_> {
                 }
             });
             if found {
-                return true;
+                let nested = self.chosen_for(entry.def, &inst, depth);
+                return Some(Some((entry.def, nested)));
             }
         }
-        false
+        None
     }
 
     /// True if the bound `bound` is the trait `want`, or requires it.

@@ -905,6 +905,7 @@ impl BodyLowerer<'_, '_> {
                 args,
                 dest,
                 target,
+                ..
             } => {
                 self.call(callee, args, dest)?;
                 match target {

@@ -212,6 +212,7 @@ impl Printer<'_> {
                 args,
                 dest,
                 target,
+                ..
             } => {
                 let args: Vec<String> = args.iter().map(|a| self.operand(a)).collect();
                 let next = match target {
@@ -307,7 +308,7 @@ impl Printer<'_> {
         match c {
             Constant::Lit { text, .. } => text.to_string(),
             Constant::Unit => "()".to_owned(),
-            Constant::Routine(def) => def_name(self.program, *def),
+            Constant::Routine(def, _) => def_name(self.program, *def),
             Constant::ConstArg(..) => "const argument".to_owned(),
             Constant::Const(def) => format!("const {}", def_name(self.program, *def)),
             Constant::Param {

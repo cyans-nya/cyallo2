@@ -354,6 +354,26 @@ pub struct TypeTable {
     /// evaluated to, by the argument. One that passes the caller's own
     /// `const` parameter on has no entry: each instance has its own.
     pub const_args: HashMap<(FileId, ExprId), Value>,
+    /// For each path in a checked body that names a generic routine, the
+    /// `impl` that met each bound of its type parameters, where an `impl`
+    /// did: the borrow checker proves what its header says there
+    /// (`docs/borrow_check.md`, B4.6).
+    pub chosen: HashMap<(FileId, ExprId), Vec<Chosen>>,
+}
+
+/// The `impl` that met a bound of a generic routine's type parameter, or
+/// of an `impl`'s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chosen {
+    /// The parameter, by its index among the routine's or `impl`'s
+    /// generics.
+    pub param: u32,
+    /// The `impl` item.
+    pub impl_def: DefId,
+    /// The `impl`s that met the bounds of its own type parameters, where
+    /// one did: `impl[T: Flush] Flush for Wrap(T)` is chosen for
+    /// `Wrap(Pair('l, 's))` with the `impl` for `Pair('l, 's)`.
+    pub nested: Vec<Chosen>,
 }
 
 /// What a method call or an associated path resolved to.

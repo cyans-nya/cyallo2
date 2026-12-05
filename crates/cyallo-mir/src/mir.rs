@@ -8,7 +8,7 @@
 
 use cyallo_air::DefId;
 use cyallo_air::program::FileId;
-use cyallo_air::types::TyId;
+use cyallo_air::types::{Chosen, TyId};
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::{AllocKind, BinaryOp, CaptureMode, CastKind, LitKind, UnaryOp};
 use cyallo_lexer::{Span, Symbol};
@@ -281,8 +281,9 @@ pub enum Constant {
     },
     /// `()`.
     Unit,
-    /// A routine, as a value or the callee of a call.
-    Routine(DefId),
+    /// A routine, as a value or the callee of a call, with the `impl`s
+    /// that met its bounds where it is named.
+    Routine(DefId, Vec<Chosen>),
     /// A `const` item's value.
     Const(DefId),
     /// An argument of a `const` parameter, as checking evaluated it.
@@ -497,6 +498,9 @@ pub enum TerminatorKind {
         dest: Place,
         /// Where to go after.
         target: Option<BlockId>,
+        /// The `impl` that met each bound of a generic callee's type
+        /// parameters, where one did.
+        chosen: Vec<Chosen>,
     },
     /// Runs the destructor of the value at `place`, then goes on.
     Drop {

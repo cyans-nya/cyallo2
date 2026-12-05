@@ -3,7 +3,7 @@
 use cyallo_air::LangTarget;
 use cyallo_air::prim::Prim;
 use cyallo_air::res::{Local, Res};
-use cyallo_air::types::{ParamSig, TyId, TyKind};
+use cyallo_air::types::{Chosen, ParamSig, TyId, TyKind};
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::ExprKind;
 use cyallo_hir::hir::{
@@ -576,12 +576,17 @@ impl<'a> Builder<'a, '_> {
                 return match self.cx.lang().get(item) {
                     Some(LangTarget::Variant { index, .. }) => self.variant_value(ty, index),
                     Some(LangTarget::Member { def, member }) => {
-                        PathValue::Constant(Constant::Routine(cyallo_air::DefId {
-                            file: def.file,
-                            item: member,
-                        }))
+                        PathValue::Constant(Constant::Routine(
+                            cyallo_air::DefId {
+                                file: def.file,
+                                item: member,
+                            },
+                            Vec::new(),
+                        ))
                     }
-                    Some(LangTarget::Item(def)) => PathValue::Constant(Constant::Routine(def)),
+                    Some(LangTarget::Item(def)) => {
+                        PathValue::Constant(Constant::Routine(def, Vec::new()))
+                    }
                     None => PathValue::Constant(Constant::Error),
                 };
             }
@@ -620,7 +625,17 @@ impl<'a> Builder<'a, '_> {
             Some(Res::Def(def)) => {
                 let kind = self.cx.program.file(def.file).hir.item(def.item).kind;
                 PathValue::Constant(match kind {
-                    ItemKind::Routine(_) => Constant::Routine(def),
+                    // B4.6: the `impl`s that met its bounds here.
+                    ItemKind::Routine(_) => Constant::Routine(
+                        def,
+                        self.cx
+                            .analysis
+                            .types
+                            .chosen
+                            .get(&(self.cx.file, expr))
+                            .cloned()
+                            .unwrap_or_default(),
+                    ),
                     ItemKind::Const { .. }
                         if self.cx.analysis.types.consts.get(&def)
                             == Some(&cyallo_air::types::ConstClass::Value) =>
@@ -633,7 +648,7 @@ impl<'a> Builder<'a, '_> {
             Some(Res::Variant { index, .. }) => self.variant_value(ty, index),
             Some(Res::Primitive(_) | Res::SelfType | Res::Deferred { .. }) => {
                 if let Some(r) = self.cx.analysis.types.resolved.get(&(self.cx.file, expr)) {
-                    return PathValue::Constant(Constant::Routine(r.def));
+                    return PathValue::Constant(Constant::Routine(r.def, Vec::new()));
                 }
                 let segments = self.cx.hir.list(path.segments);
                 let last = segments.last().and_then(|s| match s.name {
@@ -822,6 +837,19 @@ impl<'a> Builder<'a, '_> {
 
     /// Calls `callee` with `args` into `dest`, and goes on after it.
     pub(crate) fn call(&mut self, dest: Place, callee: Callee, args: Vec<Operand>, span: Span) {
+        self.call_chosen(dest, callee, args, Vec::new(), span);
+    }
+
+    /// A call whose generic callee's bounds were met by the `impl`s
+    /// `chosen`.
+    fn call_chosen(
+        &mut self,
+        dest: Place,
+        callee: Callee,
+        args: Vec<Operand>,
+        chosen: Vec<Chosen>,
+        span: Span,
+    ) {
         let next = self.new_block();
         self.terminate(
             TerminatorKind::Call {
@@ -829,6 +857,7 @@ impl<'a> Builder<'a, '_> {
                 args,
                 dest,
                 target: Some(next),
+                chosen,
             },
             span,
         );
@@ -934,9 +963,9 @@ impl<'a> Builder<'a, '_> {
                     );
                     return;
                 }
-                PathValue::Constant(Constant::Routine(def)) => {
+                PathValue::Constant(Constant::Routine(def, chosen)) => {
                     let args = self.arguments(args);
-                    self.call(dest, Callee::Routine(def), args, span);
+                    self.call_chosen(dest, Callee::Routine(def), args, chosen, span);
                     return;
                 }
                 PathValue::Constant(Constant::Error) if self.is_written_path(path) => {

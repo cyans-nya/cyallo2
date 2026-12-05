@@ -6,9 +6,9 @@
 use std::collections::HashMap;
 
 use cyallo_air::DefId;
-use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyId};
+use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyId, TyKind};
 use cyallo_hir::ItemId;
-use cyallo_hir::hir::{GenericParamKind, ItemKind, SelfMode};
+use cyallo_hir::hir::{ExprKind, GenericParamKind, ItemKind, SelfMode, TypeKind};
 use cyallo_lexer::Symbol;
 
 use super::layout::{Cx, Layouts};
@@ -33,8 +33,16 @@ pub(super) struct Instance {
     pub ret: RTy,
     /// The variable of each lifetime by name.
     pub names: HashMap<Symbol, Var>,
-    /// Written facts, `(sup, sub)`.
+    /// Written facts, `(sup, sub)`: the routine's own and its `impl`'s.
     pub written: Vec<(Var, Var)>,
+    /// The facts written in the routine's own brackets.
+    pub own_written: Vec<(Var, Var)>,
+    /// The facts written in its `impl`'s brackets.
+    pub header_written: Vec<(Var, Var)>,
+    /// `Self`, for a member of an `impl`.
+    pub self_rty: Option<RTy>,
+    /// In [`Mode::Value`], the opaque variable of each generic parameter.
+    pub keyed: HashMap<Key, Var>,
     /// True if an elided lifetime of the result had no rule to give it
     /// one (B4.2).
     pub needs_name: bool,
@@ -60,6 +68,21 @@ struct SigCx {
 }
 
 impl SigCx {
+    fn new(mode: Mode, owned: Var) -> Self {
+        Self {
+            mode,
+            names: HashMap::new(),
+            inputs: Vec::new(),
+            output: false,
+            choice: None,
+            needs_name: false,
+            loose: None,
+            keyed: HashMap::new(),
+            owned,
+            self_rty: None,
+        }
+    }
+
     fn new_var(&self, g: &mut Graph, kind: Universal) -> Var {
         match self.mode {
             Mode::Body => g.universal(kind),
@@ -168,18 +191,7 @@ pub(super) fn instantiate(
 ) -> Option<Instance> {
     let types = layouts.types;
     let sig: &RoutineSig = types.table.routines.get(&def)?;
-    let mut cx = SigCx {
-        mode,
-        names: HashMap::new(),
-        inputs: Vec::new(),
-        output: false,
-        choice: None,
-        needs_name: false,
-        loose: None,
-        keyed: HashMap::new(),
-        owned: layouts.owned,
-        self_rty: None,
-    };
+    let mut cx = SigCx::new(mode, layouts.owned);
     let self_ty = types
         .table
         .self_types
@@ -190,14 +202,21 @@ pub(super) fn instantiate(
         let rty = layouts.layout(g, ty, &mut cx);
         cx.self_rty = Some(rty);
     }
-    let mut written = Vec::new();
-    for (name, outlives) in written_facts(layouts, def, sig) {
-        let sup = cx.region(g, &Region::Named(name));
-        for o in outlives {
-            let sub = cx.region(g, &Region::Named(o));
-            written.push((sup, sub));
+    let (own, header) = written_facts(layouts, def, sig);
+    let mut facts = |list: Vec<(Symbol, Vec<Symbol>)>, cx: &mut SigCx| {
+        let mut out = Vec::new();
+        for (name, outlives) in list {
+            let sup = cx.region(g, &Region::Named(name));
+            for o in outlives {
+                let sub = cx.region(g, &Region::Named(o));
+                out.push((sup, sub));
+            }
         }
-    }
+        out
+    };
+    let own_written = facts(own, &mut cx);
+    let header_written = facts(header, &mut cx);
+    let written = own_written.iter().chain(&header_written).copied().collect();
     // Lifetimes from the brackets aren't inputs for elision unless a
     // parameter names them.
     cx.inputs.clear();
@@ -239,18 +258,21 @@ pub(super) fn instantiate(
         ret,
         names: cx.names,
         written,
+        own_written,
+        header_written,
+        self_rty: cx.self_rty,
+        keyed: cx.keyed,
         needs_name: cx.needs_name,
     })
 }
 
-/// The lifetimes written in the brackets of `def` and of its `impl`,
-/// each with the lifetimes it outlives.
-fn written_facts(
-    layouts: &Layouts<'_>,
-    def: DefId,
-    sig: &RoutineSig,
-) -> Vec<(Symbol, Vec<Symbol>)> {
-    let mut out: Vec<(Symbol, Vec<Symbol>)> = sig
+/// Lifetimes written in brackets, each with the lifetimes it outlives.
+type Written = Vec<(Symbol, Vec<Symbol>)>;
+
+/// The lifetimes written in the brackets of `def`, and in those of its
+/// `impl`.
+fn written_facts(layouts: &Layouts<'_>, def: DefId, sig: &RoutineSig) -> (Written, Written) {
+    let own: Written = sig
         .generics
         .iter()
         .filter_map(|g| match g {
@@ -258,9 +280,22 @@ fn written_facts(
             GenericSig::Type { .. } => None,
         })
         .collect();
-    let Some((item, _)) = impl_of(layouts, def) else {
-        return out;
+    let header = match impl_of(layouts, def) {
+        Some((item, _)) => impl_written(
+            layouts,
+            DefId {
+                file: def.file,
+                item,
+            },
+        ),
+        None => Vec::new(),
     };
+    (own, header)
+}
+
+/// The lifetimes written in the brackets of the `impl` item `def`.
+fn impl_written(layouts: &Layouts<'_>, def: DefId) -> Written {
+    let mut out = Vec::new();
     let program = layouts.types.program;
     let file = program.file(def.file);
     let hir = &file.hir;
@@ -272,7 +307,7 @@ fn written_facts(
             .unwrap_or_default();
         program.intern(&String::from_utf8_lossy(bytes))
     };
-    let ItemKind::Impl { generics, .. } = hir.item(item).kind else {
+    let ItemKind::Impl { generics, .. } = hir.item(def.item).kind else {
         return out;
     };
     for g in hir.list(generics) {
@@ -290,6 +325,32 @@ fn written_facts(
     out
 }
 
+/// B4.6: the `impl` item `def` where it is chosen: its self type, its
+/// lifetimes fresh variables and its type parameters holes, and the facts
+/// its brackets write among them.
+pub(super) fn impl_header(
+    layouts: &mut Layouts<'_>,
+    g: &mut Graph,
+    def: DefId,
+) -> Option<(RTy, Vec<(Var, Var)>)> {
+    let hir = &layouts.types.program.file(def.file).hir;
+    let ItemKind::Impl { self_ty, .. } = hir.item(def.item).kind else {
+        return None;
+    };
+    let ty = layouts.types.table.of(def.file, self_ty)?;
+    let mut cx = SigCx::new(Mode::Call, layouts.owned);
+    let rty = layouts.layout(g, ty, &mut cx);
+    let mut facts = Vec::new();
+    for (name, outlives) in impl_written(layouts, def) {
+        let sup = cx.region(g, &Region::Named(name));
+        for o in outlives {
+            let sub = cx.region(g, &Region::Named(o));
+            facts.push((sup, sub));
+        }
+    }
+    Some((rty, facts))
+}
+
 /// The `impl` that `def` is an item of, with its self type.
 fn impl_of(layouts: &Layouts<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> {
     let hir = &layouts.types.program.file(def.file).hir;
@@ -304,20 +365,159 @@ fn impl_of(layouts: &Layouts<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> 
 /// A body's parameters from their types alone, as universal regions
 /// (B4.1): a closure's, or a routine's whose signature isn't known.
 pub(super) fn from_types(layouts: &mut Layouts<'_>, g: &mut Graph, params: &[TyId]) -> Vec<RTy> {
-    let mut cx = SigCx {
-        mode: Mode::Body,
-        names: HashMap::new(),
-        inputs: Vec::new(),
-        output: false,
-        choice: None,
-        needs_name: false,
-        loose: None,
-        keyed: HashMap::new(),
-        owned: layouts.owned,
-        self_rty: None,
-    };
+    let mut cx = SigCx::new(Mode::Body, layouts.owned);
     params
         .iter()
         .map(|&ty| layouts.layout(g, ty, &mut cx))
         .collect()
+}
+
+/// For a member of a trait `impl`, the trait's member it implements:
+/// `Some(None)` if that can't be found.
+pub(super) fn trait_member(layouts: &Layouts<'_>, def: DefId) -> Option<Option<DefId>> {
+    let program = layouts.types.program;
+    let hir = &program.file(def.file).hir;
+    let (item, _) = impl_of(layouts, def)?;
+    let ItemKind::Impl {
+        trait_ref: Some(trait_ref),
+        ..
+    } = hir.item(item).kind
+    else {
+        return None;
+    };
+    let ItemKind::Routine(routine) = hir.item(def.item).kind else {
+        return Some(None);
+    };
+    let name = routine.name.name;
+    let table = layouts.types.table;
+    let found = table.of(def.file, trait_ref).and_then(|t| {
+        let TyKind::Named(trait_def) = table.kind(t) else {
+            return None;
+        };
+        let trait_hir = &program.file(trait_def.file).hir;
+        let ItemKind::Const {
+            value: Some(value), ..
+        } = trait_hir.item(trait_def.item).kind
+        else {
+            return None;
+        };
+        let ExprKind::Type(ty) = trait_hir.expr(value).kind else {
+            return None;
+        };
+        let TypeKind::Trait { items, .. } = trait_hir.ty(ty).kind else {
+            return None;
+        };
+        trait_hir
+            .list(items)
+            .iter()
+            .find_map(|&member| match trait_hir.item(member).kind {
+                ItemKind::Routine(r) if r.name.name == name => Some(DefId {
+                    file: trait_def.file,
+                    item: member,
+                }),
+                _ => None,
+            })
+    });
+    Some(found)
+}
+
+/// B4.6: the facts the trait's member `trait_def` gives an `impl`'s
+/// member whose own layouts are `params` and `ret`, as `(sup, sub)` among
+/// the `impl` member's regions. A fact about a region the two signatures
+/// don't line up is left out, which only gives the member less.
+pub(super) fn trait_facts(
+    layouts: &mut Layouts<'_>,
+    g: &mut Graph,
+    trait_def: DefId,
+    params: &[RTy],
+    ret: &RTy,
+) -> Vec<(Var, Var)> {
+    let Some(inst) = instantiate(layouts, g, trait_def, Mode::Call, Some(params.len())) else {
+        return Vec::new();
+    };
+    let mut pairing = Pairing::default();
+    for (concrete, template) in params.iter().zip(&inst.params).chain([(ret, &inst.ret)]) {
+        pairing.pair(concrete, template);
+    }
+    let fill = |k: Option<Key>| {
+        k.and_then(|k| pairing.bindings.get(&k).cloned())
+            .unwrap_or(RTy::None)
+    };
+    let mut facts = inst.written.clone();
+    for template in inst.params.iter().chain([&inst.ret]) {
+        layouts.implied(g, &template.fill(&fill), &mut facts);
+    }
+    let theirs: Vec<Var> = inst.names.values().copied().collect();
+    let map = |v: Var| match pairing.map.get(&v) {
+        Some(&mine) => Some(mine),
+        None if theirs.contains(&v) => None,
+        None => Some(v),
+    };
+    facts
+        .into_iter()
+        .filter_map(|(a, b)| Some((map(a)?, map(b)?)))
+        .collect()
+}
+
+/// Lines up an `impl` member's layouts with its trait member's.
+#[derive(Default)]
+struct Pairing {
+    /// Each of the trait's variables, by the `impl`'s it stands for.
+    map: HashMap<Var, Var>,
+    /// What each generic parameter of the trait, and `Self`, is.
+    bindings: HashMap<Key, RTy>,
+}
+
+impl Pairing {
+    fn lt(&mut self, mine: Lt, theirs: Lt) {
+        if let (Lt::Var(m), Lt::Var(t)) = (mine, theirs) {
+            self.map.entry(t).or_insert(m);
+        }
+    }
+
+    fn pair(&mut self, mine: &RTy, theirs: &RTy) {
+        match (mine, theirs) {
+            (_, RTy::Hole(Some(key))) => {
+                self.bindings.entry(*key).or_insert_with(|| mine.clone());
+            }
+            (
+                RTy::Ref {
+                    region: a,
+                    inner: ia,
+                    ..
+                },
+                RTy::Ref {
+                    region: b,
+                    inner: ib,
+                    ..
+                },
+            ) => {
+                self.lt(*a, *b);
+                self.pair(ia, ib);
+            }
+            (RTy::Lifetime(a), RTy::Lifetime(b)) => self.lt(*a, *b),
+            (
+                RTy::Node {
+                    head: ha,
+                    parts: pa,
+                },
+                RTy::Node {
+                    head: hb,
+                    parts: pb,
+                },
+            ) if ha == hb && pa.len() == pb.len() => {
+                for ((_, a), (_, b)) in pa.iter().zip(pb) {
+                    self.pair(a, b);
+                }
+            }
+            (RTy::Routine(a), RTy::Routine(b)) if a.params.len() == b.params.len() => {
+                self.lt(a.capture, b.capture);
+                for (pa, pb) in a.params.iter().zip(&b.params) {
+                    self.pair(pa, pb);
+                }
+                self.pair(&a.ret, &b.ret);
+            }
+            _ => {}
+        }
+    }
 }

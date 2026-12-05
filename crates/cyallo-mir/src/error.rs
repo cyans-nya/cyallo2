@@ -175,6 +175,18 @@ pub enum MirError {
         /// The region it must outlive.
         shorter: RegionName,
     },
+    /// A trait `impl`'s method that assumes a fact its trait's method
+    /// doesn't give (B4.6).
+    ImplAssumesMore {
+        /// The file.
+        file: FileId,
+        /// The method.
+        span: Span,
+        /// The region it assumes outlives `shorter`.
+        longer: RegionName,
+        /// The region it assumes is outlived.
+        shorter: RegionName,
+    },
     /// An elided lifetime of a result that no rule of elision gives one
     /// (B4.2).
     ElisionNeedsName {
@@ -218,6 +230,7 @@ impl MirError {
             | Self::Borrowed { file, span, .. }
             | Self::NotMutable { file, span, .. }
             | Self::LifetimeTooShort { file, span, .. }
+            | Self::ImplAssumesMore { file, span, .. }
             | Self::ElisionNeedsName { file, span }
             | Self::NonExhaustive { file, span, .. }
             | Self::RefutableLet { file, span, .. } => Some((file, span)),
@@ -336,6 +349,12 @@ impl fmt::Display for MirError {
             } => write!(
                 f,
                 "lifetime may not live long enough: {longer} must outlive {shorter}"
+            ),
+            Self::ImplAssumesMore {
+                longer, shorter, ..
+            } => write!(
+                f,
+                "this `impl`'s method assumes {longer} outlives {shorter}, which its trait's method doesn't give"
             ),
             Self::ElisionNeedsName { .. } => write!(
                 f,

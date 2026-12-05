@@ -9,7 +9,9 @@
 //!    (B4.4) relate them, and each holds the points where its local is
 //!    live ([`liveness`], B1.3). Solving gives each region its points
 //!    (B1.6), and a universal region that must outlive one it isn't known
-//!    to is reported (B1.7).
+//!    to is reported (B1.7, [`universals`]). A closure's body is checked
+//!    before the body it is written in, and what it needs of its captures
+//!    is proven where it is made ([`closures`], B4.8).
 //! 2. [`check`]: each `&` is a loan, in scope while its region holds the
 //!    point (B2.1); every access is checked against the loans in scope
 //!    (B2.3), with two-phase borrows (B2.6), drops (B3) and `mut`
@@ -17,12 +19,14 @@
 
 mod bits;
 mod check;
+mod closures;
 mod layout;
 mod liveness;
 mod regions;
 mod rty;
 mod sig;
 mod types;
+mod universals;
 
 use cyallo_air::Analysis;
 use cyallo_air::program::Program;
@@ -30,19 +34,23 @@ use cyallo_lexer::Span;
 
 use crate::error::MirError;
 use crate::mir::{
-    BlockId, Body, BodyOwner, LocalId, LocalKind, LocalName, Operand, Place, Projection, Rvalue,
-    Statement, Terminator,
+    BlockId, Body, BodyId, BodyOwner, LocalId, LocalKind, LocalName, Operand, Place, Projection,
+    Rvalue, Statement, Terminator,
 };
 use crate::ty::Types;
 
+pub use closures::Closures;
 pub use types::Destructors;
 
-/// Checks the borrows of `body`, adding what it finds to `errors`.
+/// Checks the borrows of `body`, the body `id`, adding what it finds to
+/// `errors`. A closure's body is checked before the body it is written
+/// in, which proves what it needs, kept in `closures`.
 pub fn check(
     program: &Program,
     analysis: &Analysis,
     destructors: &Destructors,
-    body: &Body,
+    (id, body): (BodyId, &Body),
+    closures: &mut Closures,
     errors: &mut impl Extend<MirError>,
 ) {
     let types = Types {
@@ -52,7 +60,15 @@ pub fn check(
     let mut facts = types::TypeFacts::new(types, destructors);
     let points = Points::new(body);
     let mut found = Vec::new();
-    let regions = regions::solve(program, body, &points, &mut facts, &mut found);
+    let (regions, needs) = regions::solve(
+        program,
+        (id, body),
+        &points,
+        &mut facts,
+        closures,
+        &mut found,
+    );
+    closures.record(id, needs);
     errors.extend(found);
     check::run(program, body, &points, &regions, &mut facts, errors);
 }

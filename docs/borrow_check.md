@@ -4,7 +4,7 @@ The rules the borrow checker enforces, written before the code ([Q45](./open_que
 
 The checker runs on MIR, after move checking ([MIR, Checks](./design_note.md#checks)), in the order rustc's borrow checker runs ([dev guide: the borrow checker](https://rustc-dev-guide.rust-lang.org/borrow-check.html)). The rules are Rust's (Q32, Q33), checked NLL-style inside each body (Q37.1), with two changes: one rule closes Rust's implied-bounds hole (B0), and references into `gc` objects end at the next gc effect (Q34.1, B5).
 
-It is built in three steps (Q45.1): loans in a body (B1–B3), signatures (B4), the gc-effect rule (B5). **Step 1 is built** (`crates/cyallo-mir/src/borrows/`), and **step 2 is built but for B4.6 and B4.8's requirements**, with the limits the notes below give; step 3 is not.
+It is built in three steps (Q45.1): loans in a body (B1–B3), signatures (B4), the gc-effect rule (B5). **Step 1 is built** (`crates/cyallo-mir/src/borrows/`), and **step 2 is built**, with the limits the notes below give; step 3 is not.
 
 ## What it guarantees
 
@@ -195,9 +195,15 @@ A routine type `fn(A) -> R` therefore carries no facts, and its bound lifetimes 
 
 Relating two routine types makes the bound lifetimes of the supertype placeholders, universal regions no fact names, and those of the subtype fresh variables, as rustc does for higher-ranked subtyping. A call through a routine value gives its bound lifetimes fresh variables, with no facts; its result may hold what the value captured. Since no fact names a bound lifetime, no fact can be lost by the coercion. cve-rs's function, `fn['a, 'b, T](&'a &'b (), &'b T) -> &'a T`, implies `'b: 'a`, so both lifetimes are fixed and the fact is proven when the value is made. Rust's early- and late-bound split is the same, except Rust leaves implied facts out of it.
 
-**B4.6. Trait impls.** *Not built yet.*
+**B4.6. Trait impls.**
 - An `impl`'s method may assume only the facts the trait's method gives, with the `impl`'s types in place. A method that needs more is rejected. Its own implied facts don't count beyond the trait's.
 - Choosing an `impl` proves the facts its header implies, wherever it is chosen.
+
+*Built:* a trait `impl`'s method knows the facts its header writes and its self type implies, and the facts the trait's method writes and implies, with the `impl`'s types in place of `Self` and the trait's parameters. The two signatures are lined up position by position; a lifetime of the trait's that lines up with none of the method's gives nothing. A fact the method writes that doesn't follow is reported (`` this `impl`'s method assumes `'b` outlives `'a`, which its trait's method doesn't give ``), and then assumed, so the body isn't blamed for it twice. A call to a member of an `impl`, and making one a value, proves what the header writes and what its self type implies. An `impl` chosen through a generic bound is proven where the bound is met: AIR matches an `impl` to a bound without lifetimes, which it doesn't know, and records which `impl` met each bound of a generic routine named by a path (`TypeTable::chosen`), with the `impl`s that met that `impl`'s own bounds in turn. MIR keeps the list with the routine. The borrow checker lays out the `impl`'s self type, each type parameter whose bound an `impl` met laid out as that `impl`'s, and proves what every header writes and the whole self type implies:
+- at a call, against the type the call gives the parameter, with its lifetimes. So `run(p)`, with `run[T: Flush]`, `p: Pair('l, 's)` and `impl['a, 'b: 'a] Flush for Pair('a, 'b)`, needs `'s: 'l`, and so does `run(w)` with `w: Wrap(Pair('l, 's))` and `impl[T: Flush] Flush for Wrap(T)`;
+- where a generic routine is made a value (B4.5): the parameter is that layout, its lifetimes fixed there, rather than one opaque variable, so `let f = run; f(p)` needs `'s: 'l` and no more.
+
+A method whose trait could not be found keeps its own facts, as an inherent method does.
 
 **B4.7. Variance.** Computed from structure, as Rust computes it ([dev guide: variance](https://rustc-dev-guide.rust-lang.org/variance.html)), for each parameter of a type-building `fn`:
 
@@ -219,7 +225,7 @@ Relating two routine types makes the bound lifetimes of the supertype placeholde
 
 A `proc` closure's `&x` and `&mut x` captures are loans made where it is written. A `fn` closure copies plain data, so it holds references only if it copies one.
 
-*Built, without requirements:* inside a closure's body, each capture is a universal region of its own, and its parameters' lifetimes are its callers'. Nothing is passed up yet, so a closure that needs one capture to outlive another, or a parameter to outlive a capture, is rejected. Its result is an ordinary local; where the closure is called, the result may hold what it captured.
+*Built:* a closure's body is checked before the body it is written in. Each capture is laid out as its type, read where the closure is made (a `&` or `&mut` capture as a reference to the place's type), with every region a universal region of its own, knowing what that layout implies; a capture whose type isn't known is one region. That one region of a capture must outlive another is a requirement, named by each region's position in its capture's layout, and where the closure is made it is proven between the regions at those positions in the captures' layouts there, or between all of them if the layouts don't line up. So `proc [out, y] || { out.push(y) }` needs only `y` to outlive what `out`'s vector holds. Its parameters' lifetimes are its callers', so one that must outlive a capture is still rejected, as in Rust. Its result is an ordinary local; where the closure is called, the result may hold what it captured. Requirements are proven where the closure is made, before any coercion, which covers B0's case of a closure coerced to a routine type.
 
 ## B5. The gc-effect rule
 
@@ -266,6 +272,6 @@ Chosen with the rules (Q45.4):
    - closure requirements;
    - gc-effect cases.
 
-   Beside them, a suite that must be accepted: NLL's problem cases #1 and #2, and `v.push(v.len())`. Each test names the rule it exercises. *Step 1's,* in `crates/cyallo-mir/tests/mir/borrows.rs`: conflicts, overlap, storage ends, closures, drop check, two-phase misuse and `mut`; and every body of `core` checks clean. *Step 2's,* in `crates/cyallo-mir/tests/mir/signatures.rs`: cve-rs and #25860 by a call, a routine value and a coercion; a body checked against its signature; written and implied facts; elision; variance from fields; Q45.5; closures. #84591 and #100051 come with B4.6.
+   Beside them, a suite that must be accepted: NLL's problem cases #1 and #2, and `v.push(v.len())`. Each test names the rule it exercises. *Step 1's,* in `crates/cyallo-mir/tests/mir/borrows.rs`: conflicts, overlap, storage ends, closures, drop check, two-phase misuse and `mut`; and every body of `core` checks clean. *Step 2's,* in `crates/cyallo-mir/tests/mir/signatures.rs`: cve-rs and #25860 by a call, a routine value and a coercion; a body checked against its signature; written and implied facts; elision; variance from fields; Q45.5; closures and their requirements; an `impl`'s method held to its trait's facts (#84591). #100051's form needs a trait method whose signature names the `impl`'s lifetimes through `Self`, which the tests don't reach yet.
 2. **Rules first.** This document. Each rule has an id; the code cites it, and a test names it.
 3. **Runtime cross-check.** A debug mode of the interpreter that tracks loans as they run, in the manner of Miri's stacked borrows. Programs the checker accepts are fuzzed under it, and any violation it finds is a checker bug. It needs its own short design: MIR's loans have to reach the bytecode as debug instructions. It is built after step 1.

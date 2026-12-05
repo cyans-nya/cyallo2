@@ -503,7 +503,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                     Err(Unlowered::Const)
                 }
             }
-            Constant::Routine(_) => Err(Unlowered::Rvalue("a routine value")),
+            Constant::Routine(..) => Err(Unlowered::Rvalue("a routine value")),
             Constant::Param {
                 def,
                 index,

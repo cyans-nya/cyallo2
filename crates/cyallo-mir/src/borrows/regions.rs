@@ -13,25 +13,29 @@
 //! A universal region that comes to hold another's end must be known to
 //! outlive it (B1.7).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use cyallo_air::program::Program;
-use cyallo_air::types::{Region, TyId, TyKind};
+use cyallo_air::types::{Chosen, Region, TyId, TyKind};
 use cyallo_lexer::{Span, Symbol};
 
 use super::bits::BitSet;
+use super::closures::{Closures, Need, SELF, Slot};
 use super::layout::{Cx, Layouts};
 use super::liveness::liveness;
 use super::rty::{Graph, Head, Key, Lt, RTy, Unify, Universal, Variance};
 use super::sig::{self, Mode};
 use super::types::TypeFacts;
+use super::universals::{Universals, known_facts, region_name};
 use super::{At, Points, rvalue_operands};
 use crate::error::{MirError, RegionName};
 use crate::mir::{
-    Aggregate, Body, BodyOwner, Callee, Capture, Constant, LocalId, LocalKind, Operand, Place,
-    Projection, Rvalue, StatementKind, TerminatorKind,
+    Aggregate, Body, BodyId, BodyOwner, Callee, Capture, Constant, LocalId, LocalKind, LocalName,
+    Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
 };
 use crate::ty::place_ty;
+
+mod chosen;
 
 pub(super) use super::rty::Var;
 
@@ -88,19 +92,25 @@ impl Regions {
 }
 
 /// Gives every local its regions, relates them, solves, and reports a
-/// universal region that must outlive one it isn't known to (B1.7).
+/// universal region that must outlive one it isn't known to (B1.7). In a
+/// closure's body, one capture that must outlive another isn't reported
+/// but returned, to be proven where the closure is made (B4.8).
 pub(super) fn solve(
     program: &Program,
-    body: &Body,
+    (id, body): (BodyId, &Body),
     points: &Points,
     facts: &mut TypeFacts<'_>,
+    closures: &Closures,
     errors: &mut Vec<MirError>,
-) -> Regions {
+) -> (Regions, Vec<Need>) {
     let mut g = Graph::default();
     let owned = g.universal(Universal::Owned);
     let body_var = g.universal(Universal::Body);
     let layouts = Layouts::new(facts.types, owned);
     let mut builder = Builder {
+        program,
+        closures,
+        id,
         body,
         facts,
         layouts,
@@ -110,7 +120,9 @@ pub(super) fn solve(
         body_var,
         names: HashMap::new(),
         known: Vec::new(),
+        unproven: Vec::new(),
         captures: HashMap::new(),
+        slots: HashMap::new(),
     };
     let signature = builder.signature(errors);
     builder.shapes(signature);
@@ -166,14 +178,32 @@ pub(super) fn solve(
         outlives,
         liveness,
     };
+    // B4.6: what a trait `impl`'s member writes must follow from what it
+    // knows; it is then assumed, so the body isn't blamed for it again.
     let known = known_facts(&g.universals, &builder.known);
-    let found = Universals {
+    for &(sup, sub) in &builder.unproven {
+        let at = |v: Var| g.universals.iter().position(|u| u.0 == v);
+        if let (Some(i), Some(j)) = (at(sup), at(sub))
+            && !known[i][j]
+        {
+            errors.push(MirError::ImplAssumesMore {
+                file: body.file,
+                span: body.span,
+                longer: region_name(program, g.universals[i].1),
+                shorter: region_name(program, g.universals[j].1),
+            });
+        }
+    }
+    builder.known.extend(&builder.unproven);
+    let known = known_facts(&g.universals, &builder.known);
+    let (found, needs) = Universals {
         program,
         body,
         regions: &regions,
         spans: &spans,
         universals: &g.universals,
         known: &known,
+        slots: &builder.slots,
         count,
     }
     .violations();
@@ -192,131 +222,7 @@ pub(super) fn solve(
                 }
             )
     }));
-    regions
-}
-
-/// Which universal region is known to outlive which (B4.3), by their
-/// positions: written and implied facts, then what holds of every body:
-/// each region from outside outlives `'body`, and nothing outlives
-/// [`Universal::Owned`] that it doesn't outlive in turn.
-fn known_facts(universals: &[(Var, Universal)], facts: &[(Var, Var)]) -> Vec<Vec<bool>> {
-    let n = universals.len();
-    let index: HashMap<Var, usize> = universals
-        .iter()
-        .enumerate()
-        .map(|(i, &(v, _))| (v, i))
-        .collect();
-    let mut known = vec![vec![false; n]; n];
-    let body = universals.iter().position(|u| u.1 == Universal::Body);
-    for (i, &(_, kind)) in universals.iter().enumerate() {
-        known[i][i] = true;
-        match kind {
-            Universal::Owned => known[i].iter_mut().for_each(|k| *k = true),
-            Universal::Named(_) | Universal::Elided(_) | Universal::Captures(_) => {
-                if let Some(b) = body {
-                    known[i][b] = true;
-                }
-            }
-            Universal::Body | Universal::Placeholder => {}
-        }
-    }
-    for (sup, sub) in facts {
-        if let (Some(&i), Some(&j)) = (index.get(sup), index.get(sub)) {
-            known[i][j] = true;
-        }
-    }
-    for k in 0..n {
-        for i in 0..n {
-            if known[i][k] {
-                for j in 0..n {
-                    if known[k][j] {
-                        known[i][j] = true;
-                    }
-                }
-            }
-        }
-    }
-    known
-}
-
-/// B1.7: the universal regions that must outlive one they aren't known
-/// to.
-struct Universals<'r> {
-    program: &'r Program,
-    body: &'r Body,
-    regions: &'r Regions,
-    spans: &'r HashMap<(Var, Var), Span>,
-    universals: &'r [(Var, Universal)],
-    known: &'r [Vec<bool>],
-    count: usize,
-}
-
-impl Universals<'_> {
-    fn violations(&self) -> Vec<MirError> {
-        let mut out = Vec::new();
-        let mut seen = Vec::new();
-        for (i, &(var, longer)) in self.universals.iter().enumerate() {
-            for (j, &(sub, shorter)) in self.universals.iter().enumerate() {
-                if i == j || self.known[i][j] || !self.regions.values[var].contains(self.count + j)
-                {
-                    continue;
-                }
-                let span = self.blame(var, sub).unwrap_or(self.body.span);
-                if seen.contains(&span) {
-                    continue;
-                }
-                seen.push(span);
-                out.push(MirError::LifetimeTooShort {
-                    file: self.body.file,
-                    span,
-                    longer: self.name(longer),
-                    shorter: self.name(shorter),
-                });
-            }
-        }
-        out
-    }
-
-    /// The code that made `from` outlive `to`: the first spanned edge on
-    /// a shortest path.
-    fn blame(&self, from: Var, to: Var) -> Option<Span> {
-        let mut parent: HashMap<Var, Var> = HashMap::new();
-        let mut queue = VecDeque::from([from]);
-        while let Some(v) = queue.pop_front() {
-            if v == to {
-                break;
-            }
-            for &next in &self.regions.outlives[v] {
-                if next != from && !parent.contains_key(&next) {
-                    parent.insert(next, v);
-                    queue.push_back(next);
-                }
-            }
-        }
-        let mut path = vec![to];
-        let mut at = to;
-        while let Some(&p) = parent.get(&at) {
-            path.push(p);
-            at = p;
-            if p == from {
-                break;
-            }
-        }
-        path.reverse();
-        path.windows(2)
-            .find_map(|w| self.spans.get(&(w[0], w[1])).copied())
-    }
-
-    fn name(&self, kind: Universal) -> RegionName {
-        match kind {
-            Universal::Named(sym) => RegionName::Named(self.program.name(sym)),
-            Universal::Elided(n) => RegionName::Elided(n),
-            Universal::Body => RegionName::Body,
-            Universal::Owned => RegionName::Owned,
-            Universal::Captures(sym) => RegionName::Captured(self.program.name(sym)),
-            Universal::Placeholder => RegionName::Bound,
-        }
-    }
+    (regions, needs)
 }
 
 /// A body's own local: its lifetimes are fresh, those its signature
@@ -342,6 +248,26 @@ impl Cx for LocalCx<'_> {
     }
 }
 
+/// A capture in a closure's body: each lifetime, and each part whose
+/// structure isn't known, is a universal region of its own (B4.8).
+struct CaptureCx {
+    name: Symbol,
+}
+
+impl Cx for CaptureCx {
+    fn region(&mut self, g: &mut Graph, _: &Region) -> Var {
+        g.universal(Universal::Captures(self.name))
+    }
+
+    fn param(&mut self, _: &mut Graph, _: Key) -> RTy {
+        RTy::None
+    }
+
+    fn unknown(&mut self, g: &mut Graph) -> RTy {
+        RTy::Opaque(g.universal(Universal::Captures(self.name)))
+    }
+}
+
 /// A field of a named type, whose lifetimes, elided, hold nothing
 /// borrowed (Q45.5).
 struct OwnedCx {
@@ -363,6 +289,11 @@ impl Cx for OwnedCx {
 }
 
 struct Builder<'b, 'f, 'a> {
+    program: &'b Program,
+    /// Each closure's captures, and what those checked so far need of
+    /// them (B4.8).
+    closures: &'b Closures,
+    id: BodyId,
     body: &'b Body,
     facts: &'f mut TypeFacts<'a>,
     layouts: Layouts<'a>,
@@ -375,8 +306,14 @@ struct Builder<'b, 'f, 'a> {
     names: HashMap<Symbol, Var>,
     /// Known facts among universal regions, written and implied (B4.3).
     known: Vec<(Var, Var)>,
-    /// In a closure's body, each capture's universal region (B4.8).
-    captures: HashMap<Symbol, Var>,
+    /// Facts a trait `impl`'s member writes, each to be implied by
+    /// `known` (B4.6).
+    unproven: Vec<(Var, Var)>,
+    /// In a closure's body, each capture's layout, its regions universal
+    /// (B4.8).
+    captures: HashMap<Symbol, RTy>,
+    /// Where each of those regions is in its capture's layout.
+    slots: HashMap<Var, Slot>,
 }
 
 impl Builder<'_, '_, '_> {
@@ -398,7 +335,19 @@ impl Builder<'_, '_, '_> {
                             });
                         }
                         self.names = inst.names;
+                        if let Some(Some(member)) = sig::trait_member(&self.layouts, def) {
+                            self.impl_member(member, &inst.params, &inst.ret);
+                            self.known.extend(inst.header_written);
+                            self.unproven = inst.own_written;
+                            if let Some(rty) = &inst.self_rty {
+                                self.layouts.implied(&mut self.g, rty, &mut self.known);
+                            }
+                            return Self::layouts(inst.params, inst.ret);
+                        }
                         self.known.extend(inst.written);
+                        if let Some(rty) = &inst.self_rty {
+                            self.layouts.implied(&mut self.g, rty, &mut self.known);
+                        }
                         (inst.params, inst.ret)
                     }
                     None => {
@@ -431,13 +380,24 @@ impl Builder<'_, '_, '_> {
             }
         };
         for rty in args.iter().chain([&ret]) {
-            let mut found = Vec::new();
-            self.layouts.implied(&mut self.g, rty, &mut found);
-            self.known.extend(found);
+            self.layouts.implied(&mut self.g, rty, &mut self.known);
         }
+        Self::layouts(args, ret)
+    }
+
+    /// The result's layout, then the arguments'.
+    fn layouts(args: Vec<RTy>, ret: RTy) -> Vec<RTy> {
         let mut out = vec![ret];
         out.extend(args);
         out
+    }
+
+    /// B4.6: a member of a trait `impl` knows the facts the trait's
+    /// `member` gives, with the `impl`'s types in place, and no others of
+    /// its own signature.
+    fn impl_member(&mut self, member: cyallo_air::DefId, params: &[RTy], ret: &RTy) {
+        let facts = sig::trait_facts(&mut self.layouts, &mut self.g, member, params, ret);
+        self.known.extend(facts);
     }
 
     fn local_layout(&mut self, ty: TyId) -> RTy {
@@ -543,12 +503,7 @@ impl Builder<'_, '_, '_> {
             && matches!(self.body.owner, BodyOwner::Closure { .. })
             && let Projection::Field(name) = step
         {
-            let g = &mut self.g;
-            let var = *self
-                .captures
-                .entry(*name)
-                .or_insert_with(|| g.universal(Universal::Captures(*name)));
-            return RTy::Opaque(var);
+            return self.capture(*name);
         }
         match (step, cur) {
             (_, RTy::Opaque(o)) => RTy::Opaque(o),
@@ -627,47 +582,9 @@ impl Builder<'_, '_, '_> {
                 mutable: false,
                 inner: Box::new(RTy::None),
             },
-            Operand::Constant(Constant::Routine(def)) => self.routine_value(*def),
+            Operand::Constant(Constant::Routine(def, chosen)) => self.routine_value(*def, chosen),
             Operand::Constant(_) => RTy::None,
         }
-    }
-
-    /// B4.5: the routine `def` made a value. Each lifetime a fact of its
-    /// signature names is fixed here, with that fact proven here; the
-    /// others stay bound in its type.
-    fn routine_value(&mut self, def: cyallo_air::DefId) -> RTy {
-        let Some(inst) = sig::instantiate(&mut self.layouts, &mut self.g, def, Mode::Value, None)
-        else {
-            return RTy::None;
-        };
-        let mut facts = inst.written;
-        for rty in inst.params.iter().chain([&inst.ret]) {
-            self.layouts.implied(&mut self.g, rty, &mut facts);
-        }
-        let fixed: Vec<Var> = facts
-            .iter()
-            .filter(|(a, b)| a != b)
-            .flat_map(|&(a, b)| [a, b])
-            .collect();
-        for &(sup, sub) in &facts {
-            self.g.outlives(sup, sub);
-        }
-        let mut bound: HashMap<Var, u32> = HashMap::new();
-        let mut bind = |lt: Lt| match lt {
-            Lt::Var(v) if !fixed.contains(&v) => {
-                let next = bound.len() as u32;
-                Lt::Bound(*bound.entry(v).or_insert(next))
-            }
-            other => other,
-        };
-        let params = inst.params.iter().map(|p| p.map_lt(&mut bind)).collect();
-        let ret = inst.ret.map_lt(&mut bind);
-        RTy::Routine(Box::new(super::rty::RoutineRTy {
-            capture: Lt::Var(self.g.fresh()),
-            params,
-            ret,
-            loose: Vec::new(),
-        }))
     }
 
     /// B1.5: each reference a borrowed place goes through outlives the
@@ -717,10 +634,14 @@ impl Builder<'_, '_, '_> {
                     },
                     At::Terminator(term) => {
                         if let TerminatorKind::Call {
-                            callee, args, dest, ..
+                            callee,
+                            args,
+                            dest,
+                            chosen,
+                            ..
                         } = &term.kind
                         {
-                            self.call(callee, args, dest);
+                            self.call(callee, args, dest, chosen);
                         }
                     }
                 }
@@ -760,7 +681,7 @@ impl Builder<'_, '_, '_> {
                 };
                 self.g.relate(&src, &part, Variance::Co);
             }
-            Rvalue::Closure { captures, .. } => self.closure(&d, captures),
+            Rvalue::Closure { body, captures } => self.closure(&d, *body, captures),
             Rvalue::GetProp { object, .. } | Rvalue::DeleteProp { object, .. } => {
                 let src = self.operand(object).vars();
                 self.g.equate_all(&src, &d.vars());
@@ -802,12 +723,62 @@ impl Builder<'_, '_, '_> {
         self.place(&place)
     }
 
+    /// In a closure's body, the capture `name`: laid out as its type,
+    /// each region a universal region of its own, which knows what the
+    /// layout implies (B4.8). A capture whose type isn't known is one
+    /// region.
+    fn capture(&mut self, name: Symbol) -> RTy {
+        if let Some(rty) = self.captures.get(&name) {
+            return rty.clone();
+        }
+        let captured = self.closures.captured(self.id, name);
+        let mut cx = CaptureCx { name };
+        let rty = match captured {
+            Some(c) if c.ty != TyId::NONE => {
+                let inner = self.layouts.layout(&mut self.g, c.ty, &mut cx);
+                match c.by_ref {
+                    Some(mutable) => RTy::Ref {
+                        region: Lt::Var(self.g.universal(Universal::Captures(name))),
+                        mutable,
+                        inner: Box::new(inner),
+                    },
+                    None => inner,
+                }
+            }
+            _ => RTy::Opaque(self.g.universal(Universal::Captures(name))),
+        };
+        let vars = rty.vars();
+        for (index, &var) in vars.iter().enumerate() {
+            self.slots.entry(var).or_insert(Slot {
+                name,
+                index,
+                of: vars.len(),
+            });
+        }
+        let mut implied = Vec::new();
+        self.layouts.implied(&mut self.g, &rty, &mut implied);
+        self.known.extend(implied);
+        self.captures.insert(name, rty.clone());
+        rty
+    }
+
     /// A closure value: what it captures outlives its capture bound.
-    /// Inside, each capture is a universal region of its own (B4.8):
-    /// nothing a closure does may need one capture to outlive another.
-    fn closure(&mut self, d: &RTy, captures: &[Capture]) {
+    /// Inside, each region of a capture is a universal region of its own
+    /// (B4.8); what its body needs one to outlive another is proven here,
+    /// between the regions at the same places in the captures' layouts
+    /// here, or all of them if those aren't laid out alike.
+    fn closure(&mut self, d: &RTy, body: BodyId, captures: &[Capture]) {
+        let mut held: HashMap<Symbol, Vec<Var>> = HashMap::new();
         for c in captures {
             let src = self.operand(&c.operand);
+            let name = match c.name {
+                LocalName::Ident(sym) => Some(sym),
+                LocalName::SelfValue => self.program.intern(SELF),
+                LocalName::Generated(_) => None,
+            };
+            if let Some(name) = name {
+                held.entry(name).or_default().extend(src.vars());
+            }
             match d {
                 RTy::Routine(r) => {
                     if let Lt::Var(bound) = r.capture {
@@ -819,11 +790,27 @@ impl Builder<'_, '_, '_> {
                 other => self.g.relate(&src, other, Variance::Co),
             }
         }
+        let at = |slot: &Slot| -> Vec<Var> {
+            let vars = held.get(&slot.name).map_or(&[][..], Vec::as_slice);
+            if vars.len() == slot.of {
+                vec![vars[slot.index]]
+            } else {
+                vars.to_vec()
+            }
+        };
+        for need in self.closures.needs(body) {
+            let subs = at(&need.shorter);
+            for sup in at(&need.longer) {
+                for &sub in &subs {
+                    self.g.outlives(sup, sub);
+                }
+            }
+        }
     }
 
     /// B4.4: a call relates its arguments and result through the
     /// callee's signature, and proves the callee's facts.
-    fn call(&mut self, callee: &Callee, args: &[Operand], dest: &Place) {
+    fn call(&mut self, callee: &Callee, args: &[Operand], dest: &Place, chosen: &[Chosen]) {
         let args: Vec<RTy> = args.iter().map(|a| self.operand(a)).collect();
         let d = self.place(dest);
         match callee {
@@ -848,18 +835,24 @@ impl Builder<'_, '_, '_> {
                 env.extend(unify.bindings.values().flat_map(RTy::vars));
                 let deferred = std::mem::take(&mut unify.deferred);
                 self.g.equate_all(&deferred, &env);
-                // B0: every fact the callee knows is proven here.
+                // B0: every fact the callee knows is proven here, its
+                // `impl`'s header's among them (B4.6).
                 let fill = |k: Option<super::rty::Key>| {
                     k.and_then(|k| unify.bindings.get(&k).cloned())
                         .unwrap_or(RTy::None)
                 };
                 let mut facts = inst.written.clone();
-                for rty in inst.params.iter().chain([&inst.ret]) {
+                for rty in inst.params.iter().chain([&inst.ret]).chain(&inst.self_rty) {
                     let filled = rty.fill(&fill);
                     self.layouts.implied(&mut self.g, &filled, &mut facts);
                 }
                 for (sup, sub) in facts {
                     self.g.outlives(sup, sub);
+                }
+                for c in chosen {
+                    if let Some(given) = unify.bindings.get(&Key::Param(*def, c.param)) {
+                        self.chosen_impl(c, given);
+                    }
                 }
             }
             Callee::Value(op) => match self.operand(op) {

@@ -165,3 +165,114 @@ fn calls_keep_what_their_signatures_say() {
         &["`c.get()`: `*c` can't be borrowed as mutable more than once at a time"],
     );
 }
+
+#[test]
+fn what_a_closure_needs_is_proven_where_it_is_made() {
+    // B4.8: storing one capture in another needs the first to outlive
+    // the second, which the creator must know.
+    rejects(
+        "proc f(out: &mut Vec(&i64), y: &i64) { let g = proc [out, y] || { out.push(y) }; }",
+        &[
+            "`proc [out, y] || { out.push(y) }`: lifetime may not live long enough: `'3` must outlive `'2`",
+        ],
+    );
+    rejects(
+        "proc f(out: &mut &i64, y: &i64) { let g = proc [out, y] || { *out = y; }; }",
+        &[
+            "`proc [out, y] || { *out = y; }`: lifetime may not live long enough: `'3` must outlive `'2`",
+        ],
+    );
+    // B4.8: each region of a capture is its own, so only the one stored
+    // into is needed.
+    accepts(
+        "proc f['a](out: &mut Vec(&'a i64), y: &'a i64) { let g = proc [out, y] || { out.push(y) }; g(); }",
+    );
+    accepts(
+        "proc f(y: &i64) { let mut out = Vec::new(); let g = proc [&mut out, y] || { out.push(y) }; g(); }",
+    );
+}
+
+/// A trait whose method relates nothing, and a type to implement it for.
+const PICK: &str = "const Pick = trait { fn pick['a, 'b](x: &'a i64, y: &'b i64) -> &'a i64; };\n\
+                    fn Unit() -> type { record { n: i64 } }\n";
+
+#[test]
+fn an_impl_method_knows_only_what_its_trait_gives() {
+    // B4.6, #84591: a fact the trait's method doesn't give can't be
+    // assumed, or a call through the trait would never prove it.
+    rejects(
+        &format!(
+            "{PICK}impl Pick for Unit() {{ fn pick['a, 'b: 'a](x: &'a i64, y: &'b i64) -> &'a i64 {{ y }} }}"
+        ),
+        &[
+            "`fn pick['a, 'b: 'a](x: &'a i64, y: &'b i64) -> &'a i64 { y }`: this `impl`'s method assumes `'b` outlives `'a`, which its trait's method doesn't give",
+        ],
+    );
+    // B4.6: what the trait's method gives, written or implied, is known.
+    accepts(
+        "const Pick = trait { fn pick['a, 'b: 'a](x: &'a i64, y: &'b i64) -> &'a i64; };\n\
+         fn Unit() -> type { record { n: i64 } }\n\
+         impl Pick for Unit() { fn pick['a, 'b: 'a](x: &'a i64, y: &'b i64) -> &'a i64 { y } }",
+    );
+    accepts(
+        "const Inner = trait { fn inner['a, 'b](x: &'a &'b i64) -> &'a i64; };\n\
+         fn Unit() -> type { record { n: i64 } }\n\
+         impl Inner for Unit() { fn inner['a, 'b](x: &'a &'b i64) -> &'a i64 { *x } }",
+    );
+}
+
+/// An `impl` that applies only where `'b: 'a`, and a routine that uses it
+/// through a bound.
+const FLUSH: &str = "fn Pair('a, 'b) -> type { record { out: &'a mut Vec(&'a i64), val: &'b i64 } }\n\
+                     const Flush = trait { fn flush(self); };\n\
+                     impl['a, 'b: 'a] Flush for Pair('a, 'b) { fn flush(self) { self.out.push(self.val) } }\n\
+                     proc run[T: Flush](t: T) { t.flush() }\n";
+
+#[test]
+fn an_impl_chosen_through_a_bound_proves_its_header() {
+    // B4.6: `Pair('l, 's)` meets `Flush` only where `'s: 'l`.
+    rejects(
+        &format!(
+            "{FLUSH}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; run(p) }}"
+        ),
+        &["`run(p)`: lifetime may not live long enough: `'s` must outlive `'l`"],
+    );
+    accepts(&format!(
+        "{FLUSH}proc good['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; run(p) }}"
+    ));
+}
+
+/// `Wrap(T)` implements `Flush` where `T` does.
+const WRAP: &str = "fn Wrap(const T: type) -> type { record { inner: T } }\n\
+                    impl[T: Flush] Flush for Wrap(T) { fn flush(self) { self.inner.flush() } }\n";
+
+#[test]
+fn an_impl_inside_an_impl_proves_its_header_too() {
+    // B4.6: `Wrap(Pair('l, 's))` meets `Flush` through `Pair('l, 's)`'s
+    // `impl`, which needs `'s: 'l`.
+    rejects(
+        &format!(
+            "{FLUSH}{WRAP}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; let w: Wrap(Pair('l, 's)) = .{{ inner: p }}; run(w) }}"
+        ),
+        &["`run(w)`: lifetime may not live long enough: `'s` must outlive `'l`"],
+    );
+    accepts(&format!(
+        "{FLUSH}{WRAP}proc good['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; let w: Wrap(Pair('l, 's)) = .{{ inner: p }}; run(w) }}"
+    ));
+}
+
+#[test]
+fn a_generic_routine_made_a_value_proves_the_impls_it_was_given() {
+    // B4.5, B4.6: `run` made a value fixes `T` to `Pair('l, 's)`, whose
+    // `impl` needs `'s: 'l`.
+    rejects(
+        &format!(
+            "{FLUSH}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; let f = run; f(p) }}"
+        ),
+        &["`run`: lifetime may not live long enough: `'s` must outlive `'l`"],
+    );
+    // B4.6: and only that: `T`'s two lifetimes stay two.
+    accepts(&format!(
+        "{FLUSH}proc good['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; let f = run; f(p) }}"
+    ));
+}

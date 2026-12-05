@@ -95,11 +95,23 @@ fn checked(analysis: &Analysis) -> Result<(), BuildError> {
 fn build_here(program: &Program, analysis: &Analysis, only: Option<FileId>) -> Mir {
     let mut mir = build::build_all(program, analysis, only);
     let destructors = borrows::Destructors::find(program, analysis);
-    for index in 0..mir.bodies.len() {
-        let body = &mut mir.bodies[index];
+    for body in &mut mir.bodies {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
-        borrows::check(program, analysis, &destructors, body, &mut mir.errors);
+    }
+    // A closure's body comes after the body it is written in; it is
+    // checked first, so what it needs is proven where it is made (B4.8).
+    let mut closures = borrows::Closures::find(program, analysis, &mir.bodies);
+    for (index, body) in mir.bodies.iter().enumerate().rev() {
+        let id = BodyId(index as u32);
+        borrows::check(
+            program,
+            analysis,
+            &destructors,
+            (id, body),
+            &mut closures,
+            &mut mir.errors,
+        );
     }
     mir.errors
         .sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));

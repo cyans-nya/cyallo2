@@ -182,11 +182,51 @@ impl RTy {
         }
     }
 
+    /// The key of each hole, in order.
+    pub fn holes(&self) -> Vec<Option<Key>> {
+        let mut out = Vec::new();
+        self.holes_into(&mut out);
+        out
+    }
+
+    fn holes_into(&self, out: &mut Vec<Option<Key>>) {
+        match self {
+            Self::Hole(k) => out.push(*k),
+            Self::None | Self::Opaque(_) | Self::Lifetime(_) => {}
+            Self::Ref { inner, .. } => inner.holes_into(out),
+            Self::Node { parts, .. } => parts.iter().for_each(|(_, p)| p.holes_into(out)),
+            Self::Routine(r) => {
+                r.params.iter().for_each(|p| p.holes_into(out));
+                r.ret.holes_into(out);
+            }
+        }
+    }
+
     /// The same layout with each hole replaced by `f`'s.
     pub fn fill(&self, f: &impl Fn(Option<Key>) -> RTy) -> Self {
+        self.rewrite(&|r| match r {
+            Self::Hole(k) => Some(f(*k)),
+            _ => None,
+        })
+    }
+
+    /// The same layout with each opaque part of the variable `var`
+    /// replaced by `with`.
+    pub fn put(&self, var: Var, with: &RTy) -> Self {
+        self.rewrite(&|r| match r {
+            Self::Opaque(v) if *v == var => Some(with.clone()),
+            _ => None,
+        })
+    }
+
+    /// The same layout with each part `f` gives a replacement for
+    /// replaced, outermost first.
+    fn rewrite(&self, f: &impl Fn(&RTy) -> Option<RTy>) -> Self {
+        if let Some(r) = f(self) {
+            return r;
+        }
         match self {
-            Self::Hole(k) => f(*k),
-            Self::None | Self::Opaque(_) | Self::Lifetime(_) => self.clone(),
+            Self::Hole(_) | Self::None | Self::Opaque(_) | Self::Lifetime(_) => self.clone(),
             Self::Ref {
                 region,
                 mutable,
@@ -194,16 +234,16 @@ impl RTy {
             } => Self::Ref {
                 region: *region,
                 mutable: *mutable,
-                inner: Box::new(inner.fill(f)),
+                inner: Box::new(inner.rewrite(f)),
             },
             Self::Node { head, parts } => Self::Node {
                 head: *head,
-                parts: parts.iter().map(|(v, p)| (*v, p.fill(f))).collect(),
+                parts: parts.iter().map(|(v, p)| (*v, p.rewrite(f))).collect(),
             },
             Self::Routine(r) => Self::Routine(Box::new(RoutineRTy {
                 capture: r.capture,
-                params: r.params.iter().map(|p| p.fill(f)).collect(),
-                ret: r.ret.fill(f),
+                params: r.params.iter().map(|p| p.rewrite(f)).collect(),
+                ret: r.ret.rewrite(f),
                 loose: r.loose.clone(),
             })),
         }
