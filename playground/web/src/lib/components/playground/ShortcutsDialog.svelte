@@ -1,37 +1,106 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { Keyboard, X } from '@lucide/svelte'
+  import {
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    Command,
+    CornerDownLeft,
+    Keyboard,
+    X,
+  } from '@lucide/svelte'
 
   let { open = $bindable(false) }: { open?: boolean } = $props()
 
   let dialogEl: HTMLDialogElement | null = null
 
-  const GROUPS = [
+  type KeyIcon = 'command' | 'enter' | 'up' | 'down' | 'left' | 'right'
+  type KeyToken =
+    | { kind: 'icon'; icon: KeyIcon; label: string }
+    | { kind: 'text'; text: string }
+    | { kind: 'sep'; text: '+' | '/' }
+
+  interface ShortcutItem {
+    label: string
+    tokens: readonly KeyToken[]
+  }
+
+  const GROUPS: readonly { title: string; items: readonly ShortcutItem[] }[] = [
     {
       title: 'Execution & Workspace',
       items: [
-        { keys: ['⌘ / Ctrl', 'Enter'], label: 'Run main (File mode)' },
-        { keys: ['?'], label: 'Open keyboard shortcuts' },
+        {
+          label: 'Run main (File mode)',
+          tokens: [
+            { kind: 'icon', icon: 'command', label: 'Command' },
+            { kind: 'sep', text: '/' },
+            { kind: 'text', text: 'Ctrl' },
+            { kind: 'sep', text: '+' },
+            { kind: 'icon', icon: 'enter', label: 'Enter' },
+          ],
+        },
+        {
+          label: 'Open keyboard shortcuts',
+          tokens: [{ kind: 'text', text: '?' }],
+        },
       ],
     },
     {
       title: 'Editor',
       items: [
-        { keys: ['F8'], label: 'Jump to next problem' },
-        { keys: ['Shift', 'F8'], label: 'Jump to previous problem' },
-        { keys: ['Tab'], label: 'Indent selection' },
+        {
+          label: 'Jump to next problem',
+          tokens: [{ kind: 'text', text: 'F8' }],
+        },
+        {
+          label: 'Jump to previous problem',
+          tokens: [
+            { kind: 'text', text: 'Shift' },
+            { kind: 'sep', text: '+' },
+            { kind: 'text', text: 'F8' },
+          ],
+        },
+        {
+          label: 'Indent selection',
+          tokens: [{ kind: 'text', text: 'Tab' }],
+        },
       ],
     },
     {
       title: 'Inspector Panes',
       items: [
-        { keys: ['↑', '↓'], label: 'Move between rows' },
-        { keys: ['Home', 'End'], label: 'First / last row' },
-        { keys: ['Enter'], label: 'Select row range in editor' },
-        { keys: ['←', '→'], label: 'Fold / unfold tree node (or jump to AIR def)' },
+        {
+          label: 'Move between rows',
+          tokens: [
+            { kind: 'icon', icon: 'up', label: 'Up arrow' },
+            { kind: 'sep', text: '/' },
+            { kind: 'icon', icon: 'down', label: 'Down arrow' },
+          ],
+        },
+        {
+          label: 'First / last row',
+          tokens: [
+            { kind: 'text', text: 'Home' },
+            { kind: 'sep', text: '/' },
+            { kind: 'text', text: 'End' },
+          ],
+        },
+        {
+          label: 'Select row range in editor',
+          tokens: [{ kind: 'icon', icon: 'enter', label: 'Enter' }],
+        },
+        {
+          label: 'Fold / unfold tree node (or jump to AIR def)',
+          tokens: [
+            { kind: 'icon', icon: 'left', label: 'Left arrow' },
+            { kind: 'sep', text: '/' },
+            { kind: 'icon', icon: 'right', label: 'Right arrow' },
+          ],
+        },
       ],
     },
-  ] as const
+  ]
 
   $effect(() => {
     if (!dialogEl) return
@@ -90,7 +159,7 @@
 >
   <div class="bg-surface flex items-center gap-2 border-b px-4 py-3">
     <Keyboard class="text-muted-foreground size-4 shrink-0" />
-    <h1 id="shortcuts-dialog-title" class="text-sm font-semibold tracking-tight">Keyboard shortcuts</h1>
+    <h1 id="shortcuts-dialog-title" class="cy-label text-sm font-semibold tracking-tight">Keyboard shortcuts</h1>
     <form method="dialog" class="ml-auto">
       <button
         type="submit"
@@ -106,15 +175,34 @@
   <div class="divide-y px-4 py-1">
     {#each GROUPS as group (group.title)}
       <section class="py-3">
-        <h2 class="text-muted-foreground mb-2 text-[11px] font-medium tracking-wider uppercase">{group.title}</h2>
-        <ul class="space-y-2">
+        <h2 class="text-muted-foreground mb-2.5 text-[11px] font-medium tracking-wider uppercase">{group.title}</h2>
+        <ul class="space-y-2.5">
           {#each group.items as item (item.label)}
             <li class="flex items-center justify-between gap-4 text-xs">
-              <span class="text-foreground">{item.label}</span>
+              <span class="cy-label text-foreground">{item.label}</span>
               <span class="flex shrink-0 items-center gap-1">
-                {#each item.keys as k, i (k)}
-                  {#if i > 0}<span class="text-muted-foreground text-[10px]">+</span>{/if}
-                  <kbd class="cy-kbd">{k}</kbd>
+                {#each item.tokens as tok, i (i)}
+                  {#if tok.kind === 'sep'}
+                    <span class="cy-label text-muted-foreground px-0.5 text-[11px]">{tok.text}</span>
+                  {:else if tok.kind === 'icon'}
+                    <kbd class="cy-kbd cy-kbd-icon" aria-label={tok.label} title={tok.label}>
+                      {#if tok.icon === 'command'}
+                        <Command class="size-3 shrink-0 stroke-[2]" />
+                      {:else if tok.icon === 'enter'}
+                        <CornerDownLeft class="size-3 shrink-0 stroke-[2]" />
+                      {:else if tok.icon === 'up'}
+                        <ArrowUp class="size-3 shrink-0 stroke-[2]" />
+                      {:else if tok.icon === 'down'}
+                        <ArrowDown class="size-3 shrink-0 stroke-[2]" />
+                      {:else if tok.icon === 'left'}
+                        <ArrowLeft class="size-3 shrink-0 stroke-[2]" />
+                      {:else}
+                        <ArrowRight class="size-3 shrink-0 stroke-[2]" />
+                      {/if}
+                    </kbd>
+                  {:else}
+                    <kbd class="cy-kbd"><span class="cy-label">{tok.text}</span></kbd>
+                  {/if}
                 {/each}
               </span>
             </li>
