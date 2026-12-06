@@ -36,9 +36,11 @@ version = "0.1.0"
 dependencies = [
  "cyallo-air",
  "cyallo-bytecode",
+ "cyallo-hir",
  "cyallo-interp",
  "cyallo-lexer",
  "cyallo-mir",
+ "dashu-int",
  "rustc-hash",
 ]
 

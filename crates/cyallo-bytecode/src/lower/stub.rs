@@ -70,15 +70,21 @@ pub(super) fn lower_stub(
     stub(&instance.name, call, returns, params).map_err(fail)
 }
 
-/// Lowers `helper`, a stub of one of `core::Int`'s intrinsics that no
-/// routine declares (Q44.7).
+/// Lowers `helper`, a stub of one of `core::Int`'s intrinsics (Q44.7) or
+/// of the host's routines for type values (Q44.8), which no routine
+/// declares.
 pub(super) fn lower_helper(
     driver: &mut Driver<'_>,
     instance: &Instance,
     helper: IntrinsicStub,
 ) -> Result<Function, Failure> {
-    let k = driver.intrinsics.index(helper.path.to_owned());
-    let call = (Op::BrCallIntr, Arg::Intrinsic(k));
+    let call = if helper.host {
+        let k = driver.runtime.index(helper.path.to_owned());
+        (Op::BrCallRt, Arg::Runtime(k))
+    } else {
+        let k = driver.intrinsics.index(helper.path.to_owned());
+        (Op::BrCallIntr, Arg::Intrinsic(k))
+    };
     let (returns, params) = (helper.returns as usize, helper.params as usize);
     let span = driver
         .types

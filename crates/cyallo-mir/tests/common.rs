@@ -1,6 +1,7 @@
 //! Loading a program and building its MIR, for the tests.
 
-use cyallo_air::{Analysis, MemoryLoader, Options, Program, analyze, load_with_core};
+use cyallo_air::{Analysis, MemoryLoader, Options, Program, load_with_core};
+use cyallo_eval::analyze;
 use cyallo_mir::{Mir, build};
 
 /// Loads `source` as `main.ya` with `core`, analyses it and builds MIR.

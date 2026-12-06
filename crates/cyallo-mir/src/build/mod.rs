@@ -56,7 +56,7 @@ pub(crate) fn build_all(program: &Program, analysis: AnalysisRef<'_>, only: Opti
             continue;
         }
         for item in source.hir.item_ids() {
-            build_item(program, analysis, &mut mir, DefId { file, item });
+            build_item(program, analysis, &mut mir, DefId { file, item }, false);
         }
     }
     mir
@@ -71,17 +71,19 @@ pub(crate) fn build_item(
     analysis: AnalysisRef<'_>,
     mir: &mut Mir,
     def: DefId,
+    checking: bool,
 ) -> bool {
     let file = def.file;
     let node = program.file(file).hir.item(def.item);
     match node.kind {
         ItemKind::Routine(routine) => {
+            // A type-building `fn` runs only while checking (Q44.8).
             let builds_type = analysis
                 .types
                 .routines
                 .get(&def)
                 .is_none_or(|s| s.builds_type);
-            let (Some(body), false) = (routine.body, builds_type) else {
+            let (Some(body), false) = (routine.body, builds_type && !checking) else {
                 return false;
             };
             let cx = Cx::new(program, analysis, file);
@@ -92,7 +94,9 @@ pub(crate) fn build_item(
         }
         ItemKind::Const {
             value: Some(value), ..
-        } if analysis.types.consts.get(&def) == Some(&ConstClass::Value) => {
+        } if analysis.types.consts.get(&def) == Some(&ConstClass::Value)
+            || (checking && analysis.types.consts.get(&def) == Some(&ConstClass::Computed)) =>
+        {
             let cx = Cx::new(program, analysis, file);
             let mut b = Builder::new(cx, mir, BodyOwner::Const(def), node.span);
             b.const_value(value);
@@ -101,6 +105,22 @@ pub(crate) fn build_item(
         }
         _ => false,
     }
+}
+
+/// Builds the body of `expr`, written in a type in the item `owner`, into
+/// `mir`, as a `const` of its own run while checking (Q44.8).
+pub(crate) fn build_anon(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    mir: &mut Mir,
+    owner: DefId,
+    expr: ExprId,
+) {
+    let cx = Cx::new(program, analysis, owner.file);
+    let span = cx.hir.expr(expr).span;
+    let mut b = Builder::new(cx, mir, BodyOwner::Anon { owner, expr }, span);
+    b.const_value(expr);
+    b.finish();
 }
 
 /// What every part of building one body reads.

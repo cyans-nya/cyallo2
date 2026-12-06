@@ -1152,8 +1152,8 @@ impl fmt::Display for AirError {
             ),
             Self::EvalMemory { .. } => write!(
                 f,
-                "evaluating this while checking builds more than {} values",
-                crate::types::MAX_VALUES
+                "evaluating this while checking takes more than {} bytes of memory",
+                crate::types::comptime::EVAL_AREA_BYTES
             ),
             Self::HiddenConversion { field, ty, .. } => write!(
                 f,

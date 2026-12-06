@@ -86,9 +86,10 @@ pub(crate) struct Cx<'m> {
     pub(crate) work: u64,
     /// Q17.5's fuel, when the run counts as checking does.
     fuel: Option<Fuel>,
-    /// Where the last trap an instruction raised was: the function and
-    /// the instruction's offset in its code.
-    pub(crate) trapped_at: Option<(u32, u32)>,
+    /// Where the last trap an instruction raised was, innermost first:
+    /// the function and the instruction's offset in its code, then each
+    /// waiting caller and the offset of its call.
+    pub(crate) trapped_at: Vec<(u32, u32)>,
 }
 
 /// What code run while checking may do (Q17.5): units of fuel, one per
@@ -189,7 +190,7 @@ impl<'m> Cx<'m> {
             interrupts: 0,
             work: 0,
             fuel: limits.fuel,
-            trapped_at: None,
+            trapped_at: Vec::new(),
         }
     }
 
@@ -504,8 +505,17 @@ impl<'m> Cx<'m> {
     /// Notes that the instruction at `at`, in the running function, trapped.
     #[cold]
     pub(crate) fn note_trap(&mut self, at: Ip) {
-        let offset = at.addr().wrapping_sub(self.function.code.as_ptr().addr());
-        self.trapped_at = Some((self.current, u32::try_from(offset).unwrap_or(u32::MAX)));
+        let offset_at = at.addr().wrapping_sub(self.function.code.as_ptr().addr());
+        let offset = |at: usize| u32::try_from(at).unwrap_or(u32::MAX);
+        self.trapped_at = std::iter::once((self.current, offset(offset_at)))
+            .chain(
+                self.frames
+                    .iter()
+                    .rev()
+                    // The call is the instruction before where it goes on.
+                    .map(|f| (f.function, offset(f.ret.saturating_sub(1)))),
+            )
+            .collect();
     }
 
     /// Charges one unit of fuel for a call or a back edge, and checks how

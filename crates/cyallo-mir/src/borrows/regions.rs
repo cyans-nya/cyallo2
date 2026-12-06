@@ -387,7 +387,7 @@ impl Builder<'_, '_, '_> {
                     }
                 }
             }
-            BodyOwner::Const(_) => {
+            BodyOwner::Const(_) | BodyOwner::Anon { .. } => {
                 let ret = self.local_layout(body.locals[0].ty);
                 let vars = ret.vars();
                 let b = self.body_var;

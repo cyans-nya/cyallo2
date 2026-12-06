@@ -34,6 +34,7 @@ mod ty;
 
 use cyallo_air::program::FileId;
 use cyallo_air::{AnalysisRef, DefId, Program};
+use cyallo_hir::ExprId;
 
 pub use error::{Access, Behind, BuildError, Change, LoanKind, MirError, RegionName};
 pub use mir::{Body, BodyId, BodyOwner};
@@ -104,8 +105,34 @@ pub fn build_for_checking(
 ) -> std::ops::Range<usize> {
     let start = mir.bodies.len();
     for &def in defs {
-        build::build_item(program, analysis, mir, def);
+        build::build_item(program, analysis, mir, def, true);
     }
+    finish_for_checking(program, analysis, mir, start)
+}
+
+/// Builds the body of `expr`, written in a type in the item `owner`, onto
+/// `mir`, as a `const` of its own run while checking (Q44.8), as
+/// [`build_for_checking`] builds an item's.
+pub fn build_anon_for_checking(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    mir: &mut Mir,
+    owner: DefId,
+    expr: ExprId,
+) -> std::ops::Range<usize> {
+    let start = mir.bodies.len();
+    build::build_anon(program, analysis, mir, owner, expr);
+    finish_for_checking(program, analysis, mir, start)
+}
+
+/// Checks moves in and elaborates the drops of the bodies built from
+/// `start` on, for code run while checking.
+fn finish_for_checking(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    mir: &mut Mir,
+    start: usize,
+) -> std::ops::Range<usize> {
     let end = mir.bodies.len();
     for body in &mut mir.bodies[start..end] {
         moves::check(program, analysis, body, &mut mir.errors);

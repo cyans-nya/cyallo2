@@ -147,7 +147,7 @@ impl Index {
             .enumerate()
             .filter_map(|(i, b)| match b.owner {
                 BodyOwner::Routine(def) | BodyOwner::Const(def) => Some((def, i)),
-                BodyOwner::Closure { .. } => None,
+                BodyOwner::Closure { .. } | BodyOwner::Anon { .. } => None,
             })
             .collect();
         let mut trait_of = HashMap::new();

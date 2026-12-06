@@ -6,8 +6,9 @@ use cyallo_air::lang::ALL;
 use cyallo_air::resolve::item_name;
 use cyallo_air::{
     Analysis, Analyzer, ComponentId, DefId, FileId, Local, MemoryLoader, Options, Program,
-    RequireError, Required, Res, analyze, load_with_core,
+    RequireError, Required, Res, load_with_core,
 };
+use cyallo_eval::analyze;
 
 /// Loads `files` (the first is the entry) with `core`, and analyses it.
 fn check(files: &[(&str, &str)]) -> (Program, ComponentId, Analysis) {

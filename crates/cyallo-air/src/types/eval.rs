@@ -24,7 +24,7 @@
 //! with fuel as a backstop.
 //!
 //! A body that runs statements or branches, such as an `if` on a known
-//! argument, is run by the value evaluator ([`super::value`]).
+//! argument, is checked and run as bytecode ([`super::comptime`], Q44.8).
 
 use cyallo_hir::hir::{ExprKind, ItemKind, ParamKind, ShapeKind, TypeKind};
 use cyallo_lexer::{Span, Symbol};
@@ -162,6 +162,35 @@ impl Builder<'_> {
         }
     }
 
+    /// True if the body of the type-building `fn` `def` computes: it runs
+    /// statements or branches, so a call of it is run, not substituted
+    /// (Q44.8).
+    pub(super) fn computes(&self, def: DefId) -> bool {
+        let file = def.file;
+        let ItemKind::Routine(routine) = self.hir(file).item(def.item).kind else {
+            return false;
+        };
+        let Some(body) = routine.body else {
+            return false;
+        };
+        let ExprKind::Block { stmts, tail, .. } = self.hir(file).expr(body).kind else {
+            return false;
+        };
+        if !stmts.is_empty() {
+            return true;
+        }
+        tail.is_some_and(|tail| {
+            !matches!(
+                self.hir(file).expr(tail).kind,
+                ExprKind::Type(_)
+                    | ExprKind::Path(_)
+                    | ExprKind::Call { .. }
+                    | ExprKind::Tuple(_)
+                    | ExprKind::Lit(_)
+            )
+        })
+    }
+
     /// Expands one call of the type-building `fn` `def`.
     pub(super) fn expand(&mut self, def: DefId, args: &[TyArg]) -> Expansion {
         let file = def.file;
@@ -229,37 +258,41 @@ impl Builder<'_> {
         }
     }
 
-    /// Expands a call by running its body with the value evaluator. A body
+    /// Expands a call by running its body as bytecode (Q44.8). A body
     /// that ends with a record, object, view or enum it writes makes a new
-    /// type; any other type it gives is an alias. Where the body needs a
-    /// generic argument's value, or runs what evaluation can't, the call
-    /// stays as written.
+    /// type; any other type it gives is an alias. Where the body decides
+    /// something about a generic parameter, or a value argument isn't
+    /// known, the call stays as written.
     fn expand_by_running(&mut self, def: DefId, args: &[TyArg]) -> Expansion {
-        match self.run_type_fn(def, args) {
-            Some(super::Value::Type(ty)) => match self.table.kind(ty) {
-                TyKind::Shape { kind, .. } => Expansion::Nominal {
-                    kind: match kind {
-                        ShapeKind::Record => NominalKind::Record,
-                        ShapeKind::Object => NominalKind::Object,
-                        ShapeKind::Dynamic => NominalKind::Dynamic,
-                    },
-                    body: ty,
-                },
-                TyKind::Enum(_) => Expansion::Nominal {
-                    kind: NominalKind::Enum,
-                    body: ty,
-                },
-                _ => Expansion::Alias(ty),
-            },
-            Some(_) => {
-                let span = match self.hir(def.file).item(def.item).kind {
-                    ItemKind::Routine(r) => r.name.span,
-                    _ => Span { start: 0, end: 0 },
-                };
-                self.not_type(def, def.file, span);
-                Expansion::Stuck
+        let ty = match self.run_type_fn(def, args) {
+            super::comptime::Outcome::Value(super::Value::Type(ty)) => ty,
+            super::comptime::Outcome::Built(template) => {
+                let subst = Subst::new(self, def, args);
+                self.subst(&subst, template)
             }
-            None => Expansion::Stuck,
+            super::comptime::Outcome::Value(_) => {
+                let span = self.routine_name_span(def);
+                self.not_type(def, def.file, span);
+                return Expansion::Stuck;
+            }
+            super::comptime::Outcome::Stuck | super::comptime::Outcome::None => {
+                return Expansion::Stuck;
+            }
+        };
+        match self.table.kind(ty) {
+            TyKind::Shape { kind, .. } => Expansion::Nominal {
+                kind: match kind {
+                    ShapeKind::Record => NominalKind::Record,
+                    ShapeKind::Object => NominalKind::Object,
+                    ShapeKind::Dynamic => NominalKind::Dynamic,
+                },
+                body: ty,
+            },
+            TyKind::Enum(_) => Expansion::Nominal {
+                kind: NominalKind::Enum,
+                body: ty,
+            },
+            _ => Expansion::Alias(ty),
         }
     }
 
@@ -426,7 +459,7 @@ impl Subst {
 /// The types directly inside a type, not through calls' arguments, in
 /// order. An iterator over the type's own lists, so walking a type
 /// allocates nothing.
-pub(super) fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
+pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
     // Each kind keeps its children in at most these places; the others
     // stay empty.
     let mut ids: &[TyId] = &[];

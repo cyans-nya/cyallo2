@@ -7,3 +7,6 @@ edition = "2024"
 cyallo-air = { path = "../cyallo-air" }
 cyallo-hir = { path = "../cyallo-hir" }
 cyallo-lexer = { path = "../cyallo-lexer" }
+
+[dev-dependencies]
+cyallo-eval = { path = "../cyallo-eval" }

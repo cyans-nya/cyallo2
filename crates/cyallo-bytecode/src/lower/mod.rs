@@ -67,6 +67,7 @@ mod owned;
 mod place;
 mod stub;
 mod trace;
+pub mod type_value;
 mod vtable;
 
 use std::collections::HashMap;
@@ -80,7 +81,7 @@ use cyallo_mir::mir::BodyOwner;
 
 pub use cty::{CArg, CTy, Subst, Types};
 pub use gate::{Rejected, gate};
-pub use layout::{Scalar, Unlaid};
+pub use layout::{Scalar, TAG, Unlaid};
 pub use owned::Owned;
 
 use crate::encode::EncodeError;
@@ -97,6 +98,32 @@ pub struct Lowered {
     pub errors: Vec<LowerError>,
     /// The routine each function is an instance of.
     pub routines: Vec<DefId>,
+    /// The function each root given to [`lower_roots`] became, if it
+    /// lowered.
+    pub roots: Vec<Option<u32>>,
+}
+
+/// Where code run while checking starts (Q44).
+#[derive(Clone, Debug)]
+pub enum Root {
+    /// A routine with no generic parameters, or a `const` item.
+    Item(DefId),
+    /// A routine with its parameters filled: a type-building `fn` run on
+    /// a call's arguments (Q44.8).
+    Instance {
+        /// The routine.
+        def: DefId,
+        /// What fills its parameters.
+        subst: Subst,
+    },
+    /// The MIR body at index `body`, an expression written in a type in
+    /// the item `owner` (Q44.8).
+    Body {
+        /// The item it is written in.
+        owner: DefId,
+        /// Its index in the MIR.
+        body: usize,
+    },
 }
 
 /// An instance that wasn't lowered.
@@ -190,6 +217,8 @@ type Key = (
     Option<CTy>,
     Vec<((DefId, u32), CArg)>,
     Vec<((DefId, u32), u64)>,
+    // The MIR body, for a root that is a body of no routine's.
+    Option<usize>,
 );
 
 fn key(def: DefId, subst: &Subst) -> Key {
@@ -200,7 +229,7 @@ fn key(def: DefId, subst: &Subst) -> Key {
     consts.sort_by_key(|(k, _)| order(k));
     let mut values: Vec<_> = subst.values.iter().map(|(k, v)| (*k, *v)).collect();
     values.sort_by_key(|(k, _)| order(k));
-    (def, params, subst.self_ty.clone(), consts, values)
+    (def, params, subst.self_ty.clone(), consts, values, None)
 }
 
 /// One instance to lower.
@@ -234,6 +263,9 @@ pub(super) struct IntrinsicStub {
     pub(super) params: u32,
     /// How many registers its result takes.
     pub(super) returns: u32,
+    /// True if the host provides it, as a runtime routine, rather than
+    /// the VM.
+    pub(super) host: bool,
 }
 
 /// The instances found so far, each with its function's index.
@@ -335,6 +367,31 @@ impl Driver<'_> {
             key: key(def, &Subst::default()),
         });
         Ok(index)
+    }
+
+    /// The function of the MIR body `body`, written in `owner`, found or
+    /// added.
+    fn request_body(&mut self, owner: DefId, body: usize) -> Option<u32> {
+        let mut key = key(owner, &Subst::default());
+        key.5 = Some(body);
+        if self.bad.contains_key(&key) {
+            return None;
+        }
+        if let Some(&index) = self.keys.get(&key) {
+            return Some(index);
+        }
+        let name = format!("{}::{{anon}}", self.types.name(owner));
+        let index = ops::to_u32(self.instances.len());
+        self.keys.insert(key.clone(), index);
+        self.instances.push(Instance {
+            def: owner,
+            subst: Subst::default(),
+            body: Some(body),
+            helper: None,
+            name,
+            key,
+        });
+        Some(index)
     }
 
     /// The function of `def`'s instance for `subst`, found or added.
@@ -440,7 +497,7 @@ pub fn lower<'a>(
         checking: false,
     };
     let index = Index::new(types, mir);
-    let roots: Vec<(DefId, Subst)> = mir
+    let roots: Vec<Root> = mir
         .bodies
         .iter()
         .filter(|b| files.is_none_or(|fs| fs.contains(&b.file)))
@@ -457,7 +514,10 @@ pub fn lower<'a>(
                 .get(&def)
                 .is_some_and(|s| !s.builds_type)
         })
-        .map(|def| (def, root_subst(types, &index, def)))
+        .map(|def| Root::Instance {
+            def,
+            subst: root_subst(types, &index, def),
+        })
         .collect();
     Ok(lower_from(types, mir, &index, &roots))
 }
@@ -472,7 +532,7 @@ pub fn lower_roots(
     program: &Program,
     analysis: AnalysisRef<'_>,
     mir: &Mir,
-    roots: &[DefId],
+    roots: &[Root],
 ) -> Lowered {
     let types = Types {
         program,
@@ -480,16 +540,22 @@ pub fn lower_roots(
         checking: true,
     };
     let index = Index::new(types, mir);
-    let roots: Vec<(DefId, Subst)> = roots
+    let roots: Vec<Root> = roots
         .iter()
-        .map(|&def| (def, root_subst(types, &index, def)))
+        .map(|root| match root {
+            Root::Item(def) => Root::Instance {
+                def: *def,
+                subst: root_subst(types, &index, *def),
+            },
+            other => other.clone(),
+        })
         .collect();
     lower_from(types, mir, &index, &roots)
 }
 
 /// Lowers `roots` and every instance they call, dropping what fails until
 /// what is left lowers.
-fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[(DefId, Subst)]) -> Lowered {
+fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Lowered {
     let mut bad: HashMap<Key, LowerError> = HashMap::new();
     // Lowering one instance fails if one it calls did; drop what fails
     // until what is left lowers.
@@ -508,10 +574,15 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[(DefId, Subst
             vtables: vtable::Vtables::default(),
             helpers: HashMap::new(),
         };
-        for (def, subst) in roots {
-            // A root that failed before is reported already.
-            let _ = driver.request(*def, subst.clone());
-        }
+        // A root that failed before is reported already.
+        let root_functions: Vec<Option<u32>> = roots
+            .iter()
+            .map(|root| match root {
+                Root::Item(def) => driver.request(*def, Subst::default()).ok(),
+                Root::Instance { def, subst } => driver.request(*def, subst.clone()).ok(),
+                Root::Body { owner, body } => driver.request_body(*owner, *body),
+            })
+            .collect();
         let mut functions = Vec::new();
         let mut failed = Vec::new();
         let mut next = 0;
@@ -572,6 +643,7 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[(DefId, Subst
                 },
                 errors,
                 routines,
+                roots: root_functions,
             };
         }
         bad.extend(failed);

@@ -1,6 +1,7 @@
 //! Stage 3 of type checking: bodies, with methods and traits.
 
-use cyallo_air::{Analysis, MemoryLoader, Options, Program, analyze, load_with_core};
+use cyallo_air::{Analysis, MemoryLoader, Options, Program, load_with_core};
+use cyallo_eval::analyze;
 use cyallo_hir::hir::{BindingName, PatKind};
 
 /// Loads `source` as `main.ya` with `core`, and analyses it.
@@ -470,9 +471,9 @@ fn what_panics_while_checking_is_reported() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "`a + b`: evaluating this while checking panicked: attempt to add with overflow",
-            "`1 / (2 - 2)`: evaluating this while checking panicked: attempt to divide by zero",
-            "`[1, 2, 3][5]`: evaluating this while checking panicked: index out of bounds: the length is 3 but the index is 5",
+            "`a + b`: evaluating this while checking panicked: integer arithmetic overflowed",
+            "`1 / (2 - 2)`: evaluating this while checking panicked: an integer was divided by zero",
+            "`[1, 2, 3][5]`: evaluating this while checking panicked: an index was out of bounds",
             "`Deep`: evaluating this while checking nested calls more than 256 deep",
             "`Long`: evaluating this while checking took more than 100000 calls and loop iterations",
         ]
@@ -916,7 +917,7 @@ fn the_review_findings_stay_fixed() {
             "`t.each(proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
             "`Each::each(1, proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
             "`call_run(Handler{ run: proc [] |x| { log(x) } })`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
-            "`Huge`: evaluating this while checking builds more than 1048576 values",
+            "`Huge`: evaluating this while checking takes more than 8388608 bytes of memory",
         ]
     );
 }

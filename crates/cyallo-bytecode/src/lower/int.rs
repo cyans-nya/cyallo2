@@ -28,6 +28,7 @@ const fn binary(path: &'static str) -> IntrinsicStub {
         path,
         params: 2,
         returns: 1,
+        host: false,
     }
 }
 
@@ -37,6 +38,7 @@ const fn unary(path: &'static str) -> IntrinsicStub {
         path,
         params: 1,
         returns: 1,
+        host: false,
     }
 }
 
@@ -64,7 +66,7 @@ impl BodyLowerer<'_, '_> {
     /// Calls `helper` on `args`, each an `Int` or a fixed-width integer as
     /// `like` lays it out, in a window at the start of the region; gives
     /// the window, where its result is.
-    fn int_call(
+    pub(super) fn int_call(
         &mut self,
         helper: IntrinsicStub,
         args: &[(&Operand, Scalar)],

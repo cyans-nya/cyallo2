@@ -67,6 +67,9 @@ pub enum CTy {
 pub enum CArg {
     /// A type.
     Ty(CTy),
+    /// A type AIR has, as a type-building `fn` run while checking is given
+    /// it (Q44.8): its value is a handle.
+    Type(TyId),
     /// A number, as `16` in `Buf(16)`.
     Value(u64),
     /// A lifetime, which lowering ignores.
@@ -220,6 +223,7 @@ impl<'a> Types<'a> {
                 .unwrap_or(CTy::Unknown),
             TyKind::ConstParam { def, index } => match subst.consts.get(&(*def, *index)) {
                 Some(CArg::Ty(t)) => t.clone(),
+                Some(CArg::Type(t)) => go(*t),
                 _ => CTy::Unknown,
             },
             TyKind::SelfTy => subst.self_ty.clone().unwrap_or(CTy::Unknown),
@@ -609,6 +613,7 @@ impl<'a> Types<'a> {
                     .filter_map(|a| match a {
                         CArg::Ty(t) => Some(self.show(t)),
                         CArg::Value(v) => Some(v.to_string()),
+                        CArg::Type(t) => Some(self.show(&self.concrete(*t, &Subst::default()))),
                         CArg::Region => None,
                     })
                     .collect();

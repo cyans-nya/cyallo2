@@ -250,6 +250,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 name = "cyallo-air"
 version = "0.1.0"
 dependencies = [
+ "cyallo-eval",
  "cyallo-hir",
  "cyallo-lexer",
  "cyallo-parser",
@@ -275,6 +276,7 @@ version = "0.1.0"
 dependencies = [
  "cyallo-air",
  "cyallo-bytecode",
+ "cyallo-hir",
  "cyallo-interp",
  "cyallo-lexer",
  "cyallo-mir",
@@ -347,6 +349,7 @@ name = "cyallo-mir"
 version = "0.1.0"
 dependencies = [
  "cyallo-air",
+ "cyallo-eval",
  "cyallo-hir",
  "cyallo-lexer",
 ]
