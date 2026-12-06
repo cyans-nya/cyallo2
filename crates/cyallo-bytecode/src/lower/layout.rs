@@ -234,6 +234,9 @@ impl Types<'_> {
             // a trait object its vtable's index.
             _ if is_fat_ref(ty) => out.extend(FAT_REF),
             _ if self.is_int(ty) => out.push(Scalar::Int),
+            _ if self.owned_words(ty).is_some() => {
+                out.extend_from_slice(self.owned_words(ty).unwrap_or_default());
+            }
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
                     for (_, field) in &fields {
@@ -324,6 +327,11 @@ impl Types<'_> {
             _ if self.is_int(ty) => Mem::scalar(Scalar::Int),
             _ if is_fat_ref(ty) => {
                 sequence(FAT_REF.map(Mem::scalar), &mut Vec::new()).ok_or_else(unlaid)?
+            }
+            _ if self.owned_words(ty).is_some() => {
+                let words = self.owned_words(ty).unwrap_or_default();
+                sequence(words.iter().map(|&w| Mem::scalar(w)), &mut Vec::new())
+                    .ok_or_else(unlaid)?
             }
             CTy::Tuple(items) => {
                 let mut fields = Vec::with_capacity(items.len());

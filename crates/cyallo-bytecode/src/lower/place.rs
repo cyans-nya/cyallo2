@@ -16,10 +16,10 @@ use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 
 use super::Unlowered;
 use super::body::BodyLowerer;
-use super::cty::{CArg, CTy};
+use super::cty::{CArg, CTy, Types};
 use super::layout::{FAT_REF, Mem, Scalar, TAG, is_fat_ref};
 use super::ops::{const_bits, literal, to_u32};
-use crate::encode::{Arg, Label};
+use crate::encode::{Arg, Assembler, Label};
 use crate::op::Op;
 
 /// Where a local lives.
@@ -332,18 +332,12 @@ impl<'a> BodyLowerer<'_, 'a> {
 
     /// `dst = memory[ptr + offset]`, a `scalar`.
     pub(super) fn load_scalar(&mut self, dst: u32, ptr: u32, offset: i64, scalar: Scalar) {
-        self.asm.emit(
-            load_op(scalar),
-            &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
-        );
+        load_scalar(&mut self.asm, dst, ptr, offset, scalar);
     }
 
     /// `memory[ptr + offset] = src`, a `scalar`.
     pub(super) fn store_scalar(&mut self, src: u32, ptr: u32, offset: i64, scalar: Scalar) {
-        self.asm.emit(
-            store_op(scalar),
-            &[Arg::Reg(ptr), Arg::Imm(offset), Arg::Reg(src)],
-        );
+        store_scalar(&mut self.asm, src, ptr, offset, scalar);
     }
 
     /// Moves a value of type `ty` between the registers from `reg` and
@@ -356,92 +350,13 @@ impl<'a> BodyLowerer<'_, 'a> {
         offset: i64,
         ty: &CTy,
     ) -> Result<(), Unlowered> {
-        let types = self.types;
-        let scalars = types.layout(ty).map_err(Unlowered::Type)?;
-        let scalar = |this: &mut Self, reg, offset, scalar| match dir {
-            Dir::Load => this.load_scalar(reg, ptr, offset, scalar),
-            Dir::Store => this.store_scalar(reg, ptr, offset, scalar),
-        };
-        match ty {
-            CTy::Prim(_)
-            | CTy::Ref { .. }
-            | CTy::Pointer {
-                kind: PointerKind::Rc,
-                ..
-            } => {
-                // One scalar, or a slice's address and length, a word each.
-                let mut at = offset;
-                for (r, s) in (reg..).zip(scalars) {
-                    scalar(self, r, at, s);
-                    at += imm(s.bytes());
-                }
-            }
-            CTy::Tuple(items) => {
-                for i in 0..to_u32(items.len()) {
-                    let (r, t) = types.element(ty, i).map_err(Unlowered::Type)?;
-                    let (m, _) = types.mem_element(ty, i).map_err(Unlowered::Type)?;
-                    self.transfer(dir, reg + to_u32(r), ptr, offset + imm(m), &t)?;
-                }
-            }
-            _ => match types.expand(ty) {
-                Some(CTy::Shape(_, fields)) => {
-                    for (name, _) in &fields {
-                        let (r, t) = types.field(ty, *name).map_err(Unlowered::Type)?;
-                        let (m, _) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
-                        self.transfer(dir, reg + to_u32(r), ptr, offset + imm(m), &t)?;
-                    }
-                }
-                Some(CTy::Enum(variants)) => {
-                    scalar(self, reg, offset, TAG);
-                    self.transfer_payload(dir, reg, ptr, offset, ty, &variants)?;
-                }
-                _ => return Err(Unlowered::Place),
-            },
-        }
-        Ok(())
-    }
-
-    /// Moves an enum's payload, its tag in `reg`, as its variant lays it
-    /// out: a `br.case` on the tag, to one arm per variant with a payload.
-    fn transfer_payload(
-        &mut self,
-        dir: Dir,
-        reg: u32,
-        ptr: u32,
-        offset: i64,
-        ty: &CTy,
-        variants: &[(cyallo_lexer::Symbol, Option<CTy>)],
-    ) -> Result<(), Unlowered> {
-        let types = self.types;
-        let mut arms = Vec::new();
-        for (index, (_, payload)) in variants.iter().enumerate() {
-            let Some(payload) = payload else { continue };
-            if !types.layout(payload).map_err(Unlowered::Type)?.is_empty() {
-                arms.push((to_u32(index), payload.clone()));
-            }
-        }
-        if arms.is_empty() {
-            return Ok(());
-        }
-        let end = self.asm.label();
-        let labels: Vec<Label> = arms.iter().map(|_| self.asm.label()).collect();
-        let cases = arms
-            .iter()
-            .zip(&labels)
-            .map(|(&(index, _), &label)| (u64::from(index), label))
-            .collect();
-        let table = self.asm.table(cases, end);
-        self.asm
-            .emit(Op::BrCase, &[Arg::Reg(reg), Arg::Table(table)]);
-        for ((index, payload), label) in arms.iter().zip(labels) {
-            self.asm.bind(label);
-            let (r, _) = types.payload(ty, *index).map_err(Unlowered::Type)?;
-            let (m, _) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
-            self.transfer(dir, reg + to_u32(r), ptr, offset + imm(m), payload)?;
-            self.asm.emit(Op::Br, &[Arg::Target(end)]);
-        }
-        self.asm.bind(end);
-        Ok(())
+        transfer(
+            &mut self.asm,
+            self.types,
+            Slot { reg, ptr, offset },
+            dir,
+            ty,
+        )
     }
 
     /// The registers an operand is in, loading a constant into scratch
@@ -537,7 +452,19 @@ impl<'a> BodyLowerer<'_, 'a> {
                 }
                 _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
             },
-            Constant::Param { .. } => Err(Unlowered::Rvalue("a value parameter")),
+            // A generic value, as `N` in `[N: usize]`, found from the
+            // length of an array passed.
+            Constant::Param {
+                def,
+                index,
+                generic: true,
+            } => match (self.subst.values.get(&(*def, *index)), dest.scalar()) {
+                (Some(&value), Some(_)) => {
+                    self.asm.load(dest.first, value);
+                    Ok(())
+                }
+                _ => Err(Unlowered::Rvalue("a value parameter")),
+            },
             Constant::ConstArg(..) => Err(Unlowered::Rvalue("a `const` argument here")),
             Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
             Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
@@ -845,4 +772,152 @@ impl<'a> BodyLowerer<'_, 'a> {
         }
         Ok(())
     }
+}
+
+/// Registers from `reg`, and memory at `ptr + offset`: the two ends of a
+/// [`transfer`].
+#[derive(Clone, Copy)]
+pub(super) struct Slot {
+    pub(super) reg: u32,
+    pub(super) ptr: u32,
+    pub(super) offset: i64,
+}
+
+/// `dst = memory[ptr + offset]`, a `scalar`.
+pub(super) fn load_scalar(asm: &mut Assembler, dst: u32, ptr: u32, offset: i64, scalar: Scalar) {
+    asm.emit(
+        load_op(scalar),
+        &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
+    );
+}
+
+/// `memory[ptr + offset] = src`, a `scalar`.
+pub(super) fn store_scalar(asm: &mut Assembler, src: u32, ptr: u32, offset: i64, scalar: Scalar) {
+    asm.emit(
+        store_op(scalar),
+        &[Arg::Reg(ptr), Arg::Imm(offset), Arg::Reg(src)],
+    );
+}
+
+/// Moves a value of type `ty` between the registers and the memory `at`
+/// names, one scalar at a time, an enum's payload as its variant lays it
+/// out. Code lowering writes itself, as `Vec`'s methods, moves values by
+/// the same rules as a body does.
+pub(super) fn transfer(
+    asm: &mut Assembler,
+    types: Types<'_>,
+    at: Slot,
+    dir: Dir,
+    ty: &CTy,
+) -> Result<(), Unlowered> {
+    let Slot { reg, ptr, offset } = at;
+    let scalars = types.layout(ty).map_err(Unlowered::Type)?;
+    let scalar = |asm: &mut Assembler, reg, offset, scalar| match dir {
+        Dir::Load => load_scalar(asm, reg, ptr, offset, scalar),
+        Dir::Store => store_scalar(asm, reg, ptr, offset, scalar),
+    };
+    let part = |asm: &mut Assembler, r: usize, m: u64, t: &CTy| {
+        let at = Slot {
+            reg: reg + to_u32(r),
+            ptr,
+            offset: offset + imm(m),
+        };
+        transfer(asm, types, at, dir, t)
+    };
+    match ty {
+        CTy::Prim(_)
+        | CTy::Ref { .. }
+        | CTy::Pointer {
+            kind: PointerKind::Rc,
+            ..
+        } => {
+            // One scalar, or a slice's address and length, a word each.
+            flat(asm, reg, offset, &scalars, scalar);
+        }
+        // A `Vec` or `Box` is words, as Rust's are.
+        _ if types.owned(ty).is_some() => flat(asm, reg, offset, &scalars, scalar),
+        CTy::Tuple(items) => {
+            for i in 0..to_u32(items.len()) {
+                let (r, t) = types.element(ty, i).map_err(Unlowered::Type)?;
+                let (m, _) = types.mem_element(ty, i).map_err(Unlowered::Type)?;
+                part(asm, r, m, &t)?;
+            }
+        }
+        _ => match types.expand(ty) {
+            Some(CTy::Shape(_, fields)) => {
+                for (name, _) in &fields {
+                    let (r, t) = types.field(ty, *name).map_err(Unlowered::Type)?;
+                    let (m, _) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
+                    part(asm, r, m, &t)?;
+                }
+            }
+            Some(CTy::Enum(variants)) => {
+                scalar(asm, reg, offset, TAG);
+                transfer_payload(asm, types, at, dir, ty, &variants)?;
+            }
+            _ => return Err(Unlowered::Place),
+        },
+    }
+    Ok(())
+}
+
+/// Moves `scalars`, laid one after another from `offset`.
+fn flat(
+    asm: &mut Assembler,
+    reg: u32,
+    offset: i64,
+    scalars: &[Scalar],
+    mut scalar: impl FnMut(&mut Assembler, u32, i64, Scalar),
+) {
+    let mut at = offset;
+    for (r, &s) in (reg..).zip(scalars) {
+        scalar(asm, r, at, s);
+        at += imm(s.bytes());
+    }
+}
+
+/// Moves an enum's payload, its tag in `at.reg`, as its variant lays it
+/// out: a `br.case` on the tag, to one arm per variant with a payload.
+fn transfer_payload(
+    asm: &mut Assembler,
+    types: Types<'_>,
+    at: Slot,
+    dir: Dir,
+    ty: &CTy,
+    variants: &[(cyallo_lexer::Symbol, Option<CTy>)],
+) -> Result<(), Unlowered> {
+    let Slot { reg, ptr, offset } = at;
+    let mut arms = Vec::new();
+    for (index, (_, payload)) in variants.iter().enumerate() {
+        let Some(payload) = payload else { continue };
+        if !types.layout(payload).map_err(Unlowered::Type)?.is_empty() {
+            arms.push((to_u32(index), payload.clone()));
+        }
+    }
+    if arms.is_empty() {
+        return Ok(());
+    }
+    let end = asm.label();
+    let labels: Vec<Label> = arms.iter().map(|_| asm.label()).collect();
+    let cases = arms
+        .iter()
+        .zip(&labels)
+        .map(|(&(index, _), &label)| (u64::from(index), label))
+        .collect();
+    let table = asm.table(cases, end);
+    asm.emit(Op::BrCase, &[Arg::Reg(reg), Arg::Table(table)]);
+    for ((index, payload), label) in arms.iter().zip(labels) {
+        asm.bind(label);
+        let (r, _) = types.payload(ty, *index).map_err(Unlowered::Type)?;
+        let (m, _) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
+        let part = Slot {
+            reg: reg + to_u32(r),
+            ptr,
+            offset: offset + imm(m),
+        };
+        transfer(asm, types, part, dir, payload)?;
+        asm.emit(Op::Br, &[Arg::Target(end)]);
+    }
+    asm.bind(end);
+    Ok(())
 }

@@ -1,5 +1,8 @@
 //! Cyallo programs, lowered from MIR to bytecode and run.
 
+#[path = "run/owned.rs"]
+mod owned;
+
 use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
 use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};

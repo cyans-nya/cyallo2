@@ -22,7 +22,9 @@ use cyallo_mir::mir::{Operand, Place};
 use super::body::{BodyLowerer, Failure, place_ty};
 use super::cty::{CTy, Subst, Types};
 use super::instance::Index;
+use super::layout::is_run;
 use super::ops::to_u32;
+use super::owned::{Owned, VEC_CAP, VEC_LEN, VEC_PTR};
 use super::place::{Dir, Loc, Regs};
 use super::{Driver, Helper, Instance, Unlowered};
 use crate::encode::{Arg, Assembler};
@@ -53,7 +55,11 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
     if depth > MAX_DROP_DEPTH {
         return true;
     }
-    if is_rc(ty) || types.is_int(ty) || index.has_impl(types, "Drop", ty) {
+    if is_rc(ty)
+        || types.is_int(ty)
+        || types.owned(ty).is_some()
+        || index.has_impl(types, "Drop", ty)
+    {
         return true;
     }
     let inner = |t: &CTy| needs_drop_at(types, index, t, depth + 1);
@@ -252,6 +258,9 @@ impl<'a> Glue<'_, 'a> {
             self.asm.emit(Op::IntRelease, &[Arg::Reg(T1)]);
             return Ok(());
         }
+        if let Some(owned) = types.owned(ty) {
+            return self.owned(&owned);
+        }
         if let Some((def, subst)) = self.driver.index.drop_impl(types, ty) {
             let function = self.driver.request(def, subst)?;
             self.asm
@@ -314,6 +323,82 @@ impl<'a> Glue<'_, 'a> {
         self.asm.emit(Op::HeapFree, &[Arg::Reg(T3)]);
         self.asm.bind(end);
         Ok(())
+    }
+
+    /// Drops what a `Box` or `Vec` holds, then frees its block. A `Vec`
+    /// that never allocated has no capacity, and frees nothing.
+    fn owned(&mut self, owned: &Owned) -> Result<(), Unlowered> {
+        match owned {
+            Owned::Box(held) => {
+                if matches!(held, CTy::Dyn(_)) {
+                    return Err(Unlowered::Rvalue("a `Box` of a trait object"));
+                }
+                self.load_word(T1, VEC_PTR);
+                // Text needs no drop; anything else may.
+                if !is_run(held)
+                    && let Some(f) = self.part(held)?
+                {
+                    self.asm
+                        .emit(Op::MoveReg, &[Arg::Reg(WINDOW), Arg::Reg(T1)]);
+                    self.call(f);
+                }
+                self.asm.emit(Op::HeapFree, &[Arg::Reg(T1)]);
+            }
+            Owned::Vec(item) => {
+                if let Some(f) = self.part(item)? {
+                    let stride = offset(self.types().mem(item).map_err(Unlowered::Type)?.size)?;
+                    self.each_item(f, stride);
+                }
+                let (free, done) = (self.asm.label(), self.asm.label());
+                self.load_word(T2, VEC_CAP);
+                self.asm.emit(Op::BrIf, &[Arg::Reg(T2), Arg::Target(free)]);
+                self.asm.emit(Op::Br, &[Arg::Target(done)]);
+                self.asm.bind(free);
+                self.load_word(T3, VEC_PTR);
+                self.asm.emit(Op::HeapFree, &[Arg::Reg(T3)]);
+                self.asm.bind(done);
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls `f` on each item of the `Vec` `r0` points to, first to last.
+    /// The block is on the heap, so its address is read afresh each time
+    /// from the `Vec`, which may be in the frame block.
+    fn each_item(&mut self, f: u32, stride: i64) {
+        let (top, body, end) = (self.asm.label(), self.asm.label(), self.asm.label());
+        self.asm.load(T1, 0);
+        self.asm.bind(top);
+        self.load_word(T2, VEC_LEN);
+        self.asm
+            .emit(Op::CmpLtU64, &[Arg::Reg(T3), Arg::Reg(T1), Arg::Reg(T2)]);
+        self.asm.emit(Op::BrIf, &[Arg::Reg(T3), Arg::Target(body)]);
+        self.asm.emit(Op::Br, &[Arg::Target(end)]);
+        self.asm.bind(body);
+        self.load_word(T2, VEC_PTR);
+        self.asm.emit(
+            Op::AddrStep,
+            &[
+                Arg::Reg(WINDOW),
+                Arg::Reg(T2),
+                Arg::Reg(T1),
+                Arg::Imm(stride),
+            ],
+        );
+        self.call(f);
+        self.asm.load(T2, 1);
+        self.asm
+            .emit(Op::MathAddU64, &[Arg::Reg(T1), Arg::Reg(T1), Arg::Reg(T2)]);
+        self.asm.emit(Op::BrLoop, &[Arg::Target(top)]);
+        self.asm.bind(end);
+    }
+
+    /// `dst = memory[r0 + offset]`, a word.
+    fn load_word(&mut self, dst: u32, offset: i64) {
+        self.asm.emit(
+            Op::MemLoadI64,
+            &[Arg::Reg(dst), Arg::Reg(VALUE), Arg::Imm(offset)],
+        );
     }
 
     /// Drops the payload of whichever of an enum's `count` variants the

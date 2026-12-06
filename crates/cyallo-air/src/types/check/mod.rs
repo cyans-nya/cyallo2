@@ -268,6 +268,9 @@ struct Checker<'c, 'b, 'a> {
     purity_notes: Vec<purity::Note>,
     /// The argument types `check_args` last found.
     arg_types: Vec<TyId>,
+    /// What each initializer passes its trait's routine: the array of a
+    /// `::[..]`, by the initializer.
+    inits: Vec<(ExprId, TyId)>,
     /// The calls a pure context made.
     pending_sites: Vec<purity::Site>,
     /// True if the operator `impl` last found is a `proc` (Q35.4).
@@ -339,6 +342,7 @@ pub(in crate::types) struct Buffers {
     closure_pats: rustc_hash::FxHashSet<PatId>,
     purity_notes: Vec<purity::Note>,
     arg_types: Vec<TyId>,
+    inits: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
 }
 
@@ -361,6 +365,7 @@ impl Buffers {
         self.closure_pats.clear();
         self.purity_notes.clear();
         self.arg_types.clear();
+        self.inits.clear();
         self.pending_sites.clear();
     }
 }
@@ -384,6 +389,7 @@ impl Drop for Checker<'_, '_, '_> {
             closure_pats: std::mem::take(&mut self.closure_pats),
             purity_notes: std::mem::take(&mut self.purity_notes),
             arg_types: std::mem::take(&mut self.arg_types),
+            inits: std::mem::take(&mut self.inits),
             pending_sites: std::mem::take(&mut self.pending_sites),
         };
         buffers.clear();
@@ -431,6 +437,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             closure_pats: buffers.closure_pats,
             purity_notes: buffers.purity_notes,
             arg_types: buffers.arg_types,
+            inits: buffers.inits,
             unsafe_depth: 0,
             proc_operator: false,
             marker_low: usize::MAX,
@@ -1090,6 +1097,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             let count = self.b.program.file(self.file).hir.exprs().len();
             self.b.table.set_expr_type(self.file, count, expr, ty);
             self.record_copy(ty);
+        }
+        for (expr, ty) in std::mem::take(&mut self.inits) {
+            let ty = self.resolve(ty);
+            self.b.table.init_args.insert((self.file, expr), ty);
         }
         for (pat, ty) in self.locals.clone() {
             let ty = self.resolve(ty);

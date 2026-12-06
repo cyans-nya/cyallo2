@@ -45,7 +45,9 @@ impl Types<'_> {
                 out.push(Trace::Addr(*at));
                 *at += 2;
             }
-            // An `rc` value is on the heap, which never moves.
+            // An `rc` value, a `Vec` and a `Box` are on the heap, which never
+            // moves.
+            _ if self.owned(ty).is_some() => *at += self.width(ty)?,
             CTy::Prim(_)
             | CTy::Pointer {
                 kind: PointerKind::Rc,
@@ -105,6 +107,7 @@ impl Types<'_> {
                 kind: PointerKind::Rc,
                 ..
             } => {}
+            _ if self.owned(ty).is_some() => {}
             CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth)?,
             CTy::Array {
                 elem,

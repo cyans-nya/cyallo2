@@ -14,8 +14,9 @@
 //! records, enums (a tag and the registers of the largest payload, Q39.7),
 //! arrays, references to sized values and to slices, with arithmetic,
 //! comparisons, casts, branches, `match`, loops, `?`, `for` over ranges,
-//! indexing, calls, and trait objects ([`vtable`]). A body using
-//! anything else (text, `gc` values, objects and views, closures, a
+//! indexing, calls, trait objects ([`vtable`]), and `core`'s `Vec` and
+//! `Box`, whose methods lowering writes per instance ([`owned`]). A body
+//! using anything else (text, `gc` values, objects and views, closures, a
 //! `const` item, a value with a destructor) is reported as not lowered yet, with what stopped it, and
 //! so is a body that calls one.
 //!
@@ -62,6 +63,7 @@ mod instance;
 mod int;
 mod layout;
 mod ops;
+mod owned;
 mod place;
 mod stub;
 mod trace;
@@ -79,6 +81,7 @@ use cyallo_mir::mir::BodyOwner;
 pub use cty::{CArg, CTy, Subst, Types};
 pub use gate::{Rejected, gate};
 pub use layout::{Scalar, Unlaid};
+pub use owned::Owned;
 
 use crate::encode::EncodeError;
 use crate::module::{Function, Module};
@@ -186,6 +189,7 @@ type Key = (
     Vec<((DefId, u32), CTy)>,
     Option<CTy>,
     Vec<((DefId, u32), CArg)>,
+    Vec<((DefId, u32), u64)>,
 );
 
 fn key(def: DefId, subst: &Subst) -> Key {
@@ -194,7 +198,9 @@ fn key(def: DefId, subst: &Subst) -> Key {
     params.sort_by_key(|(k, _)| order(k));
     let mut consts: Vec<_> = subst.consts.iter().map(|(k, v)| (*k, v.clone())).collect();
     consts.sort_by_key(|(k, _)| order(k));
-    (def, params, subst.self_ty.clone(), consts)
+    let mut values: Vec<_> = subst.values.iter().map(|(k, v)| (*k, *v)).collect();
+    values.sort_by_key(|(k, _)| order(k));
+    (def, params, subst.self_ty.clone(), consts, values)
 }
 
 /// One instance to lower.
@@ -348,7 +354,8 @@ impl Driver<'_> {
             Some(&body) => Some(body),
             None if native::is_native(self.types.program, def)
                 && native::builtin_module_path(self.types.program, def.file).is_some()
-                && !self.index.is_generic(self.types, def) =>
+                && (!self.index.is_generic(self.types, def)
+                    || owned::is_owned_native(self.types, def, subst.self_ty.as_ref())) =>
             {
                 None
             }
@@ -378,7 +385,7 @@ impl Driver<'_> {
             (Some(self_ty), true) => format!("{}::{base}", self.types.show(self_ty)),
             _ => base,
         };
-        let own: Vec<String> = instance::type_generics(self.types, def)
+        let mut own: Vec<String> = instance::type_generics(self.types, def)
             .into_iter()
             .map(|i| {
                 subst
@@ -387,6 +394,16 @@ impl Driver<'_> {
                     .map_or_else(|| "_".to_owned(), |t| self.types.show(t))
             })
             .collect();
+        own.extend(
+            instance::value_generics(self.types, def)
+                .into_iter()
+                .map(|i| {
+                    subst
+                        .values
+                        .get(&(def, i))
+                        .map_or_else(|| "_".to_owned(), u64::to_string)
+                }),
+        );
         if !own.is_empty() {
             name = format!("{name}[{}]", own.join(", "));
         }
@@ -506,6 +523,15 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[(DefId, Subst
                 }
                 (Some(Helper::Drop(ty)), _) => drop::lower_glue(&mut driver, &instance, ty),
                 (None, Some(body)) => body::lower_instance(&mut driver, &instance, body),
+                (None, None)
+                    if owned::is_owned_native(
+                        driver.types,
+                        instance.def,
+                        instance.subst.self_ty.as_ref(),
+                    ) =>
+                {
+                    owned::lower_native(&mut driver, &instance)
+                }
                 (None, None) => stub::lower_stub(&mut driver, &instance),
             };
             let file = instance

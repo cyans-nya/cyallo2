@@ -11,7 +11,7 @@ use super::Checker;
 use crate::error::AirError;
 use crate::prim::Prim;
 use crate::res::Res;
-use crate::types::{PointerKind, TyArg, TyId, TyKind};
+use crate::types::{PointerKind, TyArg, TyId, TyKind, Written};
 
 impl Checker<'_, '_, '_> {
     /// `target::[elements]` or `target::[value; count]`.
@@ -42,6 +42,15 @@ impl Checker<'_, '_, '_> {
         if let Some(count) = count {
             let usize_ty = self.prim(Prim::Usize);
             self.expect(count, usize_ty);
+        }
+        if let Some(elem) = item {
+            // `[a, b]` has two items; `[x; n]`, as many as `n` says.
+            let len = match count {
+                Some(n) => Written::Expr(self.file, n),
+                None => Written::Count(crate::program::to_index(elements.len())),
+            };
+            let array = self.intern(TyKind::Array { elem, len });
+            self.inits.push((expr, array));
         }
         ty.unwrap_or_else(|| self.unknown())
     }

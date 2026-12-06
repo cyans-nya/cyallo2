@@ -8,6 +8,7 @@ use crate::option::Option;
 /// layout and trace map of each instantiation (`docs/design_note.md`,
 /// "Native routines").
 #[native]
+#[lang = "Vec"]
 pub fn Vec(const T: type) -> type;
 
 impl[T] Vec(T) {

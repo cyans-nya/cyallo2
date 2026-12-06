@@ -363,6 +363,9 @@ pub struct TypeTable {
     /// Each expression whose value is seen as a trait object: a reference
     /// coerced to `&dyn Trait` (`docs/borrow_check.md`, B4.6).
     pub dyn_coercions: HashMap<(FileId, ExprId), DynCoercion>,
+    /// The array each `Path::[..]` passes `FromList::from_list`, by the
+    /// initializer: `[N]Item`, its items' type the `impl`'s `Item`.
+    pub init_args: HashMap<(FileId, ExprId), TyId>,
 }
 
 /// A reference coerced to a reference to a trait object, as `&p` given

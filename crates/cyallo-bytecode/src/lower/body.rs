@@ -361,7 +361,19 @@ pub(super) fn resolve(
             .ok_or(Unlowered::Callee("an operator's trait method"))?,
         Callee::Value(_) => return Err(Unlowered::Callee("a routine value")),
         Callee::Prop { .. } => return Err(Unlowered::Callee("a method of an object or view")),
-        Callee::Init { .. } => return Err(Unlowered::Callee("an initializer")),
+        // `Path::[..]` and `Path::{ .. }` call `FromList::from_list` and
+        // `FromFields::from_fields`, chosen for the type built (S31).
+        Callee::Init { list, .. } => {
+            let (name, method) = if *list {
+                ("FromList", "from_list")
+            } else {
+                ("FromFields", "from_fields")
+            };
+            driver
+                .index
+                .operator(driver.types, name, method)
+                .ok_or(Unlowered::Callee("an initializer"))?
+        }
         Callee::Path(..) => return Err(Unlowered::Callee("a path not resolved yet")),
     };
     let mut consts = vec![None; operands.len()];

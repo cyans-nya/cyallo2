@@ -6,6 +6,7 @@ use crate::marker::{Owned, Plain, Send, Sized, Sync};
 /// may be unsized, as `Box(utf8)` is (Q41.3). The runtime provides it
 /// (`docs/design_note.md`, "Native routines").
 #[native]
+#[lang = "Box"]
 pub fn Box(const T: ?Sized) -> type;
 
 impl[T] Box(T) {

@@ -135,6 +135,17 @@ impl<'a> Cx<'a> {
             .unwrap_or(TyId::NONE)
     }
 
+    /// The array AIR found the initializer `expr`, a `Path::[..]`,
+    /// passes; [`TyId::NONE`] if none.
+    pub fn init_arg(&self, expr: ExprId) -> TyId {
+        self.analysis
+            .types
+            .init_args
+            .get(&(self.file, expr))
+            .copied()
+            .unwrap_or(TyId::NONE)
+    }
+
     /// The type AIR gave the binding `pat`; [`TyId::NONE`] if none.
     pub fn local_ty(&self, pat: PatId) -> TyId {
         self.analysis

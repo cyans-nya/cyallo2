@@ -65,7 +65,7 @@ impl BodyLowerer<'_, '_> {
         }
         let resolved = resolve(self.driver, callee, args, &self.subst, &arg_tys, &dest_ty)?;
         match resolved.target {
-            Target::Body { def, subst } => self.call_body(def, subst, args, dest),
+            Target::Body { def, subst } => self.call_body(def, *subst, args, dest),
             Target::Builtin(builtin) => {
                 let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
                 self.builtin(builtin, &self_ty, &resolved.ret, args, dest)

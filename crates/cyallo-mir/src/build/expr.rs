@@ -109,7 +109,8 @@ impl<'a> Builder<'a, '_> {
                         Rvalue::Aggregate(Aggregate::Array, items)
                     }
                 };
-                let arg = self.temp(TyId::NONE, span);
+                let arg_ty = self.cx.init_arg(expr);
+                let arg = self.temp(arg_ty, span);
                 self.assign(Place::local(arg), array, span);
                 let callee = Callee::Init {
                     list: true,

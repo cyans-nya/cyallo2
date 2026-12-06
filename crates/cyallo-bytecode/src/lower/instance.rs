@@ -111,7 +111,7 @@ const BUILTINS: &[(&str, &str, Builtin)] = &[
 #[derive(Clone, Debug)]
 pub(super) enum Target {
     /// A body, with what fills its parameters.
-    Body { def: DefId, subst: Subst },
+    Body { def: DefId, subst: Box<Subst> },
     /// A built-in rule on the primitive `Self`.
     Builtin(Builtin),
     /// A `#[native]` member.
@@ -212,7 +212,9 @@ impl Index {
         {
             return true;
         }
-        !type_generics(types, def).is_empty() || has_const_params(types, def)
+        !type_generics(types, def).is_empty()
+            || !value_generics(types, def).is_empty()
+            || has_const_params(types, def)
     }
 
     /// The lang name of `def`, as `Range`, if it has one.
@@ -258,7 +260,7 @@ impl Index {
         found.impl_def = Some(entry.def);
         let callee = self.member_named(types, entry.def, &name).unwrap_or(member);
         match self.finish(types, callee, found)?.target {
-            Target::Body { def, subst } => Ok((def, subst)),
+            Target::Body { def, subst } => Ok((def, *subst)),
             _ => Err(Unlowered::Callee("a native method through a trait object")),
         }
     }
@@ -468,7 +470,10 @@ impl Index {
         let ret = types.concrete(signature_ret(types, def), &subst);
         Ok(Resolved {
             self_ty: subst.self_ty.clone(),
-            target: Target::Body { def, subst },
+            target: Target::Body {
+                def,
+                subst: Box::new(subst),
+            },
             ret,
         })
     }
@@ -551,6 +556,25 @@ pub(super) fn type_generics(types: Types<'_>, def: DefId) -> Vec<u32> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// The positions of the routine `def`'s generic parameters that are
+/// values, as `N` in `[N: usize]`.
+pub(super) fn value_generics(types: Types<'_>, def: DefId) -> Vec<u32> {
+    types
+        .analysis
+        .types
+        .routines
+        .get(&def)
+        .map(|sig| {
+            sig.generics
+                .iter()
+                .enumerate()
+                .filter(|(_, g)| matches!(g, GenericSig::Type { is_type: false, .. }))
+                .map(|(i, _)| to_u32(i))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// One parameter in parentheses, as a signature gives it.

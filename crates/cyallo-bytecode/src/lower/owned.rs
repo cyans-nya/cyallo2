@@ -1,0 +1,551 @@
+//! `Vec(T)` and `Box(T)`, `core`'s owned memory (Q43.16).
+//!
+//! A `Vec(T)` is three words, as Rust's: the items' address, the length
+//! and the capacity, wherever it is held; an empty one allocates nothing.
+//! A `Box(T)` is the address of its heap block, and a length or a vtable's
+//! index beside it where `T` is unsized, as a reference to `T` has. Their
+//! blocks are on the heap, which never moves, so neither is traced.
+//!
+//! Their `#[native]` methods are lowered per instance, as code lowering
+//! writes itself for the instance's item layout: items move by the same
+//! rules a body moves values by ([`transfer`]), and are dropped by their
+//! drop glue. The interpreter has no code of its own per collection.
+
+use cyallo_air::DefId;
+
+use super::body::Failure;
+use super::cty::{CArg, CTy, Types};
+use super::layout::{FAT_REF, Scalar, TAG, is_run};
+use super::ops::to_u32;
+use super::place::{Dir, Slot, imm, transfer};
+use super::stub::native_signature;
+use super::{Driver, Instance, Unlowered};
+use crate::encode::{Arg, Assembler, Label};
+use crate::module::{Function, StackMaps, Trace};
+use crate::op::Op;
+
+/// A `Vec`'s words: the items' address, the length, the capacity.
+pub const VEC: [Scalar; 3] = [Scalar::Word, Scalar::U64, Scalar::U64];
+
+/// A `Box` of a sized value: its address.
+const BOX: [Scalar; 1] = [Scalar::Word];
+
+/// The bytes in a word.
+const WORD: i64 = size_of::<u64>() as i64;
+
+/// Where in a `Vec` its items' address, length and capacity are.
+pub(super) const VEC_PTR: i64 = 0;
+pub(super) const VEC_LEN: i64 = WORD;
+pub(super) const VEC_CAP: i64 = 2 * WORD;
+
+/// How many items a `Vec`'s first block holds.
+const FIRST_CAPACITY: u64 = 4;
+
+/// How much a full `Vec`'s capacity grows by.
+const GROWTH: u64 = 2;
+
+/// `Option`'s variants, as `core/option.ya` writes them.
+const SOME: u32 = 0;
+const NONE: u32 = 1;
+
+/// One of `core`'s owned types, and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Owned {
+    /// `Vec(T)`, and `T`.
+    Vec(CTy),
+    /// `Box(T)`, and `T`.
+    Box(CTy),
+}
+
+impl Types<'_> {
+    /// `ty` as `Vec(T)` or `Box(T)`, if it is one.
+    pub fn owned(&self, ty: &CTy) -> Option<Owned> {
+        let CTy::Apply(def, args) = ty else {
+            return None;
+        };
+        let held = match args.as_slice() {
+            [CArg::Ty(t)] => t.clone(),
+            _ => return None,
+        };
+        let lang = |name: &str| self.analysis.lang.decls.get(name).copied();
+        if Some(*def) == lang("Vec") {
+            Some(Owned::Vec(held))
+        } else if Some(*def) == lang("Box") {
+            Some(Owned::Box(held))
+        } else {
+            None
+        }
+    }
+
+    /// The words of a `Vec` or `Box` type, if `ty` is one.
+    pub(super) fn owned_words(&self, ty: &CTy) -> Option<&'static [Scalar]> {
+        match self.owned(ty)? {
+            Owned::Vec(_) => Some(&VEC),
+            Owned::Box(held) if unsized_held(&held) => Some(&FAT_REF),
+            Owned::Box(_) => Some(&BOX),
+        }
+    }
+}
+
+/// True if a `Box` of `held` carries a length or a vtable's index, as a
+/// reference to it would.
+fn unsized_held(held: &CTy) -> bool {
+    is_run(held) || matches!(held, CTy::Dyn(_))
+}
+
+/// True if `instance` is a `#[native]` method of `Vec` or `Box`, or
+/// `Vec`'s `from_list`, which lowering writes itself.
+pub(super) fn is_owned_native(types: Types<'_>, def: DefId, self_ty: Option<&CTy>) -> bool {
+    cyallo_air::native::is_native(types.program, def)
+        && self_ty.is_some_and(|t| types.owned(t).is_some())
+}
+
+/// How a result or parameter reaches a function.
+#[derive(Clone, Copy)]
+enum Pass {
+    /// In registers, from this one.
+    Regs(u32),
+    /// By address, in this register.
+    Addr(u32),
+}
+
+/// A native method being written: its signature's registers, the code,
+/// and the registers past them to work in.
+struct Native<'d, 'a> {
+    driver: &'d mut Driver<'a>,
+    asm: Assembler,
+    /// The result's type and how it is passed, then each parameter's.
+    sig: Vec<(CTy, Pass)>,
+    /// The first register past the signature's.
+    next: u32,
+    /// How many registers the frame needs so far.
+    registers: u32,
+}
+
+/// Lowers `instance`, a native method of `Vec(T)` or `Box(T)`.
+pub(super) fn lower_native(
+    driver: &mut Driver<'_>,
+    instance: &Instance,
+) -> Result<Function, Failure> {
+    let types = driver.types;
+    let span = types
+        .program
+        .file(instance.def.file)
+        .hir
+        .item(instance.def.item)
+        .span;
+    let fail = |what| (span, what);
+    let owned = instance
+        .subst
+        .self_ty
+        .as_ref()
+        .and_then(|t| types.owned(t))
+        .ok_or_else(|| fail(Unlowered::NoBody(instance.name.clone())))?;
+    let mut native = Native::new(driver, instance).map_err(fail)?;
+    let name = types.name(instance.def);
+    match (&owned, name.as_str()) {
+        (Owned::Box(held), "new") => native.box_new(held),
+        (Owned::Box(held), "get") => native.box_get(held),
+        (Owned::Vec(_), "new") => native.vec_new(),
+        (Owned::Vec(_), "len") => native.vec_len(),
+        (Owned::Vec(item), "push") => native.vec_push(item),
+        (Owned::Vec(item), "pop") => native.vec_pop(item),
+        (Owned::Vec(item), "get") => native.vec_get(item),
+        (Owned::Vec(item), "from_list") => native.vec_from_list(item),
+        _ => Err(Unlowered::NoBody(instance.name.clone())),
+    }
+    .map_err(fail)?;
+    native.finish(&instance.name).map_err(fail)
+}
+
+impl<'d, 'a> Native<'d, 'a> {
+    /// Lays out `instance`'s signature, as a body's frame lays it out.
+    fn new(driver: &'d mut Driver<'a>, instance: &Instance) -> Result<Self, Unlowered> {
+        let types = driver.types;
+        let mut sig = Vec::new();
+        let mut next = 0;
+        for ty in native_signature(types, instance.def, &instance.subst) {
+            match types.layout(&ty) {
+                Ok(scalars) => {
+                    sig.push((ty, Pass::Regs(next)));
+                    next += to_u32(scalars.len());
+                }
+                Err(_) => {
+                    types.mem(&ty).map_err(Unlowered::Type)?;
+                    sig.push((ty, Pass::Addr(next)));
+                    next += 1;
+                }
+            }
+        }
+        Ok(Self {
+            driver,
+            asm: Assembler::new(),
+            sig,
+            next,
+            registers: next,
+        })
+    }
+
+    fn types(&self) -> Types<'a> {
+        self.driver.types
+    }
+
+    /// A register past the signature's to work in, fresh for this method.
+    fn temp(&mut self) -> u32 {
+        let r = self.next;
+        self.next += 1;
+        self.registers = self.registers.max(self.next);
+        r
+    }
+
+    /// The register the parameter `index` arrives in (its first).
+    fn param(&self, index: usize) -> Result<u32, Unlowered> {
+        match self.sig.get(index + 1) {
+            Some((_, Pass::Regs(r) | Pass::Addr(r))) => Ok(*r),
+            None => Err(Unlowered::Callee("a native method of this shape")),
+        }
+    }
+
+    /// The bytes a value of `ty` takes in memory, as an immediate.
+    fn size(&self, ty: &CTy) -> Result<i64, Unlowered> {
+        let mem = self.types().mem(ty).map_err(Unlowered::Type)?;
+        i64::try_from(mem.size).map_err(|_| Unlowered::TooLarge)
+    }
+
+    /// Stores the value parameter `value`, of type `ty`, at `ptr + 0`:
+    /// from its registers, or copied from where its address points.
+    fn store_value(&mut self, value: usize, ty: &CTy, ptr: u32) -> Result<(), Unlowered> {
+        let (_, pass) = self.sig[value + 1];
+        match pass {
+            Pass::Regs(reg) => {
+                let at = Slot {
+                    reg,
+                    ptr,
+                    offset: 0,
+                };
+                let types = self.types();
+                transfer(&mut self.asm, types, at, Dir::Store, ty)
+            }
+            Pass::Addr(src) => {
+                let size = self.size(ty)?;
+                self.asm
+                    .emit(Op::MemCopy, &[Arg::Reg(ptr), Arg::Reg(src), Arg::Imm(size)]);
+                Ok(())
+            }
+        }
+    }
+
+    /// `dst = memory[ptr + offset]`, a word.
+    fn load_word(&mut self, dst: u32, ptr: u32, offset: i64) {
+        self.asm.emit(
+            Op::MemLoadI64,
+            &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
+        );
+    }
+
+    /// `memory[ptr + offset] = src`, a word.
+    fn store_word(&mut self, src: u32, ptr: u32, offset: i64) {
+        self.asm.emit(
+            Op::MemStoreI64,
+            &[Arg::Reg(ptr), Arg::Imm(offset), Arg::Reg(src)],
+        );
+    }
+
+    /// Jumps to `to` if `cond` is true.
+    fn branch_if(&mut self, cond: u32, to: Label) {
+        self.asm.emit(Op::BrIf, &[Arg::Reg(cond), Arg::Target(to)]);
+    }
+
+    /// `Box::new(value)`: a block of the value's size, the value moved in.
+    fn box_new(&mut self, held: &CTy) -> Result<(), Unlowered> {
+        let size = self.size(held)?;
+        let block = self.temp();
+        self.asm
+            .emit(Op::HeapAlloc, &[Arg::Reg(block), Arg::Imm(size)]);
+        self.store_value(0, held, block)?;
+        self.asm.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(block)]);
+        Ok(())
+    }
+
+    /// `b.get()`: the reference a `Box`'s words already are.
+    fn box_get(&mut self, held: &CTy) -> Result<(), Unlowered> {
+        let boxed = self.param(0)?;
+        let words = if unsized_held(held) {
+            &FAT_REF[..]
+        } else {
+            &BOX[..]
+        };
+        for (i, _) in (0u32..).zip(words) {
+            self.load_word(i, boxed, i64::from(i) * WORD);
+        }
+        Ok(())
+    }
+
+    /// `Vec::new()`: no block, nothing held, no room.
+    fn vec_new(&mut self) -> Result<(), Unlowered> {
+        for r in 0..to_u32(VEC.len()) {
+            self.asm.load(r, 0);
+        }
+        Ok(())
+    }
+
+    /// `v.len()`.
+    fn vec_len(&mut self) -> Result<(), Unlowered> {
+        let vec = self.param(0)?;
+        self.load_word(0, vec, VEC_LEN);
+        Ok(())
+    }
+
+    /// `v.push(value)`: grows the block when it is full, by
+    /// [`GROWTH`] times, then moves the value in after the last item.
+    fn vec_push(&mut self, item: &CTy) -> Result<(), Unlowered> {
+        let vec = self.param(0)?;
+        let stride = self.size(item)?;
+        let (len, scratch, at) = (self.temp(), self.temp(), self.temp());
+        self.load_word(len, vec, VEC_LEN);
+        if stride > 0 {
+            let room = self.asm.label();
+            let cap = self.temp();
+            self.load_word(cap, vec, VEC_CAP);
+            self.asm.emit(
+                Op::CmpNe,
+                &[Arg::Reg(scratch), Arg::Reg(len), Arg::Reg(cap)],
+            );
+            self.branch_if(scratch, room);
+            self.grow(vec, cap, stride)?;
+            self.asm.bind(room);
+            self.load_word(at, vec, VEC_PTR);
+            self.asm.emit(
+                Op::AddrStep,
+                &[Arg::Reg(at), Arg::Reg(at), Arg::Reg(len), Arg::Imm(stride)],
+            );
+            self.store_value(1, item, at)?;
+        }
+        self.asm.load(scratch, 1);
+        self.asm.emit(
+            Op::MathAddU64,
+            &[Arg::Reg(len), Arg::Reg(len), Arg::Reg(scratch)],
+        );
+        self.store_word(len, vec, VEC_LEN);
+        Ok(())
+    }
+
+    /// Makes room in the full `Vec` at `vec`, whose capacity `cap` holds:
+    /// [`FIRST_CAPACITY`] items, or [`GROWTH`] times as many, moving the
+    /// items to a block that size.
+    fn grow(&mut self, vec: u32, cap: u32, stride: i64) -> Result<(), Unlowered> {
+        let (first, done) = (self.asm.label(), self.asm.label());
+        let (factor, bytes, ptr) = (self.temp(), self.temp(), self.temp());
+        self.branch_if_zero(cap, first);
+        self.asm.load(factor, GROWTH);
+        self.asm.emit(
+            Op::MathMulU64,
+            &[Arg::Reg(cap), Arg::Reg(cap), Arg::Reg(factor)],
+        );
+        self.asm.emit(Op::Br, &[Arg::Target(done)]);
+        self.asm.bind(first);
+        self.asm.load(cap, FIRST_CAPACITY);
+        self.asm.bind(done);
+        let stride = u64::try_from(stride).map_err(|_| Unlowered::TooLarge)?;
+        self.asm.load(factor, stride);
+        self.asm.emit(
+            Op::MathMulU64,
+            &[Arg::Reg(bytes), Arg::Reg(cap), Arg::Reg(factor)],
+        );
+        self.load_word(ptr, vec, VEC_PTR);
+        self.asm.emit(
+            Op::HeapResize,
+            &[Arg::Reg(ptr), Arg::Reg(ptr), Arg::Reg(bytes)],
+        );
+        self.store_word(ptr, vec, VEC_PTR);
+        self.store_word(cap, vec, VEC_CAP);
+        Ok(())
+    }
+
+    /// Jumps to `to` if `value` is zero.
+    fn branch_if_zero(&mut self, value: u32, to: Label) {
+        let (zero, cond) = (self.temp(), self.temp());
+        self.asm.load(zero, 0);
+        self.asm.emit(
+            Op::CmpEq,
+            &[Arg::Reg(cond), Arg::Reg(value), Arg::Reg(zero)],
+        );
+        self.branch_if(cond, to);
+    }
+
+    /// `v.pop()`: `None` when empty, else the last item moved out.
+    fn vec_pop(&mut self, item: &CTy) -> Result<(), Unlowered> {
+        let vec = self.param(0)?;
+        let stride = self.size(item)?;
+        let (some, end) = (self.asm.label(), self.asm.label());
+        let (len, one, at, tag) = (self.temp(), self.temp(), self.temp(), self.temp());
+        let (option, result) = self.sig[0].clone();
+        let empty = self.asm.label();
+        self.load_word(len, vec, VEC_LEN);
+        self.branch_if_zero(len, empty);
+        self.asm.emit(Op::Br, &[Arg::Target(some)]);
+        self.asm.bind(empty);
+        self.asm.load(tag, u64::from(NONE));
+        self.store_tag(&result, tag);
+        self.asm.emit(Op::Br, &[Arg::Target(end)]);
+        self.asm.bind(some);
+        self.asm.load(one, 1);
+        self.asm.emit(
+            Op::MathSubU64,
+            &[Arg::Reg(len), Arg::Reg(len), Arg::Reg(one)],
+        );
+        self.store_word(len, vec, VEC_LEN);
+        self.load_word(at, vec, VEC_PTR);
+        self.asm.emit(
+            Op::AddrStep,
+            &[Arg::Reg(at), Arg::Reg(at), Arg::Reg(len), Arg::Imm(stride)],
+        );
+        self.asm.load(tag, u64::from(SOME));
+        self.store_tag(&result, tag);
+        let types = self.types();
+        match result {
+            Pass::Regs(first) => {
+                let (r, _) = types.payload(&option, SOME).map_err(Unlowered::Type)?;
+                let slot = Slot {
+                    reg: first + to_u32(r),
+                    ptr: at,
+                    offset: 0,
+                };
+                transfer(&mut self.asm, types, slot, Dir::Load, item)?;
+            }
+            Pass::Addr(dst) => {
+                let (offset, _) = types.mem_payload(&option, SOME).map_err(Unlowered::Type)?;
+                let offset = imm(offset);
+                let to = self.temp();
+                self.asm.emit(
+                    Op::AddrOffset,
+                    &[Arg::Reg(to), Arg::Reg(dst), Arg::Imm(offset)],
+                );
+                self.asm
+                    .emit(Op::MemCopy, &[Arg::Reg(to), Arg::Reg(at), Arg::Imm(stride)]);
+            }
+        }
+        self.asm.bind(end);
+        Ok(())
+    }
+
+    /// Sets an `Option` result's tag to what `tag` holds.
+    fn store_tag(&mut self, result: &Pass, tag: u32) {
+        match *result {
+            Pass::Regs(first) => {
+                self.asm
+                    .emit(Op::MoveReg, &[Arg::Reg(first), Arg::Reg(tag)]);
+            }
+            // The tag is first in memory.
+            Pass::Addr(dst) => super::place::store_scalar(&mut self.asm, tag, dst, 0, TAG),
+        }
+    }
+
+    /// `v.get(index)`: `Some` of a reference to the item, or `None` past
+    /// the last.
+    fn vec_get(&mut self, item: &CTy) -> Result<(), Unlowered> {
+        let (vec, index) = (self.param(0)?, self.param(1)?);
+        let stride = self.size(item)?;
+        let (inside, end) = (self.asm.label(), self.asm.label());
+        let (len, cond) = (self.temp(), self.temp());
+        self.load_word(len, vec, VEC_LEN);
+        self.asm.emit(
+            Op::CmpLtU64,
+            &[Arg::Reg(cond), Arg::Reg(index), Arg::Reg(len)],
+        );
+        self.branch_if(cond, inside);
+        self.asm.load(0, u64::from(NONE));
+        self.asm.emit(Op::Br, &[Arg::Target(end)]);
+        self.asm.bind(inside);
+        // `Option(&T)` is the tag, then the reference.
+        self.load_word(1, vec, VEC_PTR);
+        self.asm.emit(
+            Op::AddrStep,
+            &[Arg::Reg(1), Arg::Reg(1), Arg::Reg(index), Arg::Imm(stride)],
+        );
+        self.asm.load(0, u64::from(SOME));
+        self.asm.bind(end);
+        Ok(())
+    }
+
+    /// `Vec::[a, b, c]`: the array's items moved into a block that holds
+    /// exactly them.
+    fn vec_from_list(&mut self, item: &CTy) -> Result<(), Unlowered> {
+        let array = self.param(0)?;
+        let len = match self.sig.get(1) {
+            Some((CTy::Array { len: Some(n), .. }, _)) => *n,
+            _ => return Err(Unlowered::Callee("a native method of this shape")),
+        };
+        let stride = u64::try_from(self.size(item)?).map_err(|_| Unlowered::TooLarge)?;
+        let bytes = len.checked_mul(stride).ok_or(Unlowered::TooLarge)?;
+        let [ptr, length, cap] = [0, 1, 2];
+        if bytes == 0 {
+            self.asm.load(ptr, 0);
+        } else {
+            let bytes = i64::try_from(bytes).map_err(|_| Unlowered::TooLarge)?;
+            self.asm
+                .emit(Op::HeapAlloc, &[Arg::Reg(ptr), Arg::Imm(bytes)]);
+            self.asm.emit(
+                Op::MemCopy,
+                &[Arg::Reg(ptr), Arg::Reg(array), Arg::Imm(bytes)],
+            );
+        }
+        self.asm.load(length, len);
+        // A block of zero bytes is none: nothing to free.
+        self.asm.load(cap, if bytes == 0 { 0 } else { len });
+        Ok(())
+    }
+
+    /// The function written.
+    fn finish(mut self, name: &str) -> Result<Function, Unlowered> {
+        self.asm.emit(Op::BrRet, &[]);
+        let types = self.types();
+        let mut registers = Vec::new();
+        let mut indirect_result = 0;
+        for (i, (ty, pass)) in self.sig.iter().enumerate() {
+            match *pass {
+                Pass::Regs(first) => types
+                    .trace_regs(ty, first, &mut registers)
+                    .map_err(Unlowered::Type)?,
+                Pass::Addr(r) => {
+                    registers.push(Trace::Addr(r));
+                    if i == 0 {
+                        indirect_result =
+                            u32::try_from(self.size(ty)?).map_err(|_| Unlowered::TooLarge)?;
+                    }
+                }
+            }
+        }
+        let width = |pass: &Pass, ty: &CTy| match pass {
+            Pass::Regs(_) => types.layout(ty).map(|s| to_u32(s.len())),
+            Pass::Addr(_) => Ok(1),
+        };
+        let mut widths = Vec::with_capacity(self.sig.len());
+        for (ty, pass) in &self.sig {
+            widths.push(width(pass, ty).map_err(Unlowered::Type)?);
+        }
+        let returns = widths.first().copied().unwrap_or(0);
+        let params = widths.iter().skip(1).sum();
+        let code = self.asm.finish().map_err(Unlowered::Encode)?;
+        Ok(Function {
+            name: name.to_owned(),
+            code: code.bytes.into_boxed_slice(),
+            registers: self.registers,
+            returns,
+            params,
+            area: 0,
+            indirect_result,
+            constants: code.constants.into_boxed_slice(),
+            tables: code.tables.into_boxed_slice(),
+            feedback_slots: 0,
+            locations: code.locations.into_boxed_slice(),
+            locals: Box::new([]),
+            area_locals: Box::new([]),
+            // It makes no call, so only what arrives needs tracing.
+            stack_maps: StackMaps {
+                registers: registers.into_boxed_slice(),
+                ..StackMaps::default()
+            },
+        })
+    }
+}

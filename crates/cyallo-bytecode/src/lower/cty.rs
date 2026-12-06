@@ -81,6 +81,9 @@ pub struct Subst {
     pub params: HashMap<(DefId, u32), CTy>,
     /// Each `const` parameter of a type-building or trait-building `fn`.
     pub consts: HashMap<(DefId, u32), CArg>,
+    /// Each generic parameter that is a value, as `N` in `[N: usize]`, by
+    /// its item and position: found from an array's length.
+    pub values: HashMap<(DefId, u32), u64>,
     /// What `Self` is.
     pub self_ty: Option<CTy>,
     /// The `impl` the code is in, for `Self::Item`.
@@ -284,6 +287,9 @@ impl<'a> Types<'a> {
                             _ => None,
                         }
                     }
+                    Some(&Res::Local(Local::GenericParam { def, index })) => {
+                        subst.values.get(&(def, index)).copied()
+                    }
                     _ => None,
                 }
             }
@@ -468,6 +474,32 @@ impl<'a> Types<'a> {
         out
     }
 
+    /// Matches an array pattern's length, written `len`, against an
+    /// array's, `actual`: a length that names a `const` parameter, as `N`
+    /// in `fn first[N: usize](a: [N]T)`, is filled with it. False if they
+    /// can't match.
+    fn bind_len(&self, len: Written, actual: Option<u64>, subst: &mut Subst) -> bool {
+        let (Written::Expr(file, expr), Some(n)) = (len, actual) else {
+            return true;
+        };
+        match self.analysis.resolution.exprs.get(&(file, expr)) {
+            Some(&Res::Local(Local::ConstParam { def, index })) => {
+                match subst.consts.get(&(def, index)) {
+                    Some(CArg::Value(known)) => *known == n,
+                    Some(_) => false,
+                    None => {
+                        subst.consts.insert((def, index), CArg::Value(n));
+                        true
+                    }
+                }
+            }
+            Some(&Res::Local(Local::GenericParam { def, index })) => {
+                *subst.values.entry((def, index)).or_insert(n) == n
+            }
+            _ => true,
+        }
+    }
+
     /// Matches the pattern `pat` against `actual`, filling `subst` with what
     /// its parameters must be. False if they can't match.
     pub fn bind(&self, pat: TyId, actual: &CTy, subst: &mut Subst) -> bool {
@@ -523,7 +555,9 @@ impl<'a> Types<'a> {
             }
             // An array unsizes to a slice behind a reference.
             (TyKind::Slice(e), CTy::Slice(a) | CTy::Array { elem: a, .. }) => sub(*e, a, subst),
-            (TyKind::Array { elem, .. }, CTy::Array { elem: a, .. }) => sub(*elem, a, subst),
+            (TyKind::Array { elem, len }, CTy::Array { elem: a, len: n }) => {
+                self.bind_len(*len, *n, subst) && sub(*elem, a, subst)
+            }
             (TyKind::Named(d), CTy::Named(a)) => d == a,
             (TyKind::Apply { def, args }, CTy::Apply(a_def, a_args)) => {
                 def == a_def
