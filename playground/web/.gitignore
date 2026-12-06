@@ -2,3 +2,4 @@ node_modules
 dist
 # Built from ../wasm by `bun run wasm`.
 src/lib/wasm/*.wasm
+.cloudflare/output
