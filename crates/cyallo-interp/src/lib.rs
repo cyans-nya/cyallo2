@@ -3,12 +3,16 @@
 //! It runs verified bytecode on a register stack of its own, not on Rust's
 //! stack: a frame is a window of 64-bit registers, and a call's frame starts
 //! at the caller's call window, so results and arguments never move twice.
-//! Beside it is a byte stack of frame areas, where values that live in
-//! memory are kept (Q39.7): those whose address is taken, and arrays. An
-//! address is an offset into it, checked on every access to be in the
-//! running frame's area or a caller's. Below the first area is the
-//! module's read-only data, its text literals: loads read it, and a write
-//! there traps.
+//! Beside it is the task's frame block, native memory where the frame
+//! areas lie one above another, and values that live in memory are kept
+//! (Q39.7): those whose address is taken, and arrays. An address is a
+//! host pointer, as in every tier (Q43.14). One into the frame block is
+//! checked on every access to be in the running frame's area or a
+//! caller's; any other, which until there is a heap is one into the
+//! module's read-only data, its text literals, only in a debug build. A
+//! write there traps in any build. When the block grows it may move, and
+//! every reference into it is shifted through the stack maps lowering
+//! builds ([`relocate`]), as Go moves a goroutine's stack.
 //! Each function has a tier-up budget, as V8's: entering a function charges
 //! its size and each `br.loop` the loop's, and when the budget runs out its
 //! slow path is where the safepoint poll, the stack check and a request to
@@ -36,11 +40,13 @@
 #![cfg_attr(dispatch = "become", feature(explicit_tail_calls))]
 #![cfg_attr(dispatch = "become", expect(incomplete_features))]
 
+mod area;
 mod cx;
 mod dispatch;
 mod exec;
 mod int;
 mod intrinsic;
+mod relocate;
 mod runtime;
 
 use std::fmt;
@@ -97,7 +103,7 @@ impl fmt::Display for Trap {
             Self::NoReturn => "a call that never returns returned",
             Self::StackOverflow => "the stack overflowed",
             Self::Arguments => "the call was given the wrong number of arguments",
-            Self::BadAddress => "a load or store went outside the stack",
+            Self::BadAddress => "a load or store went outside the memory it may reach",
             Self::OutOfBounds => "an index was out of bounds",
             Self::CharBoundary => "text was cut inside a character",
             Self::WorkLimit => "the run went past its work limit",
@@ -224,7 +230,7 @@ impl<'m> Vm<'m> {
             runtime_routines,
             parts: Parts {
                 stack: Vec::new(),
-                area: Vec::new(),
+                area: area::Block::default(),
                 frames: Vec::new(),
                 budgets: module.functions.iter().map(full_budget).collect(),
             },
@@ -262,8 +268,9 @@ impl<'m> Vm<'m> {
 
     /// Calls function `function` with `args`, one value per parameter
     /// register, and gives its result registers. A result that lives in
-    /// memory is left just above the module's data, and the one result
-    /// register is its address.
+    /// memory is left at the bottom of the frame block, and the one result
+    /// register is its address, which [`Vm::memory`] reads until the next
+    /// call.
     pub fn call(&mut self, function: u32, args: &[u64]) -> Result<Vec<u64>, Trap> {
         let f = &self.module.functions[function as usize];
         if args.len() != f.params as usize {
@@ -283,6 +290,12 @@ impl<'m> Vm<'m> {
         self.stats.work += cx.work;
         self.parts = cx.into_parts();
         result.map(|()| out)
+    }
+
+    /// The memory the last call left: its frame block, a result in memory
+    /// at the bottom, and the module's data.
+    pub fn memory(&self) -> Memory<'_> {
+        Memory::new(self.parts.area.bytes(usize::MAX), &self.module.data)
     }
 }
 
@@ -325,21 +338,17 @@ fn check_stubs(
 fn run(cx: &mut Cx<'_>, args: &[u64]) -> Result<(), Trap> {
     let f = cx.function;
     cx.reserve(f.registers as usize)?;
+    // The room for a result in memory comes first in the frame block, then
+    // the frame's area. The block is reserved before the arguments go in,
+    // so a host's value is never shifted.
+    let result = f.indirect_result as usize;
+    cx.area_base = area_above(result);
+    cx.reserve_area(cx.area_base + f.area as usize, 0)?;
     let returns = f.returns as usize;
     cx.stack[returns..returns + args.len()].copy_from_slice(args);
-    // The module's read-only data comes first, then the room for a result
-    // in memory, then the frame's area.
-    let data = &cx.module().data;
-    cx.reserve_area(data.len())?;
-    cx.area[..data.len()].copy_from_slice(data);
-    cx.data_end = data.len();
-    let result_at = area_above(cx.data_end);
-    let result = f.indirect_result as usize;
     if result > 0 {
-        cx.stack[0] = result_at as u64;
+        cx.stack[0] = cx.frame_address(0) - cx.area_base as u64;
     }
-    cx.area_base = area_above(result_at + result);
-    cx.reserve_area(cx.area_base + f.area as usize)?;
     cx.charge(f.code.len())?;
     let fp = cx.frame(0);
     dispatch::run(cx, f.code.as_ptr(), fp)

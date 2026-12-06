@@ -9,9 +9,8 @@ use std::fmt;
 pub struct Module {
     /// Every function, by the index `br.call` names.
     pub functions: Vec<Function>,
-    /// Read-only bytes at the bottom of memory, below every frame area:
-    /// text literals. An address below its length reads them, and a
-    /// write there traps.
+    /// Read-only bytes: text literals. `addr.data` gives an address in
+    /// them; a load reads them, and a store there traps (Q43.14).
     pub data: Box<[u8]>,
     /// The intrinsics `br.call.intr` names, by index: each the
     /// path of a `#[native]` routine of `core`, which the VM looks up when
@@ -84,9 +83,9 @@ pub struct Function {
     pub locals: Box<[LocalRegs]>,
     /// Where in the frame area each MIR local that lives there is.
     pub area_locals: Box<[LocalArea]>,
-    /// The registers that hold references at each safepoint, for the
-    /// collector (Q39.8); empty while no reference type is lowered.
-    pub stack_maps: Box<[StackMap]>,
+    /// Where its frame holds references, so a task's frame block can
+    /// move (Q43.14) and, later, for the collector (Q39.8).
+    pub stack_maps: StackMaps,
 }
 
 /// The cases of a `br.case`: each value and where it goes, sorted by value.
@@ -130,13 +129,110 @@ pub struct LocalArea {
     pub size: u32,
 }
 
-/// The registers holding references at one safepoint.
+/// Where a function's frame holds references, every one and not only
+/// `gc` pointers, so that when a task's frame block moves each address
+/// into it can be shifted by the distance it moved (Q43.14, "Task stacks
+/// move"). The block moves only when a call enters a function: every
+/// other frame is then waiting at a call, and the callee has only its
+/// registers. Each slot is traced by one frame: a call window's registers
+/// are the callee's, not the caller's.
+///
+/// A slot holding a dead value may be shifted too. That is harmless, as
+/// lowering gives each traced slot one type for the whole function.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StackMaps {
+    /// The references in the registers below the call window: its locals,
+    /// the frame area's address, and the address of each result or
+    /// parameter passed by address. They hold at every call and at entry.
+    pub registers: Box<[Trace]>,
+    /// The references in its locals in the frame area, by offset from the
+    /// area's start. They hold at every call.
+    pub area: Box<[Trace]>,
+    /// More references at particular calls, sorted by offset.
+    pub calls: Box<[StackMap]>,
+    /// The references in its result when it is passed by address, by
+    /// offset from the result's start: for a host's call, which has no
+    /// frame to trace it.
+    pub result: Box<[Trace]>,
+}
+
+impl StackMaps {
+    /// The map of the call that returns to `offset`, if it has one.
+    pub fn at_call(&self, offset: u32) -> Option<&StackMap> {
+        let i = self
+            .calls
+            .binary_search_by_key(&offset, |m| m.offset)
+            .ok()?;
+        self.calls.get(i)
+    }
+}
+
+/// The references in a frame area at one call, beside its locals'.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackMap {
-    /// The offset of the instruction.
+    /// The offset the call returns to: the instruction after it.
     pub offset: u32,
-    /// The registers.
-    pub registers: Box<[u32]>,
+    /// The references in the arguments the call copied into the frame
+    /// area's scratch for the callee, by offset from the area's start.
+    pub area: Box<[Trace]>,
+}
+
+/// Where a value holds references. A slot is a register, or a byte offset
+/// in memory, counted from where the trace applies.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Trace {
+    /// An address: a reference, or the address half of one to a slice,
+    /// text or a trait object.
+    Addr(u32),
+    /// What `items` trace, where the enum tag in slot `tag` is `value`:
+    /// the payload of that variant. A tag in memory takes 8 bytes.
+    Case {
+        tag: u32,
+        value: u64,
+        items: Box<[Trace]>,
+    },
+    /// What `items` trace, `count` times, each `stride` bytes on from the
+    /// last: an array's elements, in memory only.
+    Repeat {
+        count: u32,
+        stride: u32,
+        items: Box<[Trace]>,
+    },
+}
+
+/// How many bytes an address or an enum's tag takes in memory.
+pub const SLOT_BYTES: u32 = 8;
+
+impl Trace {
+    /// One past the last slot it touches: a register index, or a byte
+    /// offset with `slot` bytes for each slot. `None` if it overflows.
+    pub fn end(&self, slot: u32) -> Option<u64> {
+        match self {
+            Self::Addr(at) => u64::from(*at).checked_add(u64::from(slot)),
+            Self::Case { tag, items, .. } => {
+                let tag_end = u64::from(*tag).checked_add(u64::from(slot))?;
+                Some(tag_end.max(Self::span(items, slot)?))
+            }
+            Self::Repeat {
+                count,
+                stride,
+                items,
+            } => {
+                if *count == 0 {
+                    return Some(0);
+                }
+                let last = u64::from(*count - 1).checked_mul(u64::from(*stride))?;
+                last.checked_add(Self::span(items, slot)?)
+            }
+        }
+    }
+
+    /// One past the last slot any of `traces` touches.
+    pub fn span(traces: &[Trace], slot: u32) -> Option<u64> {
+        traces
+            .iter()
+            .try_fold(0, |end, t| Some(end.max(t.end(slot)?)))
+    }
 }
 
 /// What a `trap` instruction reports.

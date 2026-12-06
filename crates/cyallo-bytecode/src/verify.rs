@@ -2,12 +2,13 @@
 //! operands without checking them (Q39.11): every opcode is known, every
 //! register is in the frame, every index is in its table, every jump lands
 //! on an instruction, every call's frame window fits, and no instruction
-//! runs off the end.
+//! runs off the end; every `addr.data` is in the data, and every stack map
+//! traces slots in the frame.
 
 use std::fmt;
 
 use crate::decode::{DecodeError, Insn, instructions};
-use crate::module::{Function, Module, TrapCode};
+use crate::module::{Function, Module, SLOT_BYTES, Trace, TrapCode};
 use crate::op::{Op, OperandKind};
 
 /// A problem the verifier found.
@@ -55,6 +56,11 @@ pub enum VerifyErrorKind {
     /// A vtable naming a function beyond the module; `function` is the
     /// vtable's index.
     Vtable,
+    /// An `addr.data` beyond the module's data.
+    Data,
+    /// A stack map tracing a slot beyond the frame, or a call's map that
+    /// isn't after a call, in order.
+    StackMap,
 }
 
 impl fmt::Display for VerifyError {
@@ -82,6 +88,10 @@ impl fmt::Display for VerifyError {
             }
             VerifyErrorKind::Negative => f.write_str("a size, count or length that is negative"),
             VerifyErrorKind::Vtable => f.write_str("a vtable naming a function beyond the module"),
+            VerifyErrorKind::Data => f.write_str("an `addr.data` beyond the module's data"),
+            VerifyErrorKind::StackMap => {
+                f.write_str("a stack map tracing a slot beyond the frame, or not after a call")
+            }
         }
     }
 }
@@ -158,6 +168,9 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
             }
         }
         match insn.op {
+            Op::AddrData if !(0..=len(module.data.len())).contains(&insn.operand(1)) => {
+                return Err(fail(insn.offset, VerifyErrorKind::Data));
+            }
             Op::BrLoop if insn.operand(0) > 0 => {
                 return Err(fail(insn.offset, VerifyErrorKind::LoopForward));
             }
@@ -206,10 +219,51 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
         }
     }
     match insns.last() {
-        Some(last) if last.op.ends_block() => Ok(()),
-        Some(last) => Err(fail(last.offset, VerifyErrorKind::FallsOff)),
-        None => Err(fail(0, VerifyErrorKind::FallsOff)),
+        Some(last) if last.op.ends_block() => {}
+        Some(last) => return Err(fail(last.offset, VerifyErrorKind::FallsOff)),
+        None => return Err(fail(0, VerifyErrorKind::FallsOff)),
     }
+    verify_stack_maps(function, &insns).map_err(|offset| fail(offset, VerifyErrorKind::StackMap))
+}
+
+/// Checks that `function`'s stack maps trace only slots in its frame, the
+/// registers below every call window included, and that each call's map
+/// follows a call, in order; gives the offending offset if not. The
+/// interpreter then moves a frame block by them without checking.
+fn verify_stack_maps(function: &Function, insns: &[Insn]) -> Result<(), usize> {
+    let maps = &function.stack_maps;
+    let within = |traces: &[Trace], slot: u32, limit: u32| {
+        Trace::span(traces, slot).is_some_and(|end| end <= u64::from(limit))
+    };
+    let window = insns
+        .iter()
+        .filter_map(|insn| match insn.op {
+            Op::BrCall => Some(insn.operand(1)),
+            Op::BrCallDyn => Some(insn.operand(2)),
+            _ => None,
+        })
+        .min()
+        .and_then(|w| u32::try_from(w).ok())
+        .unwrap_or(function.registers);
+    if !within(&maps.registers, 1, window)
+        || !within(&maps.area, SLOT_BYTES, function.area)
+        || !within(&maps.result, SLOT_BYTES, function.indirect_result)
+    {
+        return Err(0);
+    }
+    let mut last = None;
+    for map in &maps.calls {
+        let after_call = insns.iter().any(|insn| {
+            matches!(insn.op, Op::BrCall | Op::BrCallDyn)
+                && insn.offset + insn.size == map.offset as usize
+        });
+        if !after_call || last >= Some(map.offset) || !within(&map.area, SLOT_BYTES, function.area)
+        {
+            return Err(map.offset as usize);
+        }
+        last = Some(map.offset);
+    }
+    Ok(())
 }
 
 /// A length as the `i64` operands are compared with.

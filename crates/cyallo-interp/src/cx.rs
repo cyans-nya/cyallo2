@@ -8,6 +8,7 @@
 use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 
 use crate::Trap;
+use crate::area::Block;
 use crate::intrinsic::Intrinsic;
 use crate::runtime::{Memory, Runtime, RuntimeRoutine};
 
@@ -27,22 +28,23 @@ pub(crate) enum Step {
 }
 
 /// A caller waiting for a call to return. Positions are kept as indices,
-/// not pointers, so the stack may move while the callee runs.
+/// not pointers, so the register stack and the frame block may move while
+/// the callee runs.
 pub(crate) struct Frame {
-    function: u32,
+    pub(crate) function: u32,
     /// The offset in the caller's code to go on at.
-    ret: usize,
+    pub(crate) ret: usize,
     /// The caller's register 0, as an index into the stack.
-    base: usize,
-    /// Where the caller's frame area starts.
-    area: usize,
+    pub(crate) base: usize,
+    /// Where the caller's frame area starts, as an offset into the block.
+    pub(crate) area: usize,
 }
 
 /// The state of a run. The stack, frames and budgets belong to the
 /// [`crate::Vm`]; a run borrows them by moving them here, so a handler
 /// reaches each without going through the VM.
 pub(crate) struct Cx<'m> {
-    module: &'m Module,
+    pub(crate) module: &'m Module,
     /// The intrinsics the module invokes, by index.
     pub(crate) intrinsics: &'m [&'static Intrinsic],
     /// What the host provides for `br.call.rt`, taken while a routine of
@@ -52,22 +54,21 @@ pub(crate) struct Cx<'m> {
     pub(crate) runtime_routines: &'m [RuntimeRoutine],
     /// The function running.
     pub(crate) function: &'m Function,
-    current: u32,
+    pub(crate) current: u32,
     /// The register stack. While running it is only reached through raw
     /// pointers from [`Vec::as_mut_ptr`], which makes no reference to the
     /// whole buffer, so the frame pointer stays valid beside it.
     pub(crate) stack: Vec<u64>,
-    frames: Vec<Frame>,
+    pub(crate) frames: Vec<Frame>,
     budgets: Box<[i64]>,
     limit: usize,
-    /// The frame areas, one above another as the frames are (Q39.7). An
-    /// address is an offset into it, so it may move when it grows.
-    pub(crate) area: Vec<u8>,
-    /// Where the running function's frame area starts.
+    /// The task's frame block, where the frame areas lie one above another
+    /// as the frames are (Q39.7). An address into it is a host pointer, so
+    /// when it grows and moves, what points into it is shifted (Q43.14).
+    pub(crate) area: Block,
+    /// Where the running function's frame area starts, as an offset into
+    /// the block.
     pub(crate) area_base: usize,
-    /// Where the module's read-only data, at the bottom of the frame
-    /// areas' bytes, ends: nothing is written below it.
-    pub(crate) data_end: usize,
     /// How many bytes the frame areas may take.
     area_limit: usize,
     /// How much work the run may do, in bytes of code, as budgets count.
@@ -117,7 +118,7 @@ pub(crate) struct Calls<'m> {
 #[derive(Default)]
 pub(crate) struct Parts {
     pub(crate) stack: Vec<u64>,
-    pub(crate) area: Vec<u8>,
+    pub(crate) area: Block,
     /// Kept between runs so it is allocated once; empty between them.
     pub(crate) frames: Vec<Frame>,
     pub(crate) budgets: Box<[i64]>,
@@ -139,6 +140,10 @@ impl<'m> Cx<'m> {
             budgets,
         } = parts;
         frames.clear();
+        // An address outside the frame block is the data's, and in a
+        // release build is not checked, so it is made into a pointer by
+        // its address alone (Q43.14).
+        let _ = module.data.as_ptr().expose_provenance();
         Self {
             module,
             intrinsics: calls.intrinsics,
@@ -152,7 +157,6 @@ impl<'m> Cx<'m> {
             limit: limits.registers,
             area,
             area_base: 0,
-            data_end: 0,
             area_limit: limits.area,
             work_limit: limits.work,
             interrupts: 0,
@@ -203,84 +207,135 @@ impl<'m> Cx<'m> {
         (fp.addr() - self.stack.as_ptr().addr()) / size_of::<u64>()
     }
 
-    /// Makes the frame areas at least `bytes` long, within the limit.
-    pub(crate) fn reserve_area(&mut self, bytes: usize) -> Result<(), Trap> {
+    /// Makes the frame block at least `bytes` long, within the limit. If
+    /// it moves, every reference into it is shifted, through the stack
+    /// maps of each frame waiting at a call and of the function entered,
+    /// whose registers start at stack index `base` (Q43.14).
+    pub(crate) fn reserve_area(&mut self, bytes: usize, base: usize) -> Result<(), Trap> {
         if bytes <= self.area.len() {
             return Ok(());
         }
         if bytes > self.area_limit {
             return Err(Trap::StackOverflow);
         }
-        self.grow_area(bytes);
+        if let Some(moved) = self.area.grow(bytes, self.area_limit) {
+            self.relocate(moved, base);
+        }
         Ok(())
     }
 
-    /// Doubles the frame areas, or more, up to the limit.
-    #[cold]
-    #[inline(never)]
-    fn grow_area(&mut self, bytes: usize) {
-        let len = bytes.max(self.area.len() * 2).min(self.area_limit);
-        self.area.resize(len, 0);
-    }
-
-    /// Where the running function's frame area ends: every address below
-    /// it is in its area or a caller's.
+    /// Where the running function's frame area ends, as an offset into the
+    /// block: every address below it is in its area or a caller's.
     #[inline(always)]
     fn area_end(&self) -> usize {
         self.area_base + self.function.area as usize
     }
 
-    /// The offset `pointer + offset` names, if `bytes` bytes from it are in
-    /// this frame's area or one below it. Addresses are checked on every
-    /// access, whatever the build: they come from values, not from
-    /// verified operands.
+    /// The address of byte `offset` of the running function's frame area.
     #[inline(always)]
-    pub(crate) fn address(&self, pointer: u64, offset: i64, bytes: usize) -> Option<usize> {
+    pub(crate) fn frame_address(&self, offset: i64) -> u64 {
+        ((self.area.start() + self.area_base) as u64).wrapping_add_signed(offset)
+    }
+
+    /// The address of byte `offset` of the module's read-only data.
+    #[inline(always)]
+    pub(crate) fn data_address(&self, offset: i64) -> u64 {
+        (self.module.data.as_ptr().addr() as u64).wrapping_add_signed(offset)
+    }
+
+    /// Where `pointer + offset` is, if `bytes` bytes from it may be read.
+    /// One in the task's frame block is checked on every access, whatever
+    /// the build, to be in this frame's area or one below it; any other is
+    /// checked only in a debug build (Q43.14).
+    #[inline(always)]
+    pub(crate) fn address(&self, pointer: u64, offset: i64, bytes: usize) -> Option<*const u8> {
         let at = usize::try_from(pointer.checked_add_signed(offset)?).ok()?;
-        (at.checked_add(bytes)? <= self.area_end()).then_some(at)
+        match self.area.offset(at) {
+            Some(o) => (o.checked_add(bytes)? <= self.area_end()).then(|| self.area.ptr(o)),
+            None => self.elsewhere(at, bytes),
+        }
+    }
+
+    /// As [`Self::address`], for a write, which never touches the module's
+    /// read-only data, in any build.
+    #[inline(always)]
+    pub(crate) fn address_mut(
+        &mut self,
+        pointer: u64,
+        offset: i64,
+        bytes: usize,
+    ) -> Option<*mut u8> {
+        let at = usize::try_from(pointer.checked_add_signed(offset)?).ok()?;
+        match self.area.offset(at) {
+            Some(o) => (o.checked_add(bytes)? <= self.area_end()).then(|| self.area.ptr_mut(o)),
+            None => self.elsewhere_mut(at, bytes),
+        }
+    }
+
+    /// An address outside the frame block, to read through. Until there is
+    /// a heap, the module's data is all there is there, so a debug build
+    /// checks that `bytes` bytes from it are in the data; a release build
+    /// trusts the verifier and the borrow checker, as Rust does.
+    #[cold]
+    fn elsewhere(&self, at: usize, bytes: usize) -> Option<*const u8> {
+        let data = &self.module.data;
+        let offset = at.wrapping_sub(data.as_ptr().addr());
+        if cfg!(debug_assertions) && data.len().checked_sub(offset)? < bytes {
+            return None;
+        }
+        Some(std::ptr::with_exposed_provenance(at))
+    }
+
+    /// An address outside the frame block, to write through: never in the
+    /// data, and, in a debug build, nowhere, as there is no heap yet.
+    #[cold]
+    fn elsewhere_mut(&self, at: usize, bytes: usize) -> Option<*mut u8> {
+        let data = &self.module.data;
+        let start = data.as_ptr().addr();
+        let touches_data = bytes > 0 && at < start + data.len() && at.saturating_add(bytes) > start;
+        if touches_data || cfg!(debug_assertions) {
+            return None;
+        }
+        Some(std::ptr::with_exposed_provenance_mut(at))
     }
 
     /// The `N` bytes at `at`, which [`Self::address`] gave.
     #[inline(always)]
-    pub(crate) fn read<const N: usize>(&self, at: usize) -> [u8; N] {
-        debug_assert!(at + N <= self.area.len());
-        // SAFETY: `address` only gives offsets whose `N` bytes end at or
-        // below this frame's area end, and that much was reserved.
-        unsafe {
-            self.area
-                .as_ptr()
-                .add(at)
-                .cast::<[u8; N]>()
-                .read_unaligned()
-        }
+    pub(crate) fn read<const N: usize>(&self, at: *const u8) -> [u8; N] {
+        // SAFETY: `address` gave `at` for `N` bytes: in the frame block,
+        // within the area reserved for this frame or one below it; or
+        // elsewhere, where the bytecode is trusted (Q43.14).
+        unsafe { at.cast::<[u8; N]>().read_unaligned() }
     }
 
-    /// Writes `bytes` at `at`, which [`Self::address`] gave.
+    /// Writes `bytes` at `at`, which [`Self::address_mut`] gave.
     #[inline(always)]
-    pub(crate) fn write<const N: usize>(&mut self, at: usize, bytes: [u8; N]) {
-        debug_assert!(at + N <= self.area.len());
-        // SAFETY: as for `read`.
-        unsafe {
-            self.area
-                .as_mut_ptr()
-                .add(at)
-                .cast::<[u8; N]>()
-                .write_unaligned(bytes);
-        }
+    pub(crate) fn write<const N: usize>(&mut self, at: *mut u8, bytes: [u8; N]) {
+        // SAFETY: as for `read`, and never in the read-only data.
+        unsafe { at.cast::<[u8; N]>().write_unaligned(bytes) }
     }
 
-    /// As [`Self::address`], for a write: also at or above the end of the
-    /// module's read-only data.
-    #[inline(always)]
-    pub(crate) fn address_mut(&self, pointer: u64, offset: i64, bytes: usize) -> Option<usize> {
-        self.address(pointer, offset, bytes)
-            .filter(|&at| at >= self.data_end)
+    /// The `len` bytes at `pointer`, checked as [`Self::address`] checks.
+    pub(crate) fn bytes(&self, pointer: u64, len: u64) -> Result<&[u8], Trap> {
+        let len = usize::try_from(len).map_err(|_| Trap::BadAddress)?;
+        let at = self.address(pointer, 0, len).ok_or(Trap::BadAddress)?;
+        // SAFETY: as for `read`; nothing writes there while the slice
+        // borrows `self`.
+        Ok(unsafe { std::slice::from_raw_parts(at, len) })
     }
 
-    /// The memory a runtime routine may read: everything up to the end of
-    /// this frame's area.
+    /// The `len` bytes at `pointer`, to write, checked as
+    /// [`Self::address_mut`] checks.
+    pub(crate) fn bytes_mut(&mut self, pointer: u64, len: usize) -> Result<&mut [u8], Trap> {
+        let at = self.address_mut(pointer, 0, len).ok_or(Trap::BadAddress)?;
+        // SAFETY: as for `write`; the slice borrows `self` mutably.
+        Ok(unsafe { std::slice::from_raw_parts_mut(at, len) })
+    }
+
+    /// The memory a runtime routine may read: the frame areas up to the
+    /// end of this frame's, and the module's data.
     pub(crate) fn memory(&self) -> Memory<'_> {
-        Memory::new(&self.area[..self.area_end().min(self.area.len())])
+        Memory::new(self.area.bytes(self.area_end()), &self.module.data)
     }
 
     /// The module running.
@@ -289,13 +344,13 @@ impl<'m> Cx<'m> {
     }
 
     /// Copies `size` bytes from `src` to `dst`, checked as [`Self::address`]
-    /// checks.
+    /// and [`Self::address_mut`] check; the two may overlap.
     pub(crate) fn copy(&mut self, dst: u64, src: u64, size: usize) -> Result<(), Trap> {
-        let (Some(to), Some(from)) = (self.address_mut(dst, 0, size), self.address(src, 0, size))
-        else {
-            return Err(Trap::BadAddress);
-        };
-        self.area.copy_within(from..from + size, to);
+        let from = self.address(src, 0, size).ok_or(Trap::BadAddress)?;
+        let to = self.address_mut(dst, 0, size).ok_or(Trap::BadAddress)?;
+        // SAFETY: both were given for `size` bytes, as for `read` and
+        // `write`; `copy` allows them to overlap.
+        unsafe { std::ptr::copy(from, to, size) };
         Ok(())
     }
 
@@ -307,7 +362,9 @@ impl<'m> Cx<'m> {
         let mut done = size.min(total);
         while done < total {
             let more = done.min(total - done);
-            self.area.copy_within(at..at + more, at + done);
+            // SAFETY: `at` was given for `total` bytes; the first `done`
+            // and the `more` after them lie within it and don't overlap.
+            unsafe { std::ptr::copy_nonoverlapping(at, at.add(done), more) };
             done += more;
         }
         Ok(())
@@ -325,11 +382,6 @@ impl<'m> Cx<'m> {
             return Step::Done(Err(trap));
         }
         let area = area_above(self.area_end());
-        if callee.area > 0
-            && let Err(trap) = self.reserve_area(area + callee.area as usize)
-        {
-            return Step::Done(Err(trap));
-        }
         self.frames.push(Frame {
             function: self.current,
             ret: ret.addr() - self.function.code.as_ptr().addr(),
@@ -339,6 +391,13 @@ impl<'m> Cx<'m> {
         self.area_base = area;
         self.current = u32::try_from(func).unwrap_or(u32::MAX);
         self.function = callee;
+        // Growing here, with the caller waiting at its call and the callee
+        // at its entry, is what the stack maps describe.
+        if callee.area > 0
+            && let Err(trap) = self.reserve_area(area + callee.area as usize, base)
+        {
+            return Step::Done(Err(trap));
+        }
         if let Err(trap) = self.charge(callee.code.len()) {
             return Step::Done(Err(trap));
         }

@@ -109,6 +109,7 @@ impl BodyLowerer<'_, '_> {
         let window = self.region;
         self.region_size = self.region_size.max(returns + params);
         self.scratch = returns + params;
+        self.call_area.clear();
         let object = self.operand(&args[0], &FAT_REF)?;
         let vtable = self.scratch(1);
         self.copy(vtable, object.first + 1, 1);
@@ -142,6 +143,7 @@ impl BodyLowerer<'_, '_> {
                 Arg::Imm(i64::from(returns + params)),
             ],
         );
+        self.mark_call();
         self.scratch = returns;
         let Pass::Regs(scalars) = &passes[0] else {
             return Ok(());
@@ -300,6 +302,7 @@ impl BodyLowerer<'_, '_> {
         let window = self.region;
         self.region_size = self.region_size.max(returns + params);
         self.scratch = returns + params;
+        self.call_area.clear();
         let mut at = window + returns;
         for ((arg, pass), ty) in args.zip(&passes[1..]).zip(&signature[1..]) {
             match pass {
@@ -323,6 +326,7 @@ impl BodyLowerer<'_, '_> {
         }
         self.asm
             .emit(Op::BrCall, &[Arg::Func(function), Arg::Reg(window)]);
+        self.mark_call();
         // The window's registers above the results are free again.
         self.scratch = returns;
         let Pass::Regs(scalars) = &passes[0] else {
@@ -340,11 +344,26 @@ impl BodyLowerer<'_, '_> {
         Ok(())
     }
 
+    /// Gives the call just emitted a stack map if the arguments it copied
+    /// into the area hold references: the callee owns them, but they are
+    /// in this frame's area.
+    fn mark_call(&mut self) {
+        if !self.call_area.is_empty() {
+            self.asm.mark();
+            let area = std::mem::take(&mut self.call_area);
+            self.call_maps.push(area.into_boxed_slice());
+        }
+    }
+
     /// Copies `arg`, of type `ty`, into the frame area for a call, and puts
     /// where the copy is in register `reg`.
     fn pass_copy(&mut self, reg: u32, arg: &Operand, ty: &CTy) -> Result<(), Unlowered> {
         let mem = self.types.mem(ty).map_err(Unlowered::Type)?;
         let slot = self.area_slot(mem);
+        let types = self.types;
+        types
+            .trace_mem(ty, slot.unsigned_abs(), &mut self.call_area)
+            .map_err(Unlowered::Type)?;
         self.asm
             .emit(Op::AddrFrame, &[Arg::Reg(reg), Arg::Imm(slot)]);
         match arg {

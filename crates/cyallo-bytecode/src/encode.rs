@@ -159,6 +159,9 @@ pub struct Code {
     pub tables: Vec<SwitchTable>,
     /// Each instruction's offset and the MIR location it came from.
     pub locations: Vec<(u32, MirLocation)>,
+    /// For each [`Assembler::mark`], in order, the offset of the
+    /// instruction after the one it marked.
+    pub marks: Vec<u32>,
 }
 
 /// Builds one function's code.
@@ -170,6 +173,8 @@ pub struct Assembler {
     constants: Vec<u64>,
     tables: Vec<(Vec<(u64, Label)>, Label)>,
     location: Option<MirLocation>,
+    /// The instructions [`Self::mark`] marked, by index.
+    marks: Vec<usize>,
 }
 
 impl Assembler {
@@ -203,6 +208,12 @@ impl Assembler {
             args: args.to_vec(),
             location: self.location,
         });
+    }
+
+    /// Marks the last instruction emitted, so [`Code::marks`] gives the
+    /// offset after it: where a call returns to.
+    pub fn mark(&mut self) {
+        self.marks.push(self.insns.len());
     }
 
     /// The constant-pool index of `bits`, added if new.
@@ -281,11 +292,13 @@ impl Assembler {
                 })
             })
             .collect::<Result<_, EncodeError>>()?;
+        let marks = self.marks.iter().map(|&i| to_u32(offsets[i])).collect();
         Ok(Code {
             bytes,
             constants: self.constants,
             tables,
             locations,
+            marks,
         })
     }
 

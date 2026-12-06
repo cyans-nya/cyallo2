@@ -102,11 +102,15 @@ opcodes! { $
     /// `dst = the address of byte `offset` of the frame's area`, where
     /// values that live in memory are kept (Q39.7).
     AddrFrame = "addr.frame" (Reg, Imm);
+    /// `dst = the address of byte `offset` of the module's read-only data`,
+    /// where text literals are kept (Q43.14).
+    AddrData = "addr.data" (Reg, Imm);
     /// `dst = ptr + offset`: an address further into what `ptr` points to.
     AddrOffset = "addr.offset" (Reg, Reg, Imm);
     /// `dst = memory[ptr + offset]`, as many bytes as the name says, sign-
-    /// or zero-extended as a register holds them. Every address is checked
-    /// to be in the frame area of this frame or one below it.
+    /// or zero-extended as a register holds them. An address in the task's
+    /// frame block is checked to be in the area of this frame or one below
+    /// it; any other only in a debug build (Q43.14).
     MemLoadI8 = "mem.load.i8" (Reg, Reg, Imm);
     MemLoadU8 = "mem.load.u8" (Reg, Reg, Imm);
     MemLoadI16 = "mem.load.i16" (Reg, Reg, Imm);

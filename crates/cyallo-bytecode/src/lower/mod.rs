@@ -29,8 +29,8 @@
 //! **The frame area** (Q39.7). A local whose address is taken, or that has
 //! no registers, as an array, lives instead in the frame's area: bytes on
 //! a stack of their own, laid out as C lays a struct out, reached through
-//! a register holding the area's address. A reference is an address in
-//! those bytes, and loads and stores through one are typed and checked. A
+//! a register holding the area's address. A reference is a host pointer
+//! (Q43.14), and loads and stores through one are typed and checked. A
 //! result or parameter that has no registers is passed by address: the
 //! caller copies an argument into its area's scratch, and passes where its
 //! result is to go ([`call`]). An array's element is found by `addr.elem.n`,
@@ -39,22 +39,30 @@
 //! found by `addr.elem`, which checks against the length register, and a
 //! range of one is cut by `trap.range` and `addr.step`.
 //!
+//! **Stack maps** (Q43.14). Every reference a frame holds, not only `gc`
+//! pointers, is recorded from its locals' types ([`trace`]): in registers
+//! below the call window, in the area's locals, and in the arguments each
+//! call copies into the area for its callee, so a task's frame block can
+//! move when it grows, and what points into it be shifted.
+//!
 //! **Text.** `&utf8` and `&utf16` are laid out as a slice's reference: the
 //! address of the first unit, and how many units. A text literal's units
 //! go in the module's read-only data, once for each distinct literal, and
-//! the literal is that address and length. `&utf8` is cut by `trap.range`,
+//! the literal is their address there, from `addr.data`, and length. `&utf8` is cut by `trap.range`,
 //! `trap.char` on each end, so a cut inside a character traps, and
 //! `addr.step`.
 
 mod body;
 mod call;
 mod cty;
+mod frame;
 mod gate;
 mod instance;
 mod layout;
 mod ops;
 mod place;
 mod stub;
+mod trace;
 mod vtable;
 
 use std::collections::HashMap;

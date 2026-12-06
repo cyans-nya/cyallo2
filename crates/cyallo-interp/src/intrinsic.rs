@@ -66,9 +66,7 @@ const ERR: u64 = 1;
 /// far they are.
 fn utf8_from_bytes(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(), Trap> {
     let [ptr, len] = [args[0], args[1]];
-    let size = usize::try_from(len).map_err(|_| Trap::BadAddress)?;
-    let at = cx.address(ptr, 0, size).ok_or(Trap::BadAddress)?;
-    match std::str::from_utf8(&cx.area[at..at + size]) {
+    match std::str::from_utf8(cx.bytes(ptr, len)?) {
         Ok(_) => out[..3].copy_from_slice(&[OK, ptr, len]),
         Err(e) => out[..2].copy_from_slice(&[ERR, e.valid_up_to() as u64]),
     }
@@ -125,8 +123,7 @@ fn write_float(
     // Every float's text fits, so this never fails.
     let _ = write!(text, "{value}");
     let len = text.len;
-    let at = cx.address_mut(buf, 0, len).ok_or(Trap::BadAddress)?;
-    cx.area[at..at + len].copy_from_slice(&text.bytes[..len]);
+    cx.bytes_mut(buf, len)?.copy_from_slice(&text.bytes[..len]);
     out[0] = len as u64;
     Ok(())
 }

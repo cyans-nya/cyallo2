@@ -3,7 +3,7 @@
 use cyallo_bytecode::decode::{decode, instructions};
 use cyallo_bytecode::encode::{Arg, Assembler, Width};
 use cyallo_bytecode::verify::VerifyErrorKind;
-use cyallo_bytecode::{Function, Module, Op, TrapCode, disasm, verify};
+use cyallo_bytecode::{Function, Module, Op, StackMap, StackMaps, Trace, TrapCode, disasm, verify};
 
 /// A function from assembled code, with `registers` registers.
 fn function(asm: Assembler, registers: u32) -> Function {
@@ -22,7 +22,7 @@ fn function(asm: Assembler, registers: u32) -> Function {
         locations: Box::new([]),
         locals: Box::new([]),
         area_locals: Box::new([]),
-        stack_maps: Box::new([]),
+        stack_maps: StackMaps::default(),
     }
 }
 
@@ -212,4 +212,117 @@ fn every_name_fits_its_column() {
         let name = op.mnemonic();
         assert!(name.len() < disasm::NAME_COLUMN, "{name}");
     }
+}
+
+#[test]
+fn stack_maps_trace_only_their_frame() {
+    // f calls itself with its window at register 2, and has 16 bytes of
+    // area.
+    let calling = || {
+        let mut asm = Assembler::new();
+        asm.emit(Op::BrCall, &[Arg::Func(0), Arg::Reg(2)]);
+        asm.mark();
+        asm.emit(Op::BrRet, &[]);
+        let mut f = function(asm, 4);
+        f.area = 16;
+        // The call is 3 bytes: its opcode and two operands.
+        (f, 3)
+    };
+    let check = |maps: StackMaps| {
+        let (mut f, _) = calling();
+        f.stack_maps = maps;
+        verify(&Module {
+            functions: vec![f],
+            ..Module::default()
+        })
+        .map_err(|e| e.kind)
+    };
+    let (_, after_call) = calling();
+    let at_call = |area: Vec<Trace>| StackMap {
+        offset: after_call,
+        area: area.into_boxed_slice(),
+    };
+    let fine = StackMaps {
+        registers: Box::new([Trace::Addr(1)]),
+        area: Box::new([Trace::Case {
+            tag: 0,
+            value: 1,
+            items: Box::new([Trace::Addr(8)]),
+        }]),
+        calls: Box::new([at_call(vec![Trace::Repeat {
+            count: 2,
+            stride: 8,
+            items: Box::new([Trace::Addr(0)]),
+        }])]),
+        result: Box::new([]),
+    };
+    assert_eq!(check(fine), Ok(()));
+    // A register in the callee's window, which its own maps trace.
+    let window = StackMaps {
+        registers: Box::new([Trace::Addr(2)]),
+        ..StackMaps::default()
+    };
+    assert_eq!(check(window), Err(VerifyErrorKind::StackMap));
+    // An address whose 8 bytes run past the area.
+    let past = StackMaps {
+        area: Box::new([Trace::Addr(9)]),
+        ..StackMaps::default()
+    };
+    assert_eq!(check(past), Err(VerifyErrorKind::StackMap));
+    // An array whose last element runs past it.
+    let repeat = StackMaps {
+        calls: Box::new([at_call(vec![Trace::Repeat {
+            count: 3,
+            stride: 8,
+            items: Box::new([Trace::Addr(0)]),
+        }])]),
+        ..StackMaps::default()
+    };
+    assert_eq!(check(repeat), Err(VerifyErrorKind::StackMap));
+    // A call's map that doesn't follow a call.
+    let nowhere = StackMaps {
+        calls: Box::new([StackMap {
+            offset: 0,
+            area: Box::new([]),
+        }]),
+        ..StackMaps::default()
+    };
+    assert_eq!(check(nowhere), Err(VerifyErrorKind::StackMap));
+    // A result traced with none passed by address.
+    let result = StackMaps {
+        result: Box::new([Trace::Addr(0)]),
+        ..StackMaps::default()
+    };
+    assert_eq!(check(result), Err(VerifyErrorKind::StackMap));
+}
+
+#[test]
+fn a_mark_gives_the_offset_after_its_instruction() {
+    let mut asm = Assembler::new();
+    asm.load(0, 1);
+    asm.emit(Op::BrCall, &[Arg::Func(0), Arg::Reg(300)]);
+    asm.mark();
+    asm.emit(Op::BrRet, &[]);
+    let code = asm.finish().expect("it lays out");
+    // `move.imm` takes 3 bytes, the wide call 1 + 1 + 2 + 2.
+    assert_eq!(code.marks, [9]);
+}
+
+#[test]
+fn addr_data_stays_in_the_data() {
+    let check = |offset: i64| {
+        let mut asm = Assembler::new();
+        asm.emit(Op::AddrData, &[Arg::Reg(0), Arg::Imm(offset)]);
+        asm.emit(Op::BrRet, &[]);
+        verify(&Module {
+            functions: vec![function(asm, 1)],
+            data: Box::new([1, 2]),
+            ..Module::default()
+        })
+        .map_err(|e| e.kind)
+    };
+    // Its end is an address too, as a slice's end is.
+    assert_eq!(check(2), Ok(()));
+    assert_eq!(check(3), Err(VerifyErrorKind::Data));
+    assert_eq!(check(-1), Err(VerifyErrorKind::Data));
 }

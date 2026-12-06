@@ -480,7 +480,8 @@ impl<'a> BodyLowerer<'_, 'a> {
                     return Err(Unlowered::Rvalue("a text literal not as a reference"));
                 }
                 let (at, len) = self.driver.text(value, *utf16);
-                self.asm.load(dest.first, at);
+                self.asm
+                    .emit(Op::AddrData, &[Arg::Reg(dest.first), Arg::Imm(imm(at))]);
                 self.asm.load(dest.first + 1, len);
                 Ok(())
             }

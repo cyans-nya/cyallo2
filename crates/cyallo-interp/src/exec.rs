@@ -263,13 +263,12 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             set(cx, fp, operand!(0), value);
         }
         Op::AddrFrame => {
-            let at = cx.area_base as u64;
-            set(
-                cx,
-                fp,
-                operand!(0),
-                at.wrapping_add_signed(signed::<W>(cx, ip, 1)),
-            );
+            let at = cx.frame_address(signed::<W>(cx, ip, 1));
+            set(cx, fp, operand!(0), at);
+        }
+        Op::AddrData => {
+            let at = cx.data_address(signed::<W>(cx, ip, 1));
+            set(cx, fp, operand!(0), at);
         }
         Op::AddrOffset => {
             let pointer = get(cx, fp, operand!(1));

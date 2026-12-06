@@ -13,13 +13,14 @@ use cyallo_mir::mir::{
 };
 
 use super::cty::{CArg, CTy, Subst, Types};
+use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
-use super::layout::{Mem, Scalar, TAG};
+use super::layout::{Scalar, TAG};
 use super::ops::{binary_op, const_bits, f64_to_int, literal, to_u32, unary_op, wrap_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
-use crate::module::{AREA_ALIGN, Function, LocalArea, LocalRegs, MirLocation, TrapCode};
+use crate::module::{AREA_ALIGN, Function, MirLocation, StackMap, StackMaps, Trace, TrapCode};
 use crate::op::Op;
 
 /// Why a body doesn't lower, and where.
@@ -61,6 +62,8 @@ pub(super) fn lower_instance(
         area_scratch_size: 0,
         labels: Vec::new(),
         back_edges: back_edges(body),
+        call_area: Vec::new(),
+        call_maps: Vec::new(),
     };
     lowerer.labels = body.block_ids().map(|_| lowerer.asm.label()).collect();
     lowerer
@@ -79,6 +82,12 @@ pub(super) fn lower_instance(
         .asm
         .finish()
         .map_err(|e| (body.span, Unlowered::Encode(e)))?;
+    let calls = code
+        .marks
+        .iter()
+        .zip(lowerer.call_maps)
+        .map(|(&offset, area)| StackMap { offset, area })
+        .collect();
     Ok(Function {
         name: instance.name.clone(),
         code: code.bytes.into_boxed_slice(),
@@ -93,137 +102,13 @@ pub(super) fn lower_instance(
         locations: code.locations.into_boxed_slice(),
         locals: frame.locals.into_boxed_slice(),
         area_locals: frame.area_locals.into_boxed_slice(),
-        stack_maps: Box::new([]),
+        stack_maps: StackMaps {
+            registers: frame.traces.registers.into_boxed_slice(),
+            area: frame.traces.area.into_boxed_slice(),
+            calls,
+            result: frame.traces.result.into_boxed_slice(),
+        },
     })
-}
-
-/// Where each local of a body lives, and the frame around them.
-struct Frame {
-    homes: Vec<Home>,
-    /// The registers each result and parameter arrives or leaves in:
-    /// where it starts and how many.
-    incoming: Vec<(u32, u32)>,
-    returns: u32,
-    params: u32,
-    /// The register holding the frame area's address, if anything lives
-    /// there.
-    base: Option<u32>,
-    /// The registers the locals and the base take.
-    registers: u32,
-    /// The bytes the locals living in the area take.
-    area: u64,
-    indirect_result: u32,
-    locals: Vec<LocalRegs>,
-    area_locals: Vec<LocalArea>,
-}
-
-/// Plans the frame: the results and parameters first, in their registers
-/// or as an address, then every other local, each in registers unless
-/// its address is taken or it has none, when it lives in the frame area
-/// (Q39.7).
-fn plan_frame(types: Types<'_>, body: &Body, tys: &[CTy]) -> Result<Frame, Failure> {
-    let taken = address_taken(body);
-    let signature = body.arg_count as usize;
-    let mut next = 0u32;
-    let mut area = 0u64;
-    let mut frame = Frame {
-        homes: Vec::with_capacity(tys.len()),
-        incoming: Vec::with_capacity(signature + 1),
-        returns: 0,
-        params: 0,
-        base: None,
-        registers: 0,
-        area: 0,
-        indirect_result: 0,
-        locals: Vec::new(),
-        area_locals: Vec::new(),
-    };
-    for (i, (decl, ty)) in body.locals.iter().zip(tys).enumerate() {
-        let local = to_u32(i);
-        let in_signature = i <= signature;
-        let mut in_area = |mem: Mem, frame: &mut Frame| {
-            let offset = area.next_multiple_of(mem.align);
-            area = offset + mem.size;
-            let (offset, size) = (u32::try_from(offset).ok()?, u32::try_from(mem.size).ok()?);
-            frame.area_locals.push(LocalArea {
-                local,
-                offset,
-                size,
-            });
-            Some(Home::Area(offset))
-        };
-        let too_large = (decl.span, Unlowered::TooLarge);
-        let home = match types.layout(ty) {
-            Ok(scalars) => {
-                let count = to_u32(scalars.len());
-                if in_signature {
-                    frame.incoming.push((next, count));
-                }
-                if taken[i] {
-                    if in_signature {
-                        next += count;
-                    }
-                    let mem = types.mem(ty).map_err(|t| (decl.span, Unlowered::Type(t)))?;
-                    in_area(mem, &mut frame).ok_or(too_large)?
-                } else {
-                    frame.locals.push(LocalRegs {
-                        local,
-                        first: next,
-                        count,
-                    });
-                    next += count;
-                    Home::Regs(next - count)
-                }
-            }
-            Err(unlaid) => {
-                let mem = types
-                    .mem(ty)
-                    .map_err(|_| (decl.span, Unlowered::Type(unlaid)))?;
-                if in_signature {
-                    // Passed by address, in one register.
-                    frame.incoming.push((next, 1));
-                    frame.locals.push(LocalRegs {
-                        local,
-                        first: next,
-                        count: 1,
-                    });
-                    if i == 0 {
-                        frame.indirect_result = u32::try_from(mem.size).map_err(|_| too_large)?;
-                    }
-                    next += 1;
-                    Home::Indirect(next - 1)
-                } else {
-                    in_area(mem, &mut frame).ok_or(too_large)?
-                }
-            }
-        };
-        frame.homes.push(home);
-    }
-    frame.returns = frame.incoming.first().map_or(0, |&(_, n)| n);
-    frame.params = frame.incoming.iter().skip(1).map(|&(_, n)| n).sum();
-    if frame.homes.iter().any(|h| matches!(h, Home::Area(_))) {
-        frame.base = Some(next);
-        next += 1;
-    }
-    frame.registers = next;
-    frame.area = area;
-    Ok(frame)
-}
-
-/// Which locals have their own address taken: those must live in memory.
-/// A reference through a `*` points elsewhere, so it takes none.
-fn address_taken(body: &Body) -> Vec<bool> {
-    let mut taken = vec![false; body.locals.len()];
-    for block in &body.blocks {
-        for statement in &block.statements {
-            if let StatementKind::Assign(_, Rvalue::Ref { place, .. }) = &statement.kind
-                && !place.projection.contains(&Projection::Deref)
-            {
-                taken[place.local.index()] = true;
-            }
-        }
-    }
-    taken
 }
 
 /// The types of a body's results and parameters, for an instance: as MIR
@@ -546,6 +431,12 @@ pub(super) struct BodyLowerer<'d, 'a> {
     labels: Vec<Label>,
     /// The edges that close a loop, as (from, to) blocks.
     back_edges: HashSet<(u32, u32)>,
+    /// Where the arguments the call being lowered copied into the area's
+    /// scratch hold references.
+    pub(super) call_area: Vec<Trace>,
+    /// For each call marked in the assembler, in order, its
+    /// [`Self::call_area`].
+    pub(super) call_maps: Vec<Box<[Trace]>>,
 }
 
 impl BodyLowerer<'_, '_> {

@@ -37,24 +37,32 @@ pub trait Runtime {
     ) -> Result<(), Trap>;
 }
 
-/// The memory a runtime routine may read: the module's read-only data and
-/// the frame areas in use, as the code that called it sees them.
+/// The memory a runtime routine may read, as the code that called it sees
+/// it: the frame areas in use and the module's read-only data. An address
+/// is a host pointer (Q43.14); this checks it on every read, in any build,
+/// as it comes from the bytecode's values.
 pub struct Memory<'a> {
-    bytes: &'a [u8],
+    frames: &'a [u8],
+    data: &'a [u8],
 }
 
 impl<'a> Memory<'a> {
-    /// The memory of `bytes`, everything the running frame may reach.
-    pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes }
+    /// The memory of the frame areas `frames` and the module's `data`.
+    pub(crate) fn new(frames: &'a [u8], data: &'a [u8]) -> Self {
+        Self { frames, data }
     }
 
-    /// The `len` bytes at `address`, or [`Trap::BadAddress`] if any of
-    /// them is outside the memory in use.
+    /// The `len` bytes at `address`, or [`Trap::BadAddress`] if they
+    /// aren't all in the frame areas in use or all in the data.
     pub fn bytes(&self, address: u64, len: u64) -> Result<&'a [u8], Trap> {
-        let start = usize::try_from(address).map_err(|_| Trap::BadAddress)?;
+        let address = usize::try_from(address).map_err(|_| Trap::BadAddress)?;
         let len = usize::try_from(len).map_err(|_| Trap::BadAddress)?;
-        let end = start.checked_add(len).ok_or(Trap::BadAddress)?;
-        self.bytes.get(start..end).ok_or(Trap::BadAddress)
+        [self.frames, self.data]
+            .into_iter()
+            .find_map(|region| {
+                let start = address.wrapping_sub(region.as_ptr().addr());
+                region.get(start..start.checked_add(len)?)
+            })
+            .ok_or(Trap::BadAddress)
     }
 }

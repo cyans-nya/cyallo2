@@ -16,7 +16,7 @@ use super::instance::{param_ty, signature_params, signature_ret};
 use super::ops::to_u32;
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler};
-use crate::module::Function;
+use crate::module::{Function, StackMaps};
 use crate::op::Op;
 
 /// The built-in component whose natives the VM itself provides.
@@ -85,6 +85,6 @@ pub(super) fn lower_stub(
         locations: code.locations.into_boxed_slice(),
         locals: Box::new([]),
         area_locals: Box::new([]),
-        stack_maps: Box::new([]),
+        stack_maps: StackMaps::default(),
     })
 }

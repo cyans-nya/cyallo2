@@ -12,8 +12,8 @@
 //! tuple or record in order with padding between, an array's elements one
 //! after another, and an enum's tag in 8 bytes followed by the payload of
 //! whichever variant it is. An array has no register layout, only this.
-//! What doesn't lay out yet (slices, pointers, routine values, fat
-//! references) is reported as not lowered.
+//! What doesn't lay out yet (slices, pointers, routine values) is reported
+//! as not lowered. Where a layout holds references is in [`super::trace`].
 
 use std::fmt;
 
@@ -75,7 +75,7 @@ impl Scalar {
     }
 
     /// The bytes it takes in memory, which is also its alignment.
-    pub fn bytes(self) -> u64 {
+    pub const fn bytes(self) -> u64 {
         match self {
             Self::Bool | Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
@@ -125,7 +125,7 @@ impl fmt::Display for Unlaid {
 }
 
 /// How deeply types nest before the layout gives up.
-const MAX_DEPTH: u32 = 64;
+pub(super) const MAX_DEPTH: u32 = 64;
 
 /// The register an enum's tag takes.
 pub const TAG: Scalar = Scalar::U64;
@@ -168,7 +168,10 @@ impl Mem {
 }
 
 /// Fields laid out one after another: where each starts, and the whole.
-fn sequence(fields: impl IntoIterator<Item = Mem>, offsets: &mut Vec<u64>) -> Option<Mem> {
+pub(super) fn sequence(
+    fields: impl IntoIterator<Item = Mem>,
+    offsets: &mut Vec<u64>,
+) -> Option<Mem> {
     let (mut end, mut align) = (0u64, 1u64);
     for field in fields {
         let at = end.checked_next_multiple_of(field.align)?;
@@ -194,7 +197,7 @@ pub struct ArrayLayout {
 }
 
 impl Types<'_> {
-    fn unlaid(&self, ty: &CTy) -> Unlaid {
+    pub(super) fn unlaid(&self, ty: &CTy) -> Unlaid {
         Unlaid { ty: self.show(ty) }
     }
 

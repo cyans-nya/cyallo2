@@ -3,7 +3,7 @@
 use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
 use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};
-use cyallo_bytecode::{AREA_ALIGN, Function, Module, Op};
+use cyallo_bytecode::{AREA_ALIGN, Function, Module, Op, StackMaps, Trace};
 use cyallo_interp::{BUDGET_FACTOR, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm};
 
 /// Loads `source` as `main.ya`, checks it, and lowers what it can.
@@ -245,11 +245,14 @@ fn text_literals_are_read_only_data() {
     // Each distinct literal is kept once.
     let distinct = ["héllo", "héllo, world", "world", "hello"];
     assert_eq!(data.len(), distinct.iter().map(|s| s.len()).sum::<usize>());
-    // A result in memory is left above the data.
+    // A result in memory is left at the bottom of the frame block, where
+    // the host reads it through its address.
     let mut vm = Vm::new(&lowered.module).expect("the bytecode verifies");
     let pair = lowered.module.function("pair").expect("lowered");
-    let above = data.len().next_multiple_of(AREA_ALIGN as usize) as u64;
-    assert_eq!(vm.call(pair, &[]), Ok(vec![above]));
+    let at = vm.call(pair, &[]).expect("it runs")[0];
+    assert_eq!(at % u64::from(AREA_ALIGN), 0);
+    let bytes: Vec<u8> = [2i64, 3].iter().flat_map(|x| x.to_le_bytes()).collect();
+    assert_eq!(vm.memory().bytes(at, 16), Ok(&bytes[..]));
 }
 
 #[test]
@@ -768,7 +771,7 @@ fn assembled(area: u32, build: impl Fn(&mut cyallo_bytecode::encode::Assembler))
         locations: Box::new([]),
         locals: Box::new([]),
         area_locals: Box::new([]),
-        stack_maps: Box::new([]),
+        stack_maps: StackMaps::default(),
     }
 }
 
@@ -785,31 +788,179 @@ fn results(functions: Vec<Function>) -> Vec<Result<Vec<u64>, Trap>> {
 }
 
 #[test]
+fn references_follow_the_frame_block_when_it_moves() {
+    // Each level keeps an array in its area and passes the address of its
+    // `here` down, so the block grows, and moves, many times while
+    // references into it wait: `r` in a register, `pad` behind the
+    // frame area's address. A reference left pointing where the block was
+    // reads freed memory, which a debug build traps on.
+    let source = "fn deep(n: i64, r: &i64) -> i64 {
+                      let pad: [32]i64 = [n; 32];
+                      let here = n + 1;
+                      if n == 0 { *r + pad[31] } else { deep(n - 1, &here) + *r + pad[0] - n }
+                  }
+                  fn start(n: i64) -> i64 { let top = 1000; deep(n, &top) }";
+    let n = 200;
+    // deep(k) adds what its caller's `here` holds, k + 2, or 1000 at the
+    // top.
+    let expected = (0..n).map(|k| k + 2).sum::<i64>() + 1000;
+    assert_eq!(run(source, "start", &[i(n)]), Ok(vec![i(expected)]));
+}
+
+#[test]
+fn every_kind_of_reference_follows_the_frame_block() {
+    // `o`, an enum's payload in registers, `Some` at odd depths; `rs`, an
+    // array of references passed by address, copied into the caller's
+    // area; the result, an array of references passed by address into the
+    // caller's `out`; and `a`, `b`, `c` and `rs` in the bottom frame's
+    // area.
+    let source = "fn pick['a](c: &'a i64, rs: [2]&'a i64, depth: i64) -> [2]&'a i64 {
+                      let pad: [32]i64 = [depth; 32];
+                      if depth == 0 { rs } else {
+                          let o: Option(&i64) = if depth % 2 == 1 { Option::Some(c) } else { Option::None };
+                          let out = pick(c, rs, depth - 1);
+                          match o { Option::Some(v) => [out[1], v], Option::None => [out[1], out[0]] }
+                      }
+                  }
+                  fn holders(depth: i64) -> i64 {
+                      let a = 1;
+                      let b = 20;
+                      let c = 300;
+                      let rs: [2]&i64 = [&a, &b];
+                      let out = pick(&c, rs, depth);
+                      *out[0] + *out[1] * 2 + *rs[0] + *rs[1]
+                  }";
+    // From [&a, &b]: depth 1 gives [&b, &c], 2 swaps to [&c, &b], 3 gives
+    // [&b, &c], and so on.
+    let both = 21;
+    assert_eq!(
+        run(source, "holders", &[i(63)]),
+        Ok(vec![i(20 + 600 + both)])
+    );
+    assert_eq!(
+        run(source, "holders", &[i(64)]),
+        Ok(vec![i(300 + 40 + both)])
+    );
+}
+
+#[test]
+fn lowering_maps_where_references_are() {
+    // `r` is a reference in a register; `here`, whose address is taken,
+    // and `pad`, an array, live in the area, so the area's address does
+    // too; `xs` holds references in the area, each in its own slot.
+    let source = "fn f(r: &i64, n: i64) -> i64 {
+                      let here = n;
+                      let xs: [3]&i64 = [r, &here, r];
+                      if n == 0 { *xs[1] } else { f(xs[0], n - 1) }
+                  }";
+    let (_, lowered) = lowered(source);
+    assert_eq!(lowered.errors, Vec::new());
+    let f = &lowered.module.functions[lowered.module.function("f").expect("lowered") as usize];
+    let maps = &f.stack_maps;
+    // `r` arrives in register 1, after the result's 0; MIR's temporaries
+    // holding references have theirs, and the area's address is in the
+    // register after every local's.
+    assert!(maps.registers.contains(&Trace::Addr(1)));
+    let base = f
+        .locals
+        .iter()
+        .map(|l| l.first + l.count)
+        .max()
+        .unwrap_or(0);
+    assert!(maps.registers.contains(&Trace::Addr(base)));
+    // `n` and the result are not references.
+    assert!(!maps.registers.contains(&Trace::Addr(0)));
+    assert!(!maps.registers.contains(&Trace::Addr(2)));
+    match &*maps.area {
+        [
+            Trace::Repeat {
+                count: 3,
+                stride: 8,
+                items,
+            },
+        ] => assert_eq!(**items, [Trace::Addr(8)]),
+        other => panic!("not the array's references: {other:?}"),
+    }
+    assert!(maps.calls.is_empty());
+}
+
+#[test]
 fn the_data_is_read_but_never_written() {
-    // r1 = 1, an address in the data.
+    // r1 = the address of the data's byte 1.
     let read = assembled(0, |asm| {
-        asm.load(1, 1);
+        asm.emit(Op::AddrData, &[Arg::Reg(1), Arg::Imm(1)]);
         asm.emit(Op::MemLoadU8, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
     });
     let store = assembled(0, |asm| {
-        asm.load(1, 1);
+        asm.emit(Op::AddrData, &[Arg::Reg(1), Arg::Imm(1)]);
         asm.emit(Op::MemStoreI8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(1)]);
     });
     // Copies its area's first byte over the data's.
     let copy = assembled(16, |asm| {
         asm.emit(Op::AddrFrame, &[Arg::Reg(1), Arg::Imm(0)]);
-        asm.load(2, 0);
+        asm.emit(Op::AddrData, &[Arg::Reg(2), Arg::Imm(0)]);
         asm.emit(Op::MemCopy, &[Arg::Reg(2), Arg::Reg(1), Arg::Imm(1)]);
     });
+    // Fills from the data's last byte to past its end.
+    let fill = assembled(0, |asm| {
+        asm.emit(Op::AddrData, &[Arg::Reg(1), Arg::Imm(2)]);
+        asm.emit(Op::MemFill, &[Arg::Reg(1), Arg::Imm(1), Arg::Imm(4)]);
+    });
     let module = Module {
-        functions: vec![read, store, copy],
+        functions: vec![read, store, copy, fill],
         data: Box::new([7, 8, 9]),
         ..Module::default()
     };
     let mut vm = Vm::new(&module).expect("the bytecode verifies");
     assert_eq!(vm.call(0, &[]), Ok(vec![8]));
+    // A write into the data traps in every build, release included.
     assert_eq!(vm.call(1, &[]), Err(Trap::BadAddress));
     assert_eq!(vm.call(2, &[]), Err(Trap::BadAddress));
+    assert_eq!(vm.call(3, &[]), Err(Trap::BadAddress));
+}
+
+#[test]
+fn an_addr_data_beyond_the_data_does_not_verify() {
+    let past = assembled(0, |asm| {
+        asm.emit(Op::AddrData, &[Arg::Reg(1), Arg::Imm(4)]);
+    });
+    let module = Module {
+        functions: vec![past],
+        data: Box::new([7, 8, 9]),
+        ..Module::default()
+    };
+    assert!(matches!(Vm::new(&module), Err(LoadError::Verify(_))));
+}
+
+/// An address outside the frame block is checked only in a debug build
+/// (Q43.14): with no heap yet, it must be in the data.
+#[cfg(debug_assertions)]
+#[test]
+fn outside_the_frame_block_a_debug_build_checks_the_data() {
+    // Reads 8 bytes from the data's byte 1, past its end.
+    let past = assembled(0, |asm| {
+        asm.emit(Op::AddrData, &[Arg::Reg(1), Arg::Imm(1)]);
+        asm.emit(Op::MemLoadI64, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
+    });
+    // Reads from an address nothing gave: 8.
+    let nowhere = assembled(0, |asm| {
+        asm.load(1, 8);
+        asm.emit(Op::MemLoadU8, &[Arg::Reg(0), Arg::Reg(1), Arg::Imm(0)]);
+    });
+    // Writes there.
+    let write = assembled(0, |asm| {
+        asm.load(1, 8);
+        asm.emit(Op::MemStoreI8, &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(1)]);
+    });
+    let module = Module {
+        functions: vec![past, nowhere, write],
+        data: Box::new([7, 8, 9]),
+        ..Module::default()
+    };
+    let mut vm = Vm::new(&module).expect("the bytecode verifies");
+    for f in 0..3 {
+        assert_eq!(vm.call(f, &[]), Err(Trap::BadAddress));
+    }
 }
 
 #[test]

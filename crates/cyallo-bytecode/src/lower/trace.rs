@@ -1,0 +1,170 @@
+//! Where a laid-out value holds references, for the stack maps (Q43.14):
+//! every reference, not only `gc` pointers, so a task's frame block can
+//! move. Each follows a layout of [`super::layout`]: in registers, a
+//! reference takes one and a reference to a slice, text or a trait object
+//! two, the address first; in memory, the same at the offsets the layout
+//! gives. An enum's payload is traced under its tag's value, one case for
+//! each variant whose payload holds a reference, and an array's elements
+//! by a count and a stride, so an array of plain bytes costs nothing.
+
+use cyallo_hir::hir::ShapeKind;
+
+use super::cty::{CTy, Types};
+use super::layout::{MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
+use crate::module::Trace;
+
+impl Types<'_> {
+    /// Adds to `out` where a value of type `ty`, in registers from
+    /// `first`, holds references.
+    pub fn trace_regs(&self, ty: &CTy, first: u32, out: &mut Vec<Trace>) -> Result<(), Unlaid> {
+        let mut at = first;
+        self.regs_at(ty, &mut at, out, 0)
+    }
+
+    fn regs_at(
+        &self,
+        ty: &CTy,
+        at: &mut u32,
+        out: &mut Vec<Trace>,
+        depth: u32,
+    ) -> Result<(), Unlaid> {
+        if depth > MAX_DEPTH {
+            return Err(self.unlaid(ty));
+        }
+        match ty {
+            CTy::Tuple(items) => {
+                for item in items {
+                    self.regs_at(item, at, out, depth + 1)?;
+                }
+            }
+            CTy::Ref { sized: true, .. } => {
+                out.push(Trace::Addr(*at));
+                *at += 1;
+            }
+            _ if is_fat_ref(ty) => {
+                out.push(Trace::Addr(*at));
+                *at += 2;
+            }
+            CTy::Prim(_) => *at += self.width(ty)?,
+            _ => match self.expand(ty) {
+                Some(CTy::Shape(ShapeKind::Record, fields)) => {
+                    for (_, field) in &fields {
+                        self.regs_at(field, at, out, depth + 1)?;
+                    }
+                }
+                Some(CTy::Enum(variants)) => {
+                    let tag = *at;
+                    for (value, (_, payload)) in variants.iter().enumerate() {
+                        let Some(payload) = payload else { continue };
+                        let mut items = Vec::new();
+                        self.regs_at(payload, &mut (tag + 1), &mut items, depth + 1)?;
+                        push_case(out, tag, value, items);
+                    }
+                    *at += self.width(ty)?;
+                }
+                _ => return Err(self.unlaid(ty)),
+            },
+        }
+        Ok(())
+    }
+
+    /// How many registers a value of type `ty` takes.
+    fn width(&self, ty: &CTy) -> Result<u32, Unlaid> {
+        let width = self.layout(ty)?.len();
+        u32::try_from(width).map_err(|_| self.unlaid(ty))
+    }
+
+    /// Adds to `out` where a value of type `ty`, in memory from byte
+    /// `offset`, holds references.
+    pub fn trace_mem(&self, ty: &CTy, offset: u64, out: &mut Vec<Trace>) -> Result<(), Unlaid> {
+        self.mem_trace_at(ty, offset, out, 0)
+    }
+
+    fn mem_trace_at(
+        &self,
+        ty: &CTy,
+        at: u64,
+        out: &mut Vec<Trace>,
+        depth: u32,
+    ) -> Result<(), Unlaid> {
+        if depth > MAX_DEPTH {
+            return Err(self.unlaid(ty));
+        }
+        let slot = |at: u64| u32::try_from(at).map_err(|_| self.unlaid(ty));
+        match ty {
+            CTy::Ref { sized: true, .. } => out.push(Trace::Addr(slot(at)?)),
+            // The address comes first, at the value's own offset.
+            _ if is_fat_ref(ty) => out.push(Trace::Addr(slot(at)?)),
+            CTy::Prim(_) => {}
+            CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth)?,
+            CTy::Array {
+                elem,
+                len: Some(len),
+            } => {
+                let mut items = Vec::new();
+                self.mem_trace_at(elem, at, &mut items, depth + 1)?;
+                if !items.is_empty() {
+                    out.push(Trace::Repeat {
+                        count: u32::try_from(*len).map_err(|_| self.unlaid(ty))?,
+                        stride: slot(self.mem(elem)?.size)?,
+                        items: items.into_boxed_slice(),
+                    });
+                }
+            }
+            _ => match self.expand(ty) {
+                Some(CTy::Shape(ShapeKind::Record, fields)) => {
+                    self.fields_at(ty, fields.iter().map(|(_, f)| f), at, out, depth)?;
+                }
+                Some(CTy::Enum(variants)) => {
+                    let tag = slot(at)?;
+                    for (value, (_, payload)) in variants.iter().enumerate() {
+                        let Some(payload) = payload else { continue };
+                        let index = u32::try_from(value).map_err(|_| self.unlaid(ty))?;
+                        let (offset, _) = self.mem_payload(ty, index)?;
+                        let mut items = Vec::new();
+                        self.mem_trace_at(payload, at + offset, &mut items, depth + 1)?;
+                        push_case(out, tag, value, items);
+                    }
+                }
+                _ => return Err(self.unlaid(ty)),
+            },
+        }
+        Ok(())
+    }
+
+    /// Traces fields laid out one after another from `at`.
+    fn fields_at<'t>(
+        &self,
+        ty: &CTy,
+        fields: impl Iterator<Item = &'t CTy> + Clone,
+        at: u64,
+        out: &mut Vec<Trace>,
+        depth: u32,
+    ) -> Result<(), Unlaid> {
+        let mut mems = Vec::new();
+        for field in fields.clone() {
+            mems.push(self.mem(field)?);
+        }
+        let mut offsets = Vec::with_capacity(mems.len());
+        sequence(mems, &mut offsets).ok_or_else(|| self.unlaid(ty))?;
+        for (field, offset) in fields.zip(offsets) {
+            self.mem_trace_at(field, at + offset, out, depth + 1)?;
+        }
+        Ok(())
+    }
+}
+
+/// Adds the case of variant `value` if its payload holds a reference.
+fn push_case(out: &mut Vec<Trace>, tag: u32, value: usize, items: Vec<Trace>) {
+    if !items.is_empty() {
+        out.push(Trace::Case {
+            tag,
+            value: value as u64,
+            items: items.into_boxed_slice(),
+        });
+    }
+}
+
+/// The tag an enum's trace reads is laid out as this, in registers and,
+/// in 8 bytes, in memory.
+const _: () = assert!(TAG.bytes() == crate::module::SLOT_BYTES as u64);
