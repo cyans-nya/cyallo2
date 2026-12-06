@@ -106,30 +106,66 @@ export interface LastRun {
 }
 
 /** A work limit the Run pane offers: the most work a run may do, in bytes
- *  of code as the interpreter's budgets count them, or null for none. The
- *  times are measured in a browser on the tight loop `loop { i = i & 1; }`;
- *  other code differs. */
+ *  of code as the interpreter's budgets count them, or null for none. */
 export interface WorkLimit {
   work: number | null;
-  /** The amount, short: `360M`. */
+  /** Human-readable tier name: `Default`, `High`, `Unlimited`. */
   label: string;
-  /** About how long a tight loop takes to reach it. */
-  time: string;
+  /** Short raw budget amount: `360M`, or null for unlimited. */
+  budget: string | null;
 }
 
 export const WORK_LIMITS: readonly WorkLimit[] = [
-  { work: 36_000_000, label: "36M", time: "~0.05 s" },
-  { work: 360_000_000, label: "360M", time: "~0.5 s" },
-  { work: 3_600_000_000, label: "3.6G", time: "~5 s" },
-  { work: 36_000_000_000, label: "36G", time: "~50 s" },
-  { work: null, label: "None", time: "Unlimited" },
+  { work: 36_000_000, label: "Low", budget: "36M" },
+  { work: 360_000_000, label: "Default", budget: "360M" },
+  { work: 3_600_000_000, label: "High", budget: "3.6G" },
+  { work: 36_000_000_000, label: "Very high", budget: "36G" },
+  { work: null, label: "Unlimited", budget: null },
 ];
 
 const DEFAULT_WORK_LIMIT = WORK_LIMITS[1];
 
+const SUFFIX_MULT: Record<string, number> = {
+  k: 1_000,
+  m: 1_000_000,
+  g: 1_000_000_000,
+};
+
+/** Parses a work budget such as `500M`, `1.5G`, `100_000`, or `2000000`. */
+export function parseWorkBudget(raw: string): number | null {
+  const cleaned = raw.trim().replace(/[_,]/g, "");
+  const match = /^(\d+(?:\.\d+)?)([kmg])?$/i.exec(cleaned);
+  if (!match) return null;
+  const base = Number(match[1]);
+  const mult = match[2] ? SUFFIX_MULT[match[2].toLowerCase()] : 1;
+  const value = Math.round(base * mult);
+  if (!Number.isSafeInteger(value) || value < 1) return null;
+  return value;
+}
+
+/** Formats a numeric work budget compactly (`500M`, `1.5G`, `250K`, `5,000`). */
+export function formatWorkBudget(work: number): string {
+  const fmt = (n: number, suffix: string) => `${Number(n.toFixed(2))}${suffix}`;
+  if (work >= 1_000_000_000) return fmt(work / 1_000_000_000, "G");
+  if (work >= 1_000_000) return fmt(work / 1_000_000, "M");
+  if (work >= 1_000) return fmt(work / 1_000, "K");
+  return work.toLocaleString("en-US");
+}
+
+export function customWorkLimit(work: number): WorkLimit {
+  return { work, label: "Custom", budget: formatWorkBudget(work) };
+}
+
 function initialWorkLimit(): WorkLimit {
   const saved = readStorage(WORK_LIMIT_KEY);
-  return WORK_LIMITS.find((l) => l.label === saved) ?? DEFAULT_WORK_LIMIT;
+  if (saved?.startsWith("custom:")) {
+    const parsed = parseWorkBudget(saved.slice("custom:".length));
+    if (parsed !== null) return customWorkLimit(parsed);
+  }
+  return (
+    WORK_LIMITS.find((l) => l.label === saved || (l.budget !== null && l.budget === saved)) ??
+    DEFAULT_WORK_LIMIT
+  );
 }
 
 /** What a run that is stopped from the page ended with. */
@@ -319,7 +355,9 @@ class Playground {
 
   setWorkLimit(limit: WorkLimit) {
     this.workLimit = limit;
-    writeStorage(WORK_LIMIT_KEY, limit.label);
+    const stored =
+      limit.label === "Custom" && limit.work !== null ? `custom:${limit.work}` : limit.label;
+    writeStorage(WORK_LIMIT_KEY, stored);
   }
 
   clearRun() {

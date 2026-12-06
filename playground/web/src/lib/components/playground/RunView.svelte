@@ -15,7 +15,7 @@
   import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
   import { count } from '$lib/output'
   import { entryLabel } from '$lib/sample'
-  import { playground, WORK_LIMITS } from '$lib/state.svelte'
+  import { customWorkLimit, parseWorkBudget, playground, WORK_LIMITS } from '$lib/state.svelte'
   import { cn } from '$lib/utils'
   import EmptyState from './EmptyState.svelte'
   import PaneToolbar from './PaneToolbar.svelte'
@@ -32,6 +32,23 @@
 
   let consoleEl = $state<HTMLDivElement | null>(null)
   let copied = $state(false)
+  let limitMenuOpen = $state(false)
+  let customInput = $state(playground.workLimit.label === 'Custom' ? (playground.workLimit.budget ?? '') : '')
+  let customInvalid = $state(false)
+
+  function applyCustomLimit(e: SubmitEvent) {
+    e.preventDefault()
+    const parsed = parseWorkBudget(customInput)
+    if (parsed === null) {
+      customInvalid = true
+      return
+    }
+    customInvalid = false
+    const limit = customWorkLimit(parsed)
+    playground.setWorkLimit(limit)
+    customInput = limit.budget ?? ''
+    limitMenuOpen = false
+  }
 
   // Keep streamed output scrolled to the bottom while running.
   $effect(() => {
@@ -78,17 +95,29 @@
           {run ? 'Re-run' : 'Run'}
         </Button>
       {/if}
-      <DropdownMenu.Root>
+      <DropdownMenu.Root
+        bind:open={limitMenuOpen}
+        onOpenChange={(open) => {
+          if (open) {
+            customInput = playground.workLimit.label === 'Custom' ? (playground.workLimit.budget ?? '') : ''
+            customInvalid = false
+          }
+        }}
+      >
         <DropdownMenu.Trigger
           class={cn(buttonVariants({ variant: 'ghost', size: 'xs' }), 'shrink-0 gap-1')}
-          title="Maximum interpreter work before stopping"
+          title="Interpreter work budget before stopping"
           aria-label="Work limit: {playground.workLimit.label}"
         >
-          <span>Limit {playground.workLimit.label}</span>
+          <span>
+            Limit: {playground.workLimit.label}{#if playground.workLimit.budget}
+              <span class="text-muted-foreground font-mono"> ({playground.workLimit.budget})</span>
+            {/if}
+          </span>
           <ChevronDown class="text-muted-foreground size-3.5" />
         </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="start" class="w-52">
-          <DropdownMenu.Label>Work limit</DropdownMenu.Label>
+        <DropdownMenu.Content align="start" class="w-56">
+          <DropdownMenu.Label>Work budget</DropdownMenu.Label>
           <DropdownMenu.RadioGroup
             value={playground.workLimit.label}
             onValueChange={(v) => {
@@ -98,11 +127,39 @@
           >
             {#each WORK_LIMITS as limit (limit.label)}
               <DropdownMenu.RadioItem value={limit.label} closeOnSelect>
-                <span class="font-mono font-medium">{limit.label}</span>
-                <span class="text-muted-foreground ml-auto tabular-nums">{limit.time}</span>
+                <span class="font-medium">{limit.label}</span>
+                {#if limit.budget}
+                  <span class="text-muted-foreground ml-auto font-mono tabular-nums">{limit.budget}</span>
+                {/if}
               </DropdownMenu.RadioItem>
             {/each}
           </DropdownMenu.RadioGroup>
+          <DropdownMenu.Separator />
+          <form class="space-y-1.5 px-2 py-1.5" onsubmit={applyCustomLimit}>
+            <label for="custom-work-limit" class="text-muted-foreground block text-[11px] font-medium">
+              Custom budget
+            </label>
+            <div class="flex items-center gap-1.5">
+              <input
+                id="custom-work-limit"
+                type="text"
+                inputmode="text"
+                placeholder="e.g. 500M, 1.5G"
+                bind:value={customInput}
+                oninput={() => (customInvalid = false)}
+                onkeydown={(e) => {
+                  if (e.key !== 'Escape') e.stopPropagation()
+                }}
+                class="bg-background border-input placeholder:text-muted-foreground/70 focus-visible:ring-ring/60 h-7 min-w-0 flex-1 rounded-md border px-2 font-mono text-xs outline-none focus-visible:ring-2 {customInvalid
+                  ? 'border-destructive'
+                  : ''}"
+              />
+              <Button type="submit" size="xs" variant="secondary">Set</Button>
+            </div>
+            {#if customInvalid}
+              <p class="text-destructive text-[11px]">Enter a positive number (optional K, M, G).</p>
+            {/if}
+          </form>
         </DropdownMenu.Content>
       </DropdownMenu.Root>
 
