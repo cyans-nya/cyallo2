@@ -1,6 +1,7 @@
 //! Marker traits (Q34, Q36, Q41.2): `Sized`, `Plain`, `Owned`, `Send` and
 //! `Sync` computed from a type's fields, as Rust computes `Send`, and
-//! `Copy` declared and checked.
+//! `Copy` declared by a type's item with no header (`impl Copy for Pair {}`)
+//! and held by each instance whose fields are `Copy` (Q45.7).
 //!
 //! A type gives up a computed marker with `#[not(..)]`. A native type,
 //! which has no fields, gets them from `core`'s `impl`s, as
@@ -11,6 +12,7 @@
 use cyallo_hir::hir::{ItemKind, ShapeKind};
 use rustc_hash::FxHashMap as HashMap;
 
+use super::traits::Head;
 use super::{Checker, Context};
 use crate::error::AirError;
 use crate::program::FileId;
@@ -288,6 +290,18 @@ impl Checker<'_, '_, '_> {
         found
     }
 
+    /// True if the type item `def`, a `const` or a type-building `fn`,
+    /// has an `impl Copy`.
+    fn opted_copy(&self, def: DefId) -> bool {
+        let Some(&copy) = self.cx.lang.decls.get(Marker::Copy.name()) else {
+            return false;
+        };
+        self.b.impls.by_head.get(&Head::Def(def)).is_some_and(|at| {
+            at.iter()
+                .any(|&i| self.b.impls.all[i].trait_def == Some(copy))
+        })
+    }
+
     /// True if `file` is part of `core`.
     fn in_core(&self, file: FileId) -> bool {
         let core = self
@@ -309,17 +323,20 @@ impl Checker<'_, '_, '_> {
         {
             return false;
         }
-        // An `impl` of it: `core`'s for a native type, or a `Copy`. One
-        // of a computed marker outside `core` is reported, and counts for
-        // nothing.
+        // `Copy` is opted into by the type's item (Q45.7). A named type's
+        // one instance was checked at its `impl`; an instance of a
+        // type-building `fn` is `Copy` if its fields are.
+        if m == Marker::Copy {
+            return self.opted_copy(def)
+                && (matches!(self.kind(ty), TyKind::Named(_)) || self.copy_problem(ty).is_none());
+        }
+        // `core`'s `impl` of it for a native type. One of a computed
+        // marker outside `core` is reported, and counts for nothing.
         if let Some(&marker) = self.cx.lang.decls.get(m.name())
             && let Some(file) = self.impl_file(ty, marker)
-            && (m == Marker::Copy || self.in_core(file))
+            && self.in_core(file)
         {
             return true;
-        }
-        if m == Marker::Copy {
-            return false;
         }
         let body = match self.kind(ty) {
             TyKind::Named(d) => match self.named_body(d) {
@@ -419,13 +436,30 @@ impl Builder<'_> {
             .map(|d| self.component_of(d.file));
         let impls = self.impls.all.clone();
         for entry in impls {
-            let Some(trait_def) = entry.trait_def else {
-                continue;
+            let m = entry.trait_def.and_then(|trait_def| {
+                Marker::ALL
+                    .into_iter()
+                    .find(|m| cx.lang.decls.get(m.name()) == Some(&trait_def))
+            });
+            let self_fn = match self.table.kind(entry.self_ty) {
+                TyKind::Named(d) if self.builds_type(*d) => Some(*d),
+                _ => None,
             };
-            let Some(m) = Marker::ALL
-                .into_iter()
-                .find(|m| cx.lang.decls.get(m.name()) == Some(&trait_def))
-            else {
+            // Only `impl Copy` names a type-building `fn` alone.
+            if let Some(d) = self_fn
+                && m != Some(Marker::Copy)
+            {
+                let (_, self_span) = self.impl_parts(entry.def);
+                let expected = crate::program::to_index(self.wanted(d).len());
+                self.errors.push(AirError::TypeArgumentCount {
+                    file: entry.def.file,
+                    span: self_span,
+                    expected,
+                    found: 0,
+                });
+                continue;
+            }
+            let Some(m) = m else {
                 continue;
             };
             let span = self.impl_trait_span(entry.def);
@@ -438,6 +472,27 @@ impl Builder<'_> {
                     });
                 }
                 continue;
+            }
+            let (header, self_span) = self.impl_parts(entry.def);
+            if header {
+                self.errors.push(AirError::CopyHeader {
+                    file: entry.def.file,
+                    span,
+                });
+                continue;
+            }
+            match self.table.kind(entry.self_ty).clone() {
+                // Each instance is checked where it is used.
+                TyKind::Named(_) if self_fn.is_some() => continue,
+                TyKind::Named(d) if self.is_type_item(d) => {}
+                TyKind::Error => continue,
+                _ => {
+                    self.errors.push(AirError::CopyNotItem {
+                        file: entry.def.file,
+                        span: self_span,
+                    });
+                    continue;
+                }
             }
             let mut checker = Checker::new(self, cx, entry.def, None);
             let why = checker.copy_problem(entry.self_ty);
@@ -484,6 +539,18 @@ impl Builder<'_> {
             ),
             ItemKind::Routine(_) => self.builds_type(def),
             _ => false,
+        }
+    }
+
+    /// Whether the `impl` `def` has a header (`impl[T] ..`), and where its
+    /// self type is written.
+    fn impl_parts(&self, def: DefId) -> (bool, cyallo_lexer::Span) {
+        let hir = self.hir(def.file);
+        match hir.item(def.item).kind {
+            ItemKind::Impl {
+                generics, self_ty, ..
+            } => (!generics.is_empty(), hir.ty(self_ty).span),
+            _ => (false, hir.item(def.item).span),
         }
     }
 

@@ -7,7 +7,9 @@
 //! of one, and a `pub` type gives one up with `#[not(..)]`, all but
 //! `Sized`, which follows from the fields alone. `core` writes them for
 //! native types, which have no fields to compute from. `Copy` is declared
-//! with `impl Copy for T {}`, and checked.
+//! by a type's item with no header, `impl Copy for Point {}` or, for a
+//! type-building `fn`, `impl Copy for Pair {}`, and holds where the fields
+//! are `Copy`.
 
 /// A value whose size its type gives (Q41.2). Text (`utf8`, `utf16`,
 /// `string`), slices, objects, views and `dyn` values are not: a

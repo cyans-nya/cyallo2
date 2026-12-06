@@ -610,6 +610,46 @@ fn markers_are_computed_and_copy_is_checked() {
 }
 
 #[test]
+fn copy_is_opted_into_with_no_header() {
+    let (program, analysis) = check(
+        "use core::vec::Vec;
+         fn Pair(const T: type) -> type { record { a: T, b: T } }
+         fn One(const T: type) -> type { record { a: T } }
+         fn Two(const T: type) -> type { record { a: T } }
+         const Show = trait { fn show(&self) -> i32; };
+         impl Copy for Pair {}
+         impl[T] Copy for One(T) {}
+         impl Copy for Two(i32) {}
+         impl Copy for (i32, i32) {}
+         impl Show for Pair {}
+         fn take[T: Copy](x: T) {}
+         fn bounded[T: Copy](p: Pair(T)) { take(p); }
+         fn unbounded[T](p: Pair(T)) { take(p); }
+         proc main() {
+             let v: Vec(i32) = Vec::new();
+             let q: Pair(i32) = .{ a: 1, b: 2 };
+             take(q);
+             take(q);
+             let r: Pair(&Vec(i32)) = .{ a: &v, b: &v };
+             take(r);
+             let w: Pair(Vec(i32)) = .{ a: Vec::new(), b: Vec::new() };
+             take(w);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`Copy`: a `Copy` impl takes no header: a type is `Copy` wherever each of its fields is, so `impl Copy for Pair {}` covers every `Pair(T)` that can be",
+            "`Two(i32)`: `impl Copy` names a type's item, as `impl Copy for Point {}`, or a type-building `fn` alone, as `impl Copy for Pair {}`",
+            "`(i32, i32)`: `impl Copy` names a type's item, as `impl Copy for Point {}`, or a type-building `fn` alone, as `impl Copy for Pair {}`",
+            "`Pair`: this type takes 1 argument, but 0 were given",
+            "`take`: `Pair(T)` doesn't implement `Copy`, which `T` requires here",
+            "`take`: `Pair(Vec(i32))` doesn't implement `Copy`, which `T` requires here",
+        ]
+    );
+}
+
+#[test]
 fn a_fn_stays_pure() {
     let (program, analysis) = check(
         "use core::vec::Vec;

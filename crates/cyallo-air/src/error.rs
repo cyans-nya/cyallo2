@@ -507,6 +507,21 @@ pub enum AirError {
         /// The marker.
         marker: &'static str,
     },
+    /// `impl Copy` with a header, `impl[T] Copy for ..` (Q45.7).
+    CopyHeader {
+        /// The file.
+        file: FileId,
+        /// The trait written.
+        span: Span,
+    },
+    /// `impl Copy` for something other than a type's item, as
+    /// `Pair(i32)` or `(i32, i32)` (Q45.7).
+    CopyNotItem {
+        /// The file.
+        file: FileId,
+        /// The self type written.
+        span: Span,
+    },
     /// `impl Copy` for a type that can't be `Copy` (Q36.3).
     BadCopy {
         /// The file.
@@ -882,6 +897,8 @@ impl AirError {
             | Self::UnnamedFieldLifetime { file, span }
             | Self::MarkerImpl { file, span, .. }
             | Self::BadCopy { file, span, .. }
+            | Self::CopyHeader { file, span }
+            | Self::CopyNotItem { file, span }
             | Self::NotOnType { file, span }
             | Self::ViewMissingField { file, span, .. }
             | Self::ViewFieldType { file, span, .. }
@@ -1088,6 +1105,12 @@ impl fmt::Display for AirError {
                 "`{marker}` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up with `#[not({marker})]`"
             ),
             Self::BadCopy { ty, why, .. } => write!(f, "`{ty}` can't be `Copy`: {why}"),
+            Self::CopyHeader { .. } => f.write_str(
+                "a `Copy` impl takes no header: a type is `Copy` wherever each of its fields is, so `impl Copy for Pair {}` covers every `Pair(T)` that can be"
+            ),
+            Self::CopyNotItem { .. } => f.write_str(
+                "`impl Copy` names a type's item, as `impl Copy for Point {}`, or a type-building `fn` alone, as `impl Copy for Pair {}`"
+            ),
             Self::NotOnType { .. } => f.write_str(
                 "`#[not(..)]` gives up a type's markers, and this isn't a type"
             ),

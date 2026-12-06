@@ -198,6 +198,21 @@ fn closures_are_bodies_of_their_own() {
 }
 
 #[test]
+fn an_instance_is_copy_where_its_fields_are() {
+    assert_eq!(
+        mir_errors(
+            "use core::vec::Vec;
+             fn Pair(const T: type) -> type { record { a: T, b: T } }
+             impl Copy for Pair {}
+             proc copies(p: Pair(i32)) { let a = p; let b = p; }
+             proc generic[T: Copy](p: Pair(T)) { let a = p; let b = p; }
+             proc moves(p: Pair(Vec(i32))) { let a = p; let b = p; }"
+        ),
+        ["`p`: `p` is used after it was moved"]
+    );
+}
+
+#[test]
 fn a_use_after_a_move_is_reported() {
     assert_eq!(
         mir_errors(

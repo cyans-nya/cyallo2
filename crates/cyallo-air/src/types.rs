@@ -769,6 +769,29 @@ fn span_text(program: &Program, file: FileId, span: Span) -> String {
     .into_owned()
 }
 
+/// The self types of every `impl` written as a path with no arguments.
+fn bare_impl_selves(program: &Program) -> HashSet<(FileId, TypeId)> {
+    let mut found = HashSet::default();
+    for (index, source) in program.files.iter().enumerate() {
+        let file = FileId(to_index(index));
+        for item in source.hir.item_ids() {
+            let ItemKind::Impl { self_ty, .. } = source.hir.item(item).kind else {
+                continue;
+            };
+            if let TypeKind::Path {
+                args: None,
+                constraints,
+                ..
+            } = source.hir.ty(self_ty).kind
+                && constraints.is_empty()
+            {
+                found.insert((file, self_ty));
+            }
+        }
+    }
+    found
+}
+
 /// The generic parameters of a routine or `impl`.
 fn generics_of(hir: &Hir, item: ItemId) -> List<cyallo_hir::hir::GenericParam> {
     match hir.item(item).kind {
@@ -813,6 +836,7 @@ pub fn build(
         purity: check::Purity::default(),
         checker_buffers: check::Buffers::default(),
         type_args: Vec::new(),
+        bare_impl_selves: bare_impl_selves(program),
         module_map: HashMap::default(),
         file_components: {
             let mut by_file = vec![None; program.files.len()];
@@ -897,6 +921,9 @@ struct Builder<'a> {
     errors: &'a mut Vec<AirError>,
     /// Every type given to a type-building `fn`, to check its bound.
     type_args: Vec<TypeArgUse>,
+    /// The self types of `impl`s written as a bare path: `Pair` in
+    /// `impl Copy for Pair {}` names a type-building `fn` alone (Q45.7).
+    bare_impl_selves: HashSet<(FileId, TypeId)>,
     /// The `const`s being classified, to catch an alias of itself.
     classifying: HashSet<DefId>,
     /// Paths written where a type could be that a call took as values.
@@ -1103,6 +1130,15 @@ impl<'a> Builder<'a> {
                     ConstClass::Computed => TyKind::Const(def),
                     ConstClass::Value => return self.not_a_type(file, span),
                 },
+                // `impl Copy for Pair {}`: the `fn` alone, every instance.
+                // Any other `impl` naming it so is reported with markers.
+                ItemKind::Routine(_)
+                    if args.is_none()
+                        && self.bare_impl_selves.contains(&(file, id))
+                        && self.builds_type(def) =>
+                {
+                    TyKind::Named(def)
+                }
                 ItemKind::Routine(_) if self.builds_type(def) => {
                     let args = self.args(file, def, args, span);
                     return Some(TyKind::Apply { def, args });

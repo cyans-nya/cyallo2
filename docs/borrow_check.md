@@ -213,7 +213,7 @@ Every place AIR chooses an `impl` records it the same way, and the borrow checke
 
 **No proof needed.**
 - The computed markers (`Sized`, `Plain`, `Owned`, `Send`, `Sync`): only `core` writes their `impl`s (Q36.2), with no lifetime facts in their headers.
-- `Copy`: a copy runs no code, so a fact in a `Copy` impl's header guards nothing and isn't proven where a value is copied. Whether such a header should be an error, or follow from its type as `Drop`'s must, is Q45.7.
+- `Copy`: a copy runs no code, so a fact in a `Copy` impl's header would guard nothing, so a `Copy` `impl` takes no header at all (Q45.7): `impl Copy for Pair {}` makes `Pair(T)` `Copy` for each instance whose fields are.
 - An associated type reached through an `impl` (`T::Item`, `Self::Output`): a value of it comes from a call to a member of that `impl`, which proves the header.
 - An associated const: reading `T::C` calls nothing, but the const's initializer is checked knowing no fact of the `impl`'s header, so its value relies on none.
 - `as? dyn Trait` on `dynamic`: a `dynamic` value can't hold a borrowed lifetime (Q45.6), so an `impl` found for it at runtime has no lifetime of the caller's to prove. AIR enforces it where a value becomes a view: its type must be `Owned` (`` `H('a)` holds a reference, so it can't be seen as `dynamic` ``).
