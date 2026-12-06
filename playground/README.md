@@ -15,7 +15,7 @@ cd playground/web && vp install && vp dev
 ```
 
 - **Toolchain.** Vite+ fetches the pinned Node.js (26.13.1) and pnpm (12.23.0) from `devEngines` in `package.json`.
-- **The WebAssembly module** is built by a small Vite plugin, `wasm-plugin.ts`, whenever `vp dev` or `vp build` starts. In dev it also rebuilds the module and reloads the page when a Rust file under `crates/` or `playground/wasm/src/` changes.
+- **The WebAssembly module** is built by a small Vite plugin, `wasm-plugin.ts`, whenever `vp dev` or `vp build` starts. Production builds (`vp build`) also optimize and strip debug info with `wasm-opt` when available in `PATH` (skipped in dev for fast reloads). In dev it also rebuilds the module and reloads the page when a Rust file under `crates/` or `playground/wasm/src/` changes.
 - **`vp build`** writes a static site to `playground/web/dist`, which works from any directory.
 - **`vp run check`** runs `vp check` (format and lint) and then `svelte-check` and `tsc` for types. Vite+'s own type checker is off, because it can't see what `.svelte` files export.
 - **In the Claude desktop app,** the `playground` entry in `.claude/launch.json` starts the same dev server.
