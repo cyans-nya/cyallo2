@@ -90,7 +90,7 @@
 {#snippet section(id: SectionId, title: string, summary: string, tone: 'muted' | 'error' | 'warning', body: Snippet)}
   {@const open = !closed.has(id)}
   <section class="border-b last:border-b-0">
-    <h3 class="bg-background sticky top-0 z-10">
+    <h3 class="bg-surface/95 sticky top-0 z-10 backdrop-blur-xs">
       <button
         type="button"
         class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/60 flex w-full cursor-pointer items-center gap-1.5 px-3 py-2 text-left text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-inset"

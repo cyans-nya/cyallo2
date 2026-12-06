@@ -2,6 +2,22 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+    <meta name="color-scheme" content="light dark" />
+    <script>
+      try {
+        var s = localStorage.getItem("cyallo-playground-theme");
+        var m = document.querySelector('meta[name="color-scheme"]');
+        if (s === "dark" || s === "light") {
+          if (m) m.content = s;
+          document.documentElement.classList.toggle("dark", s === "dark");
+        } else {
+          document.documentElement.classList.toggle(
+            "dark",
+            window.matchMedia("(prefers-color-scheme: dark)").matches,
+          );
+        }
+      } catch (e) {}
+    </script>
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Cyallo Playground</title>

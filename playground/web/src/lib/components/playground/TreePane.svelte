@@ -63,10 +63,10 @@
         {#if copied}<Check class="size-3.5" /> Copied{:else}<Copy class="size-3.5" /> Copy{/if}
       </Button>
     {/if}
-    <Tabs.List class="ml-auto h-7 shrink-0 sm:ml-0">
-      <Tabs.Trigger value="tree" class="text-xs">Tree</Tabs.Trigger>
-      <Tabs.Trigger value="text" class="text-xs" disabled={!text}>Text</Tabs.Trigger>
-      <Tabs.Trigger value="json" class="text-xs">JSON</Tabs.Trigger>
+    <Tabs.List class="ml-auto shrink-0 rounded-md p-0.5 group-data-horizontal/tabs:h-7 sm:ml-0">
+      <Tabs.Trigger value="tree" class="rounded-sm px-2 text-xs">Tree</Tabs.Trigger>
+      <Tabs.Trigger value="text" class="rounded-sm px-2 text-xs" disabled={!text}>Text</Tabs.Trigger>
+      <Tabs.Trigger value="json" class="rounded-sm px-2 text-xs">JSON</Tabs.Trigger>
     </Tabs.List>
   </PaneToolbar>
   <Tabs.Content value="tree" class="min-h-0 flex-1">

@@ -58,8 +58,6 @@
     if (target) playground.selectInEditor({ start: target.start, end: target.end })
   }
 
-  /** Splits the diagnostic's line into before / offending span / after, with
-   *  leading whitespace trimmed so deeply indented lines stay readable. */
   function snippetParts(range: ByteRange): { line: number; before: string; hit: string; after: string } {
     const map = playground.map
     const startPos = map.lineCol(range.start)
@@ -97,7 +95,7 @@
           type="button"
           class="focus-visible:ring-ring/60 cursor-pointer rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {activeStage ===
           null
-            ? 'bg-accent text-accent-foreground border-border font-medium'
+            ? 'bg-background text-foreground border-border font-medium shadow-2xs'
             : 'text-muted-foreground hover:text-foreground border-transparent'}"
           aria-pressed={activeStage === null}
           onclick={() => (playground.problemStageFilter = null)}
@@ -109,7 +107,7 @@
           <button
             type="button"
             class="focus-visible:ring-ring/60 inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {selected
-              ? 'bg-accent text-accent-foreground border-border font-medium'
+              ? 'bg-background text-foreground border-border font-medium shadow-2xs'
               : 'text-muted-foreground hover:text-foreground border-transparent'}"
             aria-pressed={selected}
             onclick={() => toggleStage(s.stage)}
@@ -146,7 +144,7 @@
           </Button>
         </div>
       {/if}
-      <span>
+      <span class="font-mono text-[11px]">
         {#if counts.errors > 0}
           <span class="text-destructive">{count(counts.errors, 'error')}</span>
           {#if counts.warnings > 0}
@@ -162,8 +160,8 @@
   </PaneToolbar>
 
   {#if problems.length === 0}
-    <EmptyState title="No problems">
-      <p>No errors or warnings across lexing, parsing, HIR, AIR, MIR, or bytecode.</p>
+    <EmptyState title="No problems" tone="success">
+      <p>Clean pass across lexing, parsing, HIR, AIR, MIR, and bytecode.</p>
     </EmptyState>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
@@ -175,7 +173,7 @@
           {@const pos = playground.map.lineCol(range.start)}
           {@const snip = snippetParts(range)}
           <div
-            class="cy-row flex flex-col gap-1.5 border-b border-l-2 {borderTone} px-3 py-2.5"
+            class="cy-row flex flex-col gap-1.5 border-b border-l-2 {borderTone} px-3.5 py-2.5"
             role="button"
             tabindex="-1"
             data-row
@@ -195,14 +193,16 @@
                 {#if d.code}
                   <code class="text-muted-foreground hidden font-mono text-[11px] sm:inline">{d.code}</code>
                 {/if}
-                <Badge variant="outline" class="h-5 px-1.5 text-[11px] font-normal">{STAGE_LABELS[d.stage]}</Badge>
+                <Badge variant="outline" class="bg-surface-subtle h-5 px-1.5 text-[11px] font-normal">
+                  {STAGE_LABELS[d.stage]}
+                </Badge>
                 <span class="cy-link min-w-10 text-right font-mono text-xs tabular-nums" title="Select in editor">
                   {pos.line}:{pos.col}
                 </span>
               </div>
             </div>
 
-            <div class="bg-muted/45 ml-5 flex items-baseline gap-2.5 overflow-x-auto rounded px-2.5 py-1 font-mono text-xs">
+            <div class="bg-surface-subtle ml-5 flex items-baseline gap-2.5 overflow-x-auto rounded-md border px-2.5 py-1.5 font-mono text-xs">
               <span class="text-muted-foreground/70 shrink-0 select-none tabular-nums">{snip.line}</span>
               <code class="whitespace-pre"
                 >{snip.before}{#if snip.hit}<span
@@ -234,7 +234,7 @@
             {/if}
           </div>
         {:else}
-          <div class="flex items-start gap-2 border-b border-l-2 {borderTone} px-3 py-2.5">
+          <div class="flex items-start gap-2 border-b border-l-2 {borderTone} px-3.5 py-2.5">
             {@render severityIcon(d.severity)}
             <span class="text-foreground min-w-0 flex-1 text-[13px] leading-snug font-medium [overflow-wrap:anywhere]">
               {d.message}
@@ -243,7 +243,9 @@
               {#if d.code}
                 <code class="text-muted-foreground hidden font-mono text-[11px] sm:inline">{d.code}</code>
               {/if}
-              <Badge variant="outline" class="h-5 px-1.5 text-[11px] font-normal">{STAGE_LABELS[d.stage]}</Badge>
+              <Badge variant="outline" class="bg-surface-subtle h-5 px-1.5 text-[11px] font-normal">
+                {STAGE_LABELS[d.stage]}
+              </Badge>
             </div>
           </div>
         {/if}

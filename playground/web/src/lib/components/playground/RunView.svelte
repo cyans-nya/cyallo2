@@ -5,9 +5,12 @@
     CheckCircle2,
     ChevronDown,
     CircleAlert,
+    Command,
     Copy,
+    CornerDownLeft,
     LoaderCircle,
     Play,
+    RotateCw,
     Square,
     Trash2,
   } from '@lucide/svelte'
@@ -74,15 +77,15 @@
 
 {#if playground.entry !== 'file'}
   <EmptyState title="Nothing to run for {kindLabel}">
-    <p>A whole File is run from its <code>main</code>.</p>
+    <p>Switch <strong>Parse as</strong> to <code>File</code> to execute a program's <code>main</code> procedure.</p>
   </EmptyState>
 {:else}
   <div class="flex h-full flex-col">
     <PaneToolbar>
       {#if runningSlow}
         <Button size="xs" variant="destructive" onclick={() => playground.stopRun()}>
-          <Square class="size-3" />
-          Stop
+          <Square class="size-3 fill-current" />
+          <span class="cy-label">Stop</span>
         </Button>
       {:else}
         <Button
@@ -91,8 +94,8 @@
           onclick={() => playground.runMain()}
           title="Run main (⌘/Ctrl+Enter)"
         >
-          <Play class="size-3" />
-          {run ? 'Re-run' : 'Run'}
+          <Play class="size-3 fill-current" />
+          <span class="cy-label">{run ? 'Re-run' : 'Run'}</span>
         </Button>
       {/if}
       <DropdownMenu.Root
@@ -109,9 +112,9 @@
           title="Interpreter work budget before stopping"
           aria-label="Work limit: {playground.workLimit.label}"
         >
-          <span>
-            Limit: {playground.workLimit.label}{#if playground.workLimit.budget}
-              <span class="text-muted-foreground font-mono"> ({playground.workLimit.budget})</span>
+          <span class="cy-label">
+            Budget: <span class="text-foreground font-medium">{playground.workLimit.label}</span>{#if playground.workLimit.budget}
+              <span class="text-muted-foreground ml-1 font-mono">({playground.workLimit.budget})</span>
             {/if}
           </span>
           <ChevronDown class="text-muted-foreground size-3.5" />
@@ -165,16 +168,19 @@
 
       {#if run}
         <div class="ml-auto flex shrink-0 items-center gap-1">
-          {#if stale}
-            <span class="text-muted-foreground mr-1 hidden text-xs sm:inline">Edited since last run</span>
-          {/if}
           {#if run.printed || outcome?.value}
             <Button variant="ghost" size="xs" onclick={copyOutput} title="Copy output">
-              {#if copied}<Check class="size-3.5" /> Copied{:else}<Copy class="size-3.5" /> Copy{/if}
+              {#if copied}
+                <Check class="text-success size-3.5" />
+                <span class="cy-label">Copied</span>
+              {:else}
+                <Copy class="size-3.5" />
+                <span class="cy-label">Copy</span>
+              {/if}
             </Button>
           {/if}
           {#if !running}
-            <Button variant="ghost" size="xs" onclick={() => playground.clearRun()} title="Clear output">
+            <Button variant="ghost" size="icon-xs" onclick={() => playground.clearRun()} title="Clear output">
               <Trash2 class="size-3.5" />
             </Button>
           {/if}
@@ -182,50 +188,83 @@
       {/if}
     </PaneToolbar>
 
+    {#if stale}
+      <div class="bg-warning/8 border-warning/20 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
+        <span class="text-muted-foreground">Source changed since this run.</span>
+        <button
+          type="button"
+          class="text-foreground hover:text-brand inline-flex cursor-pointer items-center gap-1 font-medium transition-colors"
+          onclick={() => playground.runMain()}
+        >
+          <RotateCw class="size-3" />
+          Re-run
+        </button>
+      </div>
+    {/if}
+
     {#if !run}
       <EmptyState title="Ready to run">
         <p>
-          Checks the file and calls <code>main</code> on the interpreter, streaming output from
+          Checks the file and executes <code>main</code> in a Web Worker, streaming output from
           <code>debug::print</code> and <code>debug::println</code>.
         </p>
+        <div class="pt-2">
+          <button
+            type="button"
+            class="bg-brand text-brand-foreground hover:bg-brand/90 focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg pl-3 pr-1.5 text-xs font-medium shadow-xs transition-colors outline-none focus-visible:ring-2"
+            onclick={() => playground.runMain()}
+          >
+            <Play class="size-3 shrink-0 fill-current" />
+            <span class="cy-label">Run main</span>
+            <kbd
+              class="border-brand-foreground/25 bg-brand-foreground/10 text-brand-foreground inline-flex h-5 items-center justify-center gap-1 rounded-[5px] border px-1.5"
+              aria-hidden="true"
+            >
+              <Command class="size-3 shrink-0 stroke-[2]" />
+              <CornerDownLeft class="size-3 shrink-0 stroke-[2]" />
+            </kbd>
+          </button>
+        </div>
       </EmptyState>
     {:else}
       <div
         bind:this={consoleEl}
-        class="flex min-h-0 flex-1 flex-col overflow-auto {stale ? 'opacity-65' : ''}"
+        class="cy-scroll flex min-h-0 flex-1 flex-col overflow-auto {stale ? 'opacity-65' : ''}"
       >
         {#if run.printed}
           <pre
-            class="px-4 py-3 font-mono text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{run.printed}</pre>
+            class="px-4 py-3.5 font-mono text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">{run.printed}</pre>
           {#if run.cut}
-            <p class="text-muted-foreground px-4 pb-2 text-xs">Output truncated at 256 KB.</p>
+            <p class="text-muted-foreground px-4 pb-2.5 text-xs">Output truncated at 256 KB.</p>
           {/if}
         {:else if !running && outcome?.status === 'returned' && outcome.value === '()'}
-          <p class="text-muted-foreground px-4 py-3 text-xs">Program produced no output.</p>
+          <p class="text-muted-foreground px-4 py-3.5 font-mono text-xs italic">Program produced no output.</p>
         {/if}
 
-        <div class="px-4 py-3 {run.printed ? 'border-t' : ''}">
+        <div class="p-3 {run.printed ? 'border-t' : ''}">
           {#if !outcome}
             {#if runningSlow}
-              <div class="text-muted-foreground flex items-center gap-2 text-xs">
+              <div class="bg-surface-subtle text-muted-foreground flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs">
                 <LoaderCircle class="size-3.5 animate-spin" />
-                <span>Running…</span>
+                <span>Executing program…</span>
               </div>
             {/if}
           {:else if outcome.status === 'returned'}
-            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
+            <div class="border-success/25 bg-success/6 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border px-3 py-2 text-xs">
               <span class="text-foreground inline-flex items-center gap-1.5 font-medium">
-                <CheckCircle2 class="text-muted-foreground size-3.5 shrink-0" />
+                <CheckCircle2 class="text-success size-3.5 shrink-0" />
                 <span>Returned</span>
                 {#if outcome.value !== null}
-                  <code class="bg-muted rounded px-1.5 py-0.5 font-mono font-normal">{outcome.value}</code>
+                  <code class="bg-background border-border/80 rounded border px-1.5 py-0.5 font-mono font-normal">
+                    {outcome.value}
+                  </code>
                 {:else if outcome.type !== null}
                   <span class="text-muted-foreground font-normal">
                     value of type <code class="text-foreground font-mono">{outcome.type}</code>
                   </span>
                 {/if}
               </span>
-              <span class="text-muted-foreground ml-auto inline-flex items-center gap-2 font-mono tabular-nums">
+              <span class="text-muted-foreground ml-auto inline-flex items-center gap-2 font-mono text-[11px] tabular-nums">
                 <span>{run.millis.toFixed(1)} ms</span>
                 {#if outcome.interrupts !== null && outcome.interrupts !== undefined}
                   <span title="Interpreter work-budget refills (a measure of work done)">
@@ -235,18 +274,20 @@
               </span>
             </div>
           {:else}
-            <div class="space-y-2">
+            <div class="border-destructive/30 bg-destructive/6 space-y-2 rounded-lg border p-3">
               <div class="flex items-start gap-2 text-xs">
                 <CircleAlert class="text-destructive mt-0.5 size-4 shrink-0" />
                 <div class="min-w-0 flex-1 space-y-1">
                   <div class="flex items-center gap-2">
-                    <span class="text-destructive font-medium">
+                    <span class="text-destructive font-semibold">
                       {outcome.status === 'stopped' ? 'Stopped' : 'Not run'}
                     </span>
-                    <span class="text-muted-foreground font-mono tabular-nums">{run.millis.toFixed(1)} ms</span>
+                    <span class="text-muted-foreground font-mono text-[11px] tabular-nums">{run.millis.toFixed(1)} ms</span>
                   </div>
                   {#if outcome.message !== null}
-                    <p class="font-mono whitespace-pre-wrap [overflow-wrap:anywhere]">{outcome.message}</p>
+                    <p class="font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+                      {outcome.message}
+                    </p>
                   {/if}
                 </div>
               </div>

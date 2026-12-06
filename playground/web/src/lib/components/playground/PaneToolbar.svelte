@@ -6,6 +6,8 @@
   let { children }: { children: Snippet } = $props()
 </script>
 
-<div class="text-muted-foreground flex h-10 shrink-0 items-center gap-2 overflow-x-auto border-b px-3 text-xs">
+<div
+  class="bg-surface-subtle text-muted-foreground cy-scroll flex h-9.5 shrink-0 items-center gap-2 overflow-x-auto border-b px-3 text-xs"
+>
   {@render children()}
 </div>
