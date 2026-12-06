@@ -237,6 +237,42 @@ impl Heap {
         Ok(())
     }
 
+    /// The address of a new block of `size` bytes holding the bytes of
+    /// the block at `address`, as many as fit, the rest zero; that block
+    /// is then freed. An `address` of zero is no block, and only
+    /// allocates.
+    pub(crate) fn resize(&mut self, address: u64, size: usize) -> Result<u64, Trap> {
+        if address == 0 {
+            return self.alloc(size);
+        }
+        let old = self.block_len(address).ok_or(Trap::BadAddress)?;
+        let new = self.alloc(size)?;
+        let keep = old.min(size);
+        let (from, to) = (
+            usize::try_from(address).map_err(|_| Trap::BadAddress)?,
+            usize::try_from(new).map_err(|_| Trap::BadAddress)?,
+        );
+        // SAFETY: `from` starts a live block of at least `old` bytes, and
+        // `to` a new one of at least `size`; they are different blocks.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                std::ptr::with_exposed_provenance::<u8>(from),
+                std::ptr::with_exposed_provenance_mut::<u8>(to),
+                keep,
+            );
+        }
+        self.free(address)?;
+        Ok(new)
+    }
+
+    /// How many bytes the live block starting at `address` has.
+    fn block_len(&self, address: u64) -> Option<usize> {
+        let at = usize::try_from(address).ok()?;
+        let (start, block) = self.find(at)?;
+        let page = self.pages.get(&start)?;
+        ((at - start).is_multiple_of(page.block()) && page.is_live(block)).then(|| page.block())
+    }
+
     /// The page holding `at` and the index of the block there.
     fn find(&self, at: usize) -> Option<(usize, usize)> {
         let (&start, page) = self.pages.range(..=at).next_back()?;
@@ -324,5 +360,21 @@ mod tests {
         heap.free(a).unwrap();
         let b = heap.alloc(16).unwrap();
         assert_eq!(heap.bytes_at(b as usize, 16), Some(&[0; 16][..]));
+    }
+
+    #[test]
+    fn resizing_keeps_the_bytes_and_frees_the_old_block() {
+        let mut heap = Heap::default();
+        let a = heap.resize(0, 16).unwrap();
+        let ptr: *mut u8 = std::ptr::with_exposed_provenance_mut(a as usize);
+        // SAFETY: the block is live and 16 bytes.
+        unsafe { ptr.copy_from_nonoverlapping([7u8; 16].as_ptr(), 16) };
+        let b = heap.resize(a, PAGE * 2).unwrap();
+        assert_eq!(heap.bytes_at(b as usize, 16), Some(&[7; 16][..]));
+        assert_eq!(heap.bytes_at(b as usize + 16, 16), Some(&[0; 16][..]));
+        assert_eq!(heap.free(a), Err(Trap::BadAddress));
+        let c = heap.resize(b, 8).unwrap();
+        assert_eq!(heap.bytes_at(c as usize, 8), Some(&[7; 8][..]));
+        assert_eq!(heap.live_blocks(), 1);
     }
 }

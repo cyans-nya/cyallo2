@@ -485,6 +485,14 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let pointer = get(cx, fp, operand!(0));
             try_trap!(cx.heap.free(pointer));
         }
+        Op::HeapResize => {
+            let (pointer, size) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
+            let size = usize::try_from(size).map_err(|_| Trap::OutOfMemory);
+            match size.and_then(|size| cx.heap.resize(pointer, size)) {
+                Ok(at) => set(cx, fp, operand!(0), at),
+                Err(trap) => trap!(trap),
+            }
+        }
         Op::RcRetain => {
             let pointer = get(cx, fp, operand!(0));
             try_trap!(cx.retain(pointer));

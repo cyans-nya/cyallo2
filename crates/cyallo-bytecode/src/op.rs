@@ -136,6 +136,10 @@ opcodes! { $
     /// Frees the heap block `ptr` points to the start of; a pointer to
     /// anything else traps.
     HeapFree = "heap.free" (Reg);
+    /// `dst = the address of a block of `size` bytes holding what the block
+    /// `ptr` holds, as much of it as fits`, the rest zero; that block is
+    /// freed. A `ptr` of zero is no block: then it allocates (Q43.16).
+    HeapResize = "heap.resize" (Reg, Reg, Reg);
     /// Counts one more owner of the `rc` value `ptr` points to: its strong
     /// count is the word 16 bytes before it (Q44.7).
     RcRetain = "rc.retain" (Reg);
