@@ -61,6 +61,13 @@
     }
   })
 
+  function cleanOutcomeMessage(status: string, message: string): string {
+    if (status === 'not_run') {
+      return message.replace(/^not run:\s*/i, '')
+    }
+    return message
+  }
+
   async function copyOutput() {
     if (!run) return
     const text = run.printed || outcome?.value || outcome?.message || ''
@@ -241,65 +248,65 @@
           <p class="text-muted-foreground px-4 py-3.5 font-mono text-xs italic">Program produced no output.</p>
         {/if}
 
-        <div class="p-3 {run.printed ? 'border-t' : ''}">
+        <div class="px-4 py-3 {run.printed ? 'border-t' : ''}">
           {#if !outcome}
             {#if runningSlow}
-              <div class="bg-surface-subtle text-muted-foreground flex items-center gap-2 rounded-lg border px-3 py-2.5 text-xs">
-                <LoaderCircle class="size-3.5 animate-spin" />
-                <span>Executing program…</span>
+              <div class="text-muted-foreground flex items-center gap-2 text-xs">
+                <LoaderCircle class="size-3.5 shrink-0 animate-spin" />
+                <span class="cy-label">Running…</span>
               </div>
             {/if}
           {:else if outcome.status === 'returned'}
-            <div class="border-success/25 bg-success/6 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 rounded-lg border px-3 py-2 text-xs">
+            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
               <span class="text-foreground inline-flex items-center gap-1.5 font-medium">
                 <CheckCircle2 class="text-success size-3.5 shrink-0" />
-                <span>Returned</span>
+                <span class="cy-label">Returned</span>
                 {#if outcome.value !== null}
-                  <code class="bg-background border-border/80 rounded border px-1.5 py-0.5 font-mono font-normal">
+                  <code class="bg-surface rounded px-1.5 py-0.5 font-mono text-xs font-normal">
                     {outcome.value}
                   </code>
                 {:else if outcome.type !== null}
-                  <span class="text-muted-foreground font-normal">
+                  <span class="cy-label text-muted-foreground font-normal">
                     value of type <code class="text-foreground font-mono">{outcome.type}</code>
                   </span>
                 {/if}
               </span>
               <span class="text-muted-foreground ml-auto inline-flex items-center gap-2 font-mono text-[11px] tabular-nums">
-                <span>{run.millis.toFixed(1)} ms</span>
+                <span class="cy-label">{run.millis.toFixed(1)} ms</span>
                 {#if outcome.interrupts !== null && outcome.interrupts !== undefined}
-                  <span title="Interpreter work-budget refills (a measure of work done)">
+                  <span class="cy-label" title="Interpreter work-budget refills (a measure of work done)">
                     · {count(outcome.interrupts, 'budget tick')}
                   </span>
                 {/if}
               </span>
             </div>
           {:else}
-            <div class="border-destructive/30 bg-destructive/6 space-y-2 rounded-lg border p-3">
-              <div class="flex items-start gap-2 text-xs">
-                <CircleAlert class="text-destructive mt-0.5 size-4 shrink-0" />
-                <div class="min-w-0 flex-1 space-y-1">
-                  <div class="flex items-center gap-2">
-                    <span class="text-destructive font-semibold">
-                      {outcome.status === 'stopped' ? 'Stopped' : 'Not run'}
-                    </span>
-                    <span class="text-muted-foreground font-mono text-[11px] tabular-nums">{run.millis.toFixed(1)} ms</span>
-                  </div>
-                  {#if outcome.message !== null}
-                    <p class="font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
-                      {outcome.message}
-                    </p>
-                  {/if}
-                </div>
+            <div class="space-y-1.5 text-xs">
+              <div class="flex items-center gap-2">
+                <CircleAlert class="text-destructive size-3.5 shrink-0" />
+                <span class="cy-label text-destructive font-medium">
+                  {outcome.status === 'stopped' ? 'Stopped' : 'Not run'}
+                </span>
+                <span class="cy-label text-muted-foreground font-mono text-[11px] tabular-nums">
+                  {run.millis.toFixed(1)} ms
+                </span>
               </div>
+              {#if outcome.message !== null}
+                <p class="text-foreground/85 pl-5.5 font-mono text-xs leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+                  {cleanOutcomeMessage(outcome.status, outcome.message)}
+                </p>
+              {/if}
               {#if outcome.status === 'not_run' && playground.problemCounts.errors > 0}
-                <button
-                  type="button"
-                  class="cy-link inline-flex cursor-pointer items-center gap-1 pl-6 text-xs font-medium"
-                  onclick={() => playground.openProblems(null)}
-                >
-                  View {count(playground.problemCounts.errors, 'error')} in Problems
-                  <ArrowRight class="size-3" />
-                </button>
+                <div class="pl-5.5 pt-0.5">
+                  <button
+                    type="button"
+                    class="cy-link inline-flex cursor-pointer items-center gap-1 text-xs font-medium"
+                    onclick={() => playground.openProblems(null)}
+                  >
+                    <span class="cy-label">View {count(playground.problemCounts.errors, 'error')} in Problems</span>
+                    <ArrowRight class="size-3 shrink-0" />
+                  </button>
+                </div>
               {/if}
             </div>
           {/if}
