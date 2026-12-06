@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 cyallo-air = { path = "../../crates/cyallo-air" }
 cyallo-bytecode = { path = "../../crates/cyallo-bytecode" }
+cyallo-eval = { path = "../../crates/cyallo-eval" }
 cyallo-highlight = { path = "../../crates/cyallo-highlight" }
 cyallo-hir = { path = "../../crates/cyallo-hir" }
 cyallo-lexer = { path = "../../crates/cyallo-lexer" }

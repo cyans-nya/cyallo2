@@ -30,7 +30,7 @@ use std::collections::HashMap;
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::res::DefId;
 use cyallo_air::types::{ConstClass, ParamSig, TyId, TyKind};
-use cyallo_air::{Analysis, LangItems};
+use cyallo_air::{AnalysisRef, LangItems};
 use cyallo_hir::hir::{
     BindingMode, BindingName, ExprKind, ItemKind, Label, ParamKind, PatKind, StmtKind,
 };
@@ -48,7 +48,7 @@ use crate::ty::Types;
 use closure::ClosureEnv;
 
 /// Builds the MIR of every body, or of those in `only`.
-pub(crate) fn build_all(program: &Program, analysis: &Analysis, only: Option<FileId>) -> Mir {
+pub(crate) fn build_all(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>) -> Mir {
     let mut mir = Mir::default();
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(index as u32);
@@ -56,55 +56,71 @@ pub(crate) fn build_all(program: &Program, analysis: &Analysis, only: Option<Fil
             continue;
         }
         for item in source.hir.item_ids() {
-            let def = DefId { file, item };
-            let node = source.hir.item(item);
-            match node.kind {
-                ItemKind::Routine(routine) => {
-                    let builds_type = analysis
-                        .types
-                        .routines
-                        .get(&def)
-                        .is_none_or(|s| s.builds_type);
-                    if let (Some(body), false) = (routine.body, builds_type) {
-                        let cx = Cx::new(program, analysis, file);
-                        let mut b = Builder::new(cx, &mut mir, BodyOwner::Routine(def), node.span);
-                        b.routine(def, routine.params, body);
-                        b.finish();
-                    }
-                }
-                ItemKind::Const {
-                    value: Some(value), ..
-                } if analysis.types.consts.get(&def) == Some(&ConstClass::Value) => {
-                    let cx = Cx::new(program, analysis, file);
-                    let mut b = Builder::new(cx, &mut mir, BodyOwner::Const(def), node.span);
-                    b.const_value(value);
-                    b.finish();
-                }
-                _ => {}
-            }
+            build_item(program, analysis, &mut mir, DefId { file, item });
         }
     }
     mir
+}
+
+/// Builds the body of the routine or `const` item `def`, and its
+/// closures', into `mir`. False if it has none to build: a type-building
+/// `fn` or a routine with no body, a `const` that isn't a value, or
+/// another item.
+pub(crate) fn build_item(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    mir: &mut Mir,
+    def: DefId,
+) -> bool {
+    let file = def.file;
+    let node = program.file(file).hir.item(def.item);
+    match node.kind {
+        ItemKind::Routine(routine) => {
+            let builds_type = analysis
+                .types
+                .routines
+                .get(&def)
+                .is_none_or(|s| s.builds_type);
+            let (Some(body), false) = (routine.body, builds_type) else {
+                return false;
+            };
+            let cx = Cx::new(program, analysis, file);
+            let mut b = Builder::new(cx, mir, BodyOwner::Routine(def), node.span);
+            b.routine(def, routine.params, body);
+            b.finish();
+            true
+        }
+        ItemKind::Const {
+            value: Some(value), ..
+        } if analysis.types.consts.get(&def) == Some(&ConstClass::Value) => {
+            let cx = Cx::new(program, analysis, file);
+            let mut b = Builder::new(cx, mir, BodyOwner::Const(def), node.span);
+            b.const_value(value);
+            b.finish();
+            true
+        }
+        _ => false,
+    }
 }
 
 /// What every part of building one body reads.
 #[derive(Clone, Copy)]
 pub(crate) struct Cx<'a> {
     pub program: &'a Program,
-    pub analysis: &'a Analysis,
+    pub analysis: AnalysisRef<'a>,
     pub types: Types<'a>,
     pub file: FileId,
     pub hir: &'a Hir,
 }
 
 impl<'a> Cx<'a> {
-    fn new(program: &'a Program, analysis: &'a Analysis, file: FileId) -> Self {
+    fn new(program: &'a Program, analysis: AnalysisRef<'a>, file: FileId) -> Self {
         Self {
             program,
             analysis,
             types: Types {
                 program,
-                table: &analysis.types,
+                table: analysis.types,
             },
             file,
             hir: &program.file(file).hir,
@@ -130,7 +146,7 @@ impl<'a> Cx<'a> {
     }
 
     pub fn lang(&self) -> &'a LangItems {
-        &self.analysis.lang
+        self.analysis.lang
     }
 
     /// The source text at `span`.

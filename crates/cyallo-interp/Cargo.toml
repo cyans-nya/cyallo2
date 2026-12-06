@@ -20,6 +20,7 @@ dispatch-become = []
 
 [dependencies]
 cyallo-bytecode = { path = "../cyallo-bytecode" }
+dashu-int = "0.6.3"
 
 [dev-dependencies]
 cyallo-air = { path = "../cyallo-air" }

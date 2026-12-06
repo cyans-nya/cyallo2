@@ -7,7 +7,7 @@ use crate::loader::MemoryLoader;
 pub const ENTRY: &str = "lib.ya";
 
 /// Every file of `core`, by its path inside `core/`.
-pub const FILES: [(&str, &str); 20] = [
+pub const FILES: [(&str, &str); 21] = [
     ("lib.ya", include_str!("../../../core/lib.ya")),
     ("cmp.ya", include_str!("../../../core/cmp.ya")),
     ("marker.ya", include_str!("../../../core/marker.ya")),
@@ -16,6 +16,7 @@ pub const FILES: [(&str, &str); 20] = [
     ("result.ya", include_str!("../../../core/result.ya")),
     ("ops.ya", include_str!("../../../core/ops.ya")),
     ("range.ya", include_str!("../../../core/range.ya")),
+    ("int.ya", include_str!("../../../core/int.ya")),
     ("iter.ya", include_str!("../../../core/iter.ya")),
     ("init.ya", include_str!("../../../core/init.ya")),
     ("property.ya", include_str!("../../../core/property.ya")),

@@ -11,10 +11,11 @@
 //! kind of thing it does, what it does, and to which type (Q39.15).
 //! `addr` works out an address and touches no memory, `mem` reads and
 //! writes bytes, `math` and `bits` compute, `cmp` compares, `conv`
-//! changes type, `trap` traps unless something holds, and `move` puts a
-//! value in a register. Every instruction that moves the program counter
-//! anywhere but to the next instruction is in `br`, except `trap`, which
-//! stops and has no domain. There is no `nop`: bytecode is never patched
+//! changes type, `trap` traps unless something holds, `move` puts a
+//! value in a register, `heap` allocates and frees, and `rc` and `int`
+//! count the owners of a value on the heap. Every instruction that moves
+//! the program counter anywhere but to the next instruction is in `br`,
+//! except `trap`, which stops and has no domain. There is no `nop`: bytecode is never patched
 //! in place (Q39.4), so nothing needs filling.
 
 /// What one operand of an instruction is.
@@ -129,6 +130,23 @@ opcodes! { $
     /// Repeats the first `size` bytes at `ptr` until `count` copies of
     /// them lie in a row: `[x; count]` once `x` is written.
     MemFill = "mem.fill" (Reg, Imm, Imm);
+    /// `dst = the address of `size` new bytes on the task's heap`, all
+    /// zero and aligned as a frame area is (Q44.7).
+    HeapAlloc = "heap.alloc" (Reg, Imm);
+    /// Frees the heap block `ptr` points to the start of; a pointer to
+    /// anything else traps.
+    HeapFree = "heap.free" (Reg);
+    /// Counts one more owner of the `rc` value `ptr` points to: its strong
+    /// count is the word 16 bytes before it (Q44.7).
+    RcRetain = "rc.retain" (Reg);
+    /// Counts one owner fewer of the `rc` value `ptr` points to; `dst` is
+    /// true if none is left, when its value is dropped and its block freed.
+    RcRelease = "rc.release" (Reg, Reg);
+    /// As `rc.retain`, for an `Int`: nothing for a small one, which is odd.
+    IntRetain = "int.retain" (Reg);
+    /// As `rc.release` for an `Int`, freeing a big one's block once no
+    /// owner is left; nothing for a small one.
+    IntRelease = "int.release" (Reg);
     /// `dst = ptr + index * stride`: the address of an array's element,
     /// trapping when `index` is not below `len`.
     AddrElemN = "addr.elem.n" (Reg, Reg, Reg, Imm, Imm);

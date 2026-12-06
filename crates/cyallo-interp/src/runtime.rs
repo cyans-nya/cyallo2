@@ -6,6 +6,7 @@
 //! belongs.
 
 use crate::Trap;
+use crate::heap::Heap;
 
 /// A routine the host provides: what [`Runtime::call`] knows it by, and
 /// its frame.
@@ -38,22 +39,25 @@ pub trait Runtime {
 }
 
 /// The memory a runtime routine may read, as the code that called it sees
-/// it: the frame areas in use and the module's read-only data. An address
+/// it: the frame areas in use, the module's read-only data and the heap. An address
 /// is a host pointer (Q43.14); this checks it on every read, in any build,
 /// as it comes from the bytecode's values.
 pub struct Memory<'a> {
     frames: &'a [u8],
     data: &'a [u8],
+    heap: &'a Heap,
 }
 
 impl<'a> Memory<'a> {
-    /// The memory of the frame areas `frames` and the module's `data`.
-    pub(crate) fn new(frames: &'a [u8], data: &'a [u8]) -> Self {
-        Self { frames, data }
+    /// The memory of the frame areas `frames`, the module's `data` and
+    /// the `heap`.
+    pub(crate) fn new(frames: &'a [u8], data: &'a [u8], heap: &'a Heap) -> Self {
+        Self { frames, data, heap }
     }
 
     /// The `len` bytes at `address`, or [`Trap::BadAddress`] if they
-    /// aren't all in the frame areas in use or all in the data.
+    /// aren't all in the frame areas in use, all in the data or all in
+    /// one live heap block.
     pub fn bytes(&self, address: u64, len: u64) -> Result<&'a [u8], Trap> {
         let address = usize::try_from(address).map_err(|_| Trap::BadAddress)?;
         let len = usize::try_from(len).map_err(|_| Trap::BadAddress)?;
@@ -63,6 +67,7 @@ impl<'a> Memory<'a> {
                 let start = address.wrapping_sub(region.as_ptr().addr());
                 region.get(start..start.checked_add(len)?)
             })
+            .or_else(|| self.heap.bytes_at(address, len))
             .ok_or(Trap::BadAddress)
     }
 }

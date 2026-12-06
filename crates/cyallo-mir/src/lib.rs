@@ -33,7 +33,7 @@ pub mod print;
 mod ty;
 
 use cyallo_air::program::FileId;
-use cyallo_air::{Analysis, Program};
+use cyallo_air::{AnalysisRef, DefId, Program};
 
 pub use error::{Access, Behind, BuildError, Change, LoanKind, MirError, RegionName};
 pub use mir::{Body, BodyId, BodyOwner};
@@ -66,7 +66,11 @@ impl Mir {
 /// error (a warning doesn't count), nothing is built, as Rust stops after
 /// type checking. Runs on a thread with the stack the program's options
 /// ask for.
-pub fn build(program: &Program, analysis: &Analysis) -> Result<Mir, BuildError> {
+pub fn build<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+) -> Result<Mir, BuildError> {
+    let analysis = analysis.into();
     checked(analysis)?;
     Ok(program
         .options()
@@ -74,15 +78,44 @@ pub fn build(program: &Program, analysis: &Analysis) -> Result<Mir, BuildError> 
 }
 
 /// [`build`], for the bodies written in `file` only.
-pub fn build_file(program: &Program, analysis: &Analysis, file: FileId) -> Result<Mir, BuildError> {
+pub fn build_file<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+    file: FileId,
+) -> Result<Mir, BuildError> {
+    let analysis = analysis.into();
     checked(analysis)?;
     Ok(program
         .options()
         .run(|| build_here(program, analysis, Some(file)))?)
 }
 
+/// Builds the bodies of `defs`, routines and `const` items, and their
+/// closures, onto `mir`, for code run while checking (Q44.2): the caller
+/// checked them, while checking goes on. Moves are checked and drops
+/// elaborated; borrows are checked when the whole program's MIR is built.
+/// Gives what was built's range in `mir.bodies`, and the problems found in
+/// it are added to `mir.errors`.
+pub fn build_for_checking(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    mir: &mut Mir,
+    defs: &[DefId],
+) -> std::ops::Range<usize> {
+    let start = mir.bodies.len();
+    for &def in defs {
+        build::build_item(program, analysis, mir, def);
+    }
+    let end = mir.bodies.len();
+    for body in &mut mir.bodies[start..end] {
+        moves::check(program, analysis, body, &mut mir.errors);
+        drops::elaborate(program, analysis, body);
+    }
+    start..end
+}
+
 /// Fails if the analysis found an error.
-fn checked(analysis: &Analysis) -> Result<(), BuildError> {
+fn checked(analysis: AnalysisRef<'_>) -> Result<(), BuildError> {
     let errors = analysis.errors.iter().filter(|e| !e.is_warning()).count();
     if errors == 0 {
         Ok(())
@@ -92,7 +125,7 @@ fn checked(analysis: &Analysis) -> Result<(), BuildError> {
 }
 
 /// [`build`], on the caller's stack.
-fn build_here(program: &Program, analysis: &Analysis, only: Option<FileId>) -> Mir {
+fn build_here(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>) -> Mir {
     let mut mir = build::build_all(program, analysis, only);
     let destructors = borrows::Destructors::find(program, analysis);
     for body in &mut mir.bodies {

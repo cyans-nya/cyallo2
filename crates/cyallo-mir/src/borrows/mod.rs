@@ -28,7 +28,7 @@ mod sig;
 mod types;
 mod universals;
 
-use cyallo_air::Analysis;
+use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_lexer::Span;
 
@@ -47,7 +47,7 @@ pub use types::Destructors;
 /// in, which proves what it needs, kept in `closures`.
 pub fn check(
     program: &Program,
-    analysis: &Analysis,
+    analysis: AnalysisRef<'_>,
     destructors: &Destructors,
     (id, body): (BodyId, &Body),
     closures: &mut Closures,
@@ -55,7 +55,7 @@ pub fn check(
 ) {
     let types = Types {
         program,
-        table: &analysis.types,
+        table: analysis.types,
     };
     let mut facts = types::TypeFacts::new(types, destructors);
     let points = Points::new(body);

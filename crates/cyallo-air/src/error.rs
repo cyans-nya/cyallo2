@@ -649,7 +649,7 @@ pub enum AirError {
         /// The use.
         span: Span,
         /// The `const`'s value.
-        value: i128,
+        value: dashu_int::IBig,
         /// The type the use gives it.
         ty: String,
     },
@@ -735,6 +735,14 @@ pub enum AirError {
         /// The file.
         file: FileId,
         /// What was being evaluated.
+        span: Span,
+    },
+    /// A `const` whose value, evaluated while checking, needs itself
+    /// (Q44.2).
+    ConstCycle {
+        /// The file.
+        file: FileId,
+        /// The `const`'s name.
         span: Span,
     },
     /// A `const` type alias whose value comes back to itself.
@@ -949,6 +957,7 @@ impl AirError {
             | Self::TypeArgumentCount { file, span, .. }
             | Self::TypeArgumentKind { file, span, .. }
             | Self::TypeAliasCycle { file, span }
+            | Self::ConstCycle { file, span }
             | Self::TypeFnNotType { file, span }
             | Self::TypeTooDeep { file, span }
             | Self::TypeFuel { file, span }
@@ -1310,6 +1319,7 @@ impl fmt::Display for AirError {
                 "evaluating this while checking nested calls more than {} deep",
                 crate::types::MAX_CALL_DEPTH
             ),
+            Self::ConstCycle { .. } => f.write_str("this `const`'s value needs itself"),
             Self::TypeAliasCycle { .. } => {
                 f.write_str("this type alias refers to itself")
             }

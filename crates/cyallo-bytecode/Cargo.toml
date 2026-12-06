@@ -8,3 +8,4 @@ cyallo-air = { path = "../cyallo-air" }
 cyallo-hir = { path = "../cyallo-hir" }
 cyallo-lexer = { path = "../cyallo-lexer" }
 cyallo-mir = { path = "../cyallo-mir" }
+dashu-int = "0.6.3"

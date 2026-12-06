@@ -1142,7 +1142,12 @@ impl<'a> Builder<'a, '_> {
                 Place::local(self.temp(ty, term.span))
             };
             let right_ty = self.cx.ty(term.operand);
-            let span = term.span;
+            // From the chain's start, so a step that panics points at
+            // `a + b`, not `+ b`.
+            let span = Span {
+                start: self.cx.hir.expr(first).span.start,
+                end: term.span.end,
+            };
             if self.cx.types.is_primitive(left_ty) && self.cx.types.is_primitive(right_ty) {
                 let a = match left_value.take() {
                     Some(v) => v,

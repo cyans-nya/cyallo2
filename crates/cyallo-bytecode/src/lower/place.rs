@@ -11,6 +11,7 @@
 
 use cyallo_air::DefId;
 use cyallo_air::types::Value;
+use cyallo_hir::hir::{LitKind, PointerKind};
 use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 
 use super::Unlowered;
@@ -83,7 +84,7 @@ fn load_op(scalar: Scalar) -> Op {
         Scalar::U16 => Op::MemLoadU16,
         Scalar::I32 => Op::MemLoadI32,
         Scalar::U32 | Scalar::Char | Scalar::F32 => Op::MemLoadU32,
-        Scalar::I64 | Scalar::U64 | Scalar::F64 | Scalar::Word => Op::MemLoadI64,
+        Scalar::I64 | Scalar::U64 | Scalar::F64 | Scalar::Word | Scalar::Int => Op::MemLoadI64,
     }
 }
 
@@ -207,8 +208,15 @@ impl<'a> BodyLowerer<'_, 'a> {
                     )
                 }
                 (Projection::Deref, loc) => {
-                    let CTy::Ref { inner, sized, .. } = &ty else {
-                        return Err(Unlowered::Place);
+                    // An `rc` value is reached as a reference to a sized
+                    // value is: its one register is the address.
+                    let (inner, sized) = match &ty {
+                        CTy::Ref { inner, sized, .. } => (inner, sized),
+                        CTy::Pointer {
+                            kind: PointerKind::Rc,
+                            inner,
+                        } => (inner, &true),
+                        _ => return Err(Unlowered::Place),
                     };
                     // A reference to a slice holds its length after the
                     // address; any other unsized target isn't reached yet.
@@ -355,7 +363,12 @@ impl<'a> BodyLowerer<'_, 'a> {
             Dir::Store => this.store_scalar(reg, ptr, offset, scalar),
         };
         match ty {
-            CTy::Prim(_) | CTy::Ref { .. } => {
+            CTy::Prim(_)
+            | CTy::Ref { .. }
+            | CTy::Pointer {
+                kind: PointerKind::Rc,
+                ..
+            } => {
                 // One scalar, or a slice's address and length, a word each.
                 let mut at = offset;
                 for (r, s) in (reg..).zip(scalars) {
@@ -485,6 +498,14 @@ impl<'a> BodyLowerer<'_, 'a> {
                 self.asm.load(dest.first + 1, len);
                 Ok(())
             }
+            Constant::Lit {
+                kind: LitKind::Int,
+                text,
+            } if dest.scalar() == Some(Scalar::Int) => {
+                let value = super::int::parse(text).ok_or(Unlowered::Rvalue("a literal"))?;
+                self.int_constant(dest.first, &value);
+                Ok(())
+            }
             Constant::Lit { kind, text } => {
                 let Some(scalar) = dest.scalar() else {
                     return Err(Unlowered::Rvalue("a literal of a compound type"));
@@ -535,7 +556,7 @@ impl<'a> BodyLowerer<'_, 'a> {
             .types
             .const_values
             .get(&def)
-            .ok_or(Unlowered::Const)
+            .ok_or(Unlowered::Unevaluated(def))
     }
 
     /// Writes `value` into the registers of `dest` from `next` on.
@@ -550,6 +571,11 @@ impl<'a> BodyLowerer<'_, 'a> {
             Value::Tuple(items) => items
                 .iter()
                 .try_for_each(|item| self.const_registers(item, dest, next)),
+            Value::Int { value, .. } if dest.scalars.get(*next) == Some(&Scalar::Int) => {
+                self.int_constant(dest.first + to_u32(*next), value);
+                *next += 1;
+                Ok(())
+            }
             _ => {
                 let scalar = *dest.scalars.get(*next).ok_or(Unlowered::Const)?;
                 let bits = const_bits(value, scalar).ok_or(Unlowered::Const)?;
@@ -612,6 +638,10 @@ impl<'a> BodyLowerer<'_, 'a> {
             src.first,
             dest.scalars.len().min(src.scalars.len()),
         );
+        // A copied `Int` has one more owner (Q44.7).
+        if let Operand::Copy(_) = operand {
+            self.retain_ints(dest);
+        }
         Ok(())
     }
 

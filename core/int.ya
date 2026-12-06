@@ -1,0 +1,81 @@
+//! Integers of any size (Q44.3, Q44.7).
+//!
+//! An integer literal nothing gives a type to is an `Int` while checking,
+//! and converts to a fixed-width type where its value fits. An `Int` is
+//! immutable and reference-counted: copying one shares its digits, and
+//! every operation makes a new value. Numbers hold no pointers, so the
+//! count never leaks a cycle. The runtime provides its operations
+//! (`docs/design_note.md`, "Native routines"); in the interpreter an `Int`
+//! is one register, a small integer inline or a pointer to a bigger one.
+
+use crate::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
+use crate::ops::{Add, Div, Drop, Mul, Neg, Rem, Sub};
+use crate::option::Option;
+
+/// An integer of any size. Its one field is what the runtime keeps; no
+/// code outside `core` sees it.
+#[lang = "Int"]
+pub const Int = record { priv repr: u64 };
+
+impl Add(Int) for Int {
+    const Output = Int;
+    #[native]
+    fn add(self, rhs: Int) -> Int;
+}
+
+impl Sub(Int) for Int {
+    const Output = Int;
+    #[native]
+    fn sub(self, rhs: Int) -> Int;
+}
+
+impl Mul(Int) for Int {
+    const Output = Int;
+    #[native]
+    fn mul(self, rhs: Int) -> Int;
+}
+
+impl Div(Int) for Int {
+    const Output = Int;
+    /// Rounds toward zero, as the fixed-width types do.
+    #[native]
+    fn div(self, rhs: Int) -> Int;
+}
+
+impl Rem(Int) for Int {
+    const Output = Int;
+    /// Has the sign of `self`, as the fixed-width types' does.
+    #[native]
+    fn rem(self, rhs: Int) -> Int;
+}
+
+impl Neg for Int {
+    const Output = Int;
+    #[native]
+    fn neg(self) -> Int;
+}
+
+impl PartialEq for Int {
+    #[native]
+    fn eq(&self, other: &Self) -> bool;
+}
+
+impl Eq for Int {}
+
+impl PartialOrd for Int {
+    fn partial_cmp(&self, other: &Self) -> Option(Ordering) {
+        Option::Some(self.cmp(other))
+    }
+}
+
+impl Ord for Int {
+    #[native]
+    fn cmp(&self, other: &Self) -> Ordering;
+}
+
+impl Drop for Int {
+    /// Counts one owner fewer of the digits, freeing them once none is
+    /// left.
+    #[native]
+    proc drop(&mut self);
+}

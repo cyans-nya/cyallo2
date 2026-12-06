@@ -38,7 +38,8 @@ pub const ALL: [LangItem; 14] = [
 ];
 
 /// The names `#[lang = ".."]` accepts.
-pub const DECLS: [&str; 54] = [
+pub const DECLS: [&str; 55] = [
+    "Int",
     "Sized",
     "Plain",
     "Owned",

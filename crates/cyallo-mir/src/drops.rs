@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 
-use cyallo_air::Analysis;
+use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_air::types::{TyId, TyKind};
 use cyallo_hir::hir::LitKind;
@@ -36,10 +36,10 @@ enum Step {
 }
 
 /// Elaborates every `drop` in `body`.
-pub fn elaborate(program: &Program, analysis: &Analysis, body: &mut Body) {
+pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) {
     let types = Types {
         program,
-        table: &analysis.types,
+        table: analysis.types,
     };
     let flow = dataflow::analyze(body);
     let mut plans: Vec<(BlockId, Vec<Step>, BlockId)> = Vec::new();

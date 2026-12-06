@@ -55,9 +55,11 @@
 mod body;
 mod call;
 mod cty;
+mod drop;
 mod frame;
 mod gate;
 mod instance;
+mod int;
 mod layout;
 mod ops;
 mod place;
@@ -69,7 +71,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use cyallo_air::program::{FileId, Program};
-use cyallo_air::{Analysis, DefId, native};
+use cyallo_air::{AnalysisRef, DefId, native};
 use cyallo_lexer::Span;
 use cyallo_mir::Mir;
 use cyallo_mir::mir::BodyOwner;
@@ -129,6 +131,12 @@ pub enum Unlowered {
     NoImpl { member: String, ty: String },
     /// A `const` item's value.
     Const,
+    /// A `const` item checking hasn't evaluated yet: lowering on demand
+    /// while checking (Q44.2) evaluates it and tries again.
+    Unevaluated(DefId),
+    /// A routine whose body was written but isn't among the MIR lowered:
+    /// lowering on demand while checking builds it and tries again.
+    Unbuilt { name: String, def: DefId },
     /// Writing a property of an object or view.
     SetProp,
     /// A cast this type pair has no instruction for.
@@ -159,6 +167,10 @@ impl fmt::Display for LowerError {
                 )
             }
             Unlowered::Const => f.write_str("it reads a `const` item"),
+            Unlowered::Unevaluated(_) => f.write_str("it reads a `const` not evaluated yet"),
+            Unlowered::Unbuilt { name, .. } => {
+                write!(f, "it calls `{name}`, whose body isn't built")
+            }
             Unlowered::SetProp => f.write_str("it writes a property of an object or view"),
             Unlowered::Cast => f.write_str("it casts between types with no instruction for it"),
             Unlowered::Encode(e) => write!(f, "{e}"),
@@ -192,8 +204,30 @@ struct Instance {
     subst: Subst,
     /// Its MIR body; `None` for a `#[native]` routine's stub.
     body: Option<usize>,
+    /// What lowering makes itself in place of a routine, if it is that.
+    helper: Option<Helper>,
     name: String,
     key: Key,
+}
+
+/// A function lowering makes itself, with no routine behind it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Helper {
+    /// A stub of an intrinsic no routine declares.
+    Intrinsic(IntrinsicStub),
+    /// The drop glue of a type (Q44.7).
+    Drop(CTy),
+}
+
+/// A stub of an intrinsic: what [`Helper::Intrinsic`] calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct IntrinsicStub {
+    /// The intrinsic it is a stub of.
+    pub(super) path: &'static str,
+    /// How many registers its parameters take.
+    pub(super) params: u32,
+    /// How many registers its result takes.
+    pub(super) returns: u32,
 }
 
 /// The instances found so far, each with its function's index.
@@ -216,6 +250,8 @@ struct Driver<'a> {
     /// The vtables built, and each one's index by its concrete type and
     /// trait object.
     vtables: vtable::Vtables,
+    /// The helpers made so far, each with its function's index.
+    helpers: HashMap<Helper, u32>,
 }
 
 /// Paths of native routines, by the index a stub names them by.
@@ -267,6 +303,34 @@ impl Driver<'_> {
         }
     }
 
+    /// The function of `helper`, found or added. It is counted as one of
+    /// `core::Int`'s, whose file its errors name, as no routine is behind
+    /// it (Q44.7).
+    fn helper(&mut self, helper: Helper) -> Result<u32, Unlowered> {
+        if let Some(&index) = self.helpers.get(&helper) {
+            return Ok(index);
+        }
+        let def = self
+            .types
+            .int_def()
+            .ok_or(Unlowered::Rvalue("a helper without `core`"))?;
+        let name = match &helper {
+            Helper::Intrinsic(stub) => stub.path.to_owned(),
+            Helper::Drop(ty) => format!("drop[{}]", self.types.show(ty)),
+        };
+        let index = ops::to_u32(self.instances.len());
+        self.helpers.insert(helper.clone(), index);
+        self.instances.push(Instance {
+            def,
+            subst: Subst::default(),
+            body: None,
+            helper: Some(helper),
+            name,
+            key: key(def, &Subst::default()),
+        });
+        Ok(index)
+    }
+
     /// The function of `def`'s instance for `subst`, found or added.
     fn request(&mut self, def: DefId, subst: Subst) -> Result<u32, Unlowered> {
         let key = key(def, &subst);
@@ -288,6 +352,9 @@ impl Driver<'_> {
             {
                 None
             }
+            None if has_body(self.types.program, def) => {
+                return Err(Unlowered::Unbuilt { name, def });
+            }
             None => return Err(Unlowered::NoBody(name)),
         };
         let index = ops::to_u32(self.instances.len());
@@ -296,6 +363,7 @@ impl Driver<'_> {
             def,
             subst,
             body,
+            helper: None,
             name,
             key,
         });
@@ -341,14 +409,19 @@ impl Driver<'_> {
 /// `core`'s included.
 ///
 /// Fails, lowering nothing, if [`gate`] does.
-pub fn lower(
-    program: &Program,
-    analysis: &Analysis,
+pub fn lower<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
     mir: &Mir,
     files: Option<&[FileId]>,
 ) -> Result<Lowered, Rejected> {
+    let analysis = analysis.into();
     gate(program, analysis, mir)?;
-    let types = Types { program, analysis };
+    let types = Types {
+        program,
+        analysis,
+        checking: false,
+    };
     let index = Index::new(types, mir);
     let roots: Vec<(DefId, Subst)> = mir
         .bodies
@@ -369,6 +442,37 @@ pub fn lower(
         })
         .map(|def| (def, root_subst(types, &index, def)))
         .collect();
+    Ok(lower_from(types, mir, &index, &roots))
+}
+
+/// Lowers `roots`, routines with no generic parameters or `const` items,
+/// and every instance they call, for code run while checking (Q44): no
+/// [`gate`] is asked, since checking is still running; the caller lowers
+/// only bodies it checked without an error. An instance that needs a
+/// `const` not evaluated yet fails with [`Unlowered::Unevaluated`], and one
+/// that calls a routine whose MIR `mir` lacks with [`Unlowered::Unbuilt`].
+pub fn lower_roots(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    mir: &Mir,
+    roots: &[DefId],
+) -> Lowered {
+    let types = Types {
+        program,
+        analysis,
+        checking: true,
+    };
+    let index = Index::new(types, mir);
+    let roots: Vec<(DefId, Subst)> = roots
+        .iter()
+        .map(|&def| (def, root_subst(types, &index, def)))
+        .collect();
+    lower_from(types, mir, &index, &roots)
+}
+
+/// Lowers `roots` and every instance they call, dropping what fails until
+/// what is left lowers.
+fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[(DefId, Subst)]) -> Lowered {
     let mut bad: HashMap<Key, LowerError> = HashMap::new();
     // Lowering one instance fails if one it calls did; drop what fails
     // until what is left lowers.
@@ -376,7 +480,7 @@ pub fn lower(
         let mut driver = Driver {
             types,
             mir,
-            index: &index,
+            index,
             keys: HashMap::new(),
             instances: Vec::new(),
             bad: &bad,
@@ -385,8 +489,9 @@ pub fn lower(
             intrinsics: Paths::default(),
             runtime: Paths::default(),
             vtables: vtable::Vtables::default(),
+            helpers: HashMap::new(),
         };
-        for (def, subst) in &roots {
+        for (def, subst) in roots {
             // A root that failed before is reported already.
             let _ = driver.request(*def, subst.clone());
         }
@@ -395,9 +500,13 @@ pub fn lower(
         let mut next = 0;
         while next < driver.instances.len() {
             let instance = driver.instances[next].clone();
-            let lowered = match instance.body {
-                Some(body) => body::lower_instance(&mut driver, &instance, body),
-                None => stub::lower_stub(&mut driver, &instance),
+            let lowered = match (&instance.helper, instance.body) {
+                (Some(Helper::Intrinsic(stub)), _) => {
+                    stub::lower_helper(&mut driver, &instance, *stub)
+                }
+                (Some(Helper::Drop(ty)), _) => drop::lower_glue(&mut driver, &instance, ty),
+                (None, Some(body)) => body::lower_instance(&mut driver, &instance, body),
+                (None, None) => stub::lower_stub(&mut driver, &instance),
             };
             let file = instance
                 .body
@@ -427,7 +536,7 @@ pub fn lower(
             errors.sort_by(|a, b| {
                 (a.file, a.span.start, &a.routine).cmp(&(b.file, b.span.start, &b.routine))
             });
-            return Ok(Lowered {
+            return Lowered {
                 module: Module {
                     functions,
                     data,
@@ -437,10 +546,18 @@ pub fn lower(
                 },
                 errors,
                 routines,
-            });
+            };
         }
         bad.extend(failed);
     }
+}
+
+/// True if `def` is a routine written with a body.
+fn has_body(program: &Program, def: DefId) -> bool {
+    matches!(
+        program.file(def.file).hir.item(def.item).kind,
+        cyallo_hir::hir::ItemKind::Routine(r) if r.body.is_some()
+    )
 }
 
 /// What fills a root's parameters: `Self` for a member of a non-generic

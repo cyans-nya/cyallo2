@@ -8,6 +8,7 @@
 use std::fmt::Write as _;
 
 use crate::Trap;
+use crate::bigint;
 use crate::cx::Cx;
 
 /// The most registers an intrinsic takes or gives.
@@ -47,6 +48,122 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         params: 2,
         returns: 1,
         run: format_f32,
+    },
+    // `core::Int` (Q44.7): its natives, then what lowering calls for an
+    // integer literal nothing types while checking.
+    Intrinsic {
+        path: "core::int::Int::add",
+        params: 2,
+        returns: 1,
+        run: bigint::add,
+    },
+    Intrinsic {
+        path: "core::int::Int::sub",
+        params: 2,
+        returns: 1,
+        run: bigint::sub,
+    },
+    Intrinsic {
+        path: "core::int::Int::mul",
+        params: 2,
+        returns: 1,
+        run: bigint::mul,
+    },
+    Intrinsic {
+        path: "core::int::Int::div",
+        params: 2,
+        returns: 1,
+        run: bigint::div,
+    },
+    Intrinsic {
+        path: "core::int::Int::rem",
+        params: 2,
+        returns: 1,
+        run: bigint::rem,
+    },
+    Intrinsic {
+        path: "core::int::Int::neg",
+        params: 1,
+        returns: 1,
+        run: bigint::neg,
+    },
+    Intrinsic {
+        path: "core::int::Int::eq",
+        params: 2,
+        returns: 1,
+        run: bigint::eq,
+    },
+    Intrinsic {
+        path: "core::int::Int::cmp",
+        params: 2,
+        returns: 1,
+        run: bigint::cmp,
+    },
+    Intrinsic {
+        path: "core::int::Int::drop",
+        params: 1,
+        returns: 0,
+        run: bigint::drop,
+    },
+    Intrinsic {
+        path: "core::int::bit_and",
+        params: 2,
+        returns: 1,
+        run: bigint::bit_and,
+    },
+    Intrinsic {
+        path: "core::int::bit_or",
+        params: 2,
+        returns: 1,
+        run: bigint::bit_or,
+    },
+    Intrinsic {
+        path: "core::int::bit_xor",
+        params: 2,
+        returns: 1,
+        run: bigint::bit_xor,
+    },
+    Intrinsic {
+        path: "core::int::shl",
+        params: 2,
+        returns: 1,
+        run: bigint::shl,
+    },
+    Intrinsic {
+        path: "core::int::shr",
+        params: 2,
+        returns: 1,
+        run: bigint::shr,
+    },
+    Intrinsic {
+        path: "core::int::not",
+        params: 1,
+        returns: 1,
+        run: bigint::not,
+    },
+    Intrinsic {
+        path: "core::int::compare",
+        params: 2,
+        returns: 1,
+        run: bigint::compare,
+    },
+    Intrinsic {
+        path: "core::int::from_bytes",
+        params: 2,
+        returns: 1,
+        run: bigint::from_bytes,
+    },
+    Intrinsic {
+        path: "core::int::low_bits",
+        params: 1,
+        returns: 1,
+        run: bigint::low_bits,
+    },
+    Intrinsic {
+        path: "core::int::from_i64",
+        params: 1,
+        returns: 1,
+        run: bigint::from_i64,
     },
 ];
 

@@ -9,7 +9,7 @@
 use cyallo_air::lang::ALL;
 use cyallo_air::resolve::item_name;
 use cyallo_air::{
-    Analysis, ComponentId, DefId, FileId, LangTarget, MemoryLoader, Options, Program, Res, analyze,
+    Analysis, ComponentId, DefId, FileId, LangTarget, MemoryLoader, Options, Program, Res,
     describe, load_with_core,
 };
 use cyallo_lexer::Span;
@@ -30,7 +30,7 @@ pub(crate) fn load(source: &[u8]) -> (Program, Option<(ComponentId, Analysis)>) 
     };
     let (program, root) = load_with_core(&loader, ENTRY, options);
     // On WebAssembly no thread is started, so `analyze` cannot fail there.
-    let analysed = root.and_then(|root| Some((root, analyze(&program).ok()?)));
+    let analysed = root.and_then(|root| Some((root, cyallo_eval::analyze(&program).ok()?)));
     (program, analysed)
 }
 

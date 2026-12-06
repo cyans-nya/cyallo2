@@ -19,7 +19,7 @@ use std::fmt::Write;
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::resolve::item_name;
 use cyallo_air::types::TyId;
-use cyallo_air::{Analysis, DefId};
+use cyallo_air::{AnalysisRef, DefId};
 use cyallo_hir::hir::RoutineKind;
 use cyallo_hir::hir::{AllocKind, BinaryOp, CaptureMode, CastKind, UnaryOp};
 
@@ -30,7 +30,13 @@ use crate::mir::{
 };
 
 /// Every body written in `file`, in order, separated by blank lines.
-pub fn file(program: &Program, analysis: &Analysis, mir: &Mir, file: FileId) -> String {
+pub fn file<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+    mir: &Mir,
+    file: FileId,
+) -> String {
+    let analysis = analysis.into();
     let printer = Printer {
         program,
         analysis,
@@ -47,7 +53,13 @@ pub fn file(program: &Program, analysis: &Analysis, mir: &Mir, file: FileId) -> 
 }
 
 /// One body.
-pub fn body(program: &Program, analysis: &Analysis, mir: &Mir, id: BodyId) -> String {
+pub fn body<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+    mir: &Mir,
+    id: BodyId,
+) -> String {
+    let analysis = analysis.into();
     let mut out = String::new();
     Printer {
         program,
@@ -81,7 +93,7 @@ fn def_name(program: &Program, def: DefId) -> String {
 
 struct Printer<'a> {
     program: &'a Program,
-    analysis: &'a Analysis,
+    analysis: AnalysisRef<'a>,
     mir: &'a Mir,
 }
 

@@ -190,7 +190,12 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                     return Err(fail(insn.offset, VerifyErrorKind::CallWindow));
                 }
             }
-            Op::MemCopy | Op::MemFill | Op::AddrElemN | Op::AddrElem | Op::AddrStep => {
+            Op::MemCopy
+            | Op::MemFill
+            | Op::AddrElemN
+            | Op::AddrElem
+            | Op::AddrStep
+            | Op::HeapAlloc => {
                 // Their immediates are sizes, counts and lengths.
                 let negative = insn
                     .op

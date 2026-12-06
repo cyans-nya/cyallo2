@@ -9,8 +9,13 @@ use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 
 use crate::Trap;
 use crate::area::Block;
+use crate::heap::Heap;
 use crate::intrinsic::Intrinsic;
 use crate::runtime::{Memory, Runtime, RuntimeRoutine};
+
+/// How many bytes before an `rc` value its counts are: the strong count,
+/// then the weak one, as Rust's `RcBox` has them (Q44.7).
+pub const RC_HEADER: u64 = 2 * size_of::<u64>() as u64;
 
 /// Where the code is: the next byte to read.
 pub(crate) type Ip = *const u8;
@@ -69,6 +74,8 @@ pub(crate) struct Cx<'m> {
     /// Where the running function's frame area starts, as an offset into
     /// the block.
     pub(crate) area_base: usize,
+    /// The task's heap (Q44.7).
+    pub(crate) heap: Heap,
     /// How many bytes the frame areas may take.
     area_limit: usize,
     /// How much work the run may do, in bytes of code, as budgets count.
@@ -77,6 +84,21 @@ pub(crate) struct Cx<'m> {
     pub(crate) interrupts: u64,
     /// How much work the budgets that ran out stood for, in bytes of code.
     pub(crate) work: u64,
+    /// Q17.5's fuel, when the run counts as checking does.
+    fuel: Option<Fuel>,
+    /// Where the last trap an instruction raised was: the function and
+    /// the instruction's offset in its code.
+    pub(crate) trapped_at: Option<(u32, u32)>,
+}
+
+/// What code run while checking may do (Q17.5): units of fuel, one per
+/// call and per loop back edge, and how deeply calls may nest.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Fuel {
+    /// The units left.
+    pub(crate) units: u64,
+    /// How many frames may be under the running one.
+    pub(crate) depth: usize,
 }
 
 /// How many times its size a function runs before its budget runs out;
@@ -98,6 +120,8 @@ pub(crate) struct Limits {
     pub(crate) area: usize,
     /// How much work a call may do, in bytes of code, as budgets count.
     pub(crate) work: u64,
+    /// Q17.5's fuel, in place of the budgets, for code run while checking.
+    pub(crate) fuel: Option<Fuel>,
 }
 
 /// Where a frame area above one that ends at `end` starts: aligned, so
@@ -119,6 +143,7 @@ pub(crate) struct Calls<'m> {
 pub(crate) struct Parts {
     pub(crate) stack: Vec<u64>,
     pub(crate) area: Block,
+    pub(crate) heap: Heap,
     /// Kept between runs so it is allocated once; empty between them.
     pub(crate) frames: Vec<Frame>,
     pub(crate) budgets: Box<[i64]>,
@@ -136,6 +161,7 @@ impl<'m> Cx<'m> {
         let Parts {
             stack,
             area,
+            heap,
             mut frames,
             budgets,
         } = parts;
@@ -157,10 +183,13 @@ impl<'m> Cx<'m> {
             limit: limits.registers,
             area,
             area_base: 0,
+            heap,
             area_limit: limits.area,
             work_limit: limits.work,
             interrupts: 0,
             work: 0,
+            fuel: limits.fuel,
+            trapped_at: None,
         }
     }
 
@@ -169,6 +198,7 @@ impl<'m> Cx<'m> {
         Parts {
             stack: self.stack,
             area: self.area,
+            heap: self.heap,
             frames: self.frames,
             budgets: self.budgets,
         }
@@ -272,31 +302,66 @@ impl<'m> Cx<'m> {
         }
     }
 
-    /// An address outside the frame block, to read through. Until there is
-    /// a heap, the module's data is all there is there, so a debug build
-    /// checks that `bytes` bytes from it are in the data; a release build
-    /// trusts the verifier and the borrow checker, as Rust does.
+    /// An address outside the frame block, to read through: in the
+    /// module's data or the heap. A debug build checks that `bytes` bytes
+    /// from it are all in the data or all in one live heap block; a
+    /// release build trusts the verifier and the borrow checker, as Rust
+    /// does.
     #[cold]
     fn elsewhere(&self, at: usize, bytes: usize) -> Option<*const u8> {
-        let data = &self.module.data;
-        let offset = at.wrapping_sub(data.as_ptr().addr());
-        if cfg!(debug_assertions) && data.len().checked_sub(offset)? < bytes {
+        if cfg!(debug_assertions) && !self.in_data(at, bytes) && !self.heap.contains(at, bytes) {
             return None;
         }
         Some(std::ptr::with_exposed_provenance(at))
     }
 
     /// An address outside the frame block, to write through: never in the
-    /// data, and, in a debug build, nowhere, as there is no heap yet.
+    /// data, and, in a debug build, only in a live heap block.
     #[cold]
     fn elsewhere_mut(&self, at: usize, bytes: usize) -> Option<*mut u8> {
         let data = &self.module.data;
         let start = data.as_ptr().addr();
         let touches_data = bytes > 0 && at < start + data.len() && at.saturating_add(bytes) > start;
-        if touches_data || cfg!(debug_assertions) {
+        if touches_data || cfg!(debug_assertions) && !self.heap.contains(at, bytes) {
             return None;
         }
         Some(std::ptr::with_exposed_provenance_mut(at))
+    }
+
+    /// True if the `bytes` bytes at `at` are all in the module's data.
+    pub(crate) fn in_data(&self, at: usize, bytes: usize) -> bool {
+        let data = &self.module.data;
+        let offset = at.wrapping_sub(data.as_ptr().addr());
+        data.len()
+            .checked_sub(offset)
+            .is_some_and(|left| left >= bytes)
+    }
+
+    /// The strong count of the `rc` value at `pointer`: the word
+    /// [`RC_HEADER`] bytes before it, as an address to read and write.
+    fn strong(&mut self, pointer: u64) -> Result<*mut u8, Trap> {
+        let at = pointer.wrapping_sub(RC_HEADER);
+        self.address_mut(at, 0, size_of::<u64>())
+            .ok_or(Trap::BadAddress)
+    }
+
+    /// Counts one more owner of the `rc` value at `pointer`.
+    pub(crate) fn retain(&mut self, pointer: u64) -> Result<(), Trap> {
+        let at = self.strong(pointer)?;
+        let count = u64::from_le_bytes(self.read(at));
+        let count = count.checked_add(1).ok_or(Trap::Overflow)?;
+        self.write(at, count.to_le_bytes());
+        Ok(())
+    }
+
+    /// Counts one owner fewer of the `rc` value at `pointer`; true if
+    /// none is left.
+    pub(crate) fn release(&mut self, pointer: u64) -> Result<bool, Trap> {
+        let at = self.strong(pointer)?;
+        let count = u64::from_le_bytes(self.read(at));
+        let count = count.checked_sub(1).ok_or(Trap::BadAddress)?;
+        self.write(at, count.to_le_bytes());
+        Ok(count == 0)
     }
 
     /// The `N` bytes at `at`, which [`Self::address`] gave.
@@ -333,9 +398,13 @@ impl<'m> Cx<'m> {
     }
 
     /// The memory a runtime routine may read: the frame areas up to the
-    /// end of this frame's, and the module's data.
+    /// end of this frame's, the module's data and the heap.
     pub(crate) fn memory(&self) -> Memory<'_> {
-        Memory::new(self.area.bytes(self.area_end()), &self.module.data)
+        Memory::new(
+            self.area.bytes(self.area_end()),
+            &self.module.data,
+            &self.heap,
+        )
     }
 
     /// The module running.
@@ -421,11 +490,36 @@ impl<'m> Cx<'m> {
     /// path when it runs out (Q39.9).
     #[inline(always)]
     pub(crate) fn charge(&mut self, cost: usize) -> Result<(), Trap> {
+        if self.fuel.is_some() {
+            return self.burn();
+        }
         let budget = &mut self.budgets[self.current as usize];
         *budget -= i64::try_from(cost).unwrap_or(i64::MAX);
         if *budget <= 0 {
             return self.interrupt();
         }
+        Ok(())
+    }
+
+    /// Notes that the instruction at `at`, in the running function, trapped.
+    #[cold]
+    pub(crate) fn note_trap(&mut self, at: Ip) {
+        let offset = at.addr().wrapping_sub(self.function.code.as_ptr().addr());
+        self.trapped_at = Some((self.current, u32::try_from(offset).unwrap_or(u32::MAX)));
+    }
+
+    /// Charges one unit of fuel for a call or a back edge, and checks how
+    /// deeply calls nest (Q17.5).
+    #[cold]
+    #[inline(never)]
+    fn burn(&mut self) -> Result<(), Trap> {
+        let Some(fuel) = &mut self.fuel else {
+            return Ok(());
+        };
+        if self.frames.len() > fuel.depth {
+            return Err(Trap::TooDeep);
+        }
+        fuel.units = fuel.units.checked_sub(1).ok_or(Trap::Fuel)?;
         Ok(())
     }
 

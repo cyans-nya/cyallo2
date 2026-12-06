@@ -20,6 +20,8 @@ use std::fmt;
 use cyallo_air::prim::{Prim, PrimClass};
 use cyallo_lexer::Symbol;
 
+use cyallo_hir::hir::PointerKind;
+
 use super::cty::{CTy, Types};
 
 /// What one register holds.
@@ -40,6 +42,9 @@ pub enum Scalar {
     /// An address, or an enum's payload register whose meaning depends on
     /// the variant.
     Word,
+    /// A `core::Int`: a small integer, odd, or a pointer to a bigger one
+    /// (Q44.7).
+    Int,
 }
 
 impl Scalar {
@@ -80,7 +85,7 @@ impl Scalar {
             Self::Bool | Self::I8 | Self::U8 => 1,
             Self::I16 | Self::U16 => 2,
             Self::I32 | Self::U32 | Self::Char | Self::F32 => 4,
-            Self::I64 | Self::U64 | Self::F64 | Self::Word => 8,
+            Self::I64 | Self::U64 | Self::F64 | Self::Word | Self::Int => 8,
         }
     }
 
@@ -91,7 +96,7 @@ impl Scalar {
             Self::I8 | Self::U8 => 8,
             Self::I16 | Self::U16 => 16,
             Self::I32 | Self::U32 | Self::Char | Self::F32 => 32,
-            Self::I64 | Self::U64 | Self::F64 | Self::Word => 64,
+            Self::I64 | Self::U64 | Self::F64 | Self::Word | Self::Int => 64,
         }
     }
 
@@ -221,9 +226,14 @@ impl Types<'_> {
                 }
             }
             CTy::Ref { sized: true, .. } => out.push(Scalar::Word),
+            CTy::Pointer {
+                kind: PointerKind::Rc,
+                ..
+            } => out.push(Scalar::Word),
             // A slice or text carries its length beside the address, and
             // a trait object its vtable's index.
             _ if is_fat_ref(ty) => out.extend(FAT_REF),
+            _ if self.is_int(ty) => out.push(Scalar::Int),
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
                     for (_, field) in &fields {
@@ -306,7 +316,12 @@ impl Types<'_> {
         Ok(match ty {
             CTy::Prim(Prim::Never) => Mem::EMPTY,
             CTy::Prim(p) => Mem::scalar(Scalar::of(*p).ok_or_else(unlaid)?),
-            CTy::Ref { sized: true, .. } => Mem::scalar(Scalar::Word),
+            CTy::Ref { sized: true, .. }
+            | CTy::Pointer {
+                kind: PointerKind::Rc,
+                ..
+            } => Mem::scalar(Scalar::Word),
+            _ if self.is_int(ty) => Mem::scalar(Scalar::Int),
             _ if is_fat_ref(ty) => {
                 sequence(FAT_REF.map(Mem::scalar), &mut Vec::new()).ok_or_else(unlaid)?
             }

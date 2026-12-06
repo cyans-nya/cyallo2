@@ -28,6 +28,7 @@ use cyallo_hir::hir::{
 };
 use cyallo_hir::{ExprId, PatId};
 use cyallo_lexer::{Span, Symbol};
+use dashu_int::IBig;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use super::{
@@ -88,9 +89,18 @@ pub(super) struct Context<'a> {
     pub jumps: &'a Jumps,
 }
 
+/// What checking one item's body needs to know about where it is written,
+/// kept so that a body can be checked on demand (Q44.2).
+pub(in crate::types) struct OnDemand {
+    /// The trait each default method is in, for `Self` and `self`.
+    trait_of: HashMap<(FileId, cyallo_hir::ItemId), DefId>,
+    /// The `impl`'s self type each member is in.
+    impl_self: HashMap<(FileId, cyallo_hir::ItemId), (FileId, cyallo_hir::TypeId)>,
+}
+
 impl Builder<'_> {
     /// Checks every routine body and every `const` value in the program.
-    pub(super) fn check_bodies(&mut self, cx: &Context<'_>) {
+    pub(super) fn check_bodies(&mut self) {
         self.collect_impls();
         // The trait each default method is in, for `Self` and `self`.
         let mut trait_of = HashMap::default();
@@ -128,41 +138,66 @@ impl Builder<'_> {
                 }
             }
         }
+        self.on_demand = Some(OnDemand {
+            trait_of,
+            impl_self,
+        });
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
             let program = self.program;
             for item in program.file(file).hir.item_ids() {
-                let def = DefId { file, item };
-                let trait_def = trait_of.get(&(file, item)).copied();
-                let self_ty = match impl_self.get(&(file, item)) {
-                    Some(&(f, t)) => Some(self.ty(f, t)),
-                    // In a trait's default method, `Self` is what implements it.
-                    None if trait_def.is_some() => Some(self.table.intern(TyKind::SelfTy)),
-                    None => None,
-                };
-                match self.program.file(file).hir.item(item).kind {
-                    ItemKind::Routine(routine) => {
-                        if let Some(body) = routine.body
-                            && !self.table.routines[&def].builds_type
-                        {
-                            let mut checker = Checker::new(self, cx, def, self_ty);
-                            checker.trait_def = trait_def;
-                            checker.routine(body);
-                        }
-                    }
-                    ItemKind::Const {
-                        value: Some(value),
-                        ty,
-                        ..
-                    } => {
-                        if self.const_class(def) == ConstClass::Value {
-                            let mut checker = Checker::new(self, cx, def, self_ty);
-                            checker.const_value(value, ty);
-                        }
-                    }
-                    _ => {}
-                }
+                self.check_item(DefId { file, item });
             }
+        }
+    }
+
+    /// Checks the body of the routine or `const` item `def`, once, if it
+    /// has one to check. Checking another body may be paused while this
+    /// one is checked, to evaluate what it needs (Q44.2).
+    pub(in crate::types) fn check_item(&mut self, def: DefId) {
+        let Some(on_demand) = &self.on_demand else {
+            return;
+        };
+        if !self.checked.insert(def) {
+            return;
+        }
+        let file = def.file;
+        let trait_def = on_demand.trait_of.get(&(file, def.item)).copied();
+        let impl_self = on_demand.impl_self.get(&(file, def.item)).copied();
+        let self_ty = match impl_self {
+            Some((f, t)) => Some(self.ty(f, t)),
+            // In a trait's default method, `Self` is what implements it.
+            None if trait_def.is_some() => Some(self.table.intern(TyKind::SelfTy)),
+            None => None,
+        };
+        let cx = Context {
+            lang: self.lang,
+            jumps: self.jumps,
+        };
+        let reported = self.errors.len();
+        let checked = match self.program.file(file).hir.item(def.item).kind {
+            ItemKind::Routine(routine) => match routine.body {
+                Some(body) if !self.table.routines[&def].builds_type => {
+                    let mut checker = Checker::new(self, &cx, def, self_ty);
+                    checker.trait_def = trait_def;
+                    checker.routine(body);
+                    true
+                }
+                _ => false,
+            },
+            ItemKind::Const {
+                value: Some(value),
+                ty,
+                ..
+            } if self.const_class(def) == ConstClass::Value => {
+                let mut checker = Checker::new(self, &cx, def, self_ty);
+                checker.const_value(value, ty);
+                true
+            }
+            _ => false,
+        };
+        if checked && !self.errors[reported..].iter().any(|e| !e.is_warning()) {
+            self.ready.insert(def);
         }
     }
 }
@@ -192,7 +227,7 @@ struct Checker<'c, 'b, 'a> {
     loops: HashMap<ExprId, LoopTy>,
     /// Uses of an untyped integer `const`, to check its value fits the
     /// type each use gives it: the use, that type and the value.
-    const_uses: Vec<(Span, TyId, i128)>,
+    const_uses: Vec<(Span, TyId, IBig)>,
     /// Integer literals, to check their values fit: the literal, its type,
     /// and whether a `-` came first.
     literals: Vec<(Span, TyId, bool)>,
@@ -293,7 +328,7 @@ pub(in crate::types) struct Buffers {
     locals: HashMap<PatId, TyId>,
     generated: HashMap<u32, TyId>,
     loops: HashMap<ExprId, LoopTy>,
-    const_uses: Vec<(Span, TyId, i128)>,
+    const_uses: Vec<(Span, TyId, IBig)>,
     literals: Vec<(Span, TyId, bool)>,
     lets: Vec<(PatId, Span)>,
     exprs: Vec<(ExprId, TyId)>,
@@ -353,12 +388,15 @@ impl Drop for Checker<'_, '_, '_> {
         };
         buffers.clear();
         self.b.checker_buffers = buffers;
+        // The variables above a paused body's are free again.
+        self.b.var_top = self.base;
     }
 }
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn new(b: &'c mut Builder<'b>, cx: &'c Context<'a>, def: DefId, self_ty: Option<TyId>) -> Self {
-        let base = 0;
+        // Above the variables of any body paused for this one (Q44.2).
+        let base = b.var_top;
         let ret = b.unit_id;
         let buffers = std::mem::take(&mut b.checker_buffers);
         Self {
@@ -435,6 +473,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn fresh(&mut self, kind: VarKind) -> TyId {
         let id = self.base + crate::program::to_index(self.vars.len());
         self.vars.push(Var { kind, bound: None });
+        // A body checked while this one is paused numbers its own above.
+        self.b.var_top = id + 1;
         self.intern(TyKind::Var(id))
     }
 
@@ -1077,7 +1117,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         for (span, ty, value) in std::mem::take(&mut self.const_uses) {
             let ty = self.resolve(ty);
             if let TyKind::Prim(name) = self.kind(ty)
-                && !value_fits(value, name)
+                && !value_fits(&value, name)
             {
                 self.b.errors.push(AirError::ConstTooLarge {
                     file: self.file,
@@ -1703,8 +1743,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// Notes that the use at `span` gives the untyped integer `const` `def`
     /// the type `ty`, to check its value fits once the type is known.
     fn check_const_use(&mut self, span: Span, ty: TyId, def: DefId) {
-        if let Some(Value::Int { value, .. }) = self.b.table.const_values.get(&def) {
-            self.const_uses.push((span, ty, *value));
+        // Evaluated now, if it isn't yet, with this body paused (Q44.2).
+        if let Some(Value::Int { value, .. }) = self.b.const_value(def) {
+            self.const_uses.push((span, ty, value));
         }
     }
 
@@ -3610,16 +3651,18 @@ pub(super) fn suffix(text: &str) -> Option<Prim> {
 
 /// True if the integer `value` is in the range of `ty`. A non-integer type
 /// always fits: the value converts to a float.
-pub(in crate::types) fn value_fits(value: i128, ty: Prim) -> bool {
+pub(in crate::types) fn value_fits(value: &IBig, ty: Prim) -> bool {
     if !ty.is_int() {
         return true;
     }
-    let bits = ty.bits();
-    if ty.is_signed() {
-        bits >= i128::BITS || (-(1i128 << (bits - 1))..1i128 << (bits - 1)).contains(&value)
+    let bits = ty.bits() as usize;
+    let (low, high) = if ty.is_signed() {
+        let half = IBig::ONE << (bits - 1);
+        (-half.clone(), half - IBig::ONE)
     } else {
-        value >= 0 && (bits >= 127 || value < 1i128 << bits)
-    }
+        (IBig::ZERO, (IBig::ONE << bits) - IBig::ONE)
+    };
+    low <= *value && *value <= high
 }
 
 /// True if the integer literal `text` (with a `-` before it if

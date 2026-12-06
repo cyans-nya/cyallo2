@@ -13,7 +13,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use cyallo_air::describe::{self, NameAt};
-use cyallo_air::{AirError, Analysis, ComponentId, FileId, Options, Program, ThreadError, analyze};
+use cyallo_air::{AirError, Analysis, ComponentId, FileId, Options, Program, ThreadError};
+use cyallo_eval::analyze;
 use cyallo_lexer::Span;
 use cyallo_manifest::{ComponentRoot, Files, load, locate};
 use cyallo_parser::error::Fix;

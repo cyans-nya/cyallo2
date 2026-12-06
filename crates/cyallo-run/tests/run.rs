@@ -1,7 +1,8 @@
 //! Programs run from `main`.
 
-use cyallo_air::{MemoryLoader, Options, analyze, load_with_core};
+use cyallo_air::{MemoryLoader, Options, load_with_core};
 use cyallo_bytecode::lower::Unlowered;
+use cyallo_eval::analyze;
 use cyallo_interp::Trap;
 use cyallo_run::{Limits, Ran, Returned, RunError, run};
 
@@ -375,4 +376,74 @@ fn a_problem_from_any_stage_stops_a_run() {
         Limits::default(),
     );
     assert!(matches!(ran, Err(RunError::Mir(_))), "MIR: {ran:?}");
+}
+
+/// `rc` values and destructors (Q44.7).
+#[test]
+fn an_rc_value_is_freed_when_its_owner_goes() {
+    let source = "
+        const Point = record { x: i64, y: i64 };
+        proc sum(p: rc Point) -> i64 { p.x + p.y }
+        proc main() -> i64 {
+            let a = rc Point { x: 3, y: 4 };
+            let b = rc 10i64;
+            sum(a) + *b
+        }";
+    let ran = run_with(source, Limits::default()).expect("it runs");
+    assert_eq!(ran.result, value("17"));
+    assert_eq!(ran.live_blocks, 0);
+}
+
+#[test]
+fn a_destructor_runs_once_for_each_value() {
+    let source = r#"
+        const Noisy = record { id: i64 };
+        impl core::ops::Drop for Noisy {
+            proc drop(&mut self) { debug::print(&self.id); }
+        }
+        const Pair = record { a: Noisy, b: rc Noisy };
+        proc main() {
+            let p = Pair { a: Noisy { id: 1 }, b: rc Noisy { id: 2 } };
+            let q = Noisy { id: 3 };
+            debug::print("-");
+        }"#;
+    let out = printed(source);
+    assert!(out.starts_with('-'), "{out}");
+    let mut ids: Vec<char> = out[1..].chars().collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ['1', '2', '3'], "{out}");
+}
+
+#[test]
+fn a_list_through_rc_drops_every_node() {
+    let source = r#"
+        const Noisy = record { id: i64 };
+        impl core::ops::Drop for Noisy {
+            proc drop(&mut self) { debug::print(&self.id); }
+        }
+        const List = enum { Nil, Cons: (Noisy, rc List) };
+        proc main() {
+            let list = List::Cons((Noisy { id: 1 }, rc List::Cons((Noisy { id: 2 }, rc List::Nil))));
+            debug::print("-");
+        }"#;
+    let out = printed(source);
+    assert_eq!(out, "-12");
+    let ran = run_with(source, Limits::default()).expect("it runs");
+    assert_eq!(ran.live_blocks, 0);
+}
+
+#[test]
+fn each_element_of_an_array_is_dropped() {
+    let source = r#"
+        const Noisy = record { id: i64 };
+        impl core::ops::Drop for Noisy {
+            proc drop(&mut self) { debug::print(&self.id); }
+        }
+        proc main() {
+            let a = [rc Noisy { id: 1 }, rc Noisy { id: 2 }, rc Noisy { id: 3 }];
+            debug::print("-");
+        }"#;
+    assert_eq!(printed(source), "-123");
+    let ran = run_with(source, Limits::default()).expect("it runs");
+    assert_eq!(ran.live_blocks, 0);
 }

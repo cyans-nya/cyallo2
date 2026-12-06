@@ -253,6 +253,7 @@ dependencies = [
  "cyallo-hir",
  "cyallo-lexer",
  "cyallo-parser",
+ "dashu-int",
  "proptest",
  "rustc-hash",
 ]
@@ -265,6 +266,20 @@ dependencies = [
  "cyallo-hir",
  "cyallo-lexer",
  "cyallo-mir",
+ "dashu-int",
+]
+
+[[package]]
+name = "cyallo-eval"
+version = "0.1.0"
+dependencies = [
+ "cyallo-air",
+ "cyallo-bytecode",
+ "cyallo-interp",
+ "cyallo-lexer",
+ "cyallo-mir",
+ "dashu-int",
+ "rustc-hash",
 ]
 
 [[package]]
@@ -291,6 +306,7 @@ dependencies = [
  "cyallo-air",
  "cyallo-bytecode",
  "cyallo-mir",
+ "dashu-int",
 ]
 
 [[package]]
@@ -306,6 +322,7 @@ name = "cyallo-lsp"
 version = "0.1.0"
 dependencies = [
  "cyallo-air",
+ "cyallo-eval",
  "cyallo-highlight",
  "cyallo-hir",
  "cyallo-lexer",
@@ -348,6 +365,7 @@ version = "0.1.0"
 dependencies = [
  "cyallo-air",
  "cyallo-bytecode",
+ "cyallo-eval",
  "cyallo-hir",
  "cyallo-interp",
  "cyallo-mir",
@@ -359,6 +377,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "cyallo-air",
+ "cyallo-eval",
  "cyallo-highlight",
  "cyallo-hir",
  "cyallo-lexer",
@@ -370,6 +389,28 @@ dependencies = [
  "mimalloc",
  "oxc_diagnostics",
  "proptest",
+]
+
+[[package]]
+name = "dashu-base"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b6683aa09e806b01f80e106d54304e6e2cfa8d435761765ee6bedbf4f1c0d38"
+dependencies = [
+ "num-modular",
+]
+
+[[package]]
+name = "dashu-int"
+version = "0.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f109e2392e342d227cb95ff9120ccaef8ce8d93c8f98587fa22dd3a9b7c770a4"
+dependencies = [
+ "cfg-if",
+ "dashu-base",
+ "num-modular",
+ "num-order",
+ "static_assertions",
 ]
 
 [[package]]
@@ -635,6 +676,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2d4139bb28d14ad1facf21d5eb8825051b326e172d216b39f6d31df53cc97862"
 dependencies = [
  "libmimalloc-sys",
+]
+
+[[package]]
+name = "num-modular"
+version = "0.6.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bd8e500409e6cd603b03e477c26a6caecdc27ac58979a53e881c75eafc079f44"
+
+[[package]]
+name = "num-order"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "537b596b97c40fcf8056d153049eb22f481c17ebce72a513ec9286e4986d1bb6"
+dependencies = [
+ "num-modular",
 ]
 
 [[package]]
@@ -966,6 +1022,12 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "static_assertions"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strsim"

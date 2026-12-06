@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_air::types::ParamSig;
-use cyallo_hir::hir::{BinaryOp, CastKind, UnaryOp};
+use cyallo_hir::hir::{AllocKind, BinaryOp, CastKind, PointerKind, UnaryOp};
 use cyallo_lexer::Span;
 use cyallo_mir::mir::{
     Aggregate, BlockId, Body, Callee, Constant, LocalKind, Operand, Place, Projection, Rvalue,
@@ -29,9 +29,6 @@ pub(super) type Failure = (Span, Unlowered);
 /// How many times the types of untyped locals are worked out again from
 /// what is assigned to them.
 const INFER_PASSES: usize = 8;
-
-/// How deeply types nest before a drop is taken to need a destructor.
-const MAX_DROP_DEPTH: u32 = 64;
 
 /// Lowers one instance.
 pub(super) fn lower_instance(
@@ -314,6 +311,13 @@ pub(super) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -> (CTy, bo
     for step in &place.projection {
         (ty, sized) = match (step, ty) {
             (Projection::Deref, CTy::Ref { inner, sized, .. }) => (*inner, sized),
+            (
+                Projection::Deref,
+                CTy::Pointer {
+                    kind: PointerKind::Rc,
+                    inner,
+                },
+            ) => (*inner, true),
             // MIR's receiver adjustment `&*xs` views an array as a slice.
             (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             (Projection::Field(name), t) => {
@@ -543,31 +547,6 @@ impl BodyLowerer<'_, '_> {
         self.types.layout(&ty).ok()
     }
 
-    /// True if a value of type `ty` runs a destructor when dropped: it has
-    /// a `Drop` impl, or something it holds does.
-    fn needs_drop(&self, ty: &CTy, depth: u32) -> bool {
-        if depth > MAX_DROP_DEPTH {
-            return true;
-        }
-        let types = self.types;
-        if self.driver.index.has_impl(types, "Drop", ty) {
-            return true;
-        }
-        let inner = |t: &CTy| self.needs_drop(t, depth + 1);
-        match ty {
-            CTy::Array { elem, .. } => inner(elem),
-            CTy::Tuple(items) => items.iter().any(inner),
-            CTy::Prim(_) | CTy::Ref { .. } => false,
-            _ => match types.expand(ty) {
-                Some(CTy::Shape(_, fields)) => fields.iter().any(|(_, t)| inner(t)),
-                Some(CTy::Enum(variants)) => {
-                    variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
-                }
-                _ => false,
-            },
-        }
-    }
-
     // ---- Values ----
 
     fn rvalue(&mut self, dest: &Regs, ty: &CTy, rvalue: &Rvalue) -> Result<(), Unlowered> {
@@ -608,7 +587,8 @@ impl BodyLowerer<'_, '_> {
                 self.asm.load(dest.first, array.len);
                 Ok(())
             }
-            Rvalue::Alloc(..) => Err(Unlowered::Rvalue("a `gc` or `rc` value")),
+            Rvalue::Alloc(AllocKind::Rc, operand) => self.alloc_rc(dest, ty, operand),
+            Rvalue::Alloc(..) => Err(Unlowered::Rvalue("a `gc` value")),
             Rvalue::GetProp { .. } | Rvalue::DeleteProp { .. } => {
                 Err(Unlowered::Rvalue("a property of an object or view"))
             }
@@ -684,6 +664,9 @@ impl BodyLowerer<'_, '_> {
             return Err(Unlowered::Rvalue("an operator on a compound value"));
         };
         let scalar = *scalar;
+        if scalar == Scalar::Int {
+            return self.int_binary(dest, op, left, right);
+        }
         let a = self.operand(left, &like)?;
         let b = self.operand(right, &like)?;
         self.emit_binary(dest.first, op, scalar, a.first, b.first)
@@ -706,6 +689,9 @@ impl BodyLowerer<'_, '_> {
     }
 
     fn unary(&mut self, dest: &Regs, op: UnaryOp, operand: &Operand) -> Result<(), Unlowered> {
+        if dest.scalar() == Some(Scalar::Int) {
+            return self.int_unary(dest, op, operand);
+        }
         let a = self.operand(operand, &dest.scalars)?;
         let scalar = a
             .scalar()
@@ -717,6 +703,9 @@ impl BodyLowerer<'_, '_> {
     }
 
     fn cast(&mut self, dest: &Regs, operand: &Operand) -> Result<(), Unlowered> {
+        if self.operand_scalars(operand).as_deref() == Some(&[Scalar::Int]) {
+            return self.int_cast(dest, operand);
+        }
         let to = dest.scalar().ok_or(Unlowered::Cast)?;
         let from_scalars = self
             .operand_scalars(operand)
@@ -768,12 +757,7 @@ impl BodyLowerer<'_, '_> {
                 Ok(())
             }
             TerminatorKind::Drop { place, target } => {
-                // A value with a destructor isn't lowered yet; the others
-                // need nothing.
-                let ty = place_ty(self.types, &self.tys, place).0;
-                if self.needs_drop(&ty, 0) {
-                    return Err(Unlowered::Rvalue("a value with a destructor"));
-                }
+                self.drop_place(place)?;
                 self.goto(block, *target);
                 Ok(())
             }

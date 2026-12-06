@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::types::{TyArg, TyId, TyKind};
-use cyallo_air::{Analysis, DefId};
+use cyallo_air::{AnalysisRef, DefId};
 use cyallo_hir::hir::{ItemKind, PointerKind, RoutineKind};
 
 use crate::ty::Types;
@@ -28,7 +28,7 @@ pub struct Destructors {
 
 impl Destructors {
     /// Finds every `impl Drop for ..` in `program`.
-    pub fn find(program: &Program, analysis: &Analysis) -> Self {
+    pub fn find(program: &Program, analysis: AnalysisRef<'_>) -> Self {
         let mut found = Self::default();
         let Some(&drop) = analysis.lang.decls.get(DROP) else {
             return found;

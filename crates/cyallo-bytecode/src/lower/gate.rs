@@ -8,7 +8,7 @@
 
 use std::fmt;
 
-use cyallo_air::{Analysis, Program};
+use cyallo_air::{AnalysisRef, Program};
 use cyallo_mir::{Mir, MirError};
 
 /// Why a program isn't lowered. A warning is not an error.
@@ -40,7 +40,12 @@ impl fmt::Display for Rejected {
 }
 
 /// Fails if any stage before bytecode found an error in `program`.
-pub fn gate(program: &Program, analysis: &Analysis, mir: &Mir) -> Result<(), Rejected> {
+pub fn gate<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+    mir: &Mir,
+) -> Result<(), Rejected> {
+    let analysis = analysis.into();
     let syntax: usize = program
         .files
         .iter()
@@ -50,7 +55,7 @@ pub fn gate(program: &Program, analysis: &Analysis, mir: &Mir) -> Result<(), Rej
         + program
             .errors
             .iter()
-            .chain(&analysis.errors)
+            .chain(analysis.errors)
             .filter(|e| !e.is_warning())
             .count();
     if errors > 0 {

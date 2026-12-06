@@ -159,13 +159,13 @@ fn every_operator_proves_its_impl() {
         "use core::ops::Add;\n\
          impl['a, 'b: 'a] Add(i64) for Pair('a, 'b) { const Output = i64; fn add(self, r: i64) -> i64 { r } }\n",
         "let n = p + 1i64;",
-        "+ 1i64",
+        "p + 1i64",
     );
     needs_fact(
         "use core::cmp::PartialEq;\n\
          impl['a, 'b: 'a] PartialEq for Pair('a, 'b) { fn eq(&self, o: &Self) -> bool { true } }\n",
         "let b = p == p;",
-        "== p",
+        "p == p",
     );
     needs_fact(
         "use core::ops::AddAssign;\n\

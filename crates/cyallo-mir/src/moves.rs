@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use cyallo_air::Analysis;
+use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_lexer::Span;
 
@@ -24,14 +24,14 @@ use crate::ty::{Types, place_ty};
 /// Checks the moves of `body`, adding what it finds to `errors`.
 pub fn check(
     program: &Program,
-    analysis: &Analysis,
+    analysis: AnalysisRef<'_>,
     body: &Body,
     errors: &mut impl Extend<MirError>,
 ) {
     let flow = dataflow::analyze(body);
     let types = Types {
         program,
-        table: &analysis.types,
+        table: analysis.types,
     };
     let mut checker = Checker {
         program,

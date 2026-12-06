@@ -347,7 +347,7 @@ impl BodyLowerer<'_, '_> {
     /// Gives the call just emitted a stack map if the arguments it copied
     /// into the area hold references: the callee owns them, but they are
     /// in this frame's area.
-    fn mark_call(&mut self) {
+    pub(super) fn mark_call(&mut self) {
         if !self.call_area.is_empty() {
             self.asm.mark();
             let area = std::mem::take(&mut self.call_area);
@@ -373,7 +373,7 @@ impl BodyLowerer<'_, '_> {
             }
             Operand::Constant(Constant::Const(def)) => {
                 let value = self.types.analysis.types.const_values.get(def);
-                self.const_in_memory(reg, 0, ty, value.ok_or(Unlowered::Const)?)
+                self.const_in_memory(reg, 0, ty, value.ok_or(Unlowered::Unevaluated(*def))?)
             }
             Operand::Constant(_) => Err(Unlowered::Rvalue("a constant of an array type")),
         }

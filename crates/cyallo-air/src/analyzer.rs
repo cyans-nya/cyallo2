@@ -193,7 +193,15 @@ impl State {
         crate::interface::check(program, &resolution, &mut errors);
         crate::markers::check(program, &mut errors);
         // Only `core` is resolved here, so other files' types come later.
-        let types = crate::types::build(program, &resolution, &lang, &jumps, &mut Vec::new());
+        let types = crate::types::build(
+            program,
+            &scopes,
+            &resolution,
+            &lang,
+            &jumps,
+            None,
+            &mut Vec::new(),
+        );
         let mut program_errors = program.errors.clone();
         program_errors.extend(errors.iter().cloned());
         Self {

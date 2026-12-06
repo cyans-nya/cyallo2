@@ -10,3 +10,6 @@ cyallo-bytecode = { path = "../cyallo-bytecode" }
 cyallo-hir = { path = "../cyallo-hir" }
 cyallo-interp = { path = "../cyallo-interp" }
 cyallo-mir = { path = "../cyallo-mir" }
+
+[dev-dependencies]
+cyallo-eval = { path = "../cyallo-eval" }

@@ -25,12 +25,14 @@ use cyallo_lexer::Span;
 use rustc_hash::FxHashMap as HashMap;
 
 use super::check::value_fits;
+use super::comptime::Attempt;
 use super::eval::{FUEL, Subst};
 use super::{Builder, TyArg, TyId, TyKind, Written};
 use crate::error::AirError;
 use crate::prim::Prim;
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
+use dashu_int::IBig;
 
 /// How deeply calls may nest while evaluating.
 pub const MAX_CALL_DEPTH: u32 = 256;
@@ -49,8 +51,8 @@ pub enum Value {
     Bool(bool),
     /// An integer, with its type once something gives it one.
     Int {
-        /// The value.
-        value: i128,
+        /// The value, of any size (Q44.7).
+        value: IBig,
         /// Its integer type, or `None` while it is a literal's.
         ty: Option<Prim>,
     },
@@ -115,18 +117,47 @@ struct Evaluator<'e, 'b> {
 }
 
 impl Builder<'_> {
-    /// The value of the `const` item `def`, evaluated once.
+    /// The value of the `const` item `def`, evaluated once: as bytecode
+    /// once checking bodies has begun and an evaluator is given (Q44),
+    /// else, or where bytecode can't run it yet, by the HIR evaluator. A
+    /// `const` whose value needs itself is reported.
     pub(super) fn const_value(&mut self, def: DefId) -> Option<Value> {
-        let mut ev = Evaluator::new(self);
-        let found = ev.const_item(def);
-        let span = self.const_span(def);
-        self.settle(found, def.file, span)
+        if self.evaluating.contains(&def) {
+            let span = self.const_span(def);
+            self.report_once(AirError::ConstCycle {
+                file: def.file,
+                span,
+            });
+            return None;
+        }
+        if let Some(known) = self.const_values.get(&def) {
+            return known.clone();
+        }
+        self.evaluating.push(def);
+        let value = match self.const_by_bytecode(def) {
+            Attempt::Ran(value) => value,
+            Attempt::Fallback => {
+                let mut ev = Evaluator::new(self);
+                let found = ev.const_body(def);
+                let span = self.const_span(def);
+                self.settle(found, def.file, span)
+            }
+        };
+        self.evaluating.pop();
+        self.const_values.insert(def, value.clone());
+        if let Some(value) = &value
+            && !matches!(value, Value::Type(_))
+            && self.table.consts.get(&def) == Some(&super::ConstClass::Value)
+        {
+            self.table.const_values.insert(def, value.clone());
+        }
+        value
     }
 
     /// An array length as a number, when it can be known while checking.
     pub(super) fn count(&mut self, len: Written) -> Option<u64> {
         match self.written_value(len)? {
-            Value::Int { value, .. } => u64::try_from(value).ok(),
+            Value::Int { value, .. } => u64::try_from(&value).ok(),
             _ => None,
         }
     }
@@ -172,7 +203,7 @@ impl Builder<'_> {
             match self.written_value(Written::Expr(file, expr)) {
                 Some(Value::Int { value, .. }) => {
                     if let &TyKind::Prim(ty) = self.table.kind(param)
-                        && !value_fits(value, ty)
+                        && !value_fits(&value, ty)
                     {
                         // A literal alone was reported as one already.
                         if matches!(self.hir(file).expr(expr).kind, ExprKind::Lit(_)) {
@@ -208,7 +239,7 @@ impl Builder<'_> {
     fn written_value(&mut self, written: Written) -> Option<Value> {
         if let Written::Count(n) = written {
             return Some(Value::Int {
-                value: i128::from(n),
+                value: IBig::from(n),
                 ty: Some(Prim::Usize),
             });
         }
@@ -245,8 +276,27 @@ impl Builder<'_> {
         self.settle(found, def.file, span)
     }
 
-    /// Every `const` value, evaluated so a panic or running out is
+    /// Every `const` that is a value, evaluated once its body is checked:
+    /// those checking didn't need earlier, so a panic or running out is
     /// reported at the `const`.
+    pub(super) fn evaluate_values(&mut self) {
+        for index in 0..self.program.files.len() {
+            let file = FileId(crate::program::to_index(index));
+            for item in self.hir(file).item_ids() {
+                let def = DefId { file, item };
+                if matches!(
+                    self.hir(file).item(item).kind,
+                    ItemKind::Const { value: Some(_), .. }
+                ) && self.table.consts.get(&def) == Some(&super::ConstClass::Value)
+                {
+                    self.const_value(def);
+                }
+            }
+        }
+    }
+
+    /// Every `const` whose value is a computed type, evaluated before
+    /// bodies are checked, since their types use it.
     pub(super) fn evaluate_consts(&mut self) {
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
@@ -255,21 +305,10 @@ impl Builder<'_> {
                 if matches!(
                     self.hir(file).item(item).kind,
                     ItemKind::Const { value: Some(_), .. }
-                ) && matches!(
-                    self.table.consts.get(&def),
-                    Some(super::ConstClass::Value | super::ConstClass::Computed)
-                ) {
-                    match self.const_value(def) {
-                        Some(Value::Type(t)) => {
-                            if self.table.consts.get(&def) == Some(&super::ConstClass::Computed) {
-                                self.table.computed.insert(def, t);
-                            }
-                        }
-                        Some(value) => {
-                            self.table.const_values.insert(def, value);
-                        }
-                        None => {}
-                    }
+                ) && self.table.consts.get(&def) == Some(&super::ConstClass::Computed)
+                    && let Some(Value::Type(t)) = self.const_value(def)
+                {
+                    self.table.computed.insert(def, t);
                 }
             }
         }
@@ -310,7 +349,7 @@ impl Builder<'_> {
 
     /// Reports `error` unless the same one was reported already: a `const`
     /// used in many places panics once.
-    fn report_once(&mut self, error: AirError) {
+    pub(super) fn report_once(&mut self, error: AirError) {
         let key = error.place().map(|(f, s)| (f, s.start, s.end));
         if let Some(key) = key
             && !self.eval_reported.insert(key)
@@ -320,7 +359,7 @@ impl Builder<'_> {
         self.errors.push(error);
     }
 
-    fn const_span(&self, def: DefId) -> Span {
+    pub(super) fn const_span(&self, def: DefId) -> Span {
         match self.hir(def.file).item(def.item).kind {
             ItemKind::Const { name, .. } => name.span,
             _ => Span { start: 0, end: 0 },
@@ -365,26 +404,22 @@ impl<'e, 'b> Evaluator<'e, 'b> {
 
     /// The value of a `const` item, kept once found.
     fn const_item(&mut self, def: DefId) -> Eval {
-        if let Some(known) = self.b.const_values.get(&def) {
-            return known.clone().ok_or(Stop::Cannot);
-        }
+        self.b.const_value(def).ok_or(Stop::Cannot)
+    }
+
+    /// Runs the value of the `const` item `def`.
+    fn const_body(&mut self, def: DefId) -> Eval {
         let ItemKind::Const { ty, value, .. } = self.b.hir(def.file).item(def.item).kind else {
             return Err(Stop::Cannot);
         };
         let Some(value) = value else {
             return Err(Stop::Cannot);
         };
-        // While it runs, a use of itself can't be evaluated.
-        self.b.const_values.insert(def, None);
         let found = self.isolated(def.file, |ev| ev.expr(def.file, value));
-        let found = match (found, ty) {
+        match (found, ty) {
             (Ok(v), Some(ty)) => self.fit_declared(v, def.file, ty, value),
             (other, _) => other,
-        };
-        self.b
-            .const_values
-            .insert(def, found.as_ref().ok().cloned());
-        found
+        }
     }
 
     /// Runs `f` in a frame of its own, as a `const` is evaluated apart from
@@ -723,7 +758,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
     /// An integer, for an index or a count.
     fn int(&mut self, file: FileId, expr: ExprId) -> Eval<i128> {
         match self.expr(file, expr)? {
-            Value::Int { value, .. } => Ok(value),
+            Value::Int { value, .. } => small(&value),
             _ => Err(Stop::Cannot),
         }
     }
@@ -759,12 +794,12 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 } else {
                     (10, body)
                 };
-                let value = i128::from_str_radix(digits, radix).map_err(|_| Stop::Cannot)?;
-                let value = value * sign;
+                let value = IBig::from_str_radix(digits, radix).map_err(|_| Stop::Cannot)?;
+                let value = value * IBig::from(sign);
                 if let Some(t) = ty
                     && t.is_float()
                 {
-                    return Ok(Value::Float(value as f64));
+                    return Ok(Value::Float(value.to_f64().value()));
                 }
                 Ok(Value::Int { value, ty })
             }
@@ -877,7 +912,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             for v in values {
                 ty_args.push(match v {
                     Value::Type(t) => TyArg::Ty(t),
-                    Value::Int { value, .. } => match u32::try_from(value) {
+                    Value::Int { value, .. } => match u32::try_from(&value) {
                         Ok(n) => TyArg::Value(Written::Count(n)),
                         Err(_) => return Err(Stop::Cannot),
                     },
@@ -904,7 +939,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
             .iter()
             .map(|v| match v {
                 Value::Type(t) => TyArg::Ty(*t),
-                Value::Int { value, .. } => match u32::try_from(*value) {
+                Value::Int { value, .. } => match u32::try_from(value) {
                     Ok(n) => TyArg::Value(Written::Count(n)),
                     Err(_) => TyArg::Ty(ty),
                 },
@@ -1095,7 +1130,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
     fn unary(&mut self, file: FileId, span: Span, op: UnaryOp, value: Value) -> Eval {
         match (op, value) {
             (UnaryOp::Neg, Value::Int { value, ty }) => {
-                let negated = value.checked_neg().ok_or(Stop::Cannot)?;
+                let negated = small(&value)?.checked_neg().ok_or(Stop::Cannot)?;
                 self.typed_int(file, span, negated, ty, "negate")
             }
             (UnaryOp::Neg, Value::Float(f)) => Ok(Value::Float(-f)),
@@ -1109,6 +1144,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 })))
             }
             (UnaryOp::Not, Value::Int { value, ty: Some(t) }) => {
+                let value = small(&value)?;
                 let bits = t.bits();
                 let flipped = if t.is_signed() {
                     !value
@@ -1116,7 +1152,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                     !value & ((1i128 << bits.min(127)) - 1)
                 };
                 Ok(Value::Int {
-                    value: flipped,
+                    value: IBig::from(flipped),
                     ty: Some(t),
                 })
             }
@@ -1135,6 +1171,9 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         use BinaryOp as B;
         match (left, right) {
             (Value::Int { value: a, ty: ta }, Value::Int { value: b, ty: tb }) => {
+                // The HIR evaluator's arithmetic stays within `i128`; an
+                // `Int` past it runs as bytecode (Q44.7).
+                let (a, b) = (small(&a)?, small(&b)?);
                 let ty = ta.or(tb);
                 let (found, verb) = match op {
                     B::Add => (a.checked_add(b), "add"),
@@ -1185,8 +1224,12 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 }
             }
             (Value::Float(a), Value::Float(b)) => float_op(op, a, b),
-            (Value::Float(a), Value::Int { value, ty: None }) => float_op(op, a, value as f64),
-            (Value::Int { value, ty: None }, Value::Float(b)) => float_op(op, value as f64, b),
+            (Value::Float(a), Value::Int { value, ty: None }) => {
+                float_op(op, a, value.to_f64().value())
+            }
+            (Value::Int { value, ty: None }, Value::Float(b)) => {
+                float_op(op, value.to_f64().value(), b)
+            }
             (Value::Bool(a), Value::Bool(b)) => Ok(Value::Bool(match op {
                 B::Eq => a == b,
                 B::Ne => a != b,
@@ -1232,7 +1275,10 @@ impl<'e, 'b> Evaluator<'e, 'b> {
     ) -> Eval {
         match ty {
             Some(t) if !int_fits(value, t) => self.overflow(file, span, verb),
-            _ => Ok(Value::Int { value, ty }),
+            _ => Ok(Value::Int {
+                value: IBig::from(value),
+                ty,
+            }),
         }
     }
 
@@ -1296,10 +1342,10 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         };
         match value {
             Value::Int { value, .. } if p.is_int() => Ok(Value::Int {
-                value: wrap(value, p),
+                value: IBig::from(wrap(small(&value)?, p)),
                 ty: Some(p),
             }),
-            Value::Int { value, .. } if p.is_float() => Ok(Value::Float(value as f64)),
+            Value::Int { value, .. } if p.is_float() => Ok(Value::Float(value.to_f64().value())),
             // Rust's `as` from a float saturates, and `NaN` gives 0.
             Value::Float(f) if p.is_int() => {
                 let (lo, hi) = int_range(p);
@@ -1309,7 +1355,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                     (f as i128).clamp(lo, hi)
                 };
                 Ok(Value::Int {
-                    value: v,
+                    value: IBig::from(v),
                     ty: Some(p),
                 })
             }
@@ -1319,11 +1365,11 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                 f
             })),
             Value::Bool(b) if p.is_int() => Ok(Value::Int {
-                value: i128::from(b),
+                value: IBig::from(u8::from(b)),
                 ty: Some(p),
             }),
             Value::Char(c) if p.is_int() => Ok(Value::Int {
-                value: wrap(i128::from(u32::from(c)), p),
+                value: IBig::from(wrap(i128::from(u32::from(c)), p)),
                 ty: Some(p),
             }),
             _ => {
@@ -1353,7 +1399,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
         };
         match value {
             Value::Int { value, .. } if p.is_int() => {
-                if int_fits(value, p) {
+                if value_fits(&value, p) {
                     Ok(Value::Int { value, ty: Some(p) })
                 } else {
                     Err(Stop::Panic {
@@ -1363,7 +1409,7 @@ impl<'e, 'b> Evaluator<'e, 'b> {
                     })
                 }
             }
-            Value::Int { value, .. } if p.is_float() => Ok(Value::Float(value as f64)),
+            Value::Int { value, .. } if p.is_float() => Ok(Value::Float(value.to_f64().value())),
             other => Ok(other),
         }
     }
@@ -1400,7 +1446,7 @@ fn value_size(value: &Value) -> u64 {
 /// A number or character as a key to order range patterns by.
 fn order_key(value: &Value) -> Option<i128> {
     match value {
-        Value::Int { value, .. } => Some(*value),
+        Value::Int { value, .. } => i128::try_from(value).ok(),
         Value::Char(c) => Some(i128::from(u32::from(*c))),
         _ => None,
     }
@@ -1460,6 +1506,11 @@ fn int_range(ty: Prim) -> (i128, i128) {
     } else {
         (0, (1i128 << bits) - 1)
     }
+}
+
+/// `value` as an `i128`, the most the HIR evaluator's arithmetic holds.
+fn small(value: &IBig) -> Eval<i128> {
+    i128::try_from(value).map_err(|_| Stop::Cannot)
 }
 
 fn int_fits(value: i128, ty: Prim) -> bool {

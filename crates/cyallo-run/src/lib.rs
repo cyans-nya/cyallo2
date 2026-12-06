@@ -56,6 +56,9 @@ pub struct Ran {
     pub result: Returned,
     /// How many times a budget ran out: a measure of the work done.
     pub interrupts: u64,
+    /// How many heap blocks were still live when `main` returned: what it
+    /// leaked, as dropping everything it owned frees every block.
+    pub live_blocks: usize,
 }
 
 /// What `main` returned, as a run shows it.
@@ -194,6 +197,7 @@ pub fn run(
     Ok(Ran {
         result,
         interrupts: vm.stats.interrupts,
+        live_blocks: vm.live_blocks(),
     })
 }
 

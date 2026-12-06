@@ -8,6 +8,7 @@ rustc-hash = "2.1.3"
 cyallo-hir = { path = "../cyallo-hir" }
 cyallo-lexer = { path = "../cyallo-lexer" }
 cyallo-parser = { path = "../cyallo-parser" }
+dashu-int = "0.6.3"
 
 [dev-dependencies]
 proptest = "1.12.0"

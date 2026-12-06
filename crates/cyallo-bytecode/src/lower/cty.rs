@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use cyallo_air::prim::Prim;
 use cyallo_air::types::{LitTy, TyArg, TyId, TyKind, Written};
-use cyallo_air::{Analysis, DefId, Program};
+use cyallo_air::{AnalysisRef, DefId, Program};
 use cyallo_hir::hir::{
     ExprKind, ItemKind, PointerKind, RoutineKind, SegmentName, ShapeKind, TypeKind,
 };
@@ -104,13 +104,26 @@ pub struct ImplEntry {
 #[derive(Clone, Copy)]
 pub struct Types<'a> {
     pub program: &'a Program,
-    pub analysis: &'a Analysis,
+    pub analysis: AnalysisRef<'a>,
+    /// True when the code runs while checking (Q44): an integer literal
+    /// nothing types is a `core::Int` then, and an `i64` at run time.
+    pub checking: bool,
 }
 
 /// How deeply types nest before lowering gives up.
 const MAX_DEPTH: u32 = 64;
 
 impl<'a> Types<'a> {
+    /// `core::Int`'s item: the lang item `Int` (Q44.7).
+    pub fn int_def(&self) -> Option<DefId> {
+        self.analysis.lang.decls.get("Int").copied()
+    }
+
+    /// True if `ty` is `core::Int`.
+    pub fn is_int(&self, ty: &CTy) -> bool {
+        matches!(ty, CTy::Named(def) if Some(*def) == self.int_def())
+    }
+
     fn kind(&self, ty: TyId) -> &'a TyKind {
         static ERROR: TyKind = TyKind::Error;
         if ty == TyId::NONE {
@@ -142,7 +155,10 @@ impl<'a> Types<'a> {
         let boxed = |t: TyId| Box::new(self.concrete_at(t, subst, depth + 1));
         match self.kind(ty) {
             TyKind::Prim(p) => CTy::Prim(*p),
-            TyKind::Literal(LitTy::Int) => CTy::Prim(Prim::I64),
+            TyKind::Literal(LitTy::Int) => match self.int_def() {
+                Some(def) if self.checking => CTy::Named(def),
+                _ => CTy::Prim(Prim::I64),
+            },
             TyKind::Literal(LitTy::Float) => CTy::Prim(Prim::F64),
             TyKind::Tuple(items) => CTy::Tuple(items.iter().map(|&t| go(t)).collect()),
             TyKind::Array { elem, len } => CTy::Array {

@@ -30,6 +30,7 @@ use crate::res::{DefId, Local, Res};
 use crate::resolve::Resolution;
 
 mod check;
+pub mod comptime;
 mod eval;
 mod fields;
 mod value;
@@ -852,17 +853,28 @@ fn generics_of(hir: &Hir, item: ItemId) -> List<cyallo_hir::hir::GenericParam> {
 
 /// Builds the type table: every type written in every file, then every
 /// item's signature.
-pub fn build(
-    program: &Program,
-    resolution: &Resolution,
-    lang: &crate::lang::LangItems,
-    jumps: &crate::flow::Jumps,
+pub fn build<'a>(
+    program: &'a Program,
+    scopes: &'a crate::scope::Scopes,
+    resolution: &'a Resolution,
+    lang: &'a crate::lang::LangItems,
+    jumps: &'a crate::flow::Jumps,
+    evaluator: Option<&'a mut (dyn comptime::Evaluate + 'static)>,
     errors: &mut impl Extend<AirError>,
 ) -> TypeTable {
     let mut found = Vec::new();
     let mut builder = Builder {
         program,
+        scopes,
         resolution,
+        lang,
+        jumps,
+        evaluator,
+        on_demand: None,
+        checked: HashSet::default(),
+        ready: HashSet::default(),
+        var_top: 0,
+        evaluating: Vec::new(),
         table: TypeTable::default(),
         errors: &mut found,
         classifying: HashSet::default(),
@@ -926,7 +938,8 @@ pub fn build(
     builder.expand_all();
     builder.evaluate_consts();
     let cx = check::Context { lang, jumps };
-    builder.check_bodies(&cx);
+    builder.check_bodies();
+    builder.evaluate_values();
     builder.check_impure_calls(&cx);
     builder.check_impl_members(&cx);
     builder.check_markers(&cx);
@@ -965,7 +978,25 @@ struct TypeArgUse {
 
 struct Builder<'a> {
     program: &'a Program,
+    scopes: &'a crate::scope::Scopes,
     resolution: &'a Resolution,
+    lang: &'a crate::lang::LangItems,
+    jumps: &'a crate::flow::Jumps,
+    /// Runs `const`s as bytecode while checking (Q44), when a higher crate
+    /// gives one; without it the HIR evaluator runs everything.
+    evaluator: Option<&'a mut (dyn comptime::Evaluate + 'static)>,
+    /// What checking one body on demand needs, kept once checking bodies
+    /// begins; `None` before, when nothing runs as bytecode yet.
+    on_demand: Option<check::OnDemand>,
+    /// The routines and `const`s whose bodies are checked.
+    checked: HashSet<DefId>,
+    /// Those of them checked without an error, whose MIR may be built.
+    ready: HashSet<DefId>,
+    /// The first inference variable number free: above every variable of
+    /// the bodies whose checking is paused (Q44.2).
+    var_top: u32,
+    /// The `const`s being evaluated, innermost last, to report a cycle.
+    evaluating: Vec<DefId>,
     table: TypeTable,
     errors: &'a mut Vec<AirError>,
     /// Every type given to a type-building `fn`, to check its bound.

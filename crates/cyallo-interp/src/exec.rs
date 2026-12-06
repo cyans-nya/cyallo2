@@ -178,9 +178,10 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         };
     }
     macro_rules! trap {
-        ($trap:expr) => {
-            return Step::Done(Err($trap))
-        };
+        ($trap:expr) => {{
+            cx.note_trap(start);
+            return Step::Done(Err($trap));
+        }};
     }
     macro_rules! try_trap {
         ($e:expr) => {
@@ -476,6 +477,33 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             };
             return Step::Go(cx.function.code.as_ptr().wrapping_add(to as usize), fp);
         }
+        Op::HeapAlloc => match cx.heap.alloc(operand!(1)) {
+            Ok(at) => set(cx, fp, operand!(0), at),
+            Err(trap) => trap!(trap),
+        },
+        Op::HeapFree => {
+            let pointer = get(cx, fp, operand!(0));
+            try_trap!(cx.heap.free(pointer));
+        }
+        Op::RcRetain => {
+            let pointer = get(cx, fp, operand!(0));
+            try_trap!(cx.retain(pointer));
+        }
+        Op::RcRelease => {
+            let pointer = get(cx, fp, operand!(1));
+            match cx.release(pointer) {
+                Ok(last) => set(cx, fp, operand!(0), u64::from(last)),
+                Err(trap) => trap!(trap),
+            }
+        }
+        Op::IntRetain => {
+            let value = get(cx, fp, operand!(0));
+            try_trap!(crate::bigint::retain(cx, value));
+        }
+        Op::IntRelease => {
+            let value = get(cx, fp, operand!(0));
+            try_trap!(crate::bigint::release(cx, value));
+        }
         Op::BrCall => return cx.enter(operand!(0), operand!(1), next, fp),
         Op::BrCallDyn => {
             // Verifying checked the window; the vtable, slot and callee's
@@ -492,7 +520,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
                 });
             match func {
                 Some(f) => return cx.enter(f, operand!(2), next, fp),
-                None => return Step::Done(Err(Trap::BadVtable)),
+                None => trap!(Trap::BadVtable),
             }
         }
         Op::BrRet => return cx.leave(),

@@ -14,7 +14,7 @@ use super::body::Failure;
 use super::cty::{CTy, Subst, Types};
 use super::instance::{param_ty, signature_params, signature_ret};
 use super::ops::to_u32;
-use super::{Driver, Instance, Unlowered};
+use super::{Driver, Instance, IntrinsicStub, Unlowered};
 use crate::encode::{Arg, Assembler};
 use crate::module::{Function, StackMaps};
 use crate::op::Op;
@@ -67,12 +67,37 @@ pub(super) fn lower_stub(
         let k = driver.runtime.index(path);
         (Op::BrCallRt, Arg::Runtime(k))
     };
+    stub(&instance.name, call, returns, params).map_err(fail)
+}
+
+/// Lowers `helper`, a stub of one of `core::Int`'s intrinsics that no
+/// routine declares (Q44.7).
+pub(super) fn lower_helper(
+    driver: &mut Driver<'_>,
+    instance: &Instance,
+    helper: IntrinsicStub,
+) -> Result<Function, Failure> {
+    let k = driver.intrinsics.index(helper.path.to_owned());
+    let call = (Op::BrCallIntr, Arg::Intrinsic(k));
+    let (returns, params) = (helper.returns as usize, helper.params as usize);
+    let span = driver
+        .types
+        .program
+        .file(instance.def.file)
+        .hir
+        .item(instance.def.item)
+        .span;
+    stub(&instance.name, call, returns, params).map_err(|what| (span, what))
+}
+
+/// A stub named `name`: one call, then `br.ret`.
+fn stub(name: &str, call: (Op, Arg), returns: usize, params: usize) -> Result<Function, Unlowered> {
     let mut asm = Assembler::new();
     asm.emit(call.0, &[call.1]);
     asm.emit(Op::BrRet, &[]);
-    let code = asm.finish().map_err(|e| fail(Unlowered::Encode(e)))?;
+    let code = asm.finish().map_err(Unlowered::Encode)?;
     Ok(Function {
-        name: instance.name.clone(),
+        name: name.to_owned(),
         code: code.bytes.into_boxed_slice(),
         registers: to_u32(returns + params),
         returns: to_u32(returns),

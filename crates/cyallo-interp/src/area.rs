@@ -7,13 +7,13 @@
 use cyallo_bytecode::AREA_ALIGN;
 
 /// How many bytes a [`Chunk`] takes: the alignment of a frame area.
-const CHUNK: usize = AREA_ALIGN as usize;
+pub(crate) const CHUNK: usize = AREA_ALIGN as usize;
 
 /// The unit a block is made of, so the block is aligned as each frame
 /// area is, and what the lowering aligned in a frame is aligned in memory.
 #[derive(Clone, Copy)]
 #[repr(C, align(16))]
-struct Chunk([u8; CHUNK]);
+pub(crate) struct Chunk(pub(crate) [u8; CHUNK]);
 
 const _: () = assert!(align_of::<Chunk>() == CHUNK && size_of::<Chunk>() == CHUNK);
 

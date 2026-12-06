@@ -7,7 +7,7 @@
 //! each variant whose payload holds a reference, and an array's elements
 //! by a count and a stride, so an array of plain bytes costs nothing.
 
-use cyallo_hir::hir::ShapeKind;
+use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
 use super::layout::{MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
@@ -45,7 +45,12 @@ impl Types<'_> {
                 out.push(Trace::Addr(*at));
                 *at += 2;
             }
-            CTy::Prim(_) => *at += self.width(ty)?,
+            // An `rc` value is on the heap, which never moves.
+            CTy::Prim(_)
+            | CTy::Pointer {
+                kind: PointerKind::Rc,
+                ..
+            } => *at += self.width(ty)?,
             _ => match self.expand(ty) {
                 Some(CTy::Shape(ShapeKind::Record, fields)) => {
                     for (_, field) in &fields {
@@ -95,7 +100,11 @@ impl Types<'_> {
             CTy::Ref { sized: true, .. } => out.push(Trace::Addr(slot(at)?)),
             // The address comes first, at the value's own offset.
             _ if is_fat_ref(ty) => out.push(Trace::Addr(slot(at)?)),
-            CTy::Prim(_) => {}
+            CTy::Prim(_)
+            | CTy::Pointer {
+                kind: PointerKind::Rc,
+                ..
+            } => {}
             CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth)?,
             CTy::Array {
                 elem,

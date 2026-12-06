@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 
-use cyallo_air::Analysis;
+use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_air::types::TyId;
 use cyallo_hir::hir::CaptureMode;
@@ -61,10 +61,10 @@ pub struct Closures {
 impl Closures {
     /// Reads each closure's captures where it is made, in `bodies`,
     /// whose closures come after the bodies they are written in.
-    pub fn find(program: &Program, analysis: &Analysis, bodies: &[Body]) -> Self {
+    pub fn find(program: &Program, analysis: AnalysisRef<'_>, bodies: &[Body]) -> Self {
         let types = Types {
             program,
-            table: &analysis.types,
+            table: analysis.types,
         };
         let mut out = Self::default();
         for (index, body) in bodies.iter().enumerate() {

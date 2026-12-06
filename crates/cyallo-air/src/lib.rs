@@ -19,7 +19,9 @@
 //!    expression's and local's type. Method calls, operators on other types,
 //!    indexing, the desugared `for` and `?`, closures and initializers go
 //!    through trait `impl`s, and the value evaluator runs pure code: type
-//!    bodies that branch, array lengths, and `const` values.
+//!    bodies that branch, array lengths, and `const` values. Given an
+//!    evaluator ([`analyze_with`]), a `const` runs as bytecode instead,
+//!    checked on demand with the body that needs it paused (Q44).
 //! 8. **Types, stage 4**: the markers (`Plain`, `Owned`, `Send`, `Sync`
 //!    computed, `Copy` checked), the bounds of generic routines at each use,
 //!    purity in `fn` bodies and `const` values, calls of `unsafe proc`s,
@@ -85,6 +87,46 @@ pub struct Analysis {
     pub errors: Vec<AirError>,
 }
 
+/// A borrowed view of an [`Analysis`], for the stages after it: MIR and
+/// lowering read it. Checking hands one out while it is still running, to
+/// run compile-time code on demand (Q44.2), so its `types` may be a table
+/// still being filled.
+#[derive(Clone, Copy, Debug)]
+pub struct AnalysisRef<'a> {
+    /// Every module's names.
+    pub scopes: &'a Scopes,
+    /// Every resolved name.
+    pub resolution: &'a Resolution,
+    /// The lang-item table.
+    pub lang: &'a LangItems,
+    /// Where each `break` and `continue` goes.
+    pub jumps: &'a flow::Jumps,
+    /// The types known so far.
+    pub types: &'a types::TypeTable,
+    /// Problems found so far.
+    pub errors: &'a [AirError],
+}
+
+impl Analysis {
+    /// This analysis, borrowed.
+    pub fn view(&self) -> AnalysisRef<'_> {
+        AnalysisRef {
+            scopes: &self.scopes,
+            resolution: &self.resolution,
+            lang: &self.lang,
+            jumps: &self.jumps,
+            types: &self.types,
+            errors: &self.errors,
+        }
+    }
+}
+
+impl<'a> From<&'a Analysis> for AnalysisRef<'a> {
+    fn from(analysis: &'a Analysis) -> Self {
+        analysis.view()
+    }
+}
+
 /// The name `core` is known and bound by.
 const CORE: &str = "core";
 
@@ -128,11 +170,25 @@ pub fn load_with_core(
 /// Runs on a thread with the stack the program's [`Options`] ask for, and
 /// fails only if that thread cannot be started.
 pub fn analyze(program: &Program) -> Result<Analysis, ThreadError> {
-    program.options().run(|| analyze_here(program))
+    program.options().run(|| analyze_here(program, None))
+}
+
+/// [`analyze`], running compile-time code as bytecode through `evaluator`
+/// (Q44): `cyallo-eval` gives one.
+pub fn analyze_with(
+    program: &Program,
+    evaluator: &mut (dyn types::comptime::Evaluate + Send + 'static),
+) -> Result<Analysis, ThreadError> {
+    program
+        .options()
+        .run(|| analyze_here(program, Some(evaluator)))
 }
 
 /// [`analyze`], on the caller's stack.
-fn analyze_here(program: &Program) -> Analysis {
+fn analyze_here(
+    program: &Program,
+    evaluator: Option<&mut (dyn types::comptime::Evaluate + 'static)>,
+) -> Analysis {
     let mut errors = Vec::new();
     let scopes = Scopes::build(program, &mut errors);
     let resolution = resolve::resolve(program, &scopes, &mut errors);
@@ -142,7 +198,15 @@ fn analyze_here(program: &Program) -> Analysis {
     interface::check(program, &resolution, &mut errors);
     markers::check(program, &mut errors);
     let jumps = flow::check(program, &mut errors);
-    let types = types::build(program, &resolution, &lang, &jumps, &mut errors);
+    let types = types::build(
+        program,
+        &scopes,
+        &resolution,
+        &lang,
+        &jumps,
+        evaluator,
+        &mut errors,
+    );
     Analysis {
         scopes,
         resolution,

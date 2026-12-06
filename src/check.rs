@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use cyallo_air::{AirError, Analysis, FileId, Options, ThreadError, analyze};
+use cyallo_air::{AirError, Analysis, FileId, Options, ThreadError};
+use cyallo_eval::analyze;
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Span, lex};
 use cyallo_manifest::{Disk, Loaded, load, locate};

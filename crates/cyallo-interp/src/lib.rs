@@ -8,9 +8,9 @@
 //! (Q39.7): those whose address is taken, and arrays. An address is a
 //! host pointer, as in every tier (Q43.14). One into the frame block is
 //! checked on every access to be in the running frame's area or a
-//! caller's; any other, which until there is a heap is one into the
-//! module's read-only data, its text literals, only in a debug build. A
-//! write there traps in any build. When the block grows it may move, and
+//! caller's; any other, one into the module's read-only data (its text
+//! literals) or into the task's heap ([`heap`], Q44.7), only in a debug
+//! build. A write to the data traps in any build. When the block grows it may move, and
 //! every reference into it is shifted through the stack maps lowering
 //! builds ([`relocate`]), as Go moves a goroutine's stack.
 //! Each function has a tier-up budget, as V8's: entering a function charges
@@ -41,9 +41,11 @@
 #![cfg_attr(dispatch = "become", expect(incomplete_features))]
 
 mod area;
+mod bigint;
 mod cx;
 mod dispatch;
 mod exec;
+mod heap;
 mod int;
 mod intrinsic;
 mod relocate;
@@ -54,10 +56,12 @@ use std::fmt;
 use cyallo_bytecode::decode::instructions;
 use cyallo_bytecode::{Module, Op, VerifyError, verify};
 
-use cx::{Calls, Cx, Limits, Parts, area_above, full_budget};
+use cx::{Calls, Cx, Fuel, Limits, Parts, area_above, full_budget};
 use intrinsic::{Intrinsic, MAX_REGISTERS};
 
-pub use cx::BUDGET_FACTOR;
+pub use bigint::int_value;
+pub use cx::{BUDGET_FACTOR, RC_HEADER};
+pub use heap::DEFAULT_HEAP_BYTES;
 pub use runtime::{Memory, Runtime, RuntimeRoutine};
 
 /// Why running stopped before returning.
@@ -91,6 +95,12 @@ pub enum Trap {
     /// A call through a trait object found no function with its frame:
     /// a bad vtable index or slot.
     BadVtable,
+    /// Code run while checking used up its fuel (Q17.5, [`Vm::with_fuel`]).
+    Fuel,
+    /// Calls run while checking nested too deeply ([`Vm::with_fuel`]).
+    TooDeep,
+    /// The heap would grow past its limit ([`Vm::with_heap_limit`]).
+    OutOfMemory,
 }
 
 impl fmt::Display for Trap {
@@ -109,6 +119,9 @@ impl fmt::Display for Trap {
             Self::WorkLimit => "the run went past its work limit",
             Self::Host => "a routine the host provides failed",
             Self::BadVtable => "a call through a trait object found no function",
+            Self::Fuel => "the run used up its fuel",
+            Self::TooDeep => "calls nested too deeply",
+            Self::OutOfMemory => "the heap ran out of memory",
         })
     }
 }
@@ -180,6 +193,8 @@ pub struct Vm<'m> {
     limits: Limits,
     /// What it counted.
     pub stats: Stats,
+    /// Where the last call's trap was raised, if an instruction raised it.
+    trapped_at: Option<(u32, u32)>,
 }
 
 impl<'m> Vm<'m> {
@@ -231,6 +246,7 @@ impl<'m> Vm<'m> {
             parts: Parts {
                 stack: Vec::new(),
                 area: area::Block::default(),
+                heap: heap::Heap::default(),
                 frames: Vec::new(),
                 budgets: module.functions.iter().map(full_budget).collect(),
             },
@@ -238,8 +254,10 @@ impl<'m> Vm<'m> {
                 registers: DEFAULT_STACK_REGISTERS,
                 area: DEFAULT_AREA_BYTES,
                 work: u64::MAX,
+                fuel: None,
             },
             stats: Stats::default(),
+            trapped_at: None,
         })
     }
 
@@ -255,6 +273,19 @@ impl<'m> Vm<'m> {
         self
     }
 
+    /// Sets how many bytes the heap's pages may take; past it, an
+    /// allocation traps with [`Trap::OutOfMemory`].
+    pub fn with_heap_limit(mut self, bytes: usize) -> Self {
+        self.parts.heap.set_limit(bytes);
+        self
+    }
+
+    /// How many blocks on the heap are live: what is left once a run
+    /// dropped everything it owned is a leak.
+    pub fn live_blocks(&self) -> usize {
+        self.parts.heap.live_blocks()
+    }
+
     /// Stops each call with [`Trap::WorkLimit`] once it has done more than
     /// `work`, in bytes of code run as the budgets count them: each time a
     /// function's budget runs out, its size times [`BUDGET_FACTOR`] is
@@ -263,6 +294,23 @@ impl<'m> Vm<'m> {
     /// checks for a request to stop.
     pub fn with_work_limit(mut self, work: u64) -> Self {
         self.limits.work = work;
+        self
+    }
+
+    /// Where the last call's trap was raised, when an instruction raised
+    /// it: the function's index and the instruction's offset in its code,
+    /// which the function's `locations` map to MIR.
+    pub fn trap_location(&self) -> Option<(u32, u32)> {
+        self.trapped_at
+    }
+
+    /// Counts as code run while checking does (Q17.5), as Zig counts
+    /// `comptime` code: each call and each loop back edge costs one unit
+    /// of `fuel`, and calls nest at most `depth` deep, with [`Trap::Fuel`]
+    /// and [`Trap::TooDeep`] past them. Tier-up budgets aren't kept then,
+    /// so the count never depends on how large the code is.
+    pub fn with_fuel(mut self, fuel: u64, depth: usize) -> Self {
+        self.limits.fuel = Some(Fuel { units: fuel, depth });
         self
     }
 
@@ -286,6 +334,7 @@ impl<'m> Vm<'m> {
         let mut cx = Cx::new(self.module, calls, function, parts, self.limits);
         let result = run(&mut cx, args);
         let out = cx.stack[..returns].to_vec();
+        self.trapped_at = cx.trapped_at;
         self.stats.interrupts += cx.interrupts;
         self.stats.work += cx.work;
         self.parts = cx.into_parts();
@@ -295,7 +344,11 @@ impl<'m> Vm<'m> {
     /// The memory the last call left: its frame block, a result in memory
     /// at the bottom, and the module's data.
     pub fn memory(&self) -> Memory<'_> {
-        Memory::new(self.parts.area.bytes(usize::MAX), &self.module.data)
+        Memory::new(
+            self.parts.area.bytes(usize::MAX),
+            &self.module.data,
+            &self.parts.heap,
+        )
     }
 }
 

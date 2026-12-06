@@ -146,8 +146,8 @@ impl Index {
             .iter()
             .enumerate()
             .filter_map(|(i, b)| match b.owner {
-                BodyOwner::Routine(def) => Some((def, i)),
-                _ => None,
+                BodyOwner::Routine(def) | BodyOwner::Const(def) => Some((def, i)),
+                BodyOwner::Closure { .. } => None,
             })
             .collect();
         let mut trait_of = HashMap::new();
@@ -393,7 +393,7 @@ impl Index {
     /// The `impl` of `trait_def` for `self_ty`, with what fills its
     /// parameters: the most specific, so a blanket `impl[T] .. for T`
     /// comes last.
-    fn select(
+    pub(super) fn select(
         &self,
         types: Types<'_>,
         trait_def: DefId,
@@ -428,7 +428,7 @@ impl Index {
     }
 
     /// The routine `name` in the `impl` `imp`.
-    fn member_named(&self, types: Types<'_>, imp: DefId, name: &str) -> Option<DefId> {
+    pub(super) fn member_named(&self, types: Types<'_>, imp: DefId, name: &str) -> Option<DefId> {
         let hir = &types.program.file(imp.file).hir;
         let ItemKind::Impl { items, .. } = hir.item(imp.item).kind else {
             return None;
