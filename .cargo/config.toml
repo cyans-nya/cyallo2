@@ -1,0 +1,4 @@
+# zig's clang makes -Wdate-time an error; mimalloc uses __DATE__/__TIME__.
+# Needed for `cargo zigbuild --target x86_64-pc-windows-gnu`.
+[env]
+CFLAGS_x86_64_pc_windows_gnu = "-Wno-error=date-time"
