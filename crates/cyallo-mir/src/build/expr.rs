@@ -3,7 +3,7 @@
 use cyallo_air::LangTarget;
 use cyallo_air::prim::Prim;
 use cyallo_air::res::{Local, Res};
-use cyallo_air::types::{Chosen, ParamSig, TyId, TyKind};
+use cyallo_air::types::{Chosen, DynCoercion, ParamSig, TyId, TyKind};
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::ExprKind;
 use cyallo_hir::hir::{
@@ -68,6 +68,9 @@ impl<'a> Builder<'a, '_> {
 
     /// Writes the value of `expr` to `dest`.
     pub(crate) fn into(&mut self, dest: Place, expr: ExprId) {
+        if let Some(coercion) = self.dyn_at(expr) {
+            return self.dyn_into(dest, expr, coercion);
+        }
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
@@ -354,6 +357,11 @@ impl<'a> Builder<'a, '_> {
 
     /// The value of `expr` as an operand.
     pub(crate) fn as_operand(&mut self, expr: ExprId) -> Operand {
+        if let Some(coercion) = self.dyn_at(expr) {
+            let temp = self.temp(coercion.target, self.span(expr));
+            self.dyn_into(Place::local(temp), expr, coercion);
+            return Operand::Move(Place::local(temp));
+        }
         let node = *self.cx.hir.expr(expr);
         match node.kind {
             ExprKind::Paren(inner) => self.as_operand(inner),
@@ -836,6 +844,36 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The `impl`s AIR recorded as chosen at `expr` (B4.6).
+    /// The coercion to a trait object of the value of `expr`, unless it
+    /// is the one being built.
+    fn dyn_at(&self, expr: ExprId) -> Option<DynCoercion> {
+        if self.to_dyn == Some(expr) {
+            return None;
+        }
+        self.cx
+            .analysis
+            .types
+            .dyn_coercions
+            .get(&(self.cx.file, expr))
+            .cloned()
+    }
+
+    /// Writes the value of `expr`, seen as a trait object, to `dest`.
+    fn dyn_into(&mut self, dest: Place, expr: ExprId, coercion: DynCoercion) {
+        let span = self.span(expr);
+        let ty = self.cx.ty(expr);
+        let source = self.temp(ty, span);
+        let outer = self.to_dyn.replace(expr);
+        self.into(Place::local(source), expr);
+        self.to_dyn = outer;
+        let value = Rvalue::ToDyn {
+            operand: Operand::Move(Place::local(source)),
+            ty: coercion.target,
+            chosen: coercion.chosen,
+        };
+        self.assign(dest, value, span);
+    }
+
     pub(crate) fn chosen_at(&self, expr: ExprId) -> Vec<Chosen> {
         self.cx
             .analysis

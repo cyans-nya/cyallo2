@@ -711,6 +711,9 @@ impl Builder<'_, '_, '_> {
                 self.g.relate(&src, &part, Variance::Co);
             }
             Rvalue::Closure { body, captures } => self.closure(&d, *body, captures),
+            Rvalue::ToDyn {
+                operand, chosen, ..
+            } => self.coerce_dyn(&d, operand, chosen),
             Rvalue::GetProp { object, .. } | Rvalue::DeleteProp { object, .. } => {
                 let src = self.operand(object).vars();
                 self.g.equate_all(&src, &d.vars());
@@ -722,6 +725,35 @@ impl Builder<'_, '_, '_> {
                     self.g.relate(&src, &d, Variance::Co);
                 }
             }
+        }
+    }
+
+    /// B4.6: a reference seen as a reference to a trait object, `d`. The
+    /// value behind it outlives the new reference, and each `impl` chosen
+    /// for its type has its header proven here: once the type is erased,
+    /// nothing is left to prove it, and a call through the object needs
+    /// no proof of its own.
+    fn coerce_dyn(&mut self, d: &RTy, operand: &Operand, chosen: &[Chosen]) {
+        let src = self.operand(operand);
+        self.g.relate(&src, d, Variance::Co);
+        let (
+            RTy::Ref { inner, .. },
+            RTy::Ref {
+                region: Lt::Var(object),
+                ..
+            },
+        ) = (&src, d)
+        else {
+            return;
+        };
+        for v in inner.vars() {
+            self.g.outlives(v, *object);
+        }
+        // As for an argument, the value may be seen at a subtype.
+        let given = self.g.fresh_copy(inner);
+        self.g.relate(inner, &given, Variance::Co);
+        for c in chosen {
+            self.chosen_impl(c, &given);
         }
     }
 

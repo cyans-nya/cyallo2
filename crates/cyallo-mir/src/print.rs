@@ -371,6 +371,9 @@ impl Printer<'_> {
                 };
                 format!("{} {k} {}", self.operand(operand), self.ty(*ty))
             }
+            Rvalue::ToDyn { operand, ty, .. } => {
+                format!("{} to {}", self.operand(operand), self.ty(*ty))
+            }
             Rvalue::Aggregate(kind, ops) => {
                 let parts: Vec<String> = ops.iter().map(|o| self.operand(o)).collect();
                 match kind {

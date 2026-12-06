@@ -250,6 +250,7 @@ fn for_rvalue<'a>(value: &'a Rvalue, f: &mut impl FnMut(Event<'a>)) {
         Rvalue::Use(op)
         | Rvalue::Unary(_, op)
         | Rvalue::Cast { operand: op, .. }
+        | Rvalue::ToDyn { operand: op, .. }
         | Rvalue::Alloc(_, op)
         | Rvalue::Specialize(op)
         | Rvalue::GetProp { object: op, .. }

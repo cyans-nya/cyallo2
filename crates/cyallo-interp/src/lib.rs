@@ -82,6 +82,9 @@ pub enum Trap {
     WorkLimit,
     /// A routine the host provides failed ([`Runtime::call`]).
     Host,
+    /// A call through a trait object found no function with its frame:
+    /// a bad vtable index or slot.
+    BadVtable,
 }
 
 impl fmt::Display for Trap {
@@ -99,6 +102,7 @@ impl fmt::Display for Trap {
             Self::CharBoundary => "text was cut inside a character",
             Self::WorkLimit => "the run went past its work limit",
             Self::Host => "a routine the host provides failed",
+            Self::BadVtable => "a call through a trait object found no function",
         })
     }
 }

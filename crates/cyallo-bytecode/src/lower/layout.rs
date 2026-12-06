@@ -137,7 +137,7 @@ pub const FAT_REF: [Scalar; 2] = [Scalar::Word, Scalar::Word];
 /// True if `ty` is a reference that holds a length beside its address:
 /// to a slice or to text.
 pub fn is_fat_ref(ty: &CTy) -> bool {
-    matches!(ty, CTy::Ref { inner, sized: false, .. } if is_run(inner))
+    matches!(ty, CTy::Ref { inner, sized: false, .. } if is_run(inner) || matches!(**inner, CTy::Dyn(_)))
 }
 
 /// True if `ty` is a run of units whose length a reference holds: a
@@ -218,8 +218,8 @@ impl Types<'_> {
                 }
             }
             CTy::Ref { sized: true, .. } => out.push(Scalar::Word),
-            // Other unsized targets, text and `dyn`, carry something else
-            // beside the address: not yet.
+            // A slice or text carries its length beside the address, and
+            // a trait object its vtable's index.
             _ if is_fat_ref(ty) => out.extend(FAT_REF),
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {

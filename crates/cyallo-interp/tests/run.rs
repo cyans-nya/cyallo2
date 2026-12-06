@@ -627,6 +627,96 @@ fn trait_calls_pick_the_impl() {
 }
 
 #[test]
+fn trait_objects_call_through_their_vtable() {
+    // `same` returns `Self`, so it isn't in the vtable, and the slots
+    // after it close up.
+    let source = "const Named = trait { fn same(&self) -> Self; fn id(&self) -> i64; };
+                  const Shape = trait: Named {
+                      fn area(&self) -> i64;
+                      fn twice(&self) -> i64 { self.area() * 2 }
+                      fn grow(&mut self);
+                  };
+                  const Square = record { side: i64 };
+                  const Rect = record { w: i64, h: i64 };
+                  impl Named for Square {
+                      fn same(&self) -> Square { Square { side: self.side } }
+                      fn id(&self) -> i64 { 1 }
+                  }
+                  impl Named for Rect {
+                      fn same(&self) -> Rect { Rect { w: self.w, h: self.h } }
+                      fn id(&self) -> i64 { 2 }
+                  }
+                  impl Shape for Square {
+                      fn area(&self) -> i64 { self.side * self.side }
+                      fn grow(&mut self) { self.side = self.side + 1; }
+                  }
+                  impl Shape for Rect {
+                      fn area(&self) -> i64 { self.w * self.h }
+                      fn grow(&mut self) { self.w = self.w * 10; }
+                  }
+                  fn score(s: &dyn Shape) -> i64 { s.id() * 1000 + s.twice() }
+                  proc grown(s: &mut dyn Shape) -> i64 { s.grow(); s.area() }
+                  proc both(n: i64) -> i64 {
+                      let mut sq = Square { side: n };
+                      let mut r = Rect { w: n, h: 3 };
+                      let a = grown(&mut sq) + grown(&mut r);
+                      score(&sq) + score(&r) + a
+                  }";
+    // `sq` grows to 6 (area 36), `r` to 50 by 3 (area 150).
+    let want = (1000 + 72) + (2000 + 300) + (36 + 150);
+    assert_eq!(run(source, "both", &[5]), Ok(vec![want]));
+}
+
+#[test]
+fn as_finds_a_trait_object_s_type_again() {
+    let source = "const Shape = trait { fn area(&self) -> i64; };
+                  const Square = record { side: i64 };
+                  const Rect = record { w: i64, h: i64 };
+                  impl Shape for Square { fn area(&self) -> i64 { self.side * self.side } }
+                  impl Shape for Rect { fn area(&self) -> i64 { self.w * self.h } }
+                  fn side(s: &dyn Shape) -> i64 {
+                      match s as? &Square { Some(sq) => sq.side, None => -1 }
+                  }
+                  fn sides(n: i64) -> i64 {
+                      let sq = Square { side: n };
+                      let r = Rect { w: n, h: 3 };
+                      side(&sq) * 100 + side(&r)
+                  }";
+    assert_eq!(run(source, "sides", &[7]), Ok(vec![699]));
+}
+
+#[test]
+fn a_call_through_a_bad_vtable_traps() {
+    // r1 = an index no vtable has; then a call through slot 0 of it.
+    let bad_index = assembled(0, |asm| {
+        asm.load(1, 7);
+        asm.emit(
+            Op::BrCallDyn,
+            &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2), Arg::Imm(1)],
+        );
+    });
+    // Vtable 0's slot 0 is this function, which takes no registers; the
+    // call says it takes one.
+    let bad_width = assembled(0, |asm| {
+        asm.load(1, 0);
+        asm.emit(
+            Op::BrCallDyn,
+            &[Arg::Reg(1), Arg::Imm(0), Arg::Reg(2), Arg::Imm(1)],
+        );
+    });
+    let mut target = assembled(0, |_| {});
+    target.returns = 0;
+    let module = Module {
+        functions: vec![bad_index, bad_width, target],
+        vtables: Box::new([Box::new([2])]),
+        ..Module::default()
+    };
+    let mut vm = Vm::new(&module).expect("the bytecode verifies");
+    assert_eq!(vm.call(0, &[]), Err(Trap::BadVtable));
+    assert_eq!(vm.call(1, &[]), Err(Trap::BadVtable));
+}
+
+#[test]
 fn for_loops_over_ranges() {
     let source = "fn sum(n: i64) -> i64 { let mut t = 0; for i in 0..n { t += i; } t }
                   fn count(n: u32) -> usize { (0..n).count() }";

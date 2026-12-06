@@ -54,6 +54,15 @@ impl BodyLowerer<'_, '_> {
             .map(|a| operand_ty(types, &self.tys, a))
             .collect();
         let dest_ty = place_ty(types, &self.tys, dest).0;
+        // A trait's method on a trait object: through its vtable.
+        if let Callee::Routine(def) = callee
+            && self.driver.index.trait_of(*def).is_some()
+            && let Some(CTy::Ref { inner, .. }) = arg_tys.first()
+            && let CTy::Dyn(traits) = &**inner
+        {
+            let traits = traits.clone();
+            return self.call_dyn(*def, &traits, args, (&arg_tys, &dest_ty), dest);
+        }
         let resolved = resolve(self.driver, callee, args, &self.subst, &arg_tys, &dest_ty)?;
         match resolved.target {
             Target::Body { def, subst } => self.call_body(def, subst, args, dest),
@@ -66,6 +75,87 @@ impl BodyLowerer<'_, '_> {
                 self.native(native, &self_ty, args, dest)
             }
         }
+    }
+
+    /// A trait's method `member` called on a trait object with the traits
+    /// `traits`: `br.call.dyn` through its vtable, with the object's
+    /// address as the receiver, which every `impl`'s method takes as
+    /// `&Self` or `&mut Self`.
+    fn call_dyn(
+        &mut self,
+        member: DefId,
+        traits: &[DefId],
+        args: &[Operand],
+        (arg_tys, dest_ty): (&[CTy], &CTy),
+        dest: &Place,
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
+        let slot = super::vtable::slots(types, traits)
+            .iter()
+            .position(|&m| m == member)
+            .ok_or(Unlowered::Callee("a method its trait object doesn't have"))?;
+        let mut passes = Vec::with_capacity(args.len() + 1);
+        for ty in std::iter::once(dest_ty).chain(&arg_tys[1..]) {
+            passes.push(match types.layout(ty) {
+                Ok(scalars) => Pass::Regs(scalars),
+                Err(unlaid) => {
+                    types.mem(ty).map_err(|_| Unlowered::Type(unlaid))?;
+                    Pass::Address
+                }
+            });
+        }
+        let returns = passes[0].width();
+        let params: u32 = 1 + passes[1..].iter().map(Pass::width).sum::<u32>();
+        let window = self.region;
+        self.region_size = self.region_size.max(returns + params);
+        self.scratch = returns + params;
+        let object = self.operand(&args[0], &FAT_REF)?;
+        let vtable = self.scratch(1);
+        self.copy(vtable, object.first + 1, 1);
+        self.copy(window + returns, object.first, 1);
+        let mut at = window + returns + 1;
+        for ((arg, pass), ty) in args[1..].iter().zip(&passes[1..]).zip(&arg_tys[1..]) {
+            match pass {
+                Pass::Regs(scalars) => {
+                    let regs = Regs {
+                        first: at,
+                        scalars: scalars.clone(),
+                    };
+                    self.assign(&regs, arg)?;
+                }
+                Pass::Address => self.pass_copy(at, arg, ty)?,
+            }
+            at += pass.width();
+        }
+        if let Pass::Address = passes[0] {
+            let Loc::Mem { ptr, offset } = self.place(dest)?.loc else {
+                return Err(Unlowered::Place);
+            };
+            self.set_address(window, ptr, offset);
+        }
+        self.asm.emit(
+            Op::BrCallDyn,
+            &[
+                Arg::Reg(vtable),
+                Arg::Imm(i64::from(to_u32(slot))),
+                Arg::Reg(window),
+                Arg::Imm(i64::from(returns + params)),
+            ],
+        );
+        self.scratch = returns;
+        let Pass::Regs(scalars) = &passes[0] else {
+            return Ok(());
+        };
+        let at = self.place(dest)?;
+        let result = Regs {
+            first: window,
+            scalars: scalars.clone(),
+        };
+        match at.loc {
+            Loc::Regs(first) => self.copy(first, window, scalars.len()),
+            Loc::Mem { .. } => self.commit(&at, &result)?,
+        }
+        Ok(())
     }
 
     /// A `#[native]` member, as instructions.

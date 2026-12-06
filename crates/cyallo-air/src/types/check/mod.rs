@@ -44,6 +44,7 @@ mod hidden;
 mod init;
 mod marker;
 mod purity;
+mod trait_object;
 mod traits;
 mod view;
 pub(super) use marker::{Marker, Marking};
@@ -241,6 +242,12 @@ struct Checker<'c, 'b, 'a> {
     marker_low: usize,
     /// How many `unsafe` blocks are around what is being checked.
     unsafe_depth: u32,
+    /// The expression whose value the next `coerce` converts, to record a
+    /// coercion to a trait object on.
+    coercing: Option<ExprId>,
+    /// A coercion to a trait object the last `coerces` allowed: the type
+    /// behind the reference, and the `dyn` type.
+    pending_dyn: Option<(TyId, TyId)>,
 }
 
 /// A generic parameter's bound to check at a use of its routine.
@@ -270,6 +277,9 @@ enum Wanted {
     /// The `impl` at `index` already chosen, matched with `inst`, only
     /// recorded.
     Known { index: usize, inst: traits::Inst },
+    /// A reference coerced to `target`, a reference to the trait object
+    /// `object`: its `impl`s are chosen, checked and recorded.
+    Dyn { target: TyId, object: TyId },
 }
 
 /// The working lists of a [`Checker`], kept in the builder between
@@ -387,6 +397,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             proc_operator: false,
             marker_low: usize::MAX,
             pending_sites: buffers.pending_sites,
+            coercing: None,
+            pending_dyn: None,
         }
     }
 
@@ -827,7 +839,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// a value as the same pointer to a view of it. Reports a mismatch at
     /// `span`.
     fn coerce(&mut self, found: TyId, expected: TyId, span: Span) {
+        let coercing = self.coercing.take();
         if self.coerces(found, expected) {
+            if let Some((source, object)) = self.pending_dyn.take() {
+                self.want_dyn(coercing, source, (expected, object), span);
+            }
             // A view's warnings.
             self.report_view_notes(span);
             return;
@@ -850,6 +866,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     fn coerces(&mut self, found: TyId, expected: TyId) -> bool {
         self.view_notes.clear();
+        self.pending_dyn = None;
         let f = self.shallow(found);
         let e = self.shallow(expected);
         let (kf, ke) = (self.kind(f), self.kind(e));
@@ -926,6 +943,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let e = self.shallow(expected);
         match (self.kind(f), self.kind(e)) {
             (TyKind::Array { elem: x, .. }, TyKind::Slice(y)) => self.unify(x, y),
+            // A value seen as a trait object: its `impl`s are checked once
+            // inference is done (`want_dyn`), when a value whose type is
+            // still a variable has one.
+            (found_kind, TyKind::Dyn(_)) if !matches!(found_kind, TyKind::Dyn(_)) => {
+                self.pending_dyn = Some((f, e));
+                true
+            }
             _ => self.unify(f, e),
         }
     }
@@ -967,6 +991,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let span = self.b.program.file(self.file).hir.expr(body).span;
         // A body that ends without a tail gives `()`; a block that diverges
         // gives `never`, which fits.
+        self.coercing = Some(body);
         self.coerce(found, ret, self.tail_span(body).unwrap_or(span));
         self.finish();
     }
@@ -977,6 +1002,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let found = self.expr(value, expected);
         if let Some(expected) = expected {
             let span = self.b.program.file(self.file).hir.expr(value).span;
+            self.coercing = Some(value);
             self.coerce(found, expected, span);
         }
         let resolved = self.resolve(found);
@@ -1091,6 +1117,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn expect(&mut self, expr: ExprId, expected: TyId) -> TyId {
         let found = self.expr(expr, Some(expected));
         let span = self.b.program.file(self.file).hir.expr(expr).span;
+        self.coercing = Some(expr);
         self.coerce(found, expected, span);
         found
     }
@@ -1232,7 +1259,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         target
                     }
                     // `v as? T` gives an `Option(T)`.
-                    CastKind::Checked => self.option_of(target),
+                    CastKind::Checked => {
+                        self.downcast(expr, from, target);
+                        self.option_of(target)
+                    }
                 }
             }
             ExprKind::Call { callee, args } => self.call(expr, callee, args, expected),
@@ -2655,6 +2685,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             return self.no_method(expr, step, name);
         };
+        self.check_dyn_method(expr, step, found.def);
         self.b.table.resolved.insert(
             (self.file, expr),
             super::Resolved {
@@ -2716,6 +2747,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     let def = self.b.impls.all[index].def;
                     let nested = self.chosen_for(def, &inst, 0);
                     self.record_chosen(check.expr, check.of, def, nested);
+                    continue;
+                }
+                Wanted::Dyn { target, object } => {
+                    self.check_dyn(check.expr, check.ty, target, object);
                     continue;
                 }
                 Wanted::Impl { trait_def, asked } => {
@@ -3186,6 +3221,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let found = self.expr(closure.body, Some(ret));
         self.pure = outer_pure;
         let span = self.span(closure.body);
+        self.coercing = Some(closure.body);
         self.coerce(found, ret, span);
         self.ret = outer;
         let kind = match closure.kind {

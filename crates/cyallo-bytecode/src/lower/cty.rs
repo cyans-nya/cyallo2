@@ -56,6 +56,8 @@ pub enum CTy {
         params: Vec<CTy>,
         ret: Box<CTy>,
     },
+    /// `dyn A + B`: the traits written, in order.
+    Dyn(Vec<DefId>),
     /// What couldn't be made concrete.
     Unknown,
 }
@@ -218,14 +220,28 @@ impl<'a> Types<'a> {
                 params: params.iter().map(|&t| go(t)).collect(),
                 ret: boxed(*ret),
             },
+            TyKind::Dyn(bounds) => CTy::Dyn(self.trait_defs(bounds)),
             TyKind::Error
             | TyKind::Inline(..)
-            | TyKind::Dyn(_)
             | TyKind::Bounds(_)
             | TyKind::Maybe(_)
             | TyKind::Var(_)
             | TyKind::Unknown => CTy::Unknown,
         }
+    }
+
+    /// The traits a list of bounds names, `A + B` flattened.
+    fn trait_defs(&self, bounds: &[TyId]) -> Vec<DefId> {
+        let mut out = Vec::new();
+        for &b in bounds {
+            match self.kind(b) {
+                TyKind::Named(d) | TyKind::Apply { def: d, .. } => out.push(*d),
+                TyKind::Constrained { base, .. } => out.extend(self.trait_defs(&[*base])),
+                TyKind::Bounds(inner) => out.extend(self.trait_defs(inner)),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// A count written in a type, as a number.
@@ -564,6 +580,10 @@ impl<'a> Types<'a> {
             CTy::Shape(..) => "record { .. }".to_owned(),
             CTy::Enum(..) => "enum { .. }".to_owned(),
             CTy::Routine { .. } => "fn(..)".to_owned(),
+            CTy::Dyn(traits) => {
+                let names: Vec<String> = traits.iter().map(|&d| self.name(d)).collect();
+                format!("dyn {}", names.join(" + "))
+            }
             CTy::Unknown => "_".to_owned(),
         }
     }

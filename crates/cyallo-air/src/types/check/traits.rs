@@ -645,7 +645,7 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The trait's item a trait type names.
-    fn trait_def_of(&mut self, trait_ty: TyId) -> Option<DefId> {
+    pub(super) fn trait_def_of(&mut self, trait_ty: TyId) -> Option<DefId> {
         match self.kind(trait_ty) {
             TyKind::Named(d) | TyKind::Apply { def: d, .. } => Some(d),
             TyKind::Constrained { base, .. } => self.trait_def_of(base),
@@ -1126,6 +1126,7 @@ impl Checker<'_, '_, '_> {
                     // The receiver may be a value where `&self` is taken.
                     let found = self.expr(arg, Some(p));
                     let span = self.span(arg);
+                    self.coercing = Some(arg);
                     self.coerce(found, p, span);
                     typed.push((arg, found, p));
                 }

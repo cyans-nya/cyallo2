@@ -52,6 +52,9 @@ pub enum VerifyErrorKind {
     Frame,
     /// A size, count or length that is negative.
     Negative,
+    /// A vtable naming a function beyond the module; `function` is the
+    /// vtable's index.
+    Vtable,
 }
 
 impl fmt::Display for VerifyError {
@@ -78,12 +81,22 @@ impl fmt::Display for VerifyError {
                 f.write_str("the results and parameters take more registers than the frame has")
             }
             VerifyErrorKind::Negative => f.write_str("a size, count or length that is negative"),
+            VerifyErrorKind::Vtable => f.write_str("a vtable naming a function beyond the module"),
         }
     }
 }
 
 /// Checks every function of `module`.
 pub fn verify(module: &Module) -> Result<(), VerifyError> {
+    for (index, vtable) in module.vtables.iter().enumerate() {
+        if vtable.iter().any(|&f| f as usize >= module.functions.len()) {
+            return Err(VerifyError {
+                function: u32::try_from(index).unwrap_or(u32::MAX),
+                offset: 0,
+                kind: VerifyErrorKind::Vtable,
+            });
+        }
+    }
     for (index, function) in module.functions.iter().enumerate() {
         let index = u32::try_from(index).unwrap_or(u32::MAX);
         verify_function(module, index, function)?;
@@ -152,6 +165,15 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                 let callee = &module.functions[insn.operand(0) as usize];
                 let end = insn.operand(1) + i64::from(callee.returns) + i64::from(callee.params);
                 if end > i64::from(function.registers) {
+                    return Err(fail(insn.offset, VerifyErrorKind::CallWindow));
+                }
+            }
+            Op::BrCallDyn => {
+                let (slot, window, width) = (insn.operand(1), insn.operand(2), insn.operand(3));
+                if slot < 0 || width < 0 {
+                    return Err(fail(insn.offset, VerifyErrorKind::Negative));
+                }
+                if window + width > i64::from(function.registers) {
                     return Err(fail(insn.offset, VerifyErrorKind::CallWindow));
                 }
             }

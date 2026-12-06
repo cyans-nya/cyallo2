@@ -650,6 +650,59 @@ fn copy_is_opted_into_with_no_header() {
 }
 
 #[test]
+fn a_reference_is_seen_as_a_trait_object() {
+    let (program, analysis) = check(
+        "fn Hold('a) -> type { record { r: &'a i32 } }
+         const P = record { x: i32 };
+         const Q = record { x: i32 };
+         const Show = trait { fn show(&self) -> i32; };
+         const Eat = trait { fn eat(self); };
+         const Make = trait { fn make(&self) -> Self; fn n(&self) -> i32; };
+         const Sized2 = trait { const N: i32; };
+         impl Show for P { fn show(&self) -> i32 { self.x } }
+         impl Eat for P { fn eat(self) {} }
+         impl Make for P { fn make(&self) -> P { P { x: 1 } } fn n(&self) -> i32 { 1 } }
+         impl Sized2 for P { const N: i32 = 1; }
+         impl['a] Show for Hold('a) { fn show(&self) -> i32 { 1 } }
+         fn call(d: &dyn Show) -> i32 { d.show() }
+         proc main() {
+             let p = P { x: 1 };
+             let q = Q { x: 1 };
+             let s: [2]i32 = [1, 2];
+             let ok: &dyn Show = &p;
+             let n = call(&p) + ok.show();
+             let a: &dyn Show = &q;
+             let b: &dyn Eat = &p;
+             b.eat();
+             let c: &dyn Make = &p;
+             let m = c.make();
+             let k = c.n();
+             let z: &dyn Sized2 = &p;
+             let d: &dyn Show = &s[..];
+             let back = ok as? &P;
+             let e = ok as? &mut P;
+             let f = ok as? P;
+             let g = ok as? &Q;
+             let h = ok as? &Hold('_);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`&q`: `Q` doesn't implement `Show`, so it can't be seen as `dyn Show`",
+            "`b.eat()`: `eat` can't be called through `dyn Eat`: only a method taking `&self` or `&mut self`, with no parameters in brackets and no other `Self`, is in its vtable",
+            "`c.make()`: `make` can't be called through `dyn Make`: only a method taking `&self` or `&mut self`, with no parameters in brackets and no other `Self`, is in its vtable",
+            "`&p`: `Sized2` can't be used as `dyn Sized2`: its member `N` is a `const`, which a trait object has no value for",
+            "`&s[..]`: `[]i32` has no size known while checking, so it can't be seen as a trait object",
+            "`ok as? &mut P`: a `dyn Show` is found again as a reference to a sized type, as `as? &T`, and as `&mut` only through `&mut dyn Show`, not as `&mut P`",
+            "`ok as? P`: a `dyn Show` is found again as a reference to a sized type, as `as? &T`, and as `&mut` only through `&mut dyn Show`, not as `P`",
+            "`ok as? &Q`: `Q` doesn't implement every trait of `dyn Show`, so a `dyn Show` is never one",
+            "`ok as? &Hold('_)`: `Hold('_)` holds a reference, so it can't be found again behind a `dyn Show`, which keeps none of its lifetimes",
+        ]
+    );
+}
+
+#[test]
 fn a_fn_stays_pure() {
     let (program, analysis) = check(
         "use core::vec::Vec;

@@ -14,9 +14,9 @@
 //! records, enums (a tag and the registers of the largest payload, Q39.7),
 //! arrays, references to sized values and to slices, with arithmetic,
 //! comparisons, casts, branches, `match`, loops, `?`, `for` over ranges,
-//! indexing, and calls. A body using anything else (text, `dyn`, `gc`
-//! values, objects and views, closures, a `const` item, a value with a
-//! destructor) is reported as not lowered yet, with what stopped it, and
+//! indexing, calls, and trait objects ([`vtable`]). A body using
+//! anything else (text, `gc` values, objects and views, closures, a
+//! `const` item, a value with a destructor) is reported as not lowered yet, with what stopped it, and
 //! so is a body that calls one.
 //!
 //! **The frame.** The MIR locals come first, in order, so the results are
@@ -55,6 +55,7 @@ mod layout;
 mod ops;
 mod place;
 mod stub;
+mod vtable;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -204,6 +205,9 @@ struct Driver<'a> {
     intrinsics: Paths,
     /// The runtime routines `br.call.rt` stubs invoke.
     runtime: Paths,
+    /// The vtables built, and each one's index by its concrete type and
+    /// trait object.
+    vtables: vtable::Vtables,
 }
 
 /// Paths of native routines, by the index a stub names them by.
@@ -372,6 +376,7 @@ pub fn lower(
             texts: HashMap::new(),
             intrinsics: Paths::default(),
             runtime: Paths::default(),
+            vtables: vtable::Vtables::default(),
         };
         for (def, subst) in &roots {
             // A root that failed before is reported already.
@@ -408,6 +413,7 @@ pub fn lower(
             let data = std::mem::take(&mut driver.data).into_boxed_slice();
             let intrinsics = std::mem::take(&mut driver.intrinsics.paths).into_boxed_slice();
             let runtime = std::mem::take(&mut driver.runtime.paths).into_boxed_slice();
+            let vtables = std::mem::take(&mut driver.vtables).into_module();
             dedup_names(&mut functions);
             let mut errors: Vec<LowerError> = bad.into_values().collect();
             errors.sort_by(|a, b| {
@@ -419,6 +425,7 @@ pub fn lower(
                     data,
                     intrinsics,
                     runtime,
+                    vtables,
                 },
                 errors,
                 routines,

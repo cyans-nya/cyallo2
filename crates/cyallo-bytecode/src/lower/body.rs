@@ -322,7 +322,7 @@ fn improves(new: &CTy, old: &CTy) -> bool {
 fn has_unknown(ty: &CTy) -> bool {
     match ty {
         CTy::Unknown => true,
-        CTy::Prim(_) | CTy::Named(_) => false,
+        CTy::Prim(_) | CTy::Named(_) | CTy::Dyn(_) => false,
         CTy::Tuple(items) => items.iter().any(has_unknown),
         CTy::Apply(_, args) => args.iter().any(|a| match a {
             super::cty::CArg::Ty(t) => has_unknown(t),
@@ -365,7 +365,7 @@ fn rvalue_ty(types: Types<'_>, subst: &Subst, tys: &[CTy], rvalue: &Rvalue) -> O
                 }
             }
         }
-        Rvalue::Cast { ty, .. } => types.concrete(*ty, subst),
+        Rvalue::Cast { ty, .. } | Rvalue::ToDyn { ty, .. } => types.concrete(*ty, subst),
         Rvalue::Aggregate(Aggregate::Tuple, operands) => {
             CTy::Tuple(operands.iter().map(|o| operand_ty(types, tys, o)).collect())
         }
@@ -689,7 +689,12 @@ impl BodyLowerer<'_, '_> {
                 operand,
                 ..
             } => self.cast(dest, operand),
-            Rvalue::Cast { .. } => Err(Unlowered::Rvalue("an `as?` conversion")),
+            Rvalue::Cast {
+                kind: CastKind::Checked,
+                operand,
+                ..
+            } => self.downcast(dest, ty, operand),
+            Rvalue::ToDyn { operand, .. } => self.coerce_dyn(dest, ty, operand),
             Rvalue::Aggregate(kind, operands) => self.aggregate(dest, ty, kind, operands),
             Rvalue::Ref { place, .. } => self.address(dest, place),
             Rvalue::Discriminant(place) => {

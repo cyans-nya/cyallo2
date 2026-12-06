@@ -375,6 +375,8 @@ Any view may delete the fields it can name: a closed view its listed `?` fields,
 
 **Traits as types** work like Rust's `dyn Trait`. The JIT may still call the implementation directly when only one type is possible. It can know this statically, when only one type implements the trait, or from feedback, when a call site has only ever seen one type. In the feedback case the direct call is guarded by a check, with deoptimization if another type shows up. The JVM does the static version with class hierarchy analysis, and deoptimizes when a new implementation is loaded.
 
+*Built* in the interpreter: `&dyn Trait` is two registers, the value's address and the index of a vtable in the module. A vtable is built once per concrete type and trait object; its slots are the object's traits in order, each followed by its supertraits, each trait once, a trait's vtable methods in written order. `br.call.dyn` calls a slot, and traps on a bad index, slot or width. `d as? &P` gives `Some(&P)` when `d`'s vtable is `P`'s for that object, so it needs `P: Owned` (B4.6).
+
 **Literals are Zig-style.** `.{ .. }` takes its type from context, and `Type{ .. }` names it. Neither clashes with a block. Both are the language's own initializers: a type can't change what they do.
 
 ```rust
@@ -566,7 +568,7 @@ This keeps old cyallo's useful split: plain data crosses isolated instances as a
 **Rust's orphan rule, applied per component instance (Q40.5):** an `impl` must be in the component that declares the trait or the one that declares the type. Otherwise two components could each implement a foreign trait for a foreign type, and loading both would conflict.
 
 - **Default method bodies** in traits are allowed, as in Rust.
-- **Calling through `dyn`** follows Rust's rules: a method with `const` parameters, or one that returns `Self`, isn't in the vtable. A trait method declares whether it is a `fn` or a `proc` ([Functions and procedures](#functions-and-procedures)).
+- **Calling through `dyn`** follows Rust's rules: only a method taking `&self` or `&mut self`, with no parameters in brackets and no other `Self` in its signature, is in the vtable; calling any other through the object is an error. A trait with an associated `const` can't be a trait object. A trait method declares whether it is a `fn` or a `proc` ([Functions and procedures](#functions-and-procedures)).
 - **Supertraits** are written after a colon, `const Ord = trait: Eq { .. }` (S30), as Rust's `trait Ord: Eq`.
 - *Suggestion, not decided:* **`dynamic { .. }` names no traits.** It is structural and traits are nominal. Several traits together are `dyn A + B`, and whether a `dynamic` value implements a trait is checked at runtime with `as? dyn Logger`, which the value's type descriptor can answer.
 

@@ -230,6 +230,39 @@ impl Index {
         self.trait_of.contains_key(&def) || self.impl_of.contains_key(&def)
     }
 
+    /// The trait `def` is a member of, if it is one's.
+    pub fn trait_of(&self, def: DefId) -> Option<DefId> {
+        self.trait_of.get(&def).copied()
+    }
+
+    /// What the trait's method `member` runs for `Self` = `self_ty`: the
+    /// body a vtable's slot calls.
+    pub fn resolve_for(
+        &self,
+        types: Types<'_>,
+        member: DefId,
+        self_ty: &CTy,
+    ) -> Result<(DefId, Subst), Unlowered> {
+        let trait_def = self
+            .trait_of(member)
+            .ok_or(Unlowered::Callee("a trait object's method"))?;
+        let name = types.name(member);
+        let Some((entry, mut found)) = self.select(types, trait_def, self_ty, &Subst::default())
+        else {
+            return Err(Unlowered::NoImpl {
+                member: format!("{}::{name}", types.name(trait_def)),
+                ty: types.show(self_ty),
+            });
+        };
+        found.self_ty = Some(impl_self(types, entry.self_ty, &found, self_ty.clone()));
+        found.impl_def = Some(entry.def);
+        let callee = self.member_named(types, entry.def, &name).unwrap_or(member);
+        match self.finish(types, callee, found)?.target {
+            Target::Body { def, subst } => Ok((def, subst)),
+            _ => Err(Unlowered::Callee("a native method through a trait object")),
+        }
+    }
+
     /// The trait `name` names in the lang table, and its member `method`.
     pub fn operator(&self, types: Types<'_>, name: &str, method: &str) -> Option<DefId> {
         let &trait_def = types.analysis.lang.decls.get(name)?;

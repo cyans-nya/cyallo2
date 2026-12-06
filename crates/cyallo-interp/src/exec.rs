@@ -478,6 +478,24 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             return Step::Go(cx.function.code.as_ptr().wrapping_add(to as usize), fp);
         }
         Op::BrCall => return cx.enter(operand!(0), operand!(1), next, fp),
+        Op::BrCallDyn => {
+            // Verifying checked the window; the vtable, slot and callee's
+            // frame are known only now.
+            let vtable = get(cx, fp, operand!(0));
+            let func = usize::try_from(vtable)
+                .ok()
+                .and_then(|v| cx.module().vtables.get(v))
+                .and_then(|v| v.get(operand!(1)))
+                .map(|&f| f as usize)
+                .filter(|&f| {
+                    let callee = &cx.module().functions[f];
+                    (callee.returns + callee.params) as usize == operand!(3)
+                });
+            match func {
+                Some(f) => return cx.enter(f, operand!(2), next, fp),
+                None => return Step::Done(Err(Trap::BadVtable)),
+            }
+        }
         Op::BrRet => return cx.leave(),
         Op::BrCallIntr => {
             // Loading checked that the frame is the intrinsic's: its

@@ -211,6 +211,10 @@ impl<'a> Layouts<'a> {
             TyKind::Param { def, index } => cx.param(g, Key::Param(*def, *index)),
             TyKind::ConstParam { def, index } => cx.param(g, Key::ConstParam(*def, *index)),
             TyKind::SelfTy => cx.param(g, Key::SelfTy),
+            // A trait object holds no region of its own: what it was made
+            // from outlives the reference to it (B4.6), as Rust's default
+            // `&'a (dyn Trait + 'a)`.
+            TyKind::Dyn(_) => RTy::None,
             _ => cx.unknown(g),
         }
     }

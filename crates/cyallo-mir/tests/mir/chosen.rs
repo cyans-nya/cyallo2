@@ -191,19 +191,39 @@ fn a_coercion_to_dyn_needs_its_impls_header() {
     // B4.6: `&p` as `&dyn Flushes` chooses `Flushes`'s `impl` for
     // `Pair('l, 's)`, which holds only where `'s: 'l`. Once the type is
     // erased nothing is left to prove it, so the coercion is rejected.
-    // Today the coercion is rejected for a blunter reason: it relates all
-    // of `Pair`'s lifetimes to the trait object's, so it needs `'s: 'l`
-    // even for an `impl` with no header fact, which Rust would accept.
-    // Making it precise must also prove the chosen `impl`'s header here.
     let items = "const Flushes = trait { fn flushes(&self); };\n\
                  impl['a, 'b: 'a] Flushes for Pair('a, 'b) { fn flushes(&self) { } }\n";
     let body = "let p = Pair { out: out, val: x }; let d: &dyn Flushes = &p;";
     rejects(
-        &format!("{PAIR}{items}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ {body} }}"),
+        &format!(
+            "{PAIR}{items}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ {body} }}"
+        ),
         // Reported where `p`'s inferred type is made.
         &["`Pair { out: out, val: x }`: lifetime may not live long enough: `'s` must outlive `'l`"],
     );
     accepts(&format!(
         "{PAIR}{items}proc good['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'s i64) {{ {body} }}"
     ));
+}
+
+#[test]
+fn a_coercion_to_dyn_relates_only_what_its_impl_needs() {
+    // An `impl` with no header fact asks nothing of `Pair`'s lifetimes, as
+    // in Rust: the value only outlives the reference to the object.
+    let items = "const Flushes = trait { fn flushes(&self); };\n\
+                 impl['a, 'b] Flushes for Pair('a, 'b) { fn flushes(&self) { } }\n";
+    let body = "let p = Pair { out: out, val: x }; let d: &dyn Flushes = &p; d.flushes();";
+    accepts(&format!(
+        "{PAIR}{items}proc free['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ {body} }}"
+    ));
+    // With its type written, the header is still proven at the coercion.
+    let items = "const Flushes = trait { fn flushes(&self); };\n\
+                 impl['a, 'b: 'a] Flushes for Pair('a, 'b) { fn flushes(&self) { } }\n";
+    rejects(
+        &format!(
+            "{PAIR}{items}proc bad['l, 's](out: &'l mut Vec(&'l i64), x: &'s i64) {{ \
+             let p: Pair('l, 's) = Pair {{ out: out, val: x }}; let d: &dyn Flushes = &p; }}"
+        ),
+        &["`&p`: lifetime may not live long enough: `'s` must outlive `'l`"],
+    );
 }

@@ -507,6 +507,91 @@ pub enum AirError {
         /// The marker.
         marker: &'static str,
     },
+    /// A value seen as a trait object whose type doesn't implement one
+    /// of its traits.
+    DynNotImplemented {
+        /// The file.
+        file: FileId,
+        /// The coerced expression.
+        span: Span,
+        /// The value's type.
+        ty: String,
+        /// The trait.
+        name: String,
+    },
+    /// A trait a trait object can't stand for.
+    DynIncompatible {
+        /// The file.
+        file: FileId,
+        /// The coerced expression.
+        span: Span,
+        /// The trait.
+        name: String,
+        /// Why not.
+        why: String,
+    },
+    /// An unsized value, as a slice, seen as a trait object.
+    DynUnsized {
+        /// The file.
+        file: FileId,
+        /// The coerced expression.
+        span: Span,
+        /// The value's type.
+        ty: String,
+    },
+    /// A method called through a trait object that isn't in its vtable.
+    DynMethod {
+        /// The file.
+        file: FileId,
+        /// The call.
+        span: Span,
+        /// The method.
+        name: String,
+        /// The trait object.
+        object: String,
+    },
+    /// `d as? T` on a reference to a trait object, where `T` isn't a
+    /// reference to a sized type, or is `&mut` where `d` is `&`.
+    DowncastTarget {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The trait object.
+        object: String,
+        /// What was asked for.
+        target: String,
+    },
+    /// `d as? &P` where `P` doesn't implement the trait object's traits.
+    DowncastNever {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The type asked for.
+        ty: String,
+        /// The trait object.
+        object: String,
+    },
+    /// `d as? &P` where `P` holds a borrow.
+    DowncastBorrowed {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The type asked for.
+        ty: String,
+        /// The trait object.
+        object: String,
+    },
+    /// A coercion to a trait object where nothing records it, as a field
+    /// given by shorthand.
+    DynCoercionHere {
+        /// The file.
+        file: FileId,
+        /// Where.
+        span: Span,
+    },
     /// `impl Copy` with a header, `impl[T] Copy for ..` (Q45.7).
     CopyHeader {
         /// The file.
@@ -898,6 +983,14 @@ impl AirError {
             | Self::MarkerImpl { file, span, .. }
             | Self::BadCopy { file, span, .. }
             | Self::CopyHeader { file, span }
+            | Self::DynNotImplemented { file, span, .. }
+            | Self::DynIncompatible { file, span, .. }
+            | Self::DynUnsized { file, span, .. }
+            | Self::DynCoercionHere { file, span }
+            | Self::DowncastTarget { file, span, .. }
+            | Self::DynMethod { file, span, .. }
+            | Self::DowncastNever { file, span, .. }
+            | Self::DowncastBorrowed { file, span, .. }
             | Self::CopyNotItem { file, span }
             | Self::NotOnType { file, span }
             | Self::ViewMissingField { file, span, .. }
@@ -1105,6 +1198,37 @@ impl fmt::Display for AirError {
                 "`{marker}` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up with `#[not({marker})]`"
             ),
             Self::BadCopy { ty, why, .. } => write!(f, "`{ty}` can't be `Copy`: {why}"),
+            Self::DynNotImplemented { ty, name, .. } => write!(
+                f,
+                "`{ty}` doesn't implement `{name}`, so it can't be seen as `dyn {name}`"
+            ),
+            Self::DynIncompatible { name, why, .. } => write!(
+                f,
+                "`{name}` can't be used as `dyn {name}`: {why}"
+            ),
+            Self::DynUnsized { ty, .. } => write!(
+                f,
+                "`{ty}` has no size known while checking, so it can't be seen as a trait object"
+            ),
+            Self::DynMethod { name, object, .. } => write!(
+                f,
+                "`{name}` can't be called through `{object}`: only a method taking `&self` or `&mut self`, with no parameters in brackets and no other `Self`, is in its vtable"
+            ),
+            Self::DowncastTarget { object, target, .. } => write!(
+                f,
+                "a `{object}` is found again as a reference to a sized type, as `as? &T`, and as `&mut` only through `&mut {object}`, not as `{target}`"
+            ),
+            Self::DowncastNever { ty, object, .. } => write!(
+                f,
+                "`{ty}` doesn't implement every trait of `{object}`, so a `{object}` is never one"
+            ),
+            Self::DowncastBorrowed { ty, object, .. } => write!(
+                f,
+                "`{ty}` holds a reference, so it can't be found again behind a `{object}`, which keeps none of its lifetimes"
+            ),
+            Self::DynCoercionHere { .. } => f.write_str(
+                "a value can't be seen as a trait object here yet: write it as `name: value`"
+            ),
             Self::CopyHeader { .. } => f.write_str(
                 "a `Copy` impl takes no header: a type is `Copy` wherever each of its fields is, so `impl Copy for Pair {}` covers every `Pair(T)` that can be"
             ),

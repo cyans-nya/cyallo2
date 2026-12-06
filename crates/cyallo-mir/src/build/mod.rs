@@ -217,6 +217,9 @@ pub(crate) struct Builder<'a, 'm> {
     /// While a `match`'s tests are built: the places whose variant it
     /// read once, before its arms, and the local holding each tag.
     tags: Vec<(Place, LocalId)>,
+    /// The expression whose value is being built before it is seen as a
+    /// trait object.
+    to_dyn: Option<ExprId>,
 }
 
 impl<'a, 'm> Builder<'a, 'm> {
@@ -250,6 +253,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             env: None,
             guard_places: HashMap::new(),
             tags: Vec::new(),
+            to_dyn: None,
         };
         b.current = b.new_block();
         b.return_block = b.new_block();

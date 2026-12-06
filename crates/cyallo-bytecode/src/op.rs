@@ -291,6 +291,12 @@ opcodes! { $
     /// Calls a function whose frame starts at the register given: its
     /// results land there, followed by its parameters.
     BrCall = "br.call" (Func, Reg);
+    /// Calls the function at `slot` of the vtable whose index `vtable`
+    /// holds, a method of a trait object, with its frame at `window`, as
+    /// `br.call` does. `width` is how many registers its results and
+    /// parameters take, which the callee must have; a bad index, slot or
+    /// width traps.
+    BrCallDyn = "br.call.dyn" (Reg, Imm, Reg, Imm);
     /// Returns to the caller; the results are in the first registers.
     BrRet = "br.ret" ();
     /// Runs intrinsic `k`, a routine the VM itself provides, on this

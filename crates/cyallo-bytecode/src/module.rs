@@ -21,6 +21,12 @@ pub struct Module {
     /// of a `#[native]` routine of another built-in component, such as
     /// `debug::write`, which the host provides (Q43.2).
     pub runtime: Box<[Box<str>]>,
+    /// The vtables `br.call.dyn` calls through, by the index a reference
+    /// to a trait object holds beside its address: one for each concrete
+    /// type and trait object a value of it was seen as. Each lists a
+    /// function for each of the object's methods, in the order of its
+    /// traits, each trait's supertraits after it.
+    pub vtables: Box<[Box<[u32]>]>,
 }
 
 impl Module {

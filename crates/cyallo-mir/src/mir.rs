@@ -344,6 +344,18 @@ pub enum Rvalue {
         /// The target type.
         ty: TyId,
     },
+    /// A reference seen as a reference to a trait object: `&p` given
+    /// where `&dyn Show` is wanted. The `impl`s chosen for the value's
+    /// type, one for each trait of the object and their supertraits, in
+    /// order, make its vtable.
+    ToDyn {
+        /// The reference.
+        operand: Operand,
+        /// The type it becomes, `&dyn Show`.
+        ty: TyId,
+        /// The `impl`s chosen.
+        chosen: Vec<Chosen>,
+    },
     /// A tuple, array, record or variant built from its parts.
     Aggregate(Aggregate, Vec<Operand>),
     /// `[value; count]`.

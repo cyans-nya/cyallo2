@@ -359,6 +359,23 @@ pub struct TypeTable {
     /// did: the borrow checker proves what its header says there
     /// (`docs/borrow_check.md`, B4.6).
     pub chosen: HashMap<(FileId, ExprId), Vec<Chosen>>,
+    /// Each expression whose value is seen as a trait object: a reference
+    /// coerced to `&dyn Trait` (`docs/borrow_check.md`, B4.6).
+    pub dyn_coercions: HashMap<(FileId, ExprId), DynCoercion>,
+}
+
+/// A reference coerced to a reference to a trait object, as `&p` given
+/// where `&dyn Show` is wanted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DynCoercion {
+    /// The type it becomes, `&dyn Show`.
+    pub target: TyId,
+    /// The type of the value behind the reference, `P`.
+    pub source: TyId,
+    /// The `impl` chosen for `source`, for each trait of the trait object
+    /// and their supertraits, in order: the borrow checker proves each
+    /// header against `source`, and lowering builds the vtable from them.
+    pub chosen: Vec<Chosen>,
 }
 
 /// What an `impl` was chosen for.
@@ -401,6 +418,38 @@ impl TypeTable {
     /// later stage, such as MIR, to name a type checking already made.
     pub fn find(&self, kind: &TyKind) -> Option<TyId> {
         self.ids.get(kind).copied()
+    }
+
+    /// True if the trait method `member` is in a trait object's vtable:
+    /// it takes `&self` or `&mut self`, has no parameters in brackets, and
+    /// names `Self` nowhere else, so a call through the object knows the
+    /// types of everything it passes. Others can't be called through one.
+    pub fn is_dyn_method(&self, member: DefId) -> bool {
+        let Some(sig) = self.routines.get(&member) else {
+            return false;
+        };
+        let by_ref = matches!(
+            sig.params.first(),
+            Some(ParamSig::SelfShort(
+                cyallo_hir::hir::SelfMode::Ref | cyallo_hir::hir::SelfMode::RefMut
+            ))
+        );
+        let others = sig.params.iter().skip(1).filter_map(|p| match p {
+            ParamSig::Value(t) | ParamSig::SelfTyped(t) => Some(*t),
+            _ => None,
+        });
+        by_ref
+            && sig.generics.is_empty()
+            && !others.chain([sig.ret]).any(|t| self.mentions_self(t, 0))
+    }
+
+    /// True if `ty` has `Self` inside it.
+    fn mentions_self(&self, ty: TyId, depth: u32) -> bool {
+        if depth > MAX_NESTING {
+            return false;
+        }
+        let kind = self.kind(ty);
+        *kind == TyKind::SelfTy || eval_children(kind).any(|t| self.mentions_self(t, depth + 1))
     }
 
     /// What `ty` is.

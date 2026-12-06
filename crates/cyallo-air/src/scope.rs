@@ -681,6 +681,19 @@ pub fn trait_members(program: &Program, def: DefId) -> Vec<Symbol> {
     }
 }
 
+/// The supertraits written in the trait that `def` defines, if it defines
+/// one: `A + B` in `trait: A + B { .. }`.
+pub fn trait_supertraits(program: &Program, def: DefId) -> Vec<cyallo_hir::TypeId> {
+    let hir = &program.file(def.file).hir;
+    let Some(ty) = defined_type(program, def) else {
+        return Vec::new();
+    };
+    match hir.ty(ty).kind {
+        TypeKind::Trait { supertraits, .. } => hir.list(supertraits).to_vec(),
+        _ => Vec::new(),
+    }
+}
+
 /// The member routine `name` of the trait that `def` defines.
 pub fn trait_member(program: &Program, def: DefId, name: Symbol) -> Option<ItemId> {
     let hir = &program.file(def.file).hir;
