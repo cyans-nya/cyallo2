@@ -37,7 +37,10 @@
         // The editor reports UTF-16 positions; the report uses bytes.
         playground.cursor = new TextEncoder().encode(map().text.slice(0, pos)).length
       },
-      () => playground.runAndShow(),
+      () => {
+        if (playground.problemCounts.errors > 0) playground.openProblems(null)
+        else playground.runAndShow()
+      },
     )
     playground.selectInEditor = (r) => editor?.select(map().utf16(r.start), map().utf16(r.end))
     // Replacing the whole text goes through the editor, which then reports

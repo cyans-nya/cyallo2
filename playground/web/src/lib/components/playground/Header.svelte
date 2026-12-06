@@ -4,6 +4,7 @@
     BookOpen,
     Check,
     ChevronDown,
+    CircleAlert,
     Command,
     CornerDownLeft,
     Ellipsis,
@@ -36,6 +37,7 @@
   let noticeTimer: ReturnType<typeof setTimeout> | undefined
 
   const report = $derived(playground.report)
+  const problemCounts = $derived(playground.problemCounts)
   const tokenCount = $derived(report ? report.tokens.filter((t) => !t.trivia).length : 0)
   const runnableExamples = EXAMPLES.filter((e) => e.group === 'runnable')
   const languageExamples = EXAMPLES.filter((e) => e.group === 'language')
@@ -197,13 +199,23 @@
           <Button
             size="sm"
             variant="destructive"
-            class="h-7.5 gap-1.5 px-3 text-xs font-medium"
+            class="h-8 gap-1.5 rounded-lg px-3 text-xs font-medium"
             onclick={() => playground.stopRun()}
             title="Stop the running program"
           >
             <Square class="size-3 fill-current" />
-            <span>Stop</span>
+            <span class="cy-label">Stop</span>
           </Button>
+        {:else if problemCounts.errors > 0}
+          <button
+            type="button"
+            class="bg-destructive/12 text-destructive border-destructive/25 hover:bg-destructive/18 focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2"
+            onclick={() => playground.openProblems(null)}
+            title="Fix compiler errors before running (⌘/Ctrl+Enter)"
+          >
+            <CircleAlert class="size-3.5 shrink-0" />
+            <span class="cy-label tabular-nums">{count(problemCounts.errors, 'error')}</span>
+          </button>
         {:else}
           <button
             type="button"

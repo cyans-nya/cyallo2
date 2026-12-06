@@ -51,7 +51,8 @@
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && playground.entry === 'file') {
         e.preventDefault()
-        playground.runAndShow()
+        if (playground.problemCounts.errors > 0) playground.openProblems(null)
+        else playground.runAndShow()
       } else if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey && !isEditableTarget(e.target)) {
         e.preventDefault()
         shortcutsOpen = !shortcutsOpen

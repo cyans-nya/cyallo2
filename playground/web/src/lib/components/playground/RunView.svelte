@@ -94,6 +94,16 @@
           <Square class="size-3 fill-current" />
           <span class="cy-label">Stop</span>
         </Button>
+      {:else if playground.problemCounts.errors > 0}
+        <button
+          type="button"
+          class="bg-destructive/12 text-destructive border-destructive/25 hover:bg-destructive/18 focus-visible:ring-ring inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border px-2 text-xs font-medium transition-colors outline-none focus-visible:ring-2"
+          onclick={() => playground.openProblems(null)}
+          title="Fix compiler errors before running"
+        >
+          <CircleAlert class="size-3 shrink-0" />
+          <span class="cy-label tabular-nums">{count(playground.problemCounts.errors, 'error')}</span>
+        </button>
       {:else}
         <Button
           size="xs"
@@ -197,42 +207,75 @@
 
     {#if stale}
       <div class="bg-warning/8 border-warning/20 flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 text-xs">
-        <span class="text-muted-foreground">Source changed since this run.</span>
-        <button
-          type="button"
-          class="text-foreground hover:text-brand inline-flex cursor-pointer items-center gap-1 font-medium transition-colors"
-          onclick={() => playground.runMain()}
-        >
-          <RotateCw class="size-3" />
-          Re-run
-        </button>
+        <span class="cy-label text-muted-foreground">
+          {#if playground.problemCounts.errors > 0}
+            Source has {count(playground.problemCounts.errors, 'error')}.
+          {:else}
+            Source changed since this run.
+          {/if}
+        </span>
+        {#if playground.problemCounts.errors > 0}
+          <button
+            type="button"
+            class="cy-link inline-flex cursor-pointer items-center gap-1 font-medium"
+            onclick={() => playground.openProblems(null)}
+          >
+            <span class="cy-label">View in Problems</span>
+            <ArrowRight class="size-3 shrink-0" />
+          </button>
+        {:else}
+          <button
+            type="button"
+            class="text-foreground hover:text-brand inline-flex cursor-pointer items-center gap-1 font-medium transition-colors"
+            onclick={() => playground.runMain()}
+          >
+            <RotateCw class="size-3 shrink-0" />
+            <span class="cy-label">Re-run</span>
+          </button>
+        {/if}
       </div>
     {/if}
 
     {#if !run}
-      <EmptyState title="Ready to run">
-        <p>
-          Checks the file and executes <code>main</code> in a Web Worker, streaming output from
-          <code>debug::print</code> and <code>debug::println</code>.
-        </p>
-        <div class="pt-2">
-          <button
-            type="button"
-            class="bg-brand text-brand-foreground hover:bg-brand/90 focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg pl-3 pr-1.5 text-xs font-medium shadow-xs transition-colors outline-none focus-visible:ring-2"
-            onclick={() => playground.runMain()}
-          >
-            <Play class="size-3 shrink-0 fill-current" />
-            <span class="cy-label">Run main</span>
-            <kbd
-              class="border-brand-foreground/25 bg-brand-foreground/10 text-brand-foreground inline-flex h-5 items-center justify-center gap-1 rounded-[5px] border px-1.5"
-              aria-hidden="true"
+      {#if playground.problemCounts.errors > 0}
+        <EmptyState title="Fix {count(playground.problemCounts.errors, 'error')} to run" tone="error">
+          <p>The interpreter runs once the file compiles cleanly.</p>
+          <div class="pt-2">
+            <button
+              type="button"
+              class="bg-destructive/12 text-destructive border-destructive/25 hover:bg-destructive/18 focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border px-3.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2"
+              onclick={() => playground.openProblems(null)}
             >
-              <Command class="size-3 shrink-0 stroke-[2]" />
-              <CornerDownLeft class="size-3 shrink-0 stroke-[2]" />
-            </kbd>
-          </button>
-        </div>
-      </EmptyState>
+              <span class="cy-label">View in Problems</span>
+              <ArrowRight class="size-3.5 shrink-0" />
+            </button>
+          </div>
+        </EmptyState>
+      {:else}
+        <EmptyState title="Ready to run">
+          <p>
+            Checks the file and executes <code>main</code> in a Web Worker, streaming output from
+            <code>debug::print</code> and <code>debug::println</code>.
+          </p>
+          <div class="pt-2">
+            <button
+              type="button"
+              class="bg-brand text-brand-foreground hover:bg-brand/90 focus-visible:ring-ring inline-flex h-8 cursor-pointer items-center gap-2 rounded-lg pl-3 pr-1.5 text-xs font-medium shadow-xs transition-colors outline-none focus-visible:ring-2"
+              onclick={() => playground.runMain()}
+            >
+              <Play class="size-3 shrink-0 fill-current" />
+              <span class="cy-label">Run main</span>
+              <kbd
+                class="border-brand-foreground/25 bg-brand-foreground/10 text-brand-foreground inline-flex h-5 items-center justify-center gap-1 rounded-[5px] border px-1.5"
+                aria-hidden="true"
+              >
+                <Command class="size-3 shrink-0 stroke-[2]" />
+                <CornerDownLeft class="size-3 shrink-0 stroke-[2]" />
+              </kbd>
+            </button>
+          </div>
+        </EmptyState>
+      {/if}
     {:else}
       <div
         bind:this={consoleEl}
