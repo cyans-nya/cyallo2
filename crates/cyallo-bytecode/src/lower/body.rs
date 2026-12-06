@@ -455,6 +455,13 @@ pub(super) struct BodyLowerer<'d, 'a> {
     pub(super) call_maps: Vec<Box<[Trace]>>,
 }
 
+impl<'a> BodyLowerer<'_, 'a> {
+    /// The MIR body being lowered.
+    pub(super) fn body(&self) -> &'a Body {
+        self.body
+    }
+}
+
 impl BodyLowerer<'_, '_> {
     fn block(&mut self, block: BlockId) -> Result<(), Failure> {
         self.asm.bind(self.labels[block.index()]);
@@ -678,6 +685,9 @@ impl BodyLowerer<'_, '_> {
         let scalar = *scalar;
         if scalar == Scalar::Int {
             return self.int_binary(dest, op, left, right);
+        }
+        if self.types.checking && (self.is_type_value(left) || self.is_type_value(right)) {
+            return self.type_binary(dest, op, left, right);
         }
         let a = self.operand(left, &like)?;
         let b = self.operand(right, &like)?;

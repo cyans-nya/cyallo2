@@ -219,6 +219,8 @@ impl Types<'_> {
         }
         match ty {
             CTy::Prim(Prim::Never) => {}
+            // A type value, run while checking (Q44.8).
+            CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => out.push(Scalar::Word),
             CTy::Prim(p) => out.push(Scalar::of(*p).ok_or_else(|| self.unlaid(ty))?),
             CTy::Tuple(items) => {
                 for item in items {
@@ -318,6 +320,7 @@ impl Types<'_> {
         let unlaid = || self.unlaid(ty);
         Ok(match ty {
             CTy::Prim(Prim::Never) => Mem::EMPTY,
+            CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => Mem::scalar(Scalar::Word),
             CTy::Prim(p) => Mem::scalar(Scalar::of(*p).ok_or_else(unlaid)?),
             CTy::Ref { sized: true, .. }
             | CTy::Pointer {

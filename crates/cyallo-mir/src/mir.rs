@@ -64,6 +64,14 @@ pub enum BodyOwner {
     Routine(DefId),
     /// A `const` item's value.
     Const(DefId),
+    /// An expression written in a type in the item `owner`, as `N + 1` in
+    /// `[N + 1]u8`, run while checking as a `const` of its own (Q44.8).
+    Anon {
+        /// The routine or `const` item it is written in.
+        owner: DefId,
+        /// The expression.
+        expr: ExprId,
+    },
     /// A closure written in another body.
     Closure {
         /// The body it is written in.

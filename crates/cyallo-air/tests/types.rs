@@ -3,7 +3,8 @@
 
 use cyallo_air::resolve::item_name;
 use cyallo_air::types::ConstClass;
-use cyallo_air::{Analysis, MemoryLoader, Options, Program, analyze, load_with_core};
+use cyallo_air::{Analysis, MemoryLoader, Options, Program, load_with_core};
+use cyallo_eval::analyze;
 
 /// Loads `source` as `main.ya` with `core`, and analyses it.
 fn check(source: &str) -> (Program, Analysis) {

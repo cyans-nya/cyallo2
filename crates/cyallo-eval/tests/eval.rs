@@ -221,3 +221,122 @@ fn dividing_an_int_by_zero_panics_where_it_happens() {
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("divided by zero"), "{found:?}");
 }
+
+#[test]
+fn values_in_memory_read_back() {
+    use cyallo_air::prim::Prim;
+    let source = format!(
+        "{POINT}
+        const Shape = enum {{ Dot, Line: (i64, i64) }};
+        fn squares(n: usize) -> [4]u16 {{
+            let mut out = [0u16; 4];
+            let mut i = 0;
+            while i < n {{ out[i] = (i * i) as u16; i += 1; }}
+            out
+        }}
+        const A: [4]u16 = squares(4);
+        const P: Point = Point {{ x: -1, y: 2 }};
+        const L: Shape = Shape::Line((5, 6));
+        const D: Shape = Shape::Dot;
+        const Ps: [2]Point = [P, Point {{ x: 7, y: 8 }}];
+        const Sum: i64 = Ps[1].y + P.x;"
+    );
+    assert_eq!(
+        value_of(&source, "A"),
+        Some(Value::Array(
+            [0, 1, 4, 9].map(|n| int(n, Prim::U16)).to_vec()
+        ))
+    );
+    let point = |x, y| Value::Record(vec![int(x, Prim::I64), int(y, Prim::I64)]);
+    assert_eq!(value_of(&source, "P"), Some(point(-1, 2)));
+    assert_eq!(
+        value_of(&source, "L"),
+        Some(Value::Variant {
+            index: 1,
+            payload: Box::new(Value::Tuple(vec![int(5, Prim::I64), int(6, Prim::I64)])),
+        })
+    );
+    assert_eq!(
+        value_of(&source, "D"),
+        Some(Value::Variant {
+            index: 0,
+            payload: Box::new(Value::Unit),
+        })
+    );
+    assert_eq!(
+        value_of(&source, "Ps"),
+        Some(Value::Array(vec![point(-1, 2), point(7, 8)]))
+    );
+    assert_eq!(value_of(&source, "Sum"), Some(int(7, Prim::I64)));
+}
+
+#[test]
+fn a_type_fn_that_compares_types_runs() {
+    let source = "
+        fn Bigger(const T: type) -> type { if T == u8 { u16 } else { T } }
+        fn f() {
+            let a: Bigger(u8) = 300;
+            let b: Bigger(i64) = -1;
+            let c: Bigger(u8) = 70000;
+        }
+    ";
+    let found = errors(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("`u16`"), "{found:?}");
+}
+
+#[test]
+fn a_type_fn_builds_a_type_from_its_arguments() {
+    // `[N]u8` names `N`, so the run gives a description, which checking
+    // fills in with the call's arguments (Q44.8).
+    let source = "
+        fn Buf(const N: usize) -> type { if N > 3 { [N]u8 } else { u8 } }
+        fn f() {
+            let a: Buf(4) = [1, 2, 3, 4];
+            let b: Buf(2) = 7;
+            let c: Buf(5) = [1, 2];
+        }
+    ";
+    let found = errors(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("found `[2]u8`"), "{found:?}");
+}
+
+#[test]
+fn comparing_with_a_generic_parameter_is_stuck() {
+    // `T == u8` isn't known until `T` is: the call stays unexpanded, with
+    // no error, and each instance decides it.
+    let source = "
+        fn Bigger(const T: type) -> type { if T == u8 { u16 } else { T } }
+        fn g(T: type)(x: Bigger(T)) -> Bigger(T) { x }
+    ";
+    assert_eq!(errors(source), Vec::<String>::new());
+}
+
+#[test]
+fn expressions_written_in_types_run() {
+    let source = "
+        const N: usize = 3;
+        fn Buf(const n: usize) -> type { if n > 0 { [n]u8 } else { u8 } }
+        fn f() {
+            let a: [N + 1]u8 = [1, 2, 3, 4];
+            let b: Buf(2 + 2) = [1, 2, 3, 4];
+            let c: [N * 2]u8 = [1];
+        }
+    ";
+    let found = errors(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("found `[1]u8`"), "{found:?}");
+}
+
+#[test]
+fn a_type_const_computes() {
+    let source = "
+        const Side = 4;
+        const Small: type = if Side > 10 { i64 } else { i8 };
+        fn f() { let s: Small = 200; }
+    ";
+    let found = errors(source);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("i8"), "{found:?}");
+}

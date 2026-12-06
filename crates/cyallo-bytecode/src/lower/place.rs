@@ -431,8 +431,9 @@ impl<'a> BodyLowerer<'_, 'a> {
             }
             Constant::Const(def) => {
                 let value = self.const_value(*def)?;
+                let ty = self.const_ty(*def)?;
                 let mut next = 0;
-                self.const_registers(value, dest, &mut next)?;
+                self.const_registers(value, &ty, dest, &mut next)?;
                 // A value of another shape than its destination.
                 if next == dest.scalars.len() {
                     Ok(())
@@ -448,6 +449,12 @@ impl<'a> BodyLowerer<'_, 'a> {
             } => match (self.subst.consts.get(&(*def, *index)), dest.scalar()) {
                 (Some(&CArg::Value(bits)), Some(_)) => {
                     self.asm.load(dest.first, bits);
+                    Ok(())
+                }
+                // A type-building `fn`'s type parameter, run while
+                // checking (Q44.8).
+                (Some(&CArg::Type(ty)), Some(Scalar::Word)) => {
+                    self.asm.load(dest.first, super::type_value::handle(ty));
                     Ok(())
                 }
                 _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
@@ -466,6 +473,9 @@ impl<'a> BodyLowerer<'_, 'a> {
                 _ => Err(Unlowered::Rvalue("a value parameter")),
             },
             Constant::ConstArg(..) => Err(Unlowered::Rvalue("a `const` argument here")),
+            Constant::Type(ty) if self.types.checking && dest.scalar() == Some(Scalar::Word) => {
+                self.type_constant(dest.first, *ty)
+            }
             Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
             Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
             Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),
@@ -486,18 +496,60 @@ impl<'a> BodyLowerer<'_, 'a> {
             .ok_or(Unlowered::Unevaluated(def))
     }
 
-    /// Writes `value` into the registers of `dest` from `next` on.
+    /// The type of the `const` `def`.
+    fn const_ty(&self, def: DefId) -> Result<CTy, Unlowered> {
+        let types = self.types;
+        let ty = types
+            .analysis
+            .types
+            .const_types
+            .get(&def)
+            .ok_or(Unlowered::Const)?;
+        Ok(types.concrete(*ty, &super::Subst::default()))
+    }
+
+    /// Writes `value`, of type `ty`, into the registers of `dest` from
+    /// `next` on.
     fn const_registers(
         &mut self,
         value: &Value,
+        ty: &CTy,
         dest: &Regs,
         next: &mut usize,
     ) -> Result<(), Unlowered> {
+        let types = self.types;
         match value {
             Value::Unit => Ok(()),
-            Value::Tuple(items) => items
-                .iter()
-                .try_for_each(|item| self.const_registers(item, dest, next)),
+            Value::Tuple(items) => {
+                let CTy::Tuple(tys) = ty else {
+                    return Err(Unlowered::Const);
+                };
+                items
+                    .iter()
+                    .zip(tys)
+                    .try_for_each(|(item, t)| self.const_registers(item, t, dest, next))
+            }
+            Value::Record(items) => {
+                let Some(CTy::Shape(_, fields)) = types.expand(ty) else {
+                    return Err(Unlowered::Const);
+                };
+                items
+                    .iter()
+                    .zip(&fields)
+                    .try_for_each(|(item, (_, t))| self.const_registers(item, t, dest, next))
+            }
+            Value::Variant { index, payload } => {
+                // The tag, then the payload in the words after it, as wide
+                // as the widest variant's.
+                let width = types.layout(ty).map_err(Unlowered::Type)?.len();
+                let tag = dest.first + to_u32(*next);
+                self.asm.load(tag, u64::from(*index));
+                let (_, payload_ty) = types.payload(ty, *index).map_err(Unlowered::Type)?;
+                let mut inner = *next + 1;
+                self.const_registers(payload, &payload_ty, dest, &mut inner)?;
+                *next += width;
+                Ok(())
+            }
             Value::Int { value, .. } if dest.scalars.get(*next) == Some(&Scalar::Int) => {
                 self.int_constant(dest.first + to_u32(*next), value);
                 *next += 1;
@@ -538,13 +590,29 @@ impl<'a> BodyLowerer<'_, 'a> {
                     self.const_in_memory(ptr, at, &array.elem, item)?;
                 }
             }
+            Value::Record(items) => {
+                let Some(CTy::Shape(_, fields)) = types.expand(ty) else {
+                    return Err(Unlowered::Const);
+                };
+                for (item, (name, _)) in items.iter().zip(&fields) {
+                    let (at, t) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
+                    self.const_in_memory(ptr, offset + imm(at), &t, item)?;
+                }
+            }
+            Value::Variant { index, payload } => {
+                let tag = self.scratch(1);
+                self.asm.load(tag, u64::from(*index));
+                self.store_scalar(tag, ptr, offset, TAG);
+                let (at, t) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
+                self.const_in_memory(ptr, offset + imm(at), &t, payload)?;
+            }
             _ => {
                 let scalars = types.layout(ty).map_err(Unlowered::Type)?;
                 let regs = Regs {
                     first: self.scratch(scalars.len()),
                     scalars,
                 };
-                self.const_registers(value, &regs, &mut 0)?;
+                self.const_registers(value, ty, &regs, &mut 0)?;
                 self.transfer(Dir::Store, regs.first, ptr, offset, ty)?;
             }
         }

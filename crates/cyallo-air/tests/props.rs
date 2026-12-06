@@ -6,7 +6,8 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use cyallo_air::{Analyzer, MemoryLoader, Options, analyze, load_with_core};
+use cyallo_air::{Analyzer, MemoryLoader, Options, load_with_core};
+use cyallo_eval::analyze;
 use proptest::collection::vec;
 use proptest::prelude::{Strategy, prop_assert_eq, proptest};
 use proptest::sample::select;

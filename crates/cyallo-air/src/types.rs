@@ -33,11 +33,11 @@ mod check;
 pub mod comptime;
 mod eval;
 mod fields;
-mod value;
 
+pub use comptime::{MAX_CALL_DEPTH, Value};
+pub use eval::children;
 use eval::children as eval_children;
 pub use eval::{Expansion, FUEL, MAX_NESTING};
-pub use value::{MAX_CALL_DEPTH, MAX_VALUES, Value};
 
 /// A type in a [`TypeTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -46,6 +46,17 @@ pub struct TyId(u32);
 impl TyId {
     /// No type: a slot no body filled.
     pub const NONE: Self = Self(u32::MAX);
+
+    /// Its number in the table, to carry it as data, as a type value
+    /// run while checking does (Q44.8).
+    pub fn to_raw(self) -> u32 {
+        self.0
+    }
+
+    /// The id whose number is `raw`, as [`TyId::to_raw`] gave it.
+    pub fn from_raw(raw: u32) -> Self {
+        Self(raw)
+    }
 }
 
 /// The bit that marks a [`TyId`] as an inference variable.
@@ -319,6 +330,9 @@ pub struct TypeTable {
     pub written: HashMap<(FileId, TypeId), TyId>,
     /// What each `const` item is.
     pub consts: HashMap<DefId, ConstClass>,
+    /// The type each expression of type `type` names, as `u8` or `List(T)`
+    /// in a type-building `fn`'s body, for code run while checking (Q44.8).
+    pub denoted: HashMap<(FileId, ExprId), TyId>,
     /// Each routine's signature.
     pub routines: HashMap<DefId, RoutineSig>,
     /// What each call of a type-building `fn` expands to (stage 2).
@@ -894,6 +908,7 @@ pub fn build<'a>(
         const_values: HashMap::default(),
         written_values: HashMap::default(),
         const_args: Vec::new(),
+        anon_checked: HashMap::default(),
         eval_reported: HashSet::default(),
         marker_cache: HashMap::default(),
         marking: check::Marking::default(),
@@ -938,6 +953,9 @@ pub fn build<'a>(
             }
         }
     }
+    // Type-building `fn`s that compute, and `const`s of computed types,
+    // are checked and run on demand (Q44.8).
+    builder.prepare_on_demand();
     builder.expand_all();
     builder.evaluate_consts();
     let cx = check::Context { lang, jumps };
@@ -1026,13 +1044,16 @@ struct Builder<'a> {
     trait_calls: HashMap<(DefId, TyId, TyId), Option<TyId>>,
     /// Each `const` item's value, once evaluated; `None` while it runs or
     /// if it can't be evaluated.
-    const_values: HashMap<DefId, Option<value::Value>>,
+    const_values: HashMap<DefId, Option<Value>>,
     /// Values written as types' arguments and arrays' lengths, where known.
-    written_values: HashMap<Written, Option<value::Value>>,
+    written_values: HashMap<Written, Option<Value>>,
     /// The arguments of `const` parameters found while checking, to
     /// evaluate after: the argument, the routine it is written in, and the
     /// parameter's type.
     const_args: Vec<(FileId, ExprId, DefId, TyId)>,
+    /// The expressions written in types checked as anonymous `const`s, and
+    /// whether each checked without an error (Q44.8).
+    anon_checked: HashMap<(FileId, ExprId), bool>,
     /// Where evaluation problems were reported, to report each once.
     eval_reported: HashSet<(FileId, u32, u32)>,
     /// Which types have which markers, for types with no variable.

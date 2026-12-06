@@ -646,7 +646,7 @@ impl<'a> Builder<'a, '_> {
                     {
                         Constant::Const(def)
                     }
-                    _ => Constant::Type(ty),
+                    _ => Constant::Type(self.denoted(expr, ty)),
                 })
             }
             Some(Res::Variant { index, .. }) => self.variant_value(ty, index),
@@ -670,11 +670,23 @@ impl<'a> Builder<'a, '_> {
                 match found {
                     Some(index) => self.variant_value(ty, index as u32),
                     None if segments.len() > 1 => PathValue::Constant(Constant::Error),
-                    None => PathValue::Constant(Constant::Type(ty)),
+                    None => PathValue::Constant(Constant::Type(self.denoted(expr, ty))),
                 }
             }
             _ => PathValue::Constant(Constant::Error),
         }
+    }
+
+    /// The type the type value `expr` names, where checking recorded one;
+    /// else `ty`.
+    fn denoted(&self, expr: ExprId, ty: TyId) -> TyId {
+        self.cx
+            .analysis
+            .types
+            .denoted
+            .get(&(self.cx.file, expr))
+            .copied()
+            .unwrap_or(ty)
     }
 
     /// The enum a variant path's type names: the type itself, or what a
@@ -976,7 +988,7 @@ impl<'a> Builder<'a, '_> {
                     .get(def)
                     .is_some_and(|s| s.builds_type)
             {
-                let ty = self.cx.ty(expr);
+                let ty = self.denoted(expr, self.cx.ty(expr));
                 self.assign(
                     dest,
                     Rvalue::Use(Operand::Constant(Constant::Type(ty))),

@@ -101,6 +101,23 @@ pub(in crate::types) struct OnDemand {
 impl Builder<'_> {
     /// Checks every routine body and every `const` value in the program.
     pub(super) fn check_bodies(&mut self) {
+        self.prepare_on_demand();
+        for index in 0..self.program.files.len() {
+            let file = FileId(crate::program::to_index(index));
+            let program = self.program;
+            for item in program.file(file).hir.item_ids() {
+                self.check_item(DefId { file, item });
+            }
+        }
+    }
+
+    /// Finds what checking a body on demand needs, once: every `impl`, and
+    /// where each item is written. Before this, nothing is checked on
+    /// demand, and nothing runs.
+    pub(super) fn prepare_on_demand(&mut self) {
+        if self.on_demand.is_some() {
+            return;
+        }
         self.collect_impls();
         // The trait each default method is in, for `Self` and `self`.
         let mut trait_of = HashMap::default();
@@ -142,13 +159,6 @@ impl Builder<'_> {
             trait_of,
             impl_self,
         });
-        for index in 0..self.program.files.len() {
-            let file = FileId(crate::program::to_index(index));
-            let program = self.program;
-            for item in program.file(file).hir.item_ids() {
-                self.check_item(DefId { file, item });
-            }
-        }
     }
 
     /// Checks the body of the routine or `const` item `def`, once, if it
@@ -163,13 +173,7 @@ impl Builder<'_> {
         }
         let file = def.file;
         let trait_def = on_demand.trait_of.get(&(file, def.item)).copied();
-        let impl_self = on_demand.impl_self.get(&(file, def.item)).copied();
-        let self_ty = match impl_self {
-            Some((f, t)) => Some(self.ty(f, t)),
-            // In a trait's default method, `Self` is what implements it.
-            None if trait_def.is_some() => Some(self.table.intern(TyKind::SelfTy)),
-            None => None,
-        };
+        let self_ty = self.self_ty_in(def);
         let cx = Context {
             lang: self.lang,
             jumps: self.jumps,
@@ -177,7 +181,9 @@ impl Builder<'_> {
         let reported = self.errors.len();
         let checked = match self.program.file(file).hir.item(def.item).kind {
             ItemKind::Routine(routine) => match routine.body {
-                Some(body) if !self.table.routines[&def].builds_type => {
+                // A type-building `fn` whose body only writes a type out
+                // is expanded by substitution, not run (Q44.8).
+                Some(body) if !self.table.routines[&def].builds_type || self.computes(def) => {
                     let mut checker = Checker::new(self, &cx, def, self_ty);
                     checker.trait_def = trait_def;
                     checker.routine(body);
@@ -189,7 +195,11 @@ impl Builder<'_> {
                 value: Some(value),
                 ty,
                 ..
-            } if self.const_class(def) == ConstClass::Value => {
+            } if matches!(
+                self.const_class(def),
+                ConstClass::Value | ConstClass::Computed
+            ) =>
+            {
                 let mut checker = Checker::new(self, &cx, def, self_ty);
                 checker.const_value(value, ty);
                 true
@@ -199,6 +209,54 @@ impl Builder<'_> {
         if checked && !self.errors[reported..].iter().any(|e| !e.is_warning()) {
             self.ready.insert(def);
         }
+    }
+
+    /// `Self` in the item `def`: its `impl`'s self type, or what implements
+    /// the trait a default method is in.
+    fn self_ty_in(&mut self, def: DefId) -> Option<TyId> {
+        let on_demand = self.on_demand.as_ref()?;
+        let trait_def = on_demand.trait_of.get(&(def.file, def.item)).copied();
+        let impl_self = on_demand.impl_self.get(&(def.file, def.item)).copied();
+        match impl_self {
+            Some((f, t)) => Some(self.ty(f, t)),
+            None if trait_def.is_some() => Some(self.table.intern(TyKind::SelfTy)),
+            None => None,
+        }
+    }
+
+    /// Checks `expr`, written in a type in `owner` (an array length or a
+    /// value argument), as a value of type `expected`, once: an anonymous
+    /// `const` of its own (Q44.8). True if it checked without an error.
+    pub(in crate::types) fn check_anon(
+        &mut self,
+        file: FileId,
+        expr: ExprId,
+        owner: DefId,
+        expected: TyId,
+    ) -> bool {
+        self.prepare_on_demand();
+        if let Some(&ok) = self.anon_checked.get(&(file, expr)) {
+            return ok;
+        }
+        self.anon_checked.insert((file, expr), false);
+        let trait_def = self
+            .on_demand
+            .as_ref()
+            .and_then(|o| o.trait_of.get(&(owner.file, owner.item)).copied());
+        let self_ty = self.self_ty_in(owner);
+        let cx = Context {
+            lang: self.lang,
+            jumps: self.jumps,
+        };
+        let reported = self.errors.len();
+        {
+            let mut checker = Checker::new(self, &cx, owner, self_ty);
+            checker.trait_def = trait_def;
+            checker.anon(expr, expected);
+        }
+        let ok = !self.errors[reported..].iter().any(|e| !e.is_warning());
+        self.anon_checked.insert((file, expr), ok);
+        ok
     }
 }
 
@@ -517,10 +575,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                 }
                 // A `const` whose type was computed.
-                TyKind::Const(def) => match self.b.table.computed.get(&def) {
-                    Some(&to) => ty = to,
-                    None => return ty,
-                },
+                TyKind::Const(def) => {
+                    if !self.b.table.computed.contains_key(&def) {
+                        self.b.computed_or_value(def);
+                    }
+                    match self.b.table.computed.get(&def) {
+                        Some(&to) => ty = to,
+                        None => return ty,
+                    }
+                }
                 _ => return ty,
             }
         }
@@ -1057,6 +1120,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.finish();
     }
 
+    /// An expression written in a type, checked as a value of type
+    /// `expected` (Q44.8).
+    fn anon(&mut self, expr: ExprId, expected: TyId) {
+        self.pure = Some("const");
+        let found = self.expr(expr, Some(expected));
+        let span = self.b.program.file(self.file).hir.expr(expr).span;
+        self.coercing = Some(expr);
+        self.coerce(found, expected, span);
+        self.finish();
+    }
+
     /// `Self` in a method's signature: the `impl`'s self type.
     fn self_in(&mut self, ty: TyId) -> TyId {
         let Some(self_ty) = self.self_ty else {
@@ -1097,6 +1171,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             let count = self.b.program.file(self.file).hir.exprs().len();
             self.b.table.set_expr_type(self.file, count, expr, ty);
             self.record_copy(ty);
+            // What a type value names, for code run while checking.
+            if matches!(self.kind(ty), TyKind::Prim(Prim::Type | Prim::Constraint))
+                && let Some(denoted) = self.b.expr_type(self.file, expr)
+            {
+                self.b.table.denoted.insert((self.file, expr), denoted);
+            }
         }
         for (expr, ty) in std::mem::take(&mut self.inits) {
             let ty = self.resolve(ty);

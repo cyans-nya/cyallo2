@@ -101,6 +101,10 @@ pub enum Trap {
     TooDeep,
     /// The heap would grow past its limit ([`Vm::with_heap_limit`]).
     OutOfMemory,
+    /// Code run while checking had to decide something it can't yet, as
+    /// whether a type with a generic parameter in it is `u8` (Q44.8): a
+    /// host routine says so.
+    Undecided,
 }
 
 impl fmt::Display for Trap {
@@ -122,6 +126,7 @@ impl fmt::Display for Trap {
             Self::Fuel => "the run used up its fuel",
             Self::TooDeep => "calls nested too deeply",
             Self::OutOfMemory => "the heap ran out of memory",
+            Self::Undecided => "the run needed what isn't known yet",
         })
     }
 }
@@ -193,8 +198,9 @@ pub struct Vm<'m> {
     limits: Limits,
     /// What it counted.
     pub stats: Stats,
-    /// Where the last call's trap was raised, if an instruction raised it.
-    trapped_at: Option<(u32, u32)>,
+    /// Where the last call's trap was raised, if an instruction raised it,
+    /// and the calls it was raised under.
+    trapped_at: Vec<(u32, u32)>,
 }
 
 impl<'m> Vm<'m> {
@@ -257,7 +263,7 @@ impl<'m> Vm<'m> {
                 fuel: None,
             },
             stats: Stats::default(),
-            trapped_at: None,
+            trapped_at: Vec::new(),
         })
     }
 
@@ -301,7 +307,13 @@ impl<'m> Vm<'m> {
     /// it: the function's index and the instruction's offset in its code,
     /// which the function's `locations` map to MIR.
     pub fn trap_location(&self) -> Option<(u32, u32)> {
-        self.trapped_at
+        self.trapped_at.first().copied()
+    }
+
+    /// [`Vm::trap_location`], then where each function waiting at a call
+    /// made it, innermost first: the caller's index and its call's offset.
+    pub fn trap_trace(&self) -> &[(u32, u32)] {
+        &self.trapped_at
     }
 
     /// Counts as code run while checking does (Q17.5), as Zig counts
@@ -334,7 +346,7 @@ impl<'m> Vm<'m> {
         let mut cx = Cx::new(self.module, calls, function, parts, self.limits);
         let result = run(&mut cx, args);
         let out = cx.stack[..returns].to_vec();
-        self.trapped_at = cx.trapped_at;
+        self.trapped_at = std::mem::take(&mut cx.trapped_at);
         self.stats.interrupts += cx.interrupts;
         self.stats.work += cx.work;
         self.parts = cx.into_parts();

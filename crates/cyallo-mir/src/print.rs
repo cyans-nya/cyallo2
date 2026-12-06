@@ -76,6 +76,9 @@ pub fn body_name(program: &Program, mir: &Mir, id: BodyId) -> String {
     let body = &mir.bodies[id.index()];
     match body.owner {
         BodyOwner::Routine(def) | BodyOwner::Const(def) => def_name(program, def),
+        BodyOwner::Anon { owner, expr } => {
+            format!("{}::{{anon#{}}}", def_name(program, owner), expr.index())
+        }
         BodyOwner::Closure { parent, .. } => {
             let n = mir.bodies[..id.index()]
                 .iter()
@@ -129,7 +132,9 @@ impl Printer<'_> {
                     self.ty(ret)
                 )
             }
-            BodyOwner::Const(_) => writeln!(out, "const {name}: {} = {{", self.ty(ret)),
+            BodyOwner::Const(_) | BodyOwner::Anon { .. } => {
+                writeln!(out, "const {name}: {} = {{", self.ty(ret))
+            }
             BodyOwner::Closure { .. } => {
                 writeln!(out, "{name}({}) -> {} {{", args.join(", "), self.ty(ret))
             }
