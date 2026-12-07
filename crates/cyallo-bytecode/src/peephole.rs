@@ -1,0 +1,517 @@
+//! Clean-up over a function's instructions before they are laid out: what
+//! lowering leaves because it works a statement at a time.
+//!
+//! - **Copy propagation:** inside a run of instructions with no label
+//!   between, a read of a register that was copied from another reads the
+//!   other.
+//! - **Dead definitions:** a pure instruction whose register is never read
+//!   again is dropped, if the register is a temporary (at or above
+//!   [`Limits::temps_from`]); the registers of locals are kept, since the
+//!   tiers may read them.
+//! - **Jump threading:** a jump to a `br` goes where it goes, and a `br`
+//!   to a `br.ret` returns. A `br.loop` goes through plain `br`s too, but
+//!   a jump is never moved past a `br.loop`, which charges the budget.
+//! - **Unreachable code**, and a `br` to the next instruction, are
+//!   dropped.
+//!
+//! Which registers an instruction reads and writes is known for the
+//! instructions below; any other reads every register and writes none, so
+//! nothing is moved or dropped across it that it might see. A call reads
+//! and may write every register from its window on, and no other (the
+//! callee's frame starts there).
+//!
+//! An instruction a stack map follows (a call) is never dropped, and the
+//! marks and labels move with what is kept.
+
+use crate::encode::{Arg, Assembler, Label};
+use crate::op::Op;
+
+/// What the optimizer needs to know of the function.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// How many registers the frame has.
+    pub registers: u32,
+    /// How many registers `br.ret` gives back, from register 0.
+    pub returns: u32,
+    /// The first register that holds no local: what may be dropped.
+    pub temps_from: u32,
+}
+
+/// What an instruction does to registers.
+#[derive(Default)]
+struct Effect {
+    /// The operand written, if one register is.
+    def: Option<usize>,
+    /// The operands read, each one register.
+    uses: Vec<usize>,
+    /// Reads every register from this one on.
+    uses_from: Option<u32>,
+    /// Reads every register below this one.
+    uses_below: Option<u32>,
+    /// Reads every register.
+    uses_all: bool,
+    /// May write every register from this one on.
+    kills_from: Option<u32>,
+    /// May write any register.
+    kills_all: bool,
+    /// Has no effect but its register, and can't trap.
+    pure: bool,
+}
+
+fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
+    let name = op.mnemonic();
+    let reg_args = |range: std::ops::Range<usize>| -> Vec<usize> {
+        range
+            .filter(|&i| matches!(args.get(i), Some(Arg::Reg(_))))
+            .collect()
+    };
+    let def_uses = |pure: bool| Effect {
+        def: Some(0),
+        uses: reg_args(1..args.len()),
+        pure,
+        ..Effect::default()
+    };
+    match op {
+        Op::MoveReg
+        | Op::MoveImm
+        | Op::MoveConst
+        | Op::AddrFrame
+        | Op::AddrData
+        | Op::AddrOffset => def_uses(true),
+        Op::AddrElemN | Op::AddrElem | Op::AddrStep | Op::HeapAlloc => def_uses(false),
+        Op::MemCopy => Effect {
+            uses: reg_args(0..2),
+            ..Effect::default()
+        },
+        Op::MemFill | Op::HeapFree | Op::BrIf | Op::BrCase => Effect {
+            uses: vec![0],
+            ..Effect::default()
+        },
+        Op::TrapRange | Op::TrapChar => Effect {
+            uses: reg_args(0..3),
+            ..Effect::default()
+        },
+        Op::Br | Op::BrLoop | Op::Trap => Effect::default(),
+        Op::BrRet => Effect {
+            uses_below: Some(returns),
+            ..Effect::default()
+        },
+        Op::BrCall => {
+            let Some(&Arg::Reg(window)) = args.get(1) else {
+                return unknown();
+            };
+            Effect {
+                uses_from: Some(window),
+                kills_from: Some(window),
+                ..Effect::default()
+            }
+        }
+        Op::BrCallDyn => {
+            let Some(&Arg::Reg(window)) = args.get(2) else {
+                return unknown();
+            };
+            Effect {
+                uses: vec![0],
+                uses_from: Some(window),
+                kills_from: Some(window),
+                ..Effect::default()
+            }
+        }
+        _ if name.starts_with("mem.load") => def_uses(false),
+        _ if name.starts_with("mem.store") => Effect {
+            uses: reg_args(0..3),
+            ..Effect::default()
+        },
+        // Floating-point and bit operations can't trap; the integer
+        // arithmetic and shifts can.
+        _ if name.starts_with("cmp.") || name.starts_with("conv.f") => def_uses(true),
+        _ if name.starts_with("bits.and")
+            || name.starts_with("bits.or")
+            || name.starts_with("bits.xor")
+            || name.starts_with("bits.not") =>
+        {
+            def_uses(true)
+        }
+        _ if name.starts_with("math.") && (name.ends_with(".f32") || name.ends_with(".f64")) => {
+            def_uses(true)
+        }
+        _ if name.starts_with("math.")
+            || name.starts_with("bits.")
+            || name.starts_with("conv.") =>
+        {
+            def_uses(false)
+        }
+        _ => unknown(),
+    }
+}
+
+/// An instruction that may read any register and write any.
+fn unknown() -> Effect {
+    Effect {
+        uses_all: true,
+        kills_all: true,
+        ..Effect::default()
+    }
+}
+
+/// True if control never goes on to the next instruction.
+fn ends_flow(op: Op) -> bool {
+    matches!(op, Op::Br | Op::BrLoop | Op::BrRet | Op::Trap)
+}
+
+impl Assembler {
+    /// Cleans up the instructions so far; see the module.
+    pub fn optimize(&mut self, limits: Limits) {
+        for _ in 0..6 {
+            let mut changed = self.propagate_copies(limits);
+            changed |= self.thread_jumps();
+            changed |= self.drop_dead(limits);
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// The instruction a label is bound to, if it is bound to one.
+    fn target_of(&self, label: Label) -> Option<usize> {
+        self.labels
+            .get(label.0 as usize)
+            .copied()
+            .flatten()
+            .filter(|&i| i < self.insns.len())
+    }
+
+    /// Where instruction `i` may go next, as instruction indices.
+    fn successors(&self, i: usize) -> Vec<usize> {
+        let insn = &self.insns[i];
+        let mut out = Vec::new();
+        if !ends_flow(insn.op) && i + 1 < self.insns.len() {
+            out.push(i + 1);
+        }
+        for arg in &insn.args {
+            match *arg {
+                Arg::Target(label) => out.extend(self.target_of(label)),
+                Arg::Table(t) => {
+                    if let Some((cases, otherwise)) = self.tables.get(t as usize) {
+                        for &(_, label) in cases {
+                            out.extend(self.target_of(label));
+                        }
+                        out.extend(self.target_of(*otherwise));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Which instructions some jump goes to.
+    fn jump_targets(&self) -> Vec<bool> {
+        let mut is = vec![false; self.insns.len() + 1];
+        let mut mark = |label: Label| {
+            if let Some(Some(at)) = self.labels.get(label.0 as usize) {
+                is[(*at).min(self.insns.len())] = true;
+            }
+        };
+        for insn in &self.insns {
+            for arg in &insn.args {
+                match *arg {
+                    Arg::Target(label) => mark(label),
+                    Arg::Table(t) => {
+                        if let Some((cases, otherwise)) = self.tables.get(t as usize) {
+                            cases.iter().for_each(|&(_, label)| mark(label));
+                            mark(*otherwise);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        is
+    }
+
+    fn propagate_copies(&mut self, limits: Limits) -> bool {
+        let targets = self.jump_targets();
+        let mut facts: Vec<(u32, u32)> = Vec::new();
+        let mut changed = false;
+        for i in 0..self.insns.len() {
+            if targets[i] {
+                facts.clear();
+            }
+            let op = self.insns[i].op;
+            let fx = effect(op, &self.insns[i].args, limits.returns);
+            for &u in &fx.uses {
+                if let Arg::Reg(r) = self.insns[i].args[u]
+                    && let Some(&(_, src)) = facts.iter().find(|&&(d, _)| d == r)
+                {
+                    self.insns[i].args[u] = Arg::Reg(src);
+                    changed = true;
+                }
+            }
+            if let Some(d) = fx.def
+                && let Arg::Reg(d) = self.insns[i].args[d]
+            {
+                facts.retain(|&(k, v)| k != d && v != d);
+            }
+            if fx.kills_all {
+                facts.clear();
+            }
+            if let Some(from) = fx.kills_from {
+                facts.retain(|&(k, v)| k < from && v < from);
+            }
+            if op == Op::MoveReg
+                && let [Arg::Reg(d), Arg::Reg(s)] = self.insns[i].args[..]
+                && d != s
+            {
+                facts.push((d, s));
+            }
+        }
+        changed
+    }
+
+    fn thread_jumps(&mut self) -> bool {
+        let mut changed = false;
+        for i in 0..self.insns.len() {
+            let op = self.insns[i].op;
+            if !matches!(op, Op::Br | Op::BrLoop | Op::BrIf) {
+                continue;
+            }
+            let Some(&Arg::Target(mut label)) = self.insns[i].args.last() else {
+                continue;
+            };
+            for _ in 0..8 {
+                let Some(at) = self.target_of(label) else {
+                    break;
+                };
+                let next = &self.insns[at];
+                match (next.op, next.args.first()) {
+                    (Op::Br, Some(&Arg::Target(to))) if to != label => label = to,
+                    _ => break,
+                }
+            }
+            let last = self.insns[i].args.len() - 1;
+            if self.insns[i].args[last] != Arg::Target(label) {
+                self.insns[i].args[last] = Arg::Target(label);
+                changed = true;
+            }
+            // A `br` to a `br.ret` returns.
+            if op == Op::Br
+                && let Some(at) = self.target_of(label)
+                && self.insns[at].op == Op::BrRet
+            {
+                self.insns[i].op = Op::BrRet;
+                self.insns[i].args.clear();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Drops what is unreachable, jumps to the next instruction, and
+    /// pure definitions nothing reads.
+    fn drop_dead(&mut self, limits: Limits) -> bool {
+        let n = self.insns.len();
+        if n == 0 {
+            return false;
+        }
+        // Instructions a mark follows must stay.
+        let mut pinned = vec![false; n];
+        for &m in &self.marks {
+            if m >= 1 && m - 1 < n {
+                pinned[m - 1] = true;
+            }
+        }
+        // Reachable from the start.
+        let mut reach = vec![false; n];
+        let mut stack: Vec<usize> = (0..n).filter(|&i| pinned[i]).collect();
+        stack.push(0);
+        while let Some(i) = stack.pop() {
+            if std::mem::replace(&mut reach[i], true) {
+                continue;
+            }
+            stack.extend(self.successors(i));
+        }
+        // Liveness.
+        let words = (limits.registers as usize).div_ceil(64) + 1;
+        let regs = limits.registers;
+        let fxs: Vec<Effect> = self
+            .insns
+            .iter()
+            .map(|p| effect(p.op, &p.args, limits.returns))
+            .collect();
+        let set = |bits: &mut Vec<u64>, r: u32| {
+            if r < regs {
+                bits[r as usize / 64] |= 1 << (r % 64);
+            }
+        };
+        let get = |bits: &Vec<u64>, r: u32| r < regs && bits[r as usize / 64] >> (r % 64) & 1 == 1;
+        let mut live_in: Vec<Vec<u64>> = vec![vec![0; words]; n];
+        let mut live_out: Vec<Vec<u64>> = vec![vec![0; words]; n];
+        let succs: Vec<Vec<usize>> = (0..n).map(|i| self.successors(i)).collect();
+        loop {
+            let mut changed = false;
+            for i in (0..n).rev() {
+                let mut out = vec![0u64; words];
+                for &s in &succs[i] {
+                    for (o, v) in out.iter_mut().zip(&live_in[s]) {
+                        *o |= v;
+                    }
+                }
+                let mut inn = out.clone();
+                let fx = &fxs[i];
+                if let Some(d) = fx.def
+                    && let Arg::Reg(d) = self.insns[i].args[d]
+                    && d < regs
+                {
+                    inn[d as usize / 64] &= !(1 << (d % 64));
+                }
+                for &u in &fx.uses {
+                    if let Arg::Reg(r) = self.insns[i].args[u] {
+                        set(&mut inn, r);
+                    }
+                }
+                if let Some(from) = fx.uses_from {
+                    (from..regs).for_each(|r| set(&mut inn, r));
+                }
+                if let Some(below) = fx.uses_below {
+                    (0..below.min(regs)).for_each(|r| set(&mut inn, r));
+                }
+                if fx.uses_all {
+                    (0..regs).for_each(|r| set(&mut inn, r));
+                }
+                if out != live_out[i] || inn != live_in[i] {
+                    live_out[i] = out;
+                    live_in[i] = inn;
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        let mut keep = vec![true; n];
+        for i in 0..n {
+            if pinned[i] {
+                continue;
+            }
+            let insn = &self.insns[i];
+            let dead_def = fxs[i].pure
+                && matches!(fxs[i].def.map(|d| insn.args[d]), Some(Arg::Reg(d))
+                    if d >= limits.temps_from && !get(&live_out[i], d));
+            let self_move = insn.op == Op::MoveReg
+                && matches!(insn.args[..], [Arg::Reg(a), Arg::Reg(b)] if a == b);
+            let to_next = insn.op == Op::Br
+                && matches!(insn.args.first(), Some(&Arg::Target(l)) if self.target_of(l) == Some(i + 1));
+            if !reach[i] || dead_def || self_move || to_next {
+                keep[i] = false;
+            }
+        }
+        if keep.iter().all(|&k| k) {
+            return false;
+        }
+        self.remove(&keep);
+        true
+    }
+
+    /// Removes the instructions `keep` is false for; labels and marks go
+    /// to the next one kept.
+    fn remove(&mut self, keep: &[bool]) {
+        let n = self.insns.len();
+        // The new index of the first instruction kept at or after each.
+        let mut at = vec![0usize; n + 1];
+        let mut kept = keep.iter().filter(|&&k| k).count();
+        at[n] = kept;
+        for i in (0..n).rev() {
+            if keep[i] {
+                kept -= 1;
+            }
+            at[i] = kept;
+        }
+        for slot in self.labels.iter_mut().flatten() {
+            *slot = at[(*slot).min(n)];
+        }
+        for m in &mut self.marks {
+            *m = at[(*m).min(n)];
+        }
+        let mut i = 0;
+        self.insns.retain(|_| {
+            let k = keep[i];
+            i += 1;
+            k
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIMITS: Limits = Limits {
+        registers: 20,
+        returns: 1,
+        temps_from: 15,
+    };
+
+    fn ops(a: &Assembler) -> Vec<Op> {
+        a.insns.iter().map(|p| p.op).collect()
+    }
+
+    #[test]
+    fn a_chain_of_copies_reads_the_first() {
+        let mut a = Assembler::new();
+        a.emit(Op::MoveImm, &[Arg::Reg(5), Arg::Imm(0)]);
+        a.emit(Op::MoveReg, &[Arg::Reg(17), Arg::Reg(5)]);
+        a.emit(Op::MoveReg, &[Arg::Reg(15), Arg::Reg(17)]);
+        a.emit(Op::MoveReg, &[Arg::Reg(3), Arg::Reg(15)]);
+        a.emit(Op::MemStoreI64, &[Arg::Reg(14), Arg::Imm(0), Arg::Reg(3)]);
+        a.emit(Op::BrRet, &[]);
+        a.optimize(LIMITS);
+        // The temporaries are gone; the local `r3` is kept.
+        assert_eq!(
+            ops(&a),
+            [Op::MoveImm, Op::MoveReg, Op::MemStoreI64, Op::BrRet]
+        );
+        assert_eq!(a.insns[2].args[2], Arg::Reg(5));
+    }
+
+    #[test]
+    fn a_copy_is_not_followed_past_a_label_or_a_write() {
+        let mut a = Assembler::new();
+        let top = a.label();
+        a.emit(Op::MoveReg, &[Arg::Reg(16), Arg::Reg(5)]);
+        a.bind(top);
+        a.emit(Op::MemStoreI64, &[Arg::Reg(14), Arg::Imm(0), Arg::Reg(16)]);
+        a.emit(Op::MoveImm, &[Arg::Reg(5), Arg::Imm(1)]);
+        a.emit(Op::BrLoop, &[Arg::Target(top)]);
+        a.optimize(LIMITS);
+        assert_eq!(a.insns[1].args[2], Arg::Reg(16));
+    }
+
+    #[test]
+    fn a_jump_to_a_jump_goes_through_and_a_jump_to_a_return_returns() {
+        let mut a = Assembler::new();
+        let (mid, end) = (a.label(), a.label());
+        a.emit(Op::BrIf, &[Arg::Reg(2), Arg::Target(mid)]);
+        a.emit(Op::MoveImm, &[Arg::Reg(3), Arg::Imm(1)]);
+        a.emit(Op::Br, &[Arg::Target(mid)]);
+        a.bind(mid);
+        a.emit(Op::Br, &[Arg::Target(end)]);
+        a.emit(Op::MoveImm, &[Arg::Reg(3), Arg::Imm(9)]);
+        a.bind(end);
+        a.emit(Op::BrRet, &[]);
+        a.optimize(LIMITS);
+        // Unreachable code and the jump on to the return are gone.
+        assert_eq!(ops(&a), [Op::BrIf, Op::MoveImm, Op::BrRet, Op::BrRet]);
+    }
+
+    #[test]
+    fn a_call_and_what_follows_stay() {
+        let mut a = Assembler::new();
+        a.emit(Op::BrCall, &[Arg::Func(0), Arg::Reg(16)]);
+        a.mark();
+        a.emit(Op::BrRet, &[]);
+        a.optimize(LIMITS);
+        assert_eq!(ops(&a), [Op::BrCall, Op::BrRet]);
+        assert_eq!(a.marks, [1]);
+    }
+}

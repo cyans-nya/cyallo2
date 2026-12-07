@@ -77,7 +77,7 @@ const OPCODE_BYTES: usize = 1;
 
 /// A position in the code, bound to an instruction once it is emitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Label(u32);
+pub struct Label(pub(crate) u32);
 
 /// One operand as written to the assembler.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -143,10 +143,10 @@ impl fmt::Display for EncodeError {
 
 /// An instruction waiting for layout.
 #[derive(Clone)]
-struct Pending {
-    op: Op,
-    args: Vec<Arg>,
-    location: Option<MirLocation>,
+pub(crate) struct Pending {
+    pub(crate) op: Op,
+    pub(crate) args: Vec<Arg>,
+    pub(crate) location: Option<MirLocation>,
 }
 
 /// The code an [`Assembler`] produces.
@@ -168,14 +168,14 @@ pub struct Code {
 /// Builds one function's code.
 #[derive(Clone, Default)]
 pub struct Assembler {
-    insns: Vec<Pending>,
+    pub(crate) insns: Vec<Pending>,
     /// The instruction each label is bound to.
-    labels: Vec<Option<usize>>,
+    pub(crate) labels: Vec<Option<usize>>,
     constants: Vec<u64>,
-    tables: Vec<(Vec<(u64, Label)>, Label)>,
+    pub(crate) tables: Vec<(Vec<(u64, Label)>, Label)>,
     location: Option<MirLocation>,
     /// The instructions [`Self::mark`] marked, by index.
-    marks: Vec<usize>,
+    pub(crate) marks: Vec<usize>,
     /// Registers known to hold a value since the last label, which
     /// [`Self::load`] needn't load again.
     known: Vec<(u32, u64)>,

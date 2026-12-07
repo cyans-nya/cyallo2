@@ -96,6 +96,11 @@ pub(super) fn lower_instance(
         .traces
         .registers
         .extend(std::mem::take(&mut lowerer.inline_traces));
+    lowerer.asm.optimize(crate::peephole::Limits {
+        registers: lowerer.region + lowerer.region_size,
+        returns: frame.returns,
+        temps_from: frame.registers,
+    });
     let code = lowerer
         .asm
         .finish()

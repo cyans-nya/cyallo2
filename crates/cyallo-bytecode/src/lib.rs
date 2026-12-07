@@ -20,6 +20,7 @@ pub mod encode;
 pub mod lower;
 pub mod module;
 pub mod op;
+mod peephole;
 pub mod verify;
 
 pub use module::{
