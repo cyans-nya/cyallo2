@@ -97,6 +97,7 @@ fn name(kind: TokenKind) -> Name {
         ShrEq => Spelled(">>="),
         AndAnd => Spelled("&&"),
         OrOr => Spelled("||"),
+        PipeGt => Spelled("|>"),
         Shl => Spelled("<<"),
         Shr => Spelled(">>"),
         EqEq => Spelled("=="),

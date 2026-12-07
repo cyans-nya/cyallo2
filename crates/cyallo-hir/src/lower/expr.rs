@@ -60,6 +60,8 @@ impl Lowerer<'_> {
                 ty: self.ty(ty),
             },
             A::Try(operand) => return self.question_mark(span, operand),
+            A::Pipe { first, stages } => return self.pipe(span, first, stages),
+            A::Topic => return self.topic(span),
             A::Call { callee, args } => ExprKind::Call {
                 callee: self.expr(callee),
                 args: self.exprs(args),

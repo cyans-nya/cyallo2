@@ -15,8 +15,8 @@ use cyallo_lexer::{Span, Symbol};
 
 use super::Builder;
 use crate::mir::{
-    Aggregate, Callee, Constant, FeedbackSlot, LocalId, LocalKind, Operand, Place, Projection,
-    Rvalue, StatementKind, TerminatorKind,
+    Aggregate, Callee, Constant, FeedbackSlot, LocalId, LocalKind, LocalName, Operand, Place,
+    Projection, Rvalue, StatementKind, TerminatorKind,
 };
 use crate::ty::FieldAccess;
 
@@ -478,7 +478,13 @@ impl<'a> Builder<'a, '_> {
             },
             ExprKind::Generated(local) => match self.generated.get(&local.number()) {
                 Some(&local) => Access::Place(Place::local(local)),
-                None => Access::Place(self.error_place(span)),
+                // A `$` read in a closure inside the `|>` stage: a capture.
+                None => {
+                    match self.capture(LocalName::Generated(local.number()), self.cx.ty(expr)) {
+                        Some(place) => Access::Place(place),
+                        None => Access::Place(self.error_place(span)),
+                    }
+                }
             },
             ExprKind::Field { base, name } => {
                 let (place, ty) = self.through_pointers(base);

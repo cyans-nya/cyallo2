@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 8b93867c17bee2c0d73ecf9fbf6e485cad256a76f7c249eaf74fd8170789dcaf # shrinks to text = "fn f() { for x in a { break 1 } a"
+cc af567801405fe0d086b73db8fc3445cb8959198e4494f2bfc0bb7790c5931666 # shrinks to text = "$ a"

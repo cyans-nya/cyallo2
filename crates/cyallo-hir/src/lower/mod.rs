@@ -52,6 +52,9 @@ pub(crate) struct Lowerer<'a> {
     next_local: GenLocal,
     /// Innermost last.
     jumps: Vec<JumpScope>,
+    /// What `$` names: the binding of the value piped into the `|>`
+    /// stage being lowered. Innermost last.
+    topics: Vec<GenLocal>,
 }
 
 impl<'a> Lowerer<'a> {
@@ -63,6 +66,7 @@ impl<'a> Lowerer<'a> {
             diagnostics: Vec::new(),
             next_local: GenLocal::FIRST,
             jumps: Vec::new(),
+            topics: Vec::new(),
         }
     }
 

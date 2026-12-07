@@ -1097,6 +1097,21 @@ match <lang Try::branch>(<expr>) {
 - *Assumed (follows Rust):* the lang items are Rust's `Try`, `ControlFlow` and `FromResidual`, so `?` works on any type that implements them, not only `Result` and `Option`. Which types implement them belongs to the error-handling design, which isn't done yet (see [Not yet designed](#not-yet-designed)).
 - The generated nodes carry the `QuestionMark` marker, so a type error can talk about `?` rather than the hidden `match`.
 
+#### The chain operator
+
+```rust
+<first> |> <stage1> |> <stage2>
+```
+
+becomes one flat block, whatever the length of the chain:
+
+```rust
+{ let <_1> = <first>; let <_2> = <stage1>; <stage2> }
+```
+
+- Each `$` in a stage is the binding before it, `<_1>` in `stage1`; a stage that uses no `$` is a callee, called as `<stage>(<_n>)`.
+- The block and its `let`s carry the span of the whole chain, and each `$` its own, with the `Pipe` marker. A move error names the binding `$`. A closure in a stage captures it as it captures a variable.
+
 ### Analyzed IR
 
 or **AIR**

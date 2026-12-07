@@ -505,6 +505,16 @@ pub enum ParseError {
         /// The suggested replacement: `;`.
         fix: Fix,
     },
+    /// `$` outside the right side of a `|>`.
+    TopicOutsidePipe {
+        /// The `$`.
+        span: Span,
+    },
+    /// A right side of `|>` that uses no `$` and isn't a callee.
+    PipeWithoutTopic {
+        /// The right side.
+        span: Span,
+    },
     /// `#[cyallo::runtime]` on an item that is not a `fn` or `proc`.
     NativeNotRoutine {
         /// The attribute.
@@ -661,6 +671,8 @@ impl ParseError {
             | Self::MissingBody { span, .. }
             | Self::NativeWithBody { span, .. }
             | Self::NativeNotRoutine { span }
+            | Self::TopicOutsidePipe { span }
+            | Self::PipeWithoutTopic { span }
             | Self::SelfNotFirst { span }
             | Self::ConstParamDefault { span, .. }
             | Self::MissingConstValue { span }
@@ -824,6 +836,12 @@ impl fmt::Display for ParseError {
             ),
             Self::NativeWithBody { .. } => f.write_str(
                 "a `#[cyallo::runtime]` routine has no body: the runtime implements it",
+            ),
+            Self::TopicOutsidePipe { .. } => f.write_str(
+                "`$` is the value piped by `|>`, so it goes only on a `|>`'s right side",
+            ),
+            Self::PipeWithoutTopic { .. } => f.write_str(
+                "the right side of `|>` uses no `$`: write `$` where the value goes, or a function to call with it",
             ),
             Self::NativeNotRoutine { .. } => f.write_str("only a `fn` or `proc` can be `#[cyallo::runtime]`"),
             Self::SelfNotFirst { .. } => f.write_str("`self` must be the first parameter"),

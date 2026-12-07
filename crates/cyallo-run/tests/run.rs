@@ -461,3 +461,14 @@ fn each_element_of_an_array_is_dropped() {
     let ran = run_with(source, Limits::default()).expect("it runs");
     assert_eq!(ran.live_blocks, 0);
 }
+
+#[test]
+fn pipes_pass_a_value_along() {
+    assert_eq!(
+        returned("proc main() -> i64 { 3 |> $ * 2 |> $ + 1 }"),
+        value("7")
+    );
+    let bare = "fn double(n: i64) -> i64 { n * 2 }
+                proc main() -> i64 { 5 |> double |> ($ |> $ + 1) * $ }";
+    assert_eq!(returned(bare), value("110"));
+}

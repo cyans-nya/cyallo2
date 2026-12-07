@@ -451,7 +451,7 @@ fn unicode_identifiers() {
 #[test]
 fn punctuation_longest_match() {
     assert_eq!(
-        sig("<<= >>= << >> <= >= == != && || :: -> => += .."),
+        sig("<<= >>= << >> <= >= == != && || |> :: -> => += .."),
         [
             (K::ShlEq, "<<="),
             (K::ShrEq, ">>="),
@@ -463,6 +463,7 @@ fn punctuation_longest_match() {
             (K::Ne, "!="),
             (K::AndAnd, "&&"),
             (K::OrOr, "||"),
+            (K::PipeGt, "|>"),
             (K::PathSep, "::"),
             (K::Arrow, "->"),
             (K::FatArrow, "=>"),

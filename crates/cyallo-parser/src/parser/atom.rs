@@ -67,6 +67,15 @@ impl Parser<'_> {
                 let span = self.bump().span;
                 self.ast.alloc_expr(ExprKind::Underscore, span)
             }
+            // The value piped into the nearest `|>`'s right side.
+            TokenKind::Dollar => {
+                let span = self.bump().span;
+                match self.topics.last_mut() {
+                    Some(count) => *count += 1,
+                    None => self.error(ParseError::TopicOutsidePipe { span }),
+                }
+                self.ast.alloc_expr(ExprKind::Topic, span)
+            }
             TokenKind::LParen => self.paren_or_tuple(),
             // `[4]u8` or `[3][4]f32` (S37): a type follows the brackets.
             TokenKind::LBracket if self.at_array_type() => {

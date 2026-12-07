@@ -71,7 +71,10 @@ impl Builder<'_, '_> {
                     Some(p) => Some(p.clone()),
                     None => self.capture(name, ty),
                 },
-                LocalName::Generated(_) => None,
+                LocalName::Generated(n) => match self.generated.get(&n) {
+                    Some(&local) => Some(Place::local(local)),
+                    None => self.capture(name, ty),
+                },
             };
             let operand = match place {
                 None => Operand::Constant(crate::mir::Constant::Error),
@@ -170,7 +173,7 @@ impl Builder<'_, '_> {
         let field = match name {
             LocalName::Ident(sym) => sym,
             LocalName::SelfValue => self.cx.symbol("self")?,
-            LocalName::Generated(_) => return None,
+            LocalName::Generated(n) => self.cx.symbol(&LocalName::generated_field(n))?,
         };
         let place = Place::local(LocalId(1)).project(Projection::Field(field));
         Some(match mode {

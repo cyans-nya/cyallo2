@@ -1049,3 +1049,30 @@ fn without_gives_up_a_marker() {
         ]
     );
 }
+
+#[test]
+fn pipes_build_types() {
+    let (program, analysis) = check(
+        "use core::marker::{without, Plain};
+         fn Build(const not_plain: bool) -> type {
+             record { foo: bool } |> if not_plain { without($, Plain) } else { $ }
+         }
+         fn Opaque(const T: type) -> type { record { x: T } |> without($, Plain) }
+         fn needs[T: Plain](x: T) {}
+         proc main() {
+             let a: Build(true) = .{ foo: true };
+             let b: Build(false) = .{ foo: true };
+             let c: Opaque(i32) = .{ x: 1 };
+             needs(a);
+             needs(b);
+             needs(c);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`needs`: `Build(true)` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `Opaque(i32)` doesn't implement `Plain`, which `T` requires here",
+        ]
+    );
+}

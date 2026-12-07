@@ -214,12 +214,13 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
                 self.program.name(sym)
             }
             (LocalKind::Arg, Some(LocalName::SelfValue)) => "self".to_owned(),
+            (LocalKind::User, Some(LocalName::Generated(_))) => "$".to_owned(),
             (LocalKind::Arg, None)
                 if place.local == LocalId(1)
                     && matches!(self.body.owner, BodyOwner::Closure { .. }) =>
             {
                 match steps.next() {
-                    Some(Projection::Field(f)) => self.program.name(*f),
+                    Some(Projection::Field(f)) => LocalName::shown(self.program.name(*f)),
                     _ => return None,
                 }
             }

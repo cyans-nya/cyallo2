@@ -230,3 +230,49 @@ fn array_types_in_expression_position() {
         ],
     );
 }
+
+#[test]
+fn pipes_chain_left_to_right() {
+    check_all(
+        expr,
+        &[
+            ("x |> f($)", "(|> x (call f $))"),
+            ("a |> $ + 1 |> f($)", "(|> a (+ $ 1) (call f $))"),
+            ("x = a |> f($)", "(= x (|> a (call f $)))"),
+            ("0..n |> f($)", "(|> (.. 0 n) (call f $))"),
+            ("a |> ($ |> $ * 2)", "(|> a (paren (|> $ (* $ 2))))"),
+            ("a |> b |> c", "(|> a (bare b) (bare c))"),
+        ],
+    );
+}
+
+#[test]
+fn pipes_take_bare_callees() {
+    check_all(
+        expr,
+        &[
+            ("x |> f", "(|> x (bare f))"),
+            ("x |> a::f", "(|> x (bare a::f))"),
+            ("x |> f.[i32]", "(|> x (bare (.[] f i32)))"),
+            ("x |> fn |v| v", "(|> x (bare (fn (params v) v)))"),
+            ("x |> (f)", "(|> x (bare (paren f)))"),
+        ],
+    );
+}
+
+#[test]
+fn topics_need_a_pipe() {
+    check_all(
+        expr,
+        &[
+            (
+                "$ + 1",
+                "(+ $ 1)\nerror 0..1: `$` is the value piped by `|>`, so it goes only on a `|>`'s right side",
+            ),
+            (
+                "x |> 1 + 2",
+                "(|> x (+ 1 2))\nerror 5..10: the right side of `|>` uses no `$`: write `$` where the value goes, or a function to call with it",
+            ),
+        ],
+    );
+}

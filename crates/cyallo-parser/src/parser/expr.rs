@@ -5,7 +5,9 @@ use cyallo_lexer::{Span, TokenKind};
 
 use super::prec::{Infix, Prec, infix};
 use super::{AMPERSAND_LEN, Parser, Restrictions};
-use crate::ast::{AllocKind, BinaryOp, BinaryTerm, ExprId, ExprKind, RangeKind, UnaryOp};
+use crate::ast::{
+    AllocKind, BinaryOp, BinaryTerm, ExprId, ExprKind, PipeStage, RangeKind, UnaryOp,
+};
 use crate::error::{Delimiter, Edit, Expected, Fix, ParseError, Qualifier};
 
 /// Base of a tuple index such as `x.12`.
@@ -49,6 +51,7 @@ impl Parser<'_> {
             }
             lhs = match op {
                 Infix::Binary(_) => self.binary_run(lhs, start, prec, r),
+                Infix::Pipe => self.pipe_run(lhs, start, r),
                 Infix::Assign(op) => {
                     self.bump();
                     let value = self.assigned_value(r);
@@ -123,6 +126,42 @@ impl Parser<'_> {
         let rest = self.ast.list_finish(terms);
         let span = self.span_from(start);
         self.ast.alloc_expr(ExprKind::Binary { first, rest }, span)
+    }
+
+    /// Every `|> rhs` after `first`, which started at `start`, as one node.
+    /// Called at the first `|>`. A right side must use `$`, or be a callee
+    /// to call with the value.
+    fn pipe_run(&mut self, first: ExprId, start: u32, r: Restrictions) -> ExprId {
+        let stages = self.ast.list_mark();
+        while self.at(TokenKind::PipeGt) {
+            let stage_start = self.start();
+            self.bump();
+            self.topics.push(0);
+            let rhs = self.expr_bp(Prec::Pipe.tighter(), r.without_let());
+            let used = self.topics.pop().unwrap_or(0);
+            // With no `$`, the right side is called with the value; one
+            // that can't be called is an error, and stays as written.
+            let bare = used == 0 && self.is_callee(rhs);
+            if used == 0 && !bare {
+                let span = self.ast.expr(rhs).span;
+                self.error(ParseError::PipeWithoutTopic { span });
+            }
+            let span = self.span_from(stage_start);
+            self.ast.list_push(PipeStage { rhs, bare, span });
+        }
+        let stages = self.ast.list_finish(stages);
+        let span = self.span_from(start);
+        self.ast.alloc_expr(ExprKind::Pipe { first, stages }, span)
+    }
+
+    /// True if `id` can be called with a piped value as it stands: a path,
+    /// `f.[T]`, a closure, or one of these in parentheses.
+    fn is_callee(&self, id: ExprId) -> bool {
+        match self.ast.expr(id).kind {
+            ExprKind::Path(_) | ExprKind::Specialize { .. } | ExprKind::Closure(_) => true,
+            ExprKind::Paren(inner) => self.is_callee(inner),
+            _ => false,
+        }
     }
 
     /// True if `id` is a `let`, or a `&&` run with one in it.
@@ -222,6 +261,7 @@ impl Parser<'_> {
             | T::OrOr
             | T::DotDot
             | T::DotDotEq
+            | T::Dollar
             | T::KwTrue
             | T::KwFalse
             | T::KwSelfValue

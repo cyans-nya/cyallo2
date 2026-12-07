@@ -1,5 +1,5 @@
 //! Operator precedence: Rust's table (S12 in `docs/syntax.md`), with `as?`
-//! binding like `as`.
+//! binding like `as`, and `|>` looser than all but assignment.
 
 use cyallo_lexer::TokenKind;
 
@@ -13,6 +13,8 @@ pub(crate) enum Prec {
     Lowest,
     /// `=` and compound assignment, right to left.
     Assign,
+    /// `|>`, left to right.
+    Pipe,
     /// `..` and `..=`, which do not chain.
     Range,
     /// `||`.
@@ -43,7 +45,8 @@ impl Prec {
     pub(crate) fn tighter(self) -> Self {
         match self {
             Self::Lowest => Self::Assign,
-            Self::Assign => Self::Range,
+            Self::Assign => Self::Pipe,
+            Self::Pipe => Self::Range,
             Self::Range => Self::Or,
             Self::Or => Self::And,
             Self::And => Self::Compare,
@@ -69,12 +72,14 @@ pub(crate) enum Infix {
     Range(RangeKind),
     /// A cast; its right side is a type.
     Cast(CastKind),
+    /// `|>`, the chain operator.
+    Pipe,
 }
 
 /// The infix meaning of `kind` and its level, or `None` if it is not an
 /// infix operator.
 pub(crate) fn infix(kind: TokenKind) -> Option<(Infix, Prec)> {
-    use Infix::{Assign, Binary, Cast, Range};
+    use Infix::{Assign, Binary, Cast, Pipe, Range};
     use TokenKind as T;
     let found = match kind {
         T::Star => (Binary(BinaryOp::Mul), Prec::Multiplicative),
@@ -95,6 +100,7 @@ pub(crate) fn infix(kind: TokenKind) -> Option<(Infix, Prec)> {
         T::Ge => (Binary(BinaryOp::Ge), Prec::Compare),
         T::AndAnd => (Binary(BinaryOp::And), Prec::And),
         T::OrOr => (Binary(BinaryOp::Or), Prec::Or),
+        T::PipeGt => (Pipe, Prec::Pipe),
         T::DotDot => (Range(RangeKind::HalfOpen), Prec::Range),
         T::DotDotEq => (Range(RangeKind::Inclusive), Prec::Range),
         T::Eq => (Assign(AssignOp::Assign), Prec::Assign),

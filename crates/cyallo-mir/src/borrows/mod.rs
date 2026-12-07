@@ -195,11 +195,12 @@ pub(super) fn place_name(program: &Program, body: &Body, place: &Place) -> Optio
     let mut text = match (local.kind, local.name) {
         (LocalKind::User | LocalKind::Arg, Some(LocalName::Ident(sym))) => program.name(sym),
         (LocalKind::Arg, Some(LocalName::SelfValue)) => "self".to_owned(),
+        (LocalKind::User, Some(LocalName::Generated(_))) => "$".to_owned(),
         (LocalKind::Arg, None)
             if place.local == LocalId(1) && matches!(body.owner, BodyOwner::Closure { .. }) =>
         {
             match steps.next() {
-                Some(Projection::Field(f)) => program.name(*f),
+                Some(Projection::Field(f)) => LocalName::shown(program.name(*f)),
                 _ => return None,
             }
         }

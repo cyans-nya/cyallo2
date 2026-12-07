@@ -80,6 +80,16 @@ pub enum ExprKind {
         /// The operators and their right operands, never empty.
         rest: List<BinaryTerm>,
     },
+    /// A chain of `|>`, applied left to right: `a |> f($) |> g` is `g(f(a))`.
+    /// One node however long it is, as a [`ExprKind::Binary`] run is.
+    Pipe {
+        /// The value piped first.
+        first: ExprId,
+        /// Each `|> rhs`, never empty.
+        stages: List<PipeStage>,
+    },
+    /// `$`: the value piped into the right side of the nearest `|>`.
+    Topic,
     /// `place = value` or a compound assignment such as `place += value`.
     Assign {
         /// `=` or the compound operator.
@@ -492,6 +502,18 @@ pub struct BinaryTerm {
     /// The right operand.
     pub operand: ExprId,
     /// From the operator to the operand.
+    pub span: Span,
+}
+
+/// One step of a [`ExprKind::Pipe`] chain: `|> rhs`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PipeStage {
+    /// The right side: an expression using `$`, or, if `bare`, a callee.
+    pub rhs: ExprId,
+    /// True if `rhs` uses no `$` and is called with the value: `x |> f`
+    /// is `f(x)`.
+    pub bare: bool,
+    /// From the `|>` to the right side.
     pub span: Span,
 }
 

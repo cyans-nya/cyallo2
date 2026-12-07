@@ -1,4 +1,4 @@
-//! The desugarings: `for`, `while`, `while let`, range literals and `?`.
+//! The desugarings: `for`, `while`, `while let`, range literals, `?` and `|>`.
 
 use crate::common::{check_all, expr, expr_marked, file};
 
@@ -260,5 +260,35 @@ fn if_let_and_let_chains_stay_as_they_are() {
                 "(if (chain (let (variant A a) p) (&& (let (variant B b) a)) (&& (> b 0))) (block b))",
             ),
         ],
+    );
+}
+
+#[test]
+fn pipes() {
+    check_all(
+        expr,
+        &[
+            ("x |> f($)", "(block (let <_1> = x) (call f <_1>))"),
+            (
+                "3 |> $ * 2 |> $ + 1",
+                "(block (let <_1> = 3) (let <_2> = (* <_1> 2)) (+ <_2> 1))",
+            ),
+            ("x |> f", "(block (let <_1> = x) (call f <_1>))"),
+            (
+                "a |> ($ |> $ * 2)",
+                "(block (let <_1> = a) (paren (block (let <_2> = <_1>) (* <_2> 2))))",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn pipes_carry_markers() {
+    check_all(
+        expr_marked,
+        &[(
+            "x |> f",
+            "(block#pipe (let#pipe <_1>#pipe = x) (call#pipe f <_1>#pipe))",
+        )],
     );
 }

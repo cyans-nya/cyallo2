@@ -28,7 +28,7 @@ use cyallo_lexer::{Span, Symbol};
 pub use expr::{
     AllocKind, AssignOp, BinaryOp, BinaryTerm, Capture, CaptureMode, CaptureTarget, CastKind,
     Closure, ClosureKind, ClosureParam, Expr, ExprKind, FieldInit, IfArm, LiteralRest, MatchArm,
-    Safety, UnaryOp,
+    PipeStage, Safety, UnaryOp,
 };
 pub use height::DEFAULT_MAX_HEIGHT;
 use height::Heights;
@@ -322,6 +322,7 @@ pub struct Ast {
     world_entries: Vec<WorldEntry>,
     arms: Vec<MatchArm>,
     binary_terms: Vec<BinaryTerm>,
+    pipe_stages: Vec<PipeStage>,
     if_arms: Vec<IfArm>,
     captures: Vec<Capture>,
     params: Vec<ClosureParam>,
@@ -357,6 +358,7 @@ struct Scratch {
     world_entries: Vec<WorldEntry>,
     arms: Vec<MatchArm>,
     binary_terms: Vec<BinaryTerm>,
+    pipe_stages: Vec<PipeStage>,
     if_arms: Vec<IfArm>,
     captures: Vec<Capture>,
     params: Vec<ClosureParam>,
@@ -572,6 +574,7 @@ list_item!(Lifetime, lifetimes);
 list_item!(WorldEntry, world_entries);
 list_item!(MatchArm, arms);
 list_item!(BinaryTerm, binary_terms);
+list_item!(PipeStage, pipe_stages);
 list_item!(IfArm, if_arms);
 list_item!(Capture, captures);
 list_item!(ClosureParam, params);

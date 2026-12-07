@@ -122,6 +122,8 @@ const PIECES: &[&str] = &[
     "?",
     "x?.y?",
     "$",
+    "|>",
+    "x |> f($)",
     "\"open",
 ];
 
@@ -224,9 +226,9 @@ fn check_diagnostics(errors: &[cyallo_hir::LowerError], len: u32) {
 
 /// True if a printed AST may contain a desugared construct. Range patterns
 /// and `..base` print like range literals and are skipped too, which only
-/// loses coverage.
+/// loses coverage. A `$` outside a pipe lowers to an error node.
 fn may_desugar(printed: &str) -> bool {
-    ["(for", "(while", "(..", "(..=", "(?"]
+    ["(for", "(while", "(..", "(..=", "(?", "(|>", "$"]
         .iter()
         .any(|head| printed.contains(head))
 }

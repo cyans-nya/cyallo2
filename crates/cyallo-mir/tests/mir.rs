@@ -565,3 +565,24 @@ fn a_drop_stays_only_where_there_is_something_to_destroy() {
     let text = body(source, "plain");
     assert!(!text.contains("drop("), "{text}");
 }
+
+#[test]
+fn a_piped_value_moves_as_a_local_does() {
+    let errors = mir_errors(
+        "use core::vec::Vec;
+         fn pair(a: Vec(i32), b: Vec(i32)) {}
+         proc f(v: Vec(i32)) { v |> pair($, $) }",
+    );
+    assert_eq!(errors, ["`pair($, $)`: `$` is used after it was moved"]);
+    // A closure in the stage captures it.
+    assert_eq!(
+        body(
+            "proc f() -> i64 { let g = 3 |> fn |v: i64| v + $; g(1) }",
+            "f"
+        )
+        .lines()
+        .find(|l| l.contains("closure#0"))
+        .map(str::trim),
+        Some("_1 = f::{closure#0} [<_1>: copy _2];")
+    );
+}

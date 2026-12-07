@@ -235,6 +235,20 @@ impl<'a> Printer<'a> {
                 self.close();
             }
             ExprKind::Try(inner) => self.node_expr("?", &[inner]),
+            ExprKind::Pipe { first, stages } => {
+                self.open("|>");
+                self.exprs(&[first]);
+                for stage in ast.list(stages) {
+                    if stage.bare {
+                        self.sep();
+                        self.node_expr("bare", &[stage.rhs]);
+                    } else {
+                        self.exprs(&[stage.rhs]);
+                    }
+                }
+                self.close();
+            }
+            ExprKind::Topic => self.out.push('$'),
             ExprKind::Call { callee, args } => {
                 self.open("call");
                 self.exprs(&[callee]);

@@ -227,6 +227,17 @@ impl<'a> Converter<'a> {
                 .child("value", self.expr(value))
                 .child("ty", self.ty(ty)),
             ExprKind::Try(inner) => n("Try").child("inner", self.expr(inner)),
+            ExprKind::Pipe { first, stages } => {
+                n("Pipe").child("first", self.expr(first)).children(
+                    "stages",
+                    self.ast.list(stages).iter().map(|s| {
+                        Node::new("PipeStage", s.span)
+                            .debug("bare", s.bare)
+                            .child("rhs", self.expr(s.rhs))
+                    }),
+                )
+            }
+            ExprKind::Topic => n("Topic"),
             ExprKind::Call { callee, args } => n("Call")
                 .child("callee", self.expr(callee))
                 .children("args", self.exprs(self.ast.list(args))),

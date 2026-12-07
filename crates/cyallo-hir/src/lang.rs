@@ -115,6 +115,8 @@ pub enum Desugaring {
     RangeLiteral,
     /// The `?` operator, `expr?`.
     QuestionMark,
+    /// The chain operator, `a |> f($)`.
+    Pipe,
 }
 
 impl Desugaring {
@@ -126,6 +128,7 @@ impl Desugaring {
             Self::WhileLet => "while-let",
             Self::RangeLiteral => "range",
             Self::QuestionMark => "question-mark",
+            Self::Pipe => "pipe",
         }
     }
 }

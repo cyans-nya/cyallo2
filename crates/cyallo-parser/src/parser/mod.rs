@@ -130,6 +130,10 @@ pub(crate) struct Parser<'a> {
     native_item: bool,
     /// The height limit of the tree, for the message when it is passed.
     max_tree_height: u32,
+    /// One count for each `|>` whose right side is being read, innermost
+    /// last: how many `$`s it has used. Empty outside every right side,
+    /// where `$` is an error.
+    topics: Vec<u32>,
     /// Token position of the last diagnostic, to drop cascades at one token.
     last_error_at: Option<usize>,
     /// The tree being built.
@@ -184,6 +188,7 @@ impl<'a> Parser<'a> {
             in_cast_type: false,
             native_item: false,
             max_tree_height: options.max_tree_height,
+            topics: Vec::new(),
             ast,
             diagnostics: Vec::new(),
         }

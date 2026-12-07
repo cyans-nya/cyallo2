@@ -164,6 +164,25 @@ pub enum LocalName {
     SelfValue,
 }
 
+impl LocalName {
+    /// The closure field that keeps a captured generated binding `<_n>`:
+    /// a name no user can write. Only `|>`'s `$` lets code in a closure
+    /// read one.
+    pub fn generated_field(n: u32) -> String {
+        format!("<_{n}>")
+    }
+
+    /// How a diagnostic names the variable, or the closure field, spelled
+    /// `text`: a generated binding is `$`, the only one user code reaches.
+    pub fn shown(text: String) -> String {
+        if text.starts_with("<_") {
+            "$".to_owned()
+        } else {
+            text
+        }
+    }
+}
+
 /// One local.
 #[derive(Clone, Debug)]
 pub struct LocalDecl {
