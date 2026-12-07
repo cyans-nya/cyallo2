@@ -25,14 +25,14 @@ cyallo-parser = { path = "crates/cyallo-parser" }
 cyallo-run = { path = "crates/cyallo-run" }
 dashu-int = "0.6.3"
 proptest = "1.12.0"
-rustc-hash = "2.1.3"
+rustc-hash = "2.1.4"
 
 [[bin]]
 name = "cyallo"
 path = "src/main.rs"
 
 [dependencies]
-clap = { version = "4.6.9", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 cyallo-air.workspace = true
 cyallo-eval.workspace = true
 cyallo-highlight.workspace = true
@@ -44,7 +44,7 @@ cyallo-manifest.workspace = true
 cyallo-mir.workspace = true
 cyallo-run.workspace = true
 mimalloc = "0.1.52"
-oxc_diagnostics = "0.160.0"
+oxc_diagnostics = "0.162.0"
 
 [dev-dependencies]
 proptest.workspace = true

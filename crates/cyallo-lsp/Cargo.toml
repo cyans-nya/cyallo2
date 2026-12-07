@@ -13,7 +13,7 @@ cyallo-manifest.workspace = true
 cyallo-parser.workspace = true
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 
 [dev-dependencies]
 proptest.workspace = true
