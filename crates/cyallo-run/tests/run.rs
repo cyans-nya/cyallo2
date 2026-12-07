@@ -351,6 +351,20 @@ fn the_playground_s_runnable_examples_run() {
     }
 }
 
+#[test]
+fn the_primes_example_has_both_methods_agree() {
+    let out = printed(include_str!(
+        "../../../playground/web/src/lib/examples/primes.ya"
+    ));
+    assert!(
+        out.contains("2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 "),
+        "{out}"
+    );
+    assert!(out.contains("By trial division: 303\n"), "{out}");
+    assert!(out.contains("By sieve:          303\n"), "{out}");
+    assert!(out.contains("The two agree."), "{out}");
+}
+
 /// One program for each stage that keeps problems of its own. Each has a
 /// `main` that would run if its stage's list were not read.
 #[test]

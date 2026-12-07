@@ -1,4 +1,4 @@
-// Prime numbers, two ways. Press Run to see them.
+// Prime numbers, two ways. Press Run to see them agree.
 
 /// Trial division: try every divisor up to the square root.
 fn is_prime(n: u64) -> bool {
@@ -6,7 +6,8 @@ fn is_prime(n: u64) -> bool {
         return false;
     }
     let mut d: u64 = 2;
-    while d * d <= n {
+    // `d <= n / d` is `d * d <= n` without the overflow for a large `n`.
+    while d <= n / d {
         if n % d == 0 {
             return false;
         }
@@ -16,13 +17,12 @@ fn is_prime(n: u64) -> bool {
 }
 
 /// The sieve of Eratosthenes: cross out every multiple of each prime.
-proc sieve(const N: usize) {
+/// Gives how many primes there are below `N`.
+fn sieve(const N: usize) -> usize {
     let mut composite: [N]bool = [false; N];
     let mut count: usize = 0;
     for n in 2..N {
         if !composite[n] {
-            debug::print(&n);
-            debug::print(" ");
             count += 1;
             let mut multiple = n * n;
             while multiple < N {
@@ -31,21 +31,35 @@ proc sieve(const N: usize) {
             }
         }
     }
-    debug::print("\n");
-    debug::print(&count);
-    debug::print(" primes below ");
-    debug::println(&N);
+    count
 }
 
 proc main() {
     const N: usize = 2000;
-    debug::println("By trial division:");
-    for n in 2..=N as u64 {
+
+    debug::println("The primes below 60:");
+    for n in 2..60 as u64 {
         if is_prime(n) {
             debug::print(&n);
             debug::print(" ");
         }
     }
-    debug::println("\n\nBy sieve:");
-    sieve(N);
+
+    let mut by_division: usize = 0;
+    for n in 2..N as u64 {
+        if is_prime(n) {
+            by_division += 1;
+        }
+    }
+    let by_sieve = sieve(N);
+
+    debug::print("\n\nBy trial division: ");
+    debug::println(&by_division);
+    debug::print("By sieve:          ");
+    debug::println(&by_sieve);
+    if by_division == by_sieve {
+        debug::println("The two agree.");
+    } else {
+        debug::println("They disagree!");
+    }
 }
