@@ -101,11 +101,11 @@ impl Evaluate for Evaluator {
                 // A type AIR has, with markers given up: one with no
                 // parameters to put in.
                 TypeWord::Handle(template) => Evaluated::Built { template, given_up },
-                TypeWord::Built(at) => read::template(&memory, at)
-                    .map_or(Evaluated::Cannot, |template| Evaluated::Built {
-                        template,
-                        given_up,
-                    }),
+                TypeWord::Built(at) => {
+                    read::template(&memory, at).map_or(Evaluated::Cannot, |template| {
+                        Evaluated::Built { template, given_up }
+                    })
+                }
             };
         }
         read::value(types, &ty, &registers, &memory, indirect)

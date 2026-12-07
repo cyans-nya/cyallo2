@@ -3,9 +3,9 @@
 //! take or give one, as `core::marker::without` (Q34.4).
 
 use cyallo_air::AnalysisRef;
+use cyallo_air::lang::LangItems;
 use cyallo_air::res::{Local, Res};
 use cyallo_air::resolve::Resolution;
-use cyallo_air::lang::LangItems;
 use cyallo_air::types::{Expansion, GivenUp, TyArg, TyId, TyKind, TypeTable, Written, children};
 use cyallo_bytecode::lower::type_value::{
     DESCRIPTION_HEADER, TYPE_EQ, TypeWord, decode, given_up, with_given_up,

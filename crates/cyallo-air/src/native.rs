@@ -18,7 +18,11 @@ use crate::program::{FileId, Program, to_index};
 const NATIVE: [&str; 2] = ["cyallo", "runtime"];
 
 /// True if `attr` is `#[cyallo::runtime]` or `#[cyallo::runtime(..)]`.
-fn is_runtime_attr(hir: &cyallo_hir::Hir, attr: &cyallo_hir::hir::Attribute, program: &Program) -> bool {
+fn is_runtime_attr(
+    hir: &cyallo_hir::Hir,
+    attr: &cyallo_hir::hir::Attribute,
+    program: &Program,
+) -> bool {
     let segments = hir.list(attr.path.segments);
     segments.len() == NATIVE.len()
         && segments.iter().zip(NATIVE).all(|(segment, word)| {

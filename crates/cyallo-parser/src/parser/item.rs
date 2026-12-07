@@ -304,8 +304,7 @@ impl Parser<'_> {
                     .get(segment.span.start as usize..segment.span.end as usize)
                     == Some(word)
             };
-            matches!(segments, [a, b] if is(a, b"cyallo") && is(b, b"runtime"))
-                .then_some(attr.span)
+            matches!(segments, [a, b] if is(a, b"cyallo") && is(b, b"runtime")).then_some(attr.span)
         })
     }
 
