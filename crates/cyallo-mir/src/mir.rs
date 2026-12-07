@@ -101,6 +101,9 @@ pub struct Body {
     /// What inlining it would cost, worked out once its drops are
     /// elaborated; not inlined until then.
     pub inline: crate::inline::InlineInfo,
+    /// The locals live at each point, worked out with `inline`; empty
+    /// until then.
+    pub live_in: crate::liveness::LiveIn,
 }
 
 impl Body {

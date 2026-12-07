@@ -281,6 +281,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             blocks: Vec::new(),
             feedback_slots: 0,
             inline: Default::default(),
+            live_in: Vec::new(),
         };
         // Held in place, so closures built meanwhile come after it.
         mir.bodies.push(body.clone());

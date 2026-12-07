@@ -116,10 +116,44 @@ pub(super) fn lower_instance(
         .traces
         .registers
         .extend(std::mem::take(&mut lowerer.inline_traces));
+    // The registers each point must keep, from the locals live there; and
+    // every local's registers.
+    let regs_of = |local: usize| -> Option<(u32, u32)> {
+        frame
+            .locals
+            .iter()
+            .find(|l| l.local as usize == local)
+            .map(|l| (l.first, l.count))
+    };
+    let live_in = &body.live_in;
+    let needs = |at: MirLocation| -> Vec<u32> {
+        let live = live_in
+            .get(at.block as usize)
+            .and_then(|b| b.get(at.statement as usize));
+        let mut out = Vec::new();
+        for local in live.into_iter().flatten() {
+            if let Some((first, count)) = regs_of(local.index()) {
+                out.extend(first..first + count);
+            }
+        }
+        out
+    };
+    // An address a result or parameter is passed by is no value to lose.
+    let all: Vec<u32> = frame
+        .locals
+        .iter()
+        .filter(|l| matches!(lowerer.homes[l.local as usize], Home::Regs(_)))
+        .flat_map(|l| l.first..l.first + l.count)
+        .collect();
+    let known = !live_in.is_empty() && std::env::var_os("CYALLO_KEEP_LOCALS").is_none();
+    let poison = known && std::env::var_os("CYALLO_POISON_LOCALS").is_some();
     lowerer.asm.optimize(crate::peephole::Limits {
         registers: lowerer.region + lowerer.region_size,
         returns: frame.returns,
         temps_from: frame.registers,
+        needs: known.then_some(&needs),
+        locals: &all,
+        poison,
     });
     let code = lowerer
         .asm

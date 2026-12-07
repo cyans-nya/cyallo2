@@ -1175,6 +1175,13 @@ fn instructions(source: &str, name: &str) -> usize {
 
 #[test]
 fn lowering_stays_compact() {
+    // The test modes of `docs/proposal_dead_locals.md` change the counts.
+    if ["CYALLO_KEEP_LOCALS", "CYALLO_POISON_LOCALS"]
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
+    {
+        return;
+    }
     let count = |source, name| instructions(source, name);
     let fib = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }";
     let sum = "fn sum(n: i64) -> i64 {

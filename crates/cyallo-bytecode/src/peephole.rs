@@ -27,18 +27,47 @@
 //! marks and labels move with what is kept.
 
 use crate::encode::{Arg, Assembler, Label};
+use crate::module::MirLocation;
 use crate::op::Op;
 
 /// What the optimizer needs to know of the function.
-#[derive(Clone, Copy, Debug)]
-pub struct Limits {
+#[derive(Clone, Copy)]
+pub struct Limits<'a> {
     /// How many registers the frame has.
     pub registers: u32,
     /// How many registers `br.ret` gives back, from register 0.
     pub returns: u32,
-    /// The first register that holds no local: what may be dropped.
+    /// The first register that holds no local: what may be dropped, when
+    /// `needs` is not given.
     pub temps_from: u32,
+    /// The registers whose locals are live at a MIR location. Given, a
+    /// write to the register of a local that is dead at every resume point
+    /// after it may go (`docs/proposal_dead_locals.md`); not given, only a
+    /// write to a temporary may.
+    pub needs: Option<&'a dyn Fn(MirLocation) -> Vec<u32>>,
+    /// The registers that hold locals.
+    pub locals: &'a [u32],
+    /// Test mode: before each resume point, the registers of the locals
+    /// not live there are filled with a pattern, to show a read of one.
+    pub poison: bool,
 }
+
+/// True if an instruction is a resume point: a call, a loop's back edge, or
+/// a write or count change that must not happen twice.
+fn is_resume(op: Op) -> bool {
+    let name = op.mnemonic();
+    name.starts_with("br.call")
+        || name == "br.loop"
+        || name.starts_with("mem.store")
+        || name == "mem.copy"
+        || name == "mem.fill"
+        || name.starts_with("heap.")
+        || name.starts_with("rc.")
+        || name.starts_with("int.")
+}
+
+/// What poison fills a dead local's register with.
+pub const POISON: i64 = 0x5EAD_BEEF;
 
 /// What an instruction does to registers.
 #[derive(Default)]
@@ -164,7 +193,7 @@ fn ends_flow(op: Op) -> bool {
 
 impl Assembler {
     /// Cleans up the instructions so far; see the module.
-    pub fn optimize(&mut self, limits: Limits) {
+    pub fn optimize(&mut self, limits: Limits<'_>) {
         for _ in 0..16 {
             let mut changed = self.propagate_copies(limits);
             changed |= self.thread_jumps();
@@ -174,6 +203,7 @@ impl Assembler {
                 break;
             }
         }
+        self.poison(limits);
     }
 
     /// The instruction a label is bound to, if it is bound to one.
@@ -234,7 +264,7 @@ impl Assembler {
         is
     }
 
-    fn propagate_copies(&mut self, limits: Limits) -> bool {
+    fn propagate_copies(&mut self, limits: Limits<'_>) -> bool {
         let targets = self.jump_targets();
         let mut facts: Vec<(u32, u32)> = Vec::new();
         let mut changed = false;
@@ -244,6 +274,16 @@ impl Assembler {
             }
             let op = self.insns[i].op;
             let fx = effect(op, &self.insns[i].args, limits.returns);
+            // From a resume point on, only a live local's register may be
+            // read in another's place: a dead one may hold anything, and a
+            // temporary can't be rebuilt for a local.
+            if let (Some(needs), Some(at)) = (limits.needs, self.insns[i].location)
+                && is_resume(op)
+            {
+                let live = needs(at);
+                let local = |r: &u32| limits.locals.contains(r);
+                facts.retain(|(d, s)| live.contains(s) || (!local(d) && !local(s)));
+            }
             for &u in &fx.uses {
                 if let Arg::Reg(r) = self.insns[i].args[u]
                     && let Some(&(_, src)) = facts.iter().find(|&&(d, _)| d == r)
@@ -278,7 +318,7 @@ impl Assembler {
 
     /// Threads one edge into a run of moves and a `br.case` whose value
     /// the edge's path knows. Gives true if it did.
-    fn fold_switches(&mut self, limits: Limits) -> bool {
+    fn fold_switches(&mut self, limits: Limits<'_>) -> bool {
         let targets = self.jump_targets();
         let n = self.insns.len();
         let mut consts: Vec<(u32, u64)> = Vec::new();
@@ -422,9 +462,15 @@ impl Assembler {
     /// Puts `seq` in front of the instruction at `at`; a label there goes
     /// on to the instruction, and a mark there to `seq`.
     fn insert_at(&mut self, at: usize, seq: Vec<crate::encode::Pending>) {
+        self.insert_with(at, seq, false);
+    }
+
+    /// As [`Self::insert_at`], but with `entered`, a label there goes on
+    /// to `seq` itself: a jump to the instruction runs `seq` first.
+    fn insert_with(&mut self, at: usize, seq: Vec<crate::encode::Pending>, entered: bool) {
         let by = seq.len();
         for slot in self.labels.iter_mut().flatten() {
-            if *slot >= at {
+            if *slot > at || (*slot == at && !entered) {
                 *slot += by;
             }
         }
@@ -490,7 +536,7 @@ impl Assembler {
 
     /// Drops what is unreachable, jumps to the next instruction, and
     /// pure definitions nothing reads.
-    fn drop_dead(&mut self, limits: Limits) -> bool {
+    fn drop_dead(&mut self, limits: Limits<'_>) -> bool {
         let n = self.insns.len();
         if n == 0 {
             return false;
@@ -529,6 +575,7 @@ impl Assembler {
         let mut live_in: Vec<Vec<u64>> = vec![vec![0; words]; n];
         let mut live_out: Vec<Vec<u64>> = vec![vec![0; words]; n];
         let succs: Vec<Vec<usize>> = (0..n).map(|i| self.successors(i)).collect();
+        let needed = self.needed(limits);
         loop {
             let mut changed = false;
             for i in (0..n).rev() {
@@ -560,6 +607,9 @@ impl Assembler {
                 if fx.uses_all {
                     (0..regs).for_each(|r| set(&mut inn, r));
                 }
+                for &r in &needed[i] {
+                    set(&mut inn, r);
+                }
                 if out != live_out[i] || inn != live_in[i] {
                     live_out[i] = out;
                     live_in[i] = inn;
@@ -578,7 +628,8 @@ impl Assembler {
             let insn = &self.insns[i];
             let dead_def = fxs[i].pure
                 && matches!(fxs[i].def.map(|d| insn.args[d]), Some(Arg::Reg(d))
-                    if d >= limits.temps_from && !get(&live_out[i], d));
+                    if (limits.needs.is_some() || d >= limits.temps_from)
+                        && !get(&live_out[i], d));
             let self_move = insn.op == Op::MoveReg
                 && matches!(insn.args[..], [Arg::Reg(a), Arg::Reg(b)] if a == b);
             let to_next = insn.op == Op::Br
@@ -592,6 +643,49 @@ impl Assembler {
         }
         self.remove(&keep);
         true
+    }
+
+    /// The registers each instruction needs intact as a resume point.
+    fn needed(&self, limits: Limits<'_>) -> Vec<Vec<u32>> {
+        self.insns
+            .iter()
+            .map(|p| match (limits.needs, p.location) {
+                (Some(needs), Some(at)) if is_resume(p.op) => needs(at),
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
+    /// Fills the registers of the locals dead at each resume point with
+    /// [`POISON`], if the limits ask.
+    fn poison(&mut self, limits: Limits<'_>) {
+        if !limits.poison {
+            return;
+        }
+        let needed = self.needed(limits);
+        let mut i = self.insns.len();
+        while i > 0 {
+            i -= 1;
+            if needed[i].is_empty() && !is_resume(self.insns[i].op) {
+                continue;
+            }
+            if self.insns[i].location.is_none() || !is_resume(self.insns[i].op) {
+                continue;
+            }
+            let seq: Vec<_> = limits
+                .locals
+                .iter()
+                .filter(|r| !needed[i].contains(r))
+                .map(|&r| crate::encode::Pending {
+                    op: Op::MoveImm,
+                    args: vec![Arg::Reg(r), Arg::Imm(POISON)],
+                    location: self.insns[i].location,
+                })
+                .collect();
+            if !seq.is_empty() {
+                self.insert_with(i, seq, true);
+            }
+        }
     }
 
     /// Removes the instructions `keep` is false for; labels and marks go
@@ -627,10 +721,13 @@ impl Assembler {
 mod tests {
     use super::*;
 
-    const LIMITS: Limits = Limits {
+    const LIMITS: Limits<'static> = Limits {
         registers: 20,
         returns: 1,
         temps_from: 15,
+        needs: None,
+        locals: &[],
+        poison: false,
     };
 
     fn ops(a: &Assembler) -> Vec<Op> {
@@ -734,5 +831,61 @@ mod tests {
         a.emit(Op::BrRet, &[]);
         a.optimize(LIMITS);
         assert!(!ops(&a).contains(&Op::BrCase), "{:?}", ops(&a));
+    }
+
+    /// Locals `r3`..`r5`, of which `live` are live everywhere.
+    fn with_live(a: &mut Assembler, live: &[u32], poison: bool) {
+        let needs = |_: MirLocation| live.to_vec();
+        a.optimize(Limits {
+            needs: Some(&needs),
+            locals: &[3, 4, 5],
+            poison,
+            ..LIMITS
+        });
+    }
+
+    const HERE: MirLocation = MirLocation {
+        block: 0,
+        statement: 0,
+    };
+
+    #[test]
+    fn a_write_to_a_dead_local_goes_and_a_live_one_stays_to_a_resume_point() {
+        let mut a = Assembler::new();
+        a.at(HERE);
+        a.emit(Op::MoveImm, &[Arg::Reg(3), Arg::Imm(1)]);
+        a.emit(Op::MoveImm, &[Arg::Reg(4), Arg::Imm(2)]);
+        a.emit(Op::MemStoreI64, &[Arg::Reg(14), Arg::Imm(0), Arg::Reg(15)]);
+        a.emit(Op::BrRet, &[]);
+        with_live(&mut a, &[4], false);
+        assert_eq!(ops(&a), [Op::MoveImm, Op::MemStoreI64, Op::BrRet]);
+        assert_eq!(a.insns[0].args[0], Arg::Reg(4));
+    }
+
+    #[test]
+    fn a_dead_local_is_not_read_for_a_live_one_past_a_resume_point() {
+        let mut a = Assembler::new();
+        a.at(HERE);
+        a.emit(Op::MoveReg, &[Arg::Reg(4), Arg::Reg(3)]);
+        a.emit(Op::MemStoreI64, &[Arg::Reg(14), Arg::Imm(0), Arg::Reg(4)]);
+        a.emit(Op::BrRet, &[]);
+        with_live(&mut a, &[4], false);
+        assert_eq!(a.insns[1].args[2], Arg::Reg(4));
+    }
+
+    #[test]
+    fn poison_fills_the_dead_locals_before_a_resume_point() {
+        let mut a = Assembler::new();
+        a.at(HERE);
+        a.emit(Op::MemStoreI64, &[Arg::Reg(14), Arg::Imm(0), Arg::Reg(15)]);
+        a.emit(Op::BrRet, &[]);
+        with_live(&mut a, &[4], true);
+        let filled: Vec<Arg> = a
+            .insns
+            .iter()
+            .filter(|p| p.args.last() == Some(&Arg::Imm(POISON)))
+            .map(|p| p.args[0])
+            .collect();
+        assert_eq!(filled, [Arg::Reg(3), Arg::Reg(5)]);
     }
 }

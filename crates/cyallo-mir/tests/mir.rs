@@ -443,3 +443,45 @@ fn a_match_reads_each_tag_once_and_tests_nothing_last() {
     let text = body(source, "guarded");
     assert_eq!(tag_reads(&text), 2, "{text}");
 }
+
+/// The live sets of the body named `name`, point by point, as indices.
+fn live_sets(source: &str, name: &str) -> Vec<Vec<u32>> {
+    let (program, _, mir) = load(source);
+    let file = common::main_file(&program);
+    let (_, found) = mir
+        .bodies_in(file)
+        .find(|&(id, _)| cyallo_mir::print::body_name(&program, &mir, id) == name)
+        .unwrap_or_else(|| panic!("no body `{name}`"));
+    found
+        .live_in
+        .iter()
+        .flatten()
+        .map(|set| set.iter().map(|l| l.0).collect())
+        .collect()
+}
+
+#[test]
+fn a_local_is_live_until_its_last_read() {
+    let sets = live_sets(
+        "fn f(a: i64, b: i64) -> i64 { let x = a + 1; let y = x + b; y }",
+        "f",
+    );
+    let (first, last) = (&sets[0], sets.last().expect("a point"));
+    assert!(first.contains(&1) && first.contains(&2), "{sets:?}");
+    // At the return only the result is left.
+    assert_eq!(last, &[0], "{sets:?}");
+}
+
+#[test]
+fn a_point_keeps_the_local_it_sets_when_read_after() {
+    // `_2` is `x`, set at the first point that has it and read later.
+    let sets = live_sets("fn f(a: i64) -> i64 { let x = a; x + 1 }", "f");
+    let first = sets.iter().position(|s| s.contains(&2)).expect("`x`");
+    assert!(sets[first].contains(&1), "{sets:?}");
+}
+
+#[test]
+fn a_local_whose_address_is_taken_is_always_live() {
+    let sets = live_sets("fn f(a: i64) -> i64 { let x = a; let r = &x; *r }", "f");
+    assert!(sets.iter().all(|s| s.contains(&2)), "{sets:?}");
+}
