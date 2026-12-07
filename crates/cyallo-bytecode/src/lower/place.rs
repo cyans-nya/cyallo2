@@ -765,13 +765,7 @@ impl<'a> BodyLowerer<'_, 'a> {
 
     /// Writes `value` to every element of the array type `ty` at
     /// `ptr + offset`: once, then copied along (`mem.fill`).
-    fn fill(
-        &mut self,
-        ptr: u32,
-        offset: i64,
-        ty: &CTy,
-        value: &Operand,
-    ) -> Result<(), Unlowered> {
+    fn fill(&mut self, ptr: u32, offset: i64, ty: &CTy, value: &Operand) -> Result<(), Unlowered> {
         let array = self.types.array(ty).map_err(Unlowered::Type)?;
         self.write_operand(ptr, offset, &array.elem, value)?;
         if array.len > 1 && array.stride > 0 {
