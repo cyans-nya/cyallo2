@@ -462,6 +462,16 @@ impl<'a> BodyLowerer<'_, 'a> {
     }
 }
 
+/// True if a block's statements emit nothing: storage markers only.
+fn only_markers(block: &cyallo_mir::mir::BlockData) -> bool {
+    block.statements.iter().all(|s| {
+        matches!(
+            s.kind,
+            StatementKind::StorageLive(_) | StatementKind::StorageDead(_)
+        )
+    })
+}
+
 impl BodyLowerer<'_, '_> {
     fn block(&mut self, block: BlockId) -> Result<(), Failure> {
         self.asm.bind(self.labels[block.index()]);
@@ -819,11 +829,46 @@ impl BodyLowerer<'_, '_> {
         }
     }
 
+    /// Where an edge to `target` really ends up, past blocks that only
+    /// go on. An edge that closes a loop is left as it is, so that it
+    /// charges the budget.
+    fn thread(&self, from: BlockId, mut target: BlockId) -> BlockId {
+        if self.back_edges.contains(&(from.0, target.0)) {
+            return target;
+        }
+        for _ in 0..8 {
+            let data = self.body.block(target);
+            match data.terminator.kind {
+                TerminatorKind::Goto(next)
+                    if only_markers(data)
+                        && next != target
+                        && !self.back_edges.contains(&(target.0, next.0)) =>
+                {
+                    target = next;
+                }
+                _ => break,
+            }
+        }
+        target
+    }
+
     /// Goes on to `target`: nothing if it is next, `br.loop` if the edge
     /// closes a loop, `br` otherwise.
     fn goto(&mut self, from: BlockId, target: BlockId) {
+        let target = self.thread(from, target);
         if target.0 == from.0 + 1 {
             return;
+        }
+        // A block that only returns needn't be jumped to.
+        if !self.back_edges.contains(&(from.0, target.0))
+            && !matches!(self.homes[0], Home::Area(_))
+        {
+            let data = self.body.block(target);
+            if only_markers(data) && matches!(data.terminator.kind, TerminatorKind::Return)
+            {
+                self.asm.emit(Op::BrRet, &[]);
+                return;
+            }
         }
         // Only an edge that closes a loop charges the budget (Q39.9).
         let op = if self.back_edges.contains(&(from.0, target.0)) {

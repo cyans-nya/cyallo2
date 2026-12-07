@@ -1158,3 +1158,34 @@ fn br_call_rt_runs_what_the_host_provides() {
         Err(LoadError::NoRuntime(_))
     ));
 }
+
+/// How many instructions a function lowers to, for watching what the
+/// lowering emits; the text form is printed under `--nocapture`.
+fn instructions(source: &str, name: &str) -> usize {
+    let (_, lowered) = lowered(source);
+    let at = lowered
+        .module
+        .function(name)
+        .expect("the function is lowered");
+    let function = &lowered.module.functions[at as usize];
+    let text = cyallo_bytecode::disasm::function(&lowered.module, function);
+    println!("{text}");
+    text.lines().count()
+}
+
+#[test]
+fn lowering_stays_compact() {
+    let count = |source, name| instructions(source, name);
+    let fib = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }";
+    let sum = "fn sum(n: i64) -> i64 {
+                   let mut t: i64 = 0; let mut i: i64 = 0;
+                   while i < n { t = t + i; i = i + 1; }
+                   t
+               }";
+    let consts = "fn k(x: i64) -> i64 { x + 1 + 1 + (x * 2) }";
+    // Counted before: fib 21 (with a jump to each return), sum 13, k 9
+    // (with `1` loaded twice).
+    assert!(count(fib, "fib") <= 21);
+    assert!(count(sum, "sum") <= 13);
+    assert!(count(consts, "k") <= 8, "a constant already in a register is not loaded again");
+}

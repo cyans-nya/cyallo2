@@ -175,6 +175,11 @@ pub struct Assembler {
     location: Option<MirLocation>,
     /// The instructions [`Self::mark`] marked, by index.
     marks: Vec<usize>,
+    /// Registers known to hold a value since the last label, which
+    /// [`Self::load`] needn't load again.
+    known: Vec<(u32, u64)>,
+    /// Where each constant-pool entry is.
+    pool: std::collections::HashMap<u64, u32>,
 }
 
 impl Assembler {
@@ -194,6 +199,8 @@ impl Assembler {
         if let Some(slot) = self.labels.get_mut(label.0 as usize) {
             *slot = Some(self.insns.len());
         }
+        // Another path may arrive here with other values.
+        self.known.clear();
     }
 
     /// The MIR location the next instructions come from.
@@ -203,11 +210,28 @@ impl Assembler {
 
     /// Appends an instruction.
     pub fn emit(&mut self, op: Op, args: &[Arg]) {
+        self.forget(op, args);
         self.insns.push(Pending {
             op,
             args: args.to_vec(),
             location: self.location,
         });
+    }
+
+    /// Drops what [`Self::known`] holds that `op` may change: a compute
+    /// instruction writes only its first register, and anything else, as
+    /// a call or a copy of several registers, may write any.
+    fn forget(&mut self, op: Op, args: &[Arg]) {
+        let name = op.mnemonic();
+        let computes = (["math.", "cmp.", "bits."]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+            && args.iter().all(|a| matches!(a, Arg::Reg(_))))
+            || matches!(op, Op::MoveImm | Op::MoveConst);
+        match args.first() {
+            Some(&Arg::Reg(dst)) if computes => self.known.retain(|&(r, _)| r != dst),
+            _ => self.known.clear(),
+        }
     }
 
     /// Marks the last instruction emitted, so [`Code::marks`] gives the
@@ -218,14 +242,13 @@ impl Assembler {
 
     /// The constant-pool index of `bits`, added if new.
     pub fn constant(&mut self, bits: u64) -> u32 {
-        let index = match self.constants.iter().position(|&c| c == bits) {
-            Some(i) => i,
-            None => {
-                self.constants.push(bits);
-                self.constants.len() - 1
-            }
-        };
-        u32::try_from(index).unwrap_or(u32::MAX)
+        if let Some(&index) = self.pool.get(&bits) {
+            return index;
+        }
+        self.constants.push(bits);
+        let index = u32::try_from(self.constants.len() - 1).unwrap_or(u32::MAX);
+        self.pool.insert(bits, index);
+        index
     }
 
     /// A new switch table.
@@ -238,6 +261,9 @@ impl Assembler {
     /// Emits `dst = value`, as an immediate if it fits in 32 bits and from
     /// the constant pool otherwise.
     pub fn load(&mut self, dst: u32, bits: u64) {
+        if self.known.contains(&(dst, bits)) {
+            return;
+        }
         let value = bits as i64;
         if Width::for_value(value, true).is_some() {
             self.emit(Op::MoveImm, &[Arg::Reg(dst), Arg::Imm(value)]);
@@ -245,6 +271,8 @@ impl Assembler {
             let index = self.constant(bits);
             self.emit(Op::MoveConst, &[Arg::Reg(dst), Arg::Const(index)]);
         }
+        self.known.retain(|&(r, _)| r != dst);
+        self.known.push((dst, bits));
     }
 
     /// Lays the code out.
