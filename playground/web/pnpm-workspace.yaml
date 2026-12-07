@@ -8,4 +8,4 @@ catalog:
 overrides:
   vite@*: "catalog:"
 allowBuilds:
-  workerd: set this to true or false
+  workerd: true
