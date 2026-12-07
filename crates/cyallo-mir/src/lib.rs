@@ -31,6 +31,7 @@ pub mod inline;
 pub mod liveness;
 pub mod mir;
 pub mod moves;
+pub mod opt;
 pub mod print;
 mod ty;
 
