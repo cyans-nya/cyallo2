@@ -23,11 +23,11 @@ impl Utf8 {
     }
 
     /// Keeps `bytes` as text, if they are well-formed UTF-8.
-    #[native]
+    #[cyallo::runtime]
     pub fn from_bytes(bytes: Vec(u8)) -> Result(Self, EncodingError);
 
     /// A view of the text.
-    #[native]
+    #[cyallo::runtime]
     pub fn as_utf8(&self) -> &utf8;
 
     /// Its length in bytes.
@@ -47,11 +47,11 @@ impl Utf16 {
     }
 
     /// Keeps `units` as text, if they are well-formed UTF-16.
-    #[native]
+    #[cyallo::runtime]
     pub fn from_units(units: Vec(u16)) -> Result(Self, EncodingError);
 
     /// A view of the text.
-    #[native]
+    #[cyallo::runtime]
     pub fn as_utf16(&self) -> &utf16;
 
     /// Its length in 16-bit units.

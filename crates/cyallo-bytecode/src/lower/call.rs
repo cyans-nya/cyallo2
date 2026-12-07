@@ -165,7 +165,7 @@ impl BodyLowerer<'_, '_> {
         Ok(())
     }
 
-    /// A `#[native]` member, as instructions.
+    /// A `#[cyallo::runtime]` member, as instructions.
     fn native(
         &mut self,
         native: Native,

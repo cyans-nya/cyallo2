@@ -12,7 +12,7 @@
 //! - **another type**, which the call is an alias of: `Id(i32)` is `i32`
 //!   when `Id`'s body is `{ T }`, and `Wrap(i32)` is `A(i32)` when its body
 //!   is `{ A(T) }`. Only a body that creates a type makes a new one;
-//! - **nothing yet**, for a `#[native]` type such as `Vec(T)`, which the
+//! - **nothing yet**, for a `#[cyallo::runtime]` type such as `Vec(T)`, which the
 //!   runtime provides;
 //! - **a stop**, where the body branches on a generic parameter, or runs
 //!   code the value evaluator can't: the call stays as written. Two such
@@ -55,7 +55,7 @@ pub enum Expansion {
     },
     /// The call gives another type.
     Alias(TyId),
-    /// A `#[native]` type, which the runtime provides.
+    /// A `#[cyallo::runtime]` type, which the runtime provides.
     Native,
     /// The body branches on its parameters or runs code, so the call stays
     /// as written (Q26.1).

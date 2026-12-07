@@ -36,5 +36,5 @@ impl Write for Out {
 }
 
 /// Hands `text` to the host, which shows it (`br.call.rt`, Q43.2).
-#[native]
+#[cyallo::runtime]
 proc write(text: &utf8);

@@ -169,7 +169,7 @@ const TOKENS: &[&str] = &[
     "#![world(w)]",
     "const Item: type;",
     "#[a(",
-    "#[native(x)]",
+    "#[cyallo::runtime(x)]",
     "pub(crate)",
     "proc main()",
     "fn f(x: T) -> T",

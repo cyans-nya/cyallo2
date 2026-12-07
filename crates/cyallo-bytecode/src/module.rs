@@ -13,11 +13,11 @@ pub struct Module {
     /// them; a load reads them, and a store there traps (Q43.14).
     pub data: Box<[u8]>,
     /// The intrinsics `br.call.intr` names, by index: each the
-    /// path of a `#[native]` routine of `core`, which the VM looks up when
+    /// path of a `#[cyallo::runtime]` routine of `core`, which the VM looks up when
     /// it loads the module (Q43.2).
     pub intrinsics: Box<[Box<str>]>,
     /// The runtime routines `br.call.rt` names, by index: each the path
-    /// of a `#[native]` routine of another built-in component, such as
+    /// of a `#[cyallo::runtime]` routine of another built-in component, such as
     /// `debug::write`, which the host provides (Q43.2).
     pub runtime: Box<[Box<str>]>,
     /// The vtables `br.call.dyn` calls through, by the index a reference

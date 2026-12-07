@@ -19,44 +19,44 @@ pub const Int = record { priv repr: u64 };
 
 impl Add(Int) for Int {
     const Output = Int;
-    #[native]
+    #[cyallo::runtime]
     fn add(self, rhs: Int) -> Int;
 }
 
 impl Sub(Int) for Int {
     const Output = Int;
-    #[native]
+    #[cyallo::runtime]
     fn sub(self, rhs: Int) -> Int;
 }
 
 impl Mul(Int) for Int {
     const Output = Int;
-    #[native]
+    #[cyallo::runtime]
     fn mul(self, rhs: Int) -> Int;
 }
 
 impl Div(Int) for Int {
     const Output = Int;
     /// Rounds toward zero, as the fixed-width types do.
-    #[native]
+    #[cyallo::runtime]
     fn div(self, rhs: Int) -> Int;
 }
 
 impl Rem(Int) for Int {
     const Output = Int;
     /// Has the sign of `self`, as the fixed-width types' does.
-    #[native]
+    #[cyallo::runtime]
     fn rem(self, rhs: Int) -> Int;
 }
 
 impl Neg for Int {
     const Output = Int;
-    #[native]
+    #[cyallo::runtime]
     fn neg(self) -> Int;
 }
 
 impl PartialEq for Int {
-    #[native]
+    #[cyallo::runtime]
     fn eq(&self, other: &Self) -> bool;
 }
 
@@ -69,13 +69,13 @@ impl PartialOrd for Int {
 }
 
 impl Ord for Int {
-    #[native]
+    #[cyallo::runtime]
     fn cmp(&self, other: &Self) -> Ordering;
 }
 
 impl Drop for Int {
     /// Counts one owner fewer of the digits, freeing them once none is
     /// left.
-    #[native]
+    #[cyallo::runtime]
     proc drop(&mut self);
 }

@@ -7,12 +7,12 @@ use crate::option::Option;
 
 impl[T] weak gc T {
     /// The target, if it is still alive. During marking, this marks it.
-    #[native]
+    #[cyallo::runtime]
     pub proc upgrade(&self) -> Option(gc T);
 }
 
 impl[T] weak rc T {
     /// The target, if it is still alive, counting one more strong owner.
-    #[native]
+    #[cyallo::runtime]
     pub proc upgrade(&self) -> Option(rc T);
 }

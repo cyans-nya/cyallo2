@@ -98,7 +98,7 @@ pub struct Program {
     /// Problems found while loading.
     pub errors: Vec<AirError>,
     /// The built-in components, such as `core` and `debug`, with the name
-    /// each is known by: only they may declare `#[native]` routines, whose
+    /// each is known by: only they may declare `#[cyallo::runtime]` routines, whose
     /// paths start with that name. Marked by whoever loads them, never by
     /// the name a component is bound under, which a manifest chooses.
     builtins: Vec<(&'static str, ComponentId)>,

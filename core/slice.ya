@@ -11,7 +11,7 @@ use crate::range::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeTo
 
 impl[T] []T {
     /// How many items it holds.
-    #[native]
+    #[cyallo::runtime]
     pub fn len(&self) -> usize;
 
     /// True if it holds nothing.
@@ -61,41 +61,41 @@ impl['a, T] IntoIterator for &'a []T {
 /// `xs[start..end]`: the items from `start` up to `end`.
 impl[T] Index(Range(usize)) for []T {
     const Output = []T;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: Range(usize)) -> &[]T;
 }
 
 /// `xs[start..=last]`: the items from `start` up to and including `last`.
 impl[T] Index(RangeInclusive(usize)) for []T {
     const Output = []T;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeInclusive(usize)) -> &[]T;
 }
 
 /// `xs[start..]`: the items from `start` on.
 impl[T] Index(RangeFrom(usize)) for []T {
     const Output = []T;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeFrom(usize)) -> &[]T;
 }
 
 /// `xs[..end]`: the items up to `end`.
 impl[T] Index(RangeTo(usize)) for []T {
     const Output = []T;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeTo(usize)) -> &[]T;
 }
 
 /// `xs[..=last]`: the items up to and including `last`.
 impl[T] Index(RangeToInclusive(usize)) for []T {
     const Output = []T;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeToInclusive(usize)) -> &[]T;
 }
 
 /// `xs[..]`: every item.
 impl[T] Index(RangeFull) for []T {
     const Output = []T;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeFull) -> &[]T;
 }

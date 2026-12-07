@@ -150,8 +150,8 @@ Why: a `proc` closure is a capability. Whatever it captures, it can use (a file 
 - **Visibility** (S18): three levels. An unmarked item is visible everywhere in its own component. `pub` exports it to other components. `priv` restricts it to its module and the modules inside it. There is no `pub(crate)` or `pub(super)`. `pub` and `priv` are not allowed on trait members, trait implementations or world entries.
 - **Fields take their record's visibility** (S18): a field of a named `record { .. }` or `object { .. }` is visible wherever the record is, unless marked `priv`: `record { priv bytes: Vec(u8) }`. `pub` on a field is an error, since a field can't be more visible than its record. `dynamic { .. }` fields take no marker, and neither do the fields of an inline structural record, which belongs to no module. An enum's variants take the enum's visibility, and `pub` or `priv` on one is an error.
 - **A type that may grow** (S35) ends its members with `_`, as Zig's non-exhaustive enums do: `record { x: f64, _ }`, `object { name: Utf8, _ }`, `enum { A, B, _ }`. Other components can't build such a record with a literal, and their patterns on it need `..`; a `match` on such an enum needs a catch-all. Nothing may follow the `_`. Only a named record takes one. In `dynamic { .. }`, `_` is an error that suggests `..`, which is how a view allows more fields.
-- **Attributes** (S19): Rust's `#[name(..)]` and `#[name = literal]` on items, for example for tests, native routines (`#[native]`, or `#[native(blocking)]` for one that may block), and lang items in `core` (`#[lang = "Range"]`), which only `core` may bind.
-- **A native routine has no body:** `#[native] pub fn panic(kind: PanicKind, message: Utf8) -> never;`. Only the built-in components (`core`, `std`, `raw`) may declare one.
+- **Attributes** (S19): Rust's `#[name(..)]` and `#[name = literal]` on items, for example for tests, native routines (`#[cyallo::runtime]`, or `#[cyallo::runtime(blocking)]` for one that may block), and lang items in `core` (`#[lang = "Range"]`), which only `core` may bind.
+- **A native routine has no body:** `#[cyallo::runtime] pub fn panic(kind: PanicKind, message: Utf8) -> never;`. Only the built-in components (`core`, `std`, `raw`) may declare one.
 - **Entry point** (S20): a program to be run declares `proc main()` in its entry file. The host that runs it asks for it and checks it; checking a program doesn't require one. The top level allows only declarations (`const`, `fn`, `proc`, `mod`, `use`, `impl`), not statements.
 - **No `async` or `await`** (S24). Tasks are M:N, and a blocking call parks the task, as in Go, so code needs no `async` colouring.
 - **`unsafe { .. }` blocks** (S25) are needed to call the `raw` component, so the dangerous places are easy to find, and a host can refuse untrusted code containing any. **A `proc` can be `unsafe proc`**, when its caller has to guarantee something the compiler can't check, and calling it then needs an `unsafe` block. The routine type says so too: `unsafe proc(..)`. *Assumed (as in Rust 2024):* the body of an `unsafe proc` still needs its own `unsafe` blocks. **A `fn` is never unsafe**, since unchecked operations are all `proc`s. `unsafe fn` and `unsafe impl` are errors, and so is an `unsafe` block in a `fn`, a `fn` closure or a `const` declaration: the innermost routine, closure or `const` decides.
@@ -164,13 +164,13 @@ Why: a `proc` closure is a capability. Whatever it captures, it can use (a file 
 
 - **from Rust:** `as break const continue crate dyn else enum false fn for if impl in let loop match mod mut pub ref return self Self super trait true unsafe use while`;
 - **Cyallo's own:** `gc rc weak pinned indirect frozen dynamic object record delete proc priv`;
-- **dropped from Rust's set:** `struct` (`record` replaces it), `where` (bounds go on the parameter, S4), `extern` (native routines are `#[native]`), `static` (`const` covers constants, and a `fn` reads no mutable globals), `async` and `await` (S24), `move` (capture lists replace it, S15), and `type` (a built-in type name).
+- **dropped from Rust's set:** `struct` (`record` replaces it), `where` (bounds go on the parameter, S4), `extern` (native routines are `#[cyallo::runtime]`), `static` (`const` covers constants, and a `fn` reads no mutable globals), `async` and `await` (S24), `move` (capture lists replace it, S15), and `type` (a built-in type name).
 
 - **A keyword is a name where only a name can stand** (S36): after `::`, after `.` (`v.delete()`), as a field name (`record { weak: bool }`, `.{ weak: true }`, `R { weak: w, .. }`), and after `fn` or `proc` (`fn delete(&mut self)`). A shorthand field can't be a keyword, and `self`, `Self`, `super` and `crate` are never names.
 - **Raw identifiers** (S36): `r#delete` is a name anywhere, as in Rust. `r#self`, `r#Self`, `r#super`, `r#crate` and `r#_` are errors.
 - **No reserved words** beyond the keywords.
 
-`crate` and `super` stay, for name resolution. **`where` and `extern` are no longer keywords**: bounds are written as the parameter's type (S4), and a routine the runtime implements is marked `#[native]`.
+`crate` and `super` stay, for name resolution. **`where` and `extern` are no longer keywords**: bounds are written as the parameter's type (S4), and a routine the runtime implements is marked `#[cyallo::runtime]`.
 
 ## Still open
 

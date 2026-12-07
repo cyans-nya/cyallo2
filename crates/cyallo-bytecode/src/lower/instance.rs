@@ -38,7 +38,7 @@ pub(super) enum Builtin {
     Forward,
 }
 
-/// A `#[native]` member, computed in place.
+/// A `#[cyallo::runtime]` member, computed in place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Native {
     /// `[]T::len`: the length a slice's reference holds.
@@ -50,11 +50,11 @@ pub(super) enum Native {
     AsBytes,
 }
 
-/// The `#[native]` members of `[]T`'s `impl`s, by name.
+/// The `#[cyallo::runtime]` members of `[]T`'s `impl`s, by name.
 const SLICE_NATIVES: &[(&str, Native)] =
     &[("len", Native::SliceLen), ("index", Native::SliceIndex)];
 
-/// The `#[native]` members of `utf8`'s `impl`s, by name.
+/// The `#[cyallo::runtime]` members of `utf8`'s `impl`s, by name.
 const UTF8_NATIVES: &[(&str, Native)] = &[
     ("len", Native::SliceLen),
     ("index", Native::SliceIndex),
@@ -114,7 +114,7 @@ pub(super) enum Target {
     Body { def: DefId, subst: Box<Subst> },
     /// A built-in rule on the primitive `Self`.
     Builtin(Builtin),
-    /// A `#[native]` member.
+    /// A `#[cyallo::runtime]` member.
     Native(Native),
 }
 
@@ -447,7 +447,7 @@ impl Index {
     }
 
     /// Checks every generic parameter of `def`, and of its `impl`, is
-    /// filled, and gives the call: of its body, or of what a `#[native]`
+    /// filled, and gives the call: of its body, or of what a `#[cyallo::runtime]`
     /// member computes.
     fn finish(&self, types: Types<'_>, def: DefId, subst: Subst) -> Result<Resolved, Unlowered> {
         if !self.body_of.contains_key(&def)
@@ -489,7 +489,7 @@ fn impl_self(types: Types<'_>, written: TyId, subst: &Subst, actual: CTy) -> CTy
     }
 }
 
-/// What a `#[native]` member of a slice or of `utf8` computes, if `def`
+/// What a `#[cyallo::runtime]` member of a slice or of `utf8` computes, if `def`
 /// is one.
 fn slice_native(types: Types<'_>, def: DefId, subst: &Subst) -> Option<Native> {
     let natives = match subst.self_ty {

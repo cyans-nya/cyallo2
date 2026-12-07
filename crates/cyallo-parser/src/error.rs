@@ -491,14 +491,14 @@ pub enum ParseError {
         /// The suggested replacement.
         fix: Fix,
     },
-    /// A `#[native]` routine with a body: the runtime implements it.
+    /// A `#[cyallo::runtime]` routine with a body: the runtime implements it.
     NativeWithBody {
         /// The body.
         span: Span,
         /// The suggested replacement: `;`.
         fix: Fix,
     },
-    /// `#[native]` on an item that is not a `fn` or `proc`.
+    /// `#[cyallo::runtime]` on an item that is not a `fn` or `proc`.
     NativeNotRoutine {
         /// The attribute.
         span: Span,
@@ -808,12 +808,12 @@ impl fmt::Display for ParseError {
                 "`pub` takes no restriction: an item is `pub`, `priv`, or visible in its component",
             ),
             Self::MissingBody { .. } => f.write_str(
-                "a `fn` or `proc` needs a body here, unless it is `#[native]`",
+                "a `fn` or `proc` needs a body here, unless it is `#[cyallo::runtime]`",
             ),
             Self::NativeWithBody { .. } => f.write_str(
-                "a `#[native]` routine has no body: the runtime implements it",
+                "a `#[cyallo::runtime]` routine has no body: the runtime implements it",
             ),
-            Self::NativeNotRoutine { .. } => f.write_str("only a `fn` or `proc` can be `#[native]`"),
+            Self::NativeNotRoutine { .. } => f.write_str("only a `fn` or `proc` can be `#[cyallo::runtime]`"),
             Self::SelfNotFirst { .. } => f.write_str("`self` must be the first parameter"),
             Self::ConstParamDefault { .. } => f.write_str(
                 "a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`",

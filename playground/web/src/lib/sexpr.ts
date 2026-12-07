@@ -34,7 +34,7 @@ function tokenize(text: string): Token[] {
       push(i, j + 1);
       i = j + 1;
     } else if (text.startsWith("#[", i) || text.startsWith("#![", i)) {
-      // An attribute, `#[native(x)]` or `#![world(sdk::W)]`, up to its `]`.
+      // An attribute, `#[cyallo::runtime(x)]` or `#![world(sdk::W)]`, up to its `]`.
       let depth = 0;
       let j = i;
       for (; j < text.length; j++) {

@@ -142,8 +142,8 @@ fn attributes_and_visibility() {
                 "(file (#[test] proc t (params) (block)))",
             ),
             (
-                "#[native(blocking)] pub proc read();",
-                "(file (#[native(blocking)] pub proc read (params)))",
+                "#[cyallo::runtime(blocking)] pub proc read();",
+                "(file (#[cyallo::runtime(blocking)] pub proc read (params)))",
             ),
             (
                 "#[a] #[b::c(x, (y))] const N = 1;",
@@ -240,7 +240,7 @@ fn item_diagnostics() {
             ),
             (
                 "fn f();",
-                "(file (fn f (params)))\nerror 6..7: a `fn` or `proc` needs a body here, unless it is `#[native]`\n  fix 6..7: \" {}\"",
+                "(file (fn f (params)))\nerror 6..7: a `fn` or `proc` needs a body here, unless it is `#[cyallo::runtime]`\n  fix 6..7: \" {}\"",
             ),
             (
                 "fn f(x: i32, &self) {}",
@@ -264,20 +264,20 @@ fn item_diagnostics() {
                 "(file (fn f (params) (block)) (error))\nerror 10..22: `#![..]` is only allowed at the start of a file\nerror 22..22: expected an item, found end of input",
             ),
             (
-                "#[native] fn f() -> i32;",
-                "(file (#[native] fn f (params) -> i32))",
+                "#[cyallo::runtime] fn f() -> i32;",
+                "(file (#[cyallo::runtime] fn f (params) -> i32))",
             ),
             (
-                "#[native(blocking)] pub proc read();",
-                "(file (#[native(blocking)] pub proc read (params)))",
+                "#[cyallo::runtime(blocking)] pub proc read();",
+                "(file (#[cyallo::runtime(blocking)] pub proc read (params)))",
             ),
             (
-                "#[native] fn f() {}",
-                "(file (#[native] fn f (params) (block)))\nerror 17..19: a `#[native]` routine has no body: the runtime implements it\n  fix 17..19: \";\"",
+                "#[cyallo::runtime] fn f() {}",
+                "(file (#[cyallo::runtime] fn f (params) (block)))\nerror 26..28: a `#[cyallo::runtime]` routine has no body: the runtime implements it\n  fix 26..28: \";\"",
             ),
             (
-                "#[native] const C: i32;",
-                "(file (#[native] const C : i32))\nerror 22..23: a `const` needs a value, except in a trait or a world\nerror 0..9: only a `fn` or `proc` can be `#[native]`",
+                "#[cyallo::runtime] const C: i32;",
+                "(file (#[cyallo::runtime] const C : i32))\nerror 31..32: a `const` needs a value, except in a trait or a world\nerror 0..18: only a `fn` or `proc` can be `#[cyallo::runtime]`",
             ),
             (
                 "impl T { use a::b; }",

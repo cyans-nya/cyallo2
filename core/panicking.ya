@@ -38,11 +38,11 @@ pub const Panic = record {
 };
 
 /// Raises a panic.
-#[native]
+#[cyallo::runtime]
 pub fn panic(kind: PanicKind, message: Utf8) -> never;
 
 /// Runs `f`, and gives its value, or the panic it raised. A `fn`, since
 /// catching is deterministic; given a `proc`, the call is impure, by
 /// "purity follows the arguments".
-#[native]
+#[cyallo::runtime]
 pub fn catch[T](f: proc() -> T) -> Result(T, Panic);

@@ -136,7 +136,7 @@ fn items() {
         "impl L for P { proc info(&mut self, m: string) {} }",
         "mod m; mod n { use a::b; }",
         "use a::{b, c as d, e::*, {f}};",
-        "#[test] #[native(block = true)] pub proc t() {}",
+        "#[test] #[cyallo::runtime(block = true)] pub proc t() {}",
     ]);
 }
 

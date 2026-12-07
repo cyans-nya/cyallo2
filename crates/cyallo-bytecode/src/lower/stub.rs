@@ -1,4 +1,4 @@
-//! A `#[native]` routine of a built-in component lowered to a stub: a
+//! A `#[cyallo::runtime]` routine of a built-in component lowered to a stub: a
 //! function whose code is one call then `br.ret`, called by an ordinary
 //! `br.call`, so its callers can't tell it from a routine written in
 //! Cyallo (Q43.2). A routine of `core` is the VM's intrinsic, called by

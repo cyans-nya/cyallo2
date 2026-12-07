@@ -125,7 +125,7 @@ pub(crate) struct Parser<'a> {
     pure: Option<Pure>,
     /// Whether the type being read follows `as`, where `<` is an operator.
     in_cast_type: bool,
-    /// Whether the item being read is marked `#[native]`, so a routine has
+    /// Whether the item being read is marked `#[cyallo::runtime]`, so a routine has
     /// no body.
     native_item: bool,
     /// The height limit of the tree, for the message when it is passed.

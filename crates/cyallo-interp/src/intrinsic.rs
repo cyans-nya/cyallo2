@@ -1,4 +1,4 @@
-//! Intrinsics: the routines the VM itself provides, the `#[native]`
+//! Intrinsics: the routines the VM itself provides, the `#[cyallo::runtime]`
 //! routines of `core` (Q43.2). Each is found by its path when a module is
 //! loaded, and a stub function runs it with `br.call.intr`.
 //!

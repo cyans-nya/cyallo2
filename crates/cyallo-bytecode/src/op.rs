@@ -327,11 +327,11 @@ opcodes! { $
     BrRet = "br.ret" ();
     /// Runs intrinsic `k`, a routine the VM itself provides, on this
     /// frame's parameters, leaving its results in the frame's result
-    /// registers; then goes on. A `#[native]` routine of `core` is a
+    /// registers; then goes on. A `#[cyallo::runtime]` routine of `core` is a
     /// function of just this and `br.ret` (Q43.2).
     BrCallIntr = "br.call.intr" (Intrinsic);
     /// Runs runtime routine `k`, which the host provides, as
-    /// `br.call.intr` runs an intrinsic. A `#[native]` routine of a
+    /// `br.call.intr` runs an intrinsic. A `#[cyallo::runtime]` routine of a
     /// built-in component other than `core`, such as `debug::write`, is a
     /// function of just this and `br.ret` (Q43.2).
     BrCallRt = "br.call.rt" (Runtime);

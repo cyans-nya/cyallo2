@@ -1344,16 +1344,16 @@ fn question_mark_reaches_the_try_impls_of_option_and_result() {
 fn only_built_in_components_declare_native_routines() {
     let (program, _, analysis) = check(&[(
         "main.ya",
-        "#[native] fn len(x: i32) -> i32;
+        "#[cyallo::runtime] fn len(x: i32) -> i32;
          const T = record { x: i32 };
-         impl T { #[native(blocking)] proc read(&self); }
+         impl T { #[cyallo::runtime(blocking)] proc read(&self); }
          proc main() {}",
     )]);
     assert_eq!(
         errors(&program, &analysis),
         [
-            "main.ya `#[native]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[native]` routines",
-            "main.ya `#[native(blocking)]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[native]` routines",
+            "main.ya `#[cyallo::runtime]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[cyallo::runtime]` routines",
+            "main.ya `#[cyallo::runtime(blocking)]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[cyallo::runtime]` routines",
         ]
     );
 }

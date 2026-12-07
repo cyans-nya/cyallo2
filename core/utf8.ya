@@ -13,16 +13,16 @@ use crate::range::{Range, RangeFrom, RangeFull, RangeInclusive, RangeTo, RangeTo
 
 impl utf8 {
     /// Its length in bytes.
-    #[native]
+    #[cyallo::runtime]
     pub fn len(&self) -> usize;
 
     /// Its bytes, which are well-formed UTF-8.
-    #[native]
+    #[cyallo::runtime]
     pub fn as_bytes(&self) -> &[]u8;
 
     /// `bytes` as text, if they are well-formed UTF-8; else how far they
     /// are.
-    #[native]
+    #[cyallo::runtime]
     pub fn from_bytes(bytes: &[]u8) -> Result(&utf8, EncodingError);
 
     /// True if it holds no text.
@@ -65,7 +65,7 @@ impl Eq for utf8 {}
 /// `s[start..end]`: the text from byte `start` up to byte `end`.
 impl Index(Range(usize)) for utf8 {
     const Output = utf8;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: Range(usize)) -> &utf8;
 }
 
@@ -73,34 +73,34 @@ impl Index(Range(usize)) for utf8 {
 /// byte `last`.
 impl Index(RangeInclusive(usize)) for utf8 {
     const Output = utf8;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeInclusive(usize)) -> &utf8;
 }
 
 /// `s[start..]`: the text from byte `start` on.
 impl Index(RangeFrom(usize)) for utf8 {
     const Output = utf8;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeFrom(usize)) -> &utf8;
 }
 
 /// `s[..end]`: the text up to byte `end`.
 impl Index(RangeTo(usize)) for utf8 {
     const Output = utf8;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeTo(usize)) -> &utf8;
 }
 
 /// `s[..=last]`: the text up to and including byte `last`.
 impl Index(RangeToInclusive(usize)) for utf8 {
     const Output = utf8;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeToInclusive(usize)) -> &utf8;
 }
 
 /// `s[..]`: all of it.
 impl Index(RangeFull) for utf8 {
     const Output = utf8;
-    #[native]
+    #[cyallo::runtime]
     fn index(&self, idx: RangeFull) -> &utf8;
 }

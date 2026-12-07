@@ -1,4 +1,4 @@
-//! Runtime routines: the `#[native]` routines of built-in components other
+//! Runtime routines: the `#[cyallo::runtime]` routines of built-in components other
 //! than `core`, such as `debug::write`, which the host provides and
 //! `br.call.rt` runs (Q43.2). Each is found by its path when a module is
 //! loaded, as an intrinsic is, but in a table the host gives the VM, so

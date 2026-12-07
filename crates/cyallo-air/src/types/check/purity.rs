@@ -579,14 +579,7 @@ impl Builder<'_> {
         let cyallo_hir::hir::ItemKind::Routine(r) = item.kind else {
             return false;
         };
-        r.body.is_none()
-            && !hir.list(item.attrs).iter().any(|attr| {
-                matches!(
-                    hir.list(attr.path.segments),
-                    [segment] if matches!(segment.name, cyallo_hir::hir::SegmentName::Ident(n)
-                        if self.program.name(n) == "native")
-                )
-            })
+        r.body.is_none() && !crate::native::is_native(self.program, def)
     }
 
     /// Decides the calls made in pure contexts, once every body is

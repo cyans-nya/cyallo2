@@ -6,7 +6,7 @@
 //! index beside it where `T` is unsized, as a reference to `T` has. Their
 //! blocks are on the heap, which never moves, so neither is traced.
 //!
-//! Their `#[native]` methods are lowered per instance, as code lowering
+//! Their `#[cyallo::runtime]` methods are lowered per instance, as code lowering
 //! writes itself for the instance's item layout: items move by the same
 //! rules a body moves values by ([`transfer`]), and are dropped by their
 //! drop glue. The interpreter has no code of its own per collection.
@@ -93,7 +93,7 @@ fn unsized_held(held: &CTy) -> bool {
     is_run(held) || matches!(held, CTy::Dyn(_))
 }
 
-/// True if `instance` is a `#[native]` method of `Vec` or `Box`, or
+/// True if `instance` is a `#[cyallo::runtime]` method of `Vec` or `Box`, or
 /// `Vec`'s `from_list`, which lowering writes itself.
 pub(super) fn is_owned_native(types: Types<'_>, def: DefId, self_ty: Option<&CTy>) -> bool {
     cyallo_air::native::is_native(types.program, def)

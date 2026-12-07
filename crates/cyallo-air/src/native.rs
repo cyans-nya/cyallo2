@@ -1,6 +1,6 @@
 //! Native routines: only a built-in component may declare one.
 //!
-//! A routine marked `#[native]` has no body; the runtime implements it,
+//! A routine marked `#[cyallo::runtime]` has no body; the runtime implements it,
 //! found by the item's path in its component (`docs/design_note.md`,
 //! "Native routines"). A native routine is outside every check the
 //! language makes, so a user component may not declare one. The built-in
@@ -14,10 +14,19 @@ use crate::DefId;
 use crate::error::AirError;
 use crate::program::{FileId, Program, to_index};
 
-/// The attribute that marks a native routine.
-const NATIVE: &str = "native";
+/// The path of the attribute that marks a native routine.
+const NATIVE: [&str; 2] = ["cyallo", "runtime"];
 
-/// Reports every `#[native]` item outside the built-in components.
+/// True if `attr` is `#[cyallo::runtime]` or `#[cyallo::runtime(..)]`.
+fn is_runtime_attr(hir: &cyallo_hir::Hir, attr: &cyallo_hir::hir::Attribute, program: &Program) -> bool {
+    let segments = hir.list(attr.path.segments);
+    segments.len() == NATIVE.len()
+        && segments.iter().zip(NATIVE).all(|(segment, word)| {
+            matches!(segment.name, SegmentName::Ident(name) if program.name_is(name, word))
+        })
+}
+
+/// Reports every `#[cyallo::runtime]` item outside the built-in components.
 pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(to_index(index));
@@ -30,12 +39,7 @@ pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
         }
         for item in source.hir.items() {
             for attr in source.hir.list(item.attrs) {
-                let native = matches!(
-                    source.hir.list(attr.path.segments),
-                    [segment] if matches!(segment.name, SegmentName::Ident(name)
-                        if program.name(name) == NATIVE)
-                );
-                if native {
+                if is_runtime_attr(&source.hir, attr, program) {
                     errors.extend([AirError::NativeOutsideBuiltin {
                         file,
                         span: attr.span,
@@ -46,16 +50,12 @@ pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
     }
 }
 
-/// True if the item `def` is marked `#[native]`.
+/// True if the item `def` is marked `#[cyallo::runtime]`.
 pub fn is_native(program: &Program, def: DefId) -> bool {
     let hir = &program.file(def.file).hir;
-    hir.list(hir.item(def.item).attrs).iter().any(|attr| {
-        matches!(
-            hir.list(attr.path.segments),
-            [segment] if matches!(segment.name, SegmentName::Ident(name)
-                if program.name(name) == NATIVE)
-        )
-    })
+    hir.list(hir.item(def.item).attrs)
+        .iter()
+        .any(|attr| is_runtime_attr(hir, attr, program))
 }
 
 /// The built-in component `file` is in, by name, and the path of the

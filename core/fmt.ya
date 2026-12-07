@@ -162,11 +162,11 @@ const FLOAT_TEXT: usize = 328;
 
 /// Writes `value` as Rust's `Display` does: the shortest digits that read
 /// back to it, with no exponent, into `buf`; gives how many bytes.
-#[native]
+#[cyallo::runtime]
 fn format_f64(value: f64, buf: &mut [328]u8) -> usize;
 
 /// As `format_f64`, for an `f32`'s shortest digits.
-#[native]
+#[cyallo::runtime]
 fn format_f32(value: f32, buf: &mut [328]u8) -> usize;
 
 impl Display for f64 {

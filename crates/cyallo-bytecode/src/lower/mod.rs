@@ -159,7 +159,7 @@ pub enum Unlowered {
     Callee(&'static str),
     /// A call of an instance that isn't lowered.
     Call(String),
-    /// A routine with no body here, as a `#[native]` one.
+    /// A routine with no body here, as a `#[cyallo::runtime]` one.
     NoBody(String),
     /// A trait member for a type with no `impl` of it.
     NoImpl { member: String, ty: String },
@@ -241,7 +241,7 @@ fn key(def: DefId, subst: &Subst) -> Key {
 struct Instance {
     def: DefId,
     subst: Subst,
-    /// Its MIR body; `None` for a `#[native]` routine's stub.
+    /// Its MIR body; `None` for a `#[cyallo::runtime]` routine's stub.
     body: Option<usize>,
     /// What lowering makes itself in place of a routine, if it is that.
     helper: Option<Helper>,
@@ -408,7 +408,7 @@ impl Driver<'_> {
             return Ok(index);
         }
         let name = self.instance_name(def, &subst, false);
-        // A `#[native]` routine of a built-in component with no generic
+        // A `#[cyallo::runtime]` routine of a built-in component with no generic
         // parameters is a stub of the VM's intrinsic or the host's runtime
         // routine; any other routine needs its body.
         let body = match self.index.body_of.get(&def) {

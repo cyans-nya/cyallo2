@@ -5,19 +5,19 @@ use crate::marker::{Owned, Plain, Send, Sized, Sync};
 /// One owned value on the heap, which a recursive type needs. The value
 /// may be unsized, as `Box(utf8)` is (Q41.3). The runtime provides it
 /// (`docs/design_note.md`, "Native routines").
-#[native]
+#[cyallo::runtime]
 #[lang = "Box"]
 pub fn Box(const T: ?Sized) -> type;
 
 impl[T] Box(T) {
     /// Moves `value` onto the heap.
-    #[native]
+    #[cyallo::runtime]
     pub fn new(value: T) -> Self;
 }
 
 impl[T: ?Sized] Box(T) {
     /// The value.
-    #[native]
+    #[cyallo::runtime]
     pub fn get(&self) -> &T;
 }
 

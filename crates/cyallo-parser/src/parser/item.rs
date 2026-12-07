@@ -10,7 +10,7 @@ use cyallo_lexer::{Span, TokenKind};
 use super::{Parser, Pure, Restrictions};
 use crate::ast::{
     Attribute, ExprKind, File, GenericParam, GenericParamKind, Item, ItemId, ItemKind, List, Param,
-    ParamKind, Routine, RoutineKind, Safety, SelfMode, TypeKind, Visibility,
+    ParamKind, PathSegment, Routine, RoutineKind, Safety, SelfMode, TypeKind, Visibility,
 };
 use crate::error::{Delimiter, Edit, Expected, Fix, ItemContext, ParseError};
 
@@ -294,14 +294,18 @@ impl Parser<'_> {
         })
     }
 
-    /// The span of a `#[native]` or `#[native(..)]` among `attrs`, if any.
+    /// The span of a `#[cyallo::runtime]` or `#[cyallo::runtime(..)]`
+    /// among `attrs`, if any.
     fn native_attribute(&self, attrs: List<Attribute>) -> Option<Span> {
         self.ast.list(attrs).iter().find_map(|attr| {
             let segments = self.ast.list(attr.path.segments);
-            let text = self
-                .source
-                .get(attr.path.span.start as usize..attr.path.span.end as usize);
-            (segments.len() == 1 && text == Some(b"native".as_slice())).then_some(attr.span)
+            let is = |segment: &PathSegment, word: &[u8]| {
+                self.source
+                    .get(segment.span.start as usize..segment.span.end as usize)
+                    == Some(word)
+            };
+            matches!(segments, [a, b] if is(a, b"cyallo") && is(b, b"runtime"))
+                .then_some(attr.span)
         })
     }
 
