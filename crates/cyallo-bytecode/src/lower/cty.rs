@@ -232,7 +232,7 @@ impl<'a> Types<'a> {
             TyKind::Shape { kind, fields, .. } => {
                 CTy::Shape(*kind, fields.iter().map(|f| (f.name, go(f.ty))).collect())
             }
-            TyKind::Enum(variants) => CTy::Enum(
+            TyKind::Enum(variants, _) => CTy::Enum(
                 variants
                     .iter()
                     .map(|(name, payload)| (*name, payload.map(go)))

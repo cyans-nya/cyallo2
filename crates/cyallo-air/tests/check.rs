@@ -575,14 +575,14 @@ fn markers_are_computed_and_copy_is_checked() {
         "use core::vec::Vec;
          const P = record { x: i32, y: f64 };
          const G = record { p: gc P };
-         #[not(Plain)] pub const Promise = record { x: i32 };
+         pub const Promise = record: !Plain { x: i32 };
+         fn Sink(const T: type) -> type { record: !Plain { x: T } }
          const Tree = record { kids: Vec(Tree) };
          const H = record { v: Vec(i32) };
          impl Copy for P {}
          impl Copy for G {}
          impl Copy for H {}
          impl Plain for G {}
-         #[not(Send)] fn helper() {}
          fn needs[T: Plain](x: T) {}
          fn generic[T](x: T) { needs(x); }
          fn bounded[T: Copy](x: T) { needs(x); }
@@ -590,6 +590,8 @@ fn markers_are_computed_and_copy_is_checked() {
              needs(P{ x: 1, y: 2.0 });
              needs(G{ p: gc P{ x: 1, y: 2.0 } });
              needs(Promise{ x: 1 });
+             let s: Sink(i32) = .{ x: 1 };
+             needs(s);
              needs(Tree{ kids: Vec::new() });
              let v: Vec(gc P) = Vec::new();
              needs(v);
@@ -600,11 +602,11 @@ fn markers_are_computed_and_copy_is_checked() {
         [
             "`Copy`: `G` can't be `Copy`: it isn't plain data",
             "`Copy`: `H` can't be `Copy`: its field `v` is a `Vec(i32)`, which isn't `Copy`",
-            "`Plain`: `Plain` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up with `#[not(Plain)]`",
-            "`#[not(Send)]`: `#[not(..)]` gives up a type's markers, and this isn't a type",
+            "`Plain`: `Plain` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up in its header, as `record: !Plain { .. }`",
             "`needs`: `T` doesn't implement `Plain`, which `T` requires here",
             "`needs`: `G` doesn't implement `Plain`, which `T` requires here",
             "`needs`: `Promise` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `Sink(i32)` doesn't implement `Plain`, which `T` requires here",
             "`needs`: `Vec(gc P)` doesn't implement `Plain`, which `T` requires here",
         ]
     );

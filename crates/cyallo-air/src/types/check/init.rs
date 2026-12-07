@@ -288,7 +288,9 @@ impl Checker<'_, '_, '_> {
             _ => ty,
         };
         match self.kind(body) {
-            TyKind::Shape { kind, fields, open } => Some((kind, fields, open)),
+            TyKind::Shape {
+                kind, fields, open, ..
+            } => Some((kind, fields, open)),
             _ => None,
         }
     }

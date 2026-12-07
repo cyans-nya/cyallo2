@@ -683,8 +683,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     })
                     .collect(),
             },
-            TyKind::Shape { kind, fields, open } => TyKind::Shape {
+            TyKind::Shape {
                 kind,
+                fields,
+                open,
+                given_up,
+            } => TyKind::Shape {
+                kind,
+                given_up,
                 fields: fields
                     .into_iter()
                     .map(|f| FieldTy {
@@ -694,11 +700,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     .collect(),
                 open,
             },
-            TyKind::Enum(variants) => TyKind::Enum(
+            TyKind::Enum(variants, given_up) => TyKind::Enum(
                 variants
                     .into_iter()
                     .map(|(n, p)| (n, p.map(|p| go(self, p))))
                     .collect(),
+                given_up,
             ),
             TyKind::Routine { kind, params, ret } => TyKind::Routine {
                 kind,
@@ -2054,7 +2061,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn variants_of(&mut self, ty: TyId) -> Option<Vec<(Symbol, Option<TyId>)>> {
         let ty = self.shallow(ty);
         let body = match self.kind(ty) {
-            TyKind::Enum(_) => ty,
+            TyKind::Enum(..) => ty,
             TyKind::Named(def) => self.named_body(def)?,
             TyKind::Apply { .. } => match self.expansion(ty)? {
                 Expansion::Nominal { body, .. } => body,
@@ -2063,7 +2070,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             _ => return None,
         };
         match self.kind(body) {
-            TyKind::Enum(variants) => Some(variants),
+            TyKind::Enum(variants, _) => Some(variants),
             _ => None,
         }
     }
@@ -2264,6 +2271,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     kind: cyallo_hir::hir::ShapeKind::Record,
                     fields: tys,
                     open: false,
+                    given_up: crate::types::GivenUp::NONE,
                 }),
             };
         };

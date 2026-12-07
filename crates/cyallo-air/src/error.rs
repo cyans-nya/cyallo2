@@ -618,13 +618,6 @@ pub enum AirError {
         /// Why not.
         why: String,
     },
-    /// `#[not(..)]` on an item that isn't a type.
-    NotOnType {
-        /// The file.
-        file: FileId,
-        /// The attribute.
-        span: Span,
-    },
     /// A literal of a record that leaves out fields.
     MissingFields {
         /// The file.
@@ -752,14 +745,7 @@ pub enum AirError {
         /// The alias's name.
         span: Span,
     },
-    /// `#[not]` with no markers in it (Q34.4).
-    EmptyMarkerList {
-        /// The file.
-        file: FileId,
-        /// The attribute.
-        span: Span,
-    },
-    /// A name in `#[not(..)]` that isn't a computed marker (Q34.4).
+    /// A type in a header's `: !..` that isn't a computed marker (Q34.4).
     UnknownMarker {
         /// The file.
         file: FileId,
@@ -951,7 +937,6 @@ impl AirError {
             | Self::PrivateInPublic { file, span }
             | Self::CapitalBinding { file, span }
             | Self::InlineNonExhaustive { file, span }
-            | Self::EmptyMarkerList { file, span }
             | Self::NotAType { file, span }
             | Self::ArgumentsOnType { file, span }
             | Self::TypeArgumentCount { file, span, .. }
@@ -1001,7 +986,6 @@ impl AirError {
             | Self::DowncastNever { file, span, .. }
             | Self::DowncastBorrowed { file, span, .. }
             | Self::CopyNotItem { file, span }
-            | Self::NotOnType { file, span }
             | Self::ViewMissingField { file, span, .. }
             | Self::ViewFieldType { file, span, .. }
             | Self::ViewFieldMayBeMissing { file, span, .. }
@@ -1204,7 +1188,7 @@ impl fmt::Display for AirError {
             ),
             Self::MarkerImpl { marker, .. } => write!(
                 f,
-                "`{marker}` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up with `#[not({marker})]`"
+                "`{marker}` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up in its header, as `record: !{marker} {{ .. }}`"
             ),
             Self::BadCopy { ty, why, .. } => write!(f, "`{ty}` can't be `Copy`: {why}"),
             Self::DynNotImplemented { ty, name, .. } => write!(
@@ -1243,9 +1227,6 @@ impl fmt::Display for AirError {
             ),
             Self::CopyNotItem { .. } => f.write_str(
                 "`impl Copy` names a type's item, as `impl Copy for Point {}`, or a type-building `fn` alone, as `impl Copy for Pair {}`"
-            ),
-            Self::NotOnType { .. } => f.write_str(
-                "`#[not(..)]` gives up a type's markers, and this isn't a type"
             ),
             Self::AmbiguousMethod { name, traits, .. } => write!(
                 f,
@@ -1323,11 +1304,8 @@ impl fmt::Display for AirError {
             Self::TypeAliasCycle { .. } => {
                 f.write_str("this type alias refers to itself")
             }
-            Self::EmptyMarkerList { .. } => f.write_str(
-                "`#[not]` lists the markers the type gives up: `#[not(Send)]`",
-            ),
             Self::UnknownMarker { .. } => f.write_str(
-                "not a computed marker: a type can give up `Plain`, `Owned`, `Send` or `Sync`",
+                "not a computed marker: a type's header can give up `!Plain`, `!Owned`, `!Send` or `!Sync`",
             ),
             Self::InlineNonExhaustive { .. } => f.write_str(
                 "a record written inline is structural, so it can't be marked `_` to grow later; name the record with a `const`",

@@ -96,6 +96,70 @@ pub enum Written {
     Count(u32),
 }
 
+/// The computed markers a record, object, view or enum gives up in its
+/// header, `record: !Plain + !Send { .. }` (Q34.4): a promise its author
+/// makes rather than an accident of its fields. A bit for each of
+/// [`GivenUp::MARKERS`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct GivenUp(u8);
+
+impl GivenUp {
+    /// The markers a type may give up, by name. `Sized` follows from the
+    /// fields alone, and `Copy` is opted into, not computed.
+    pub const MARKERS: [&'static str; 4] = ["Plain", "Owned", "Send", "Sync"];
+
+    /// None given up.
+    pub const NONE: GivenUp = GivenUp(0);
+
+    /// The bit for the marker `name`, if a type may give it up.
+    fn bit(name: &str) -> Option<u8> {
+        Self::MARKERS
+            .iter()
+            .position(|&m| m == name)
+            .map(|i| 1 << i)
+    }
+
+    /// True if a type may give up the marker `name`.
+    pub fn can_give_up(name: &str) -> bool {
+        Self::bit(name).is_some()
+    }
+
+    /// These with the marker `name` too; unchanged if it isn't one a type
+    /// may give up.
+    #[must_use]
+    pub fn with(self, name: &str) -> GivenUp {
+        GivenUp(self.0 | Self::bit(name).unwrap_or(0))
+    }
+
+    /// True if the marker `name` is given up.
+    pub fn contains(self, name: &str) -> bool {
+        Self::bit(name).is_some_and(|b| self.0 & b != 0)
+    }
+
+    /// True if none is given up.
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// The names given up, in [`GivenUp::MARKERS`] order.
+    pub fn names(self) -> impl Iterator<Item = &'static str> {
+        Self::MARKERS
+            .into_iter()
+            .enumerate()
+            .filter(move |&(i, _)| self.0 & (1 << i) != 0)
+            .map(|(_, m)| m)
+    }
+}
+
+/// Writes a type's header of the markers it gives up, `: !Plain + !Send`,
+/// or nothing if it gives up none.
+fn given_up_header(out: &mut String, given_up: GivenUp) {
+    for (i, name) in given_up.names().enumerate() {
+        out.push_str(if i == 0 { ": !" } else { " + !" });
+        out.push_str(name);
+    }
+}
+
 /// One field of a structural record type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FieldTy {
@@ -187,9 +251,11 @@ pub enum TyKind {
         fields: Vec<FieldTy>,
         /// `..` at the end of a `dynamic` view.
         open: bool,
+        /// The markers its header gives up: `record: !Plain { .. }`.
+        given_up: GivenUp,
     },
-    /// An enum written inline.
-    Enum(Vec<(Symbol, Option<TyId>)>),
+    /// An enum written inline, and the markers its header gives up.
+    Enum(Vec<(Symbol, Option<TyId>)>, GivenUp),
     /// A trait or world written inline rather than as a `const`'s value.
     Inline(FileId, TypeId),
     /// `dyn A + B`.
@@ -734,12 +800,19 @@ impl Show<'_> {
                 }
                 out.push(']');
             }
-            TyKind::Shape { kind, fields, open } => {
+            TyKind::Shape {
+                kind,
+                fields,
+                open,
+                given_up,
+            } => {
                 out.push_str(match kind {
-                    ShapeKind::Record => "record {",
-                    ShapeKind::Object => "object {",
-                    ShapeKind::Dynamic => "dynamic {",
+                    ShapeKind::Record => "record",
+                    ShapeKind::Object => "object",
+                    ShapeKind::Dynamic => "dynamic",
                 });
+                given_up_header(out, *given_up);
+                out.push_str(" {");
                 for (i, field) in fields.iter().enumerate() {
                     out.push_str(if i == 0 { " " } else { ", " });
                     out.push_str(&self.program.name(field.name));
@@ -754,8 +827,10 @@ impl Show<'_> {
                 }
                 out.push_str(" }");
             }
-            TyKind::Enum(variants) => {
-                out.push_str("enum {");
+            TyKind::Enum(variants, given_up) => {
+                out.push_str("enum");
+                given_up_header(out, *given_up);
+                out.push_str(" {");
                 for (i, (name, payload)) in variants.iter().enumerate() {
                     out.push_str(if i == 0 { " " } else { ", " });
                     out.push_str(&self.program.name(*name));
@@ -1111,6 +1186,32 @@ impl<'a> Builder<'a> {
     }
 
     /// The type written at `ty` in `file`.
+    /// The markers a shape's or enum's header gives up, `: !Plain + !Send`
+    /// (Q34.4). Each must name one of [`GivenUp::MARKERS`]'s lang items;
+    /// any other type is reported.
+    fn given_up(&mut self, file: FileId, markers: List<TypeId>) -> GivenUp {
+        let mut given_up = GivenUp::NONE;
+        for &marker in self.hir(file).list(markers) {
+            let ty = self.ty(file, marker);
+            let name = match self.table.kind(ty) {
+                TyKind::Named(def) => GivenUp::MARKERS
+                    .into_iter()
+                    .find(|&name| self.lang.decls.get(name) == Some(def)),
+                // Already reported.
+                TyKind::Error => continue,
+                _ => None,
+            };
+            match name {
+                Some(name) => given_up = given_up.with(name),
+                None => self.errors.push(AirError::UnknownMarker {
+                    file,
+                    span: self.hir(file).ty(marker).span,
+                }),
+            }
+        }
+        given_up
+    }
+
     fn ty(&mut self, file: FileId, ty: TypeId) -> TyId {
         if let Some(found) = self.table.of(file, ty) {
             return found;
@@ -1188,11 +1289,17 @@ impl<'a> Builder<'a> {
             TypeKind::Bounds(list) => TyKind::Bounds(self.types(file, list)),
             TypeKind::Maybe(inner) => TyKind::Maybe(self.ty(file, inner)),
             TypeKind::Shape {
-                kind, fields, open, ..
+                kind,
+                gives_up,
+                fields,
+                open,
+                ..
             } => {
+                let given_up = self.given_up(file, gives_up);
                 let fields = self.hir(file).list(fields);
                 TyKind::Shape {
                     kind,
+                    given_up,
                     fields: fields
                         .iter()
                         .map(|f| FieldTy {
@@ -1204,13 +1311,17 @@ impl<'a> Builder<'a> {
                     open,
                 }
             }
-            TypeKind::Enum { variants, .. } => {
+            TypeKind::Enum {
+                gives_up, variants, ..
+            } => {
+                let given_up = self.given_up(file, gives_up);
                 let variants = self.hir(file).list(variants);
                 TyKind::Enum(
                     variants
                         .iter()
                         .map(|v| (v.name.name, v.payload.map(|p| self.ty(file, p))))
                         .collect(),
+                    given_up,
                 )
             }
             TypeKind::Trait { supertraits, .. } => {

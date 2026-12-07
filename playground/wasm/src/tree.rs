@@ -659,6 +659,7 @@ impl<'a> Converter<'a> {
             ),
             TypeKind::Shape {
                 kind,
+                gives_up,
                 fields,
                 open,
                 non_exhaustive,
@@ -666,15 +667,18 @@ impl<'a> Converter<'a> {
                 .debug("kind", kind)
                 .prop("open", Prop::Bool(open))
                 .prop("non_exhaustive", Prop::Bool(non_exhaustive))
+                .children("gives_up", self.types(self.ast.list(gives_up)))
                 .children(
                     "fields",
                     self.ast.list(fields).iter().map(|f| self.shape_field(f)),
                 ),
             TypeKind::Enum {
+                gives_up,
                 variants,
                 non_exhaustive,
             } => n("EnumType")
                 .prop("non_exhaustive", Prop::Bool(non_exhaustive))
+                .children("gives_up", self.types(self.ast.list(gives_up)))
                 .children(
                     "variants",
                     self.ast.list(variants).iter().map(|v| self.variant(v)),

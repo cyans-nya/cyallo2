@@ -1439,12 +1439,18 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 self.ty(elem);
                 self.expr(len);
             }
-            TypeKind::Shape { fields, .. } => {
+            TypeKind::Shape {
+                gives_up, fields, ..
+            } => {
+                self.types(gives_up);
                 for field in self.hir.list(fields).iter().copied() {
                     self.ty(field.ty);
                 }
             }
-            TypeKind::Enum { variants, .. } => {
+            TypeKind::Enum {
+                gives_up, variants, ..
+            } => {
+                self.types(gives_up);
                 for variant in self.hir.list(variants).iter().copied() {
                     self.opt_ty(variant.payload);
                 }

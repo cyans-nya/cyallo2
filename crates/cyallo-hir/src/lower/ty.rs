@@ -51,19 +51,23 @@ impl Lowerer<'_> {
             A::World(entries) => TypeKind::World(self.world_entries(entries)),
             A::Shape {
                 kind,
+                gives_up,
                 fields,
                 open,
                 non_exhaustive,
             } => TypeKind::Shape {
                 kind,
+                gives_up: self.types(gives_up),
                 fields: self.shape_fields(fields),
                 open,
                 non_exhaustive,
             },
             A::Enum {
+                gives_up,
                 variants,
                 non_exhaustive,
             } => TypeKind::Enum {
+                gives_up: self.types(gives_up),
                 variants: self.variants(variants),
                 non_exhaustive,
             },

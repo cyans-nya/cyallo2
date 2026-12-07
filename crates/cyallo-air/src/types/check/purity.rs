@@ -522,7 +522,7 @@ impl Checker<'_, '_, '_> {
             TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => {
                 self.holds_proc(inner, depth + 1)
             }
-            TyKind::Enum(variants) => variants
+            TyKind::Enum(variants, _) => variants
                 .into_iter()
                 .filter_map(|(_, p)| p)
                 .any(|p| self.holds_proc(p, depth + 1)),

@@ -421,6 +421,13 @@ pub enum ParseError {
         /// The suggested replacement.
         fix: Fix,
     },
+    /// A marker in a type's header without its `!`: `record: Plain {}`.
+    MarkerWithoutBang {
+        /// The marker's first token.
+        span: Span,
+        /// The suggested insertion: `!`.
+        fix: Fix,
+    },
     /// `..` in a `record` or `object`.
     OpenShapeOutsideDynamic {
         /// The shape it is in.
@@ -590,6 +597,7 @@ impl ParseError {
             | Self::OptionalFieldOutsideDynamic { fix, .. }
             | Self::OpenShapeOutsideDynamic { fix, .. }
             | Self::NonExhaustiveView { fix, .. }
+            | Self::MarkerWithoutBang { fix, .. }
             | Self::PubFieldInView { fix, .. }
             | Self::PubOnField { fix, .. }
             | Self::VisibilityOnVariant { fix, .. }
@@ -638,6 +646,7 @@ impl ParseError {
             | Self::OptionalFieldOutsideDynamic { span, .. }
             | Self::OpenShapeOutsideDynamic { span, .. }
             | Self::NonExhaustiveView { span, .. }
+            | Self::MarkerWithoutBang { span, .. }
             | Self::PubFieldInView { span, .. }
             | Self::PubOnField { span, .. }
             | Self::VisibilityOnVariant { span, .. }
@@ -766,6 +775,9 @@ impl fmt::Display for ParseError {
             ),
             Self::VisibilityOnVariant { .. } => f.write_str(
                 "a variant takes its enum's visibility: write no `pub` or `priv` on it",
+            ),
+            Self::MarkerWithoutBang { .. } => f.write_str(
+                "a type's header lists the markers it gives up, each after `!`: `record: !Plain { .. }`",
             ),
             Self::NonExhaustiveView { .. } => f.write_str(
                 "`_` marks a record or enum that may grow; a `dynamic` view that allows more fields is open with `..`",

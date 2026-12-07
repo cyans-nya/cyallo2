@@ -4,8 +4,8 @@
 //!
 //! `Sized`, `Plain`, `Owned`, `Send` and `Sync` are computed from a type's
 //! fields, as Rust computes `Send`; nothing outside `core` writes an `impl`
-//! of one, and a `pub` type gives one up with `#[not(..)]`, all but
-//! `Sized`, which follows from the fields alone. `core` writes them for
+//! of one, and a type gives one up in its header, `record: !Plain { .. }`,
+//! all but `Sized`, which follows from the fields alone. `core` writes them for
 //! native types, which have no fields to compute from. `Copy` is declared
 //! by a type's item with no header, `impl Copy for Point {}` or, for a
 //! type-building `fn`, `impl Copy for Pair {}`, and holds where the fields

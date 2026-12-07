@@ -255,6 +255,20 @@ impl Printer<'_> {
         }
     }
 
+    /// The markers a shape or enum gives up, as `(: !Plain !Send)`.
+    fn gives_up(&mut self, markers: List<TypeId>) {
+        if markers.is_empty() {
+            return;
+        }
+        self.sep();
+        self.out.push_str("(:");
+        for &ty in self.hir.list(markers) {
+            self.out.push_str(" !");
+            self.ty(ty);
+        }
+        self.out.push(')');
+    }
+
     pub(super) fn ty(&mut self, id: TypeId) {
         let hir = self.hir;
         match hir.ty(id).kind {
@@ -349,6 +363,7 @@ impl Printer<'_> {
             }
             TypeKind::Shape {
                 kind,
+                gives_up,
                 fields,
                 open,
                 non_exhaustive,
@@ -359,6 +374,7 @@ impl Printer<'_> {
                     ShapeKind::Dynamic => "dynamic",
                 };
                 self.open(head, None);
+                self.gives_up(gives_up);
                 for field in hir.list(fields) {
                     self.sep();
                     self.out.push('(');
@@ -382,10 +398,12 @@ impl Printer<'_> {
                 self.close();
             }
             TypeKind::Enum {
+                gives_up,
                 variants,
                 non_exhaustive,
             } => {
                 self.open("enum", None);
+                self.gives_up(gives_up);
                 for variant in hir.list(variants) {
                     self.sep();
                     match variant.payload {

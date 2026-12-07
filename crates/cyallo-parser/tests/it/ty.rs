@@ -111,6 +111,34 @@ fn shapes() {
     );
 }
 
+/// A header names the markers a type gives up (Q34.4).
+#[test]
+fn marker_headers() {
+    check_all(
+        ty,
+        &[
+            ("record: !Plain {}", "(record (: !Plain))"),
+            (
+                "record: !Plain + !Send { x: f64, _ }",
+                "(record (: !Plain !Send) (x f64) _)",
+            ),
+            (
+                "object: !core::marker::Sync { a: T }",
+                "(object (: !core::marker::Sync) (a T))",
+            ),
+            ("enum: !Send { A, B: i32 }", "(enum (: !Send) A (B i32))"),
+            (
+                "record: Plain {}",
+                "(record (: !Plain))\nerror 8..13: a type's header lists the markers it gives up, each after `!`: `record: !Plain { .. }`\n  fix 8..8: \"!\"",
+            ),
+            (
+                "record: ! {}",
+                "(record)\nerror 10..11: expected a type, found `{`",
+            ),
+        ],
+    );
+}
+
 #[test]
 fn routine_types() {
     check_all(

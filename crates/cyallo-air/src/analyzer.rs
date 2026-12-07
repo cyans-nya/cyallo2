@@ -191,7 +191,6 @@ impl State {
         crate::native::check(program, &mut errors);
         crate::fields::check(program, &mut errors);
         crate::interface::check(program, &resolution, &mut errors);
-        crate::markers::check(program, &mut errors);
         // Only `core` is resolved here, so other files' types come later.
         let types = crate::types::build(
             program,

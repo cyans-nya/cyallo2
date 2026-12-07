@@ -15,6 +15,7 @@ Gathered from the [design note](./design_note.md) and the [open questions](./ope
 - **A reference type can stand where a value goes** (S38), as other types can: `const Item = &'a T;`, `const Bytes = &[]u8;`. A lifetime after `&` makes it a type when parsed, since no value has one; without a lifetime, `&T` and `&mut T` parse as references, and checking reads them as types when `T` is a type.
 - **Brackets right after `impl` are generics** (S37), so an `impl` for an array or slice type puts it in parentheses: `impl ([]u8) { .. }`. Written without them, it is an error with a fix.
 - **Shape types:** `record { a: T }`, `object { a: T }`, `dynamic { a: T, b?: U }` (closed) and `dynamic { a?: T, .. }` (open).
+- **A marker header** after `record`, `object`, `dynamic` or `enum` gives up computed markers, as a trait's header lists its supertraits: `record: !Plain { .. }`, `enum: !Send + !Sync { A, B }` (Q34.4). Only `Plain`, `Owned`, `Send` and `Sync` can be given up.
 - **Two kinds of routine:** `fn` (pure) and `proc` (general).
 - **Parameters known during checking** are marked `const`: `fn List(const T: type) -> type`.
 - **Type aliases are `const` items:** `const Meters = f64;`. `type` is a built-in type name, not a keyword.

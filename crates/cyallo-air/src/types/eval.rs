@@ -288,7 +288,7 @@ impl Builder<'_> {
                 },
                 body: ty,
             },
-            TyKind::Enum(_) => Expansion::Nominal {
+            TyKind::Enum(..) => Expansion::Nominal {
                 kind: NominalKind::Enum,
                 body: ty,
             },
@@ -352,8 +352,14 @@ impl Builder<'_> {
                     .map(|(name, t)| (name, self.subst(subst, t)))
                     .collect(),
             },
-            TyKind::Shape { kind, fields, open } => TyKind::Shape {
+            TyKind::Shape {
                 kind,
+                fields,
+                open,
+                given_up,
+            } => TyKind::Shape {
+                kind,
+                given_up,
                 fields: fields
                     .into_iter()
                     .map(|f| FieldTy {
@@ -363,11 +369,12 @@ impl Builder<'_> {
                     .collect(),
                 open,
             },
-            TyKind::Enum(variants) => TyKind::Enum(
+            TyKind::Enum(variants, given_up) => TyKind::Enum(
                 variants
                     .into_iter()
                     .map(|(name, payload)| (name, payload.map(|p| self.subst(subst, p))))
                     .collect(),
+                given_up,
             ),
             TyKind::Dyn(bounds) => TyKind::Dyn(self.subst_all(subst, &bounds)),
             TyKind::Bounds(bounds) => TyKind::Bounds(self.subst_all(subst, &bounds)),
@@ -483,7 +490,7 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
             constraints = list;
         }
         TyKind::Shape { fields: list, .. } => fields = list,
-        TyKind::Enum(list) => variants = list,
+        TyKind::Enum(list, _) => variants = list,
         TyKind::Routine { params, ret, .. } => {
             ids = params;
             one = Some(*ret);

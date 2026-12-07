@@ -600,6 +600,7 @@ impl Parser<'_> {
     /// `record { .. }`, `object { .. }` or `dynamic { .. }`, at the keyword.
     fn shape(&mut self, kind: ShapeKind) -> TypeKind {
         self.bump();
+        let gives_up = self.marker_header();
         if !self.at(TokenKind::LBrace) {
             self.expected(Expected::Token(TokenKind::LBrace));
             return TypeKind::Error;
@@ -654,10 +655,43 @@ impl Parser<'_> {
         self.close(Delimiter::Brace, open);
         TypeKind::Shape {
             kind,
+            gives_up,
             fields,
             open: open_shape,
             non_exhaustive,
         }
+    }
+
+    /// The markers a record, object, view or enum gives up, after its
+    /// keyword: `: !Plain + !Send` (Q34.4). Empty without a `:`. A marker
+    /// written without its `!` is reported, with a fix that adds it, and
+    /// kept.
+    fn marker_header(&mut self) -> List<TypeId> {
+        let markers = self.ast.list_mark();
+        if self.eat(TokenKind::Colon) {
+            loop {
+                if !self.eat(TokenKind::Bang) {
+                    let span = self.span();
+                    self.diagnostics.push(ParseError::MarkerWithoutBang {
+                        span,
+                        fix: Fix::one(Edit::insert(span.start, "!")),
+                    });
+                }
+                if !starts_path(self.kind()) {
+                    self.expected(Expected::Type);
+                    break;
+                }
+                let start = self.start();
+                let kind = self.path_type();
+                let span = self.span_from(start);
+                let marker = self.ast.alloc_type(kind, span);
+                self.ast.list_push(marker);
+                if !self.eat(TokenKind::Plus) {
+                    break;
+                }
+            }
+        }
+        self.ast.list_finish(markers)
     }
 
     /// `name: T`, or `name?: T` in `dynamic`.
@@ -719,6 +753,7 @@ impl Parser<'_> {
     /// an optional payload of exactly one type.
     fn enum_type(&mut self) -> TypeKind {
         self.bump();
+        let gives_up = self.marker_header();
         if !self.at(TokenKind::LBrace) {
             self.expected(Expected::Token(TokenKind::LBrace));
             return TypeKind::Error;
@@ -762,6 +797,7 @@ impl Parser<'_> {
         });
         self.close(Delimiter::Brace, open);
         TypeKind::Enum {
+            gives_up,
             variants,
             non_exhaustive,
         }

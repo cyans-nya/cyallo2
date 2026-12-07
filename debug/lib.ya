@@ -25,8 +25,7 @@ pub proc println[T: Display + ?Sized](value: &T) {
 /// Where `print` writes: the host, piece by piece. Writing to the host is
 /// a side effect, so `Out` gives up `Plain`, and its `write_str` is a
 /// `proc` (Q35.4, Q36.8).
-#[not(Plain)]
-pub const Out = record {};
+pub const Out = record: !Plain {};
 
 impl Write for Out {
     proc write_str(&mut self, s: &utf8) -> core::fmt::Result {

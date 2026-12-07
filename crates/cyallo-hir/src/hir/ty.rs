@@ -69,10 +69,13 @@ pub enum TypeKind {
     Maybe(TypeId),
     /// `world { .. }`.
     World(List<WorldEntry>),
-    /// `record { .. }`, `object { .. }` or `dynamic { .. }`.
+    /// `record { .. }`, `object { .. }` or `dynamic { .. }`, with the
+    /// markers it gives up: `record: !Plain { .. }` (Q34.4).
     Shape {
         /// Which kind of shape.
         kind: ShapeKind,
+        /// The markers after `: !`, each a path type.
+        gives_up: List<TypeId>,
         /// The fields, in source order.
         fields: List<ShapeField>,
         /// True if the list ends with `..` (only `dynamic`).
@@ -81,8 +84,11 @@ pub enum TypeKind {
         /// fields added later (Q30.8).
         non_exhaustive: bool,
     },
-    /// `enum { A, B: T }`, or `enum { A, B, _ }`.
+    /// `enum { A, B: T }`, or `enum { A, B, _ }`, with the markers it
+    /// gives up: `enum: !Send { .. }` (Q34.4).
     Enum {
+        /// The markers after `: !`, each a path type.
+        gives_up: List<TypeId>,
         /// The variants, in source order.
         variants: List<Variant>,
         /// True if the list ends with `_` (Q30.8).

@@ -38,7 +38,7 @@ impl<'a> Types<'a> {
     /// The structure of a named type or of a call that builds one.
     fn body(&self, ty: TyId) -> Option<TyId> {
         match self.kind(ty) {
-            TyKind::Shape { .. } | TyKind::Enum(_) => Some(ty),
+            TyKind::Shape { .. } | TyKind::Enum(..) => Some(ty),
             TyKind::Named(def) => self.named_body(*def),
             TyKind::Apply { .. } => match self.table.expansion(ty)? {
                 Expansion::Nominal { body, .. } => Some(*body),
@@ -75,7 +75,7 @@ impl<'a> Types<'a> {
     /// The variants of an enum type, with its arguments in.
     pub fn variants(&self, ty: TyId) -> Option<&'a [(Symbol, Option<TyId>)]> {
         match self.kind(self.body(ty)?) {
-            TyKind::Enum(variants) => Some(variants),
+            TyKind::Enum(variants, _) => Some(variants),
             _ => None,
         }
     }

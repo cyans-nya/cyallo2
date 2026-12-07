@@ -45,7 +45,6 @@ pub mod flow;
 pub mod interface;
 pub mod lang;
 pub mod loader;
-pub mod markers;
 pub mod native;
 pub mod options;
 pub mod paths;
@@ -197,7 +196,6 @@ fn analyze_here(
     native::check(program, &mut errors);
     fields::check(program, &mut errors);
     interface::check(program, &resolution, &mut errors);
-    markers::check(program, &mut errors);
     let jumps = flow::check(program, &mut errors);
     let types = types::build(
         program,

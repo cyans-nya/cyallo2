@@ -1267,26 +1267,27 @@ fn capitalised_bindings_warn() {
     );
 }
 
-/// `#[not(..)]` gives up computed markers on purpose (Q34.4): each name
-/// must be one of them.
+/// A type gives up computed markers in its header (Q34.4): each must be
+/// one of them.
 #[test]
-fn marker_opt_outs_name_markers() {
+fn marker_headers_name_markers() {
     let (program, _, analysis) = check(&[(
         "main.ya",
-        "#[not(Plain, Send)] pub const A = record { x: i32 };
-         #[not( Sync )] pub const B = record { x: i32 };
-         #[not(Copy, Sned)] pub const C = record { x: i32 };
-         #[not] pub const D = record { x: i32 };
+        "use core::marker::{Copy, Plain, Send, Sync, Sized};
+         pub const A = record: !Plain + !Send { x: i32 };
+         pub const B = enum: !Sync { X, Y };
+         pub const C = record: !Copy + !Sized + !A { x: i32 };
+         fn Sink(const T: type) -> type { object: !Send { x: T } }
          proc main() {}",
     )]);
-    let unknown = "not a computed marker: a type can give up `Plain`, `Owned`, `Send` or `Sync`";
+    let unknown =
+        "not a computed marker: a type's header can give up `!Plain`, `!Owned`, `!Send` or `!Sync`";
     assert_eq!(
         errors(&program, &analysis),
         [
             format!("main.ya `Copy`: {unknown}"),
-            format!("main.ya `Sned`: {unknown}"),
-            "main.ya `#[not]`: `#[not]` lists the markers the type gives up: `#[not(Send)]`"
-                .to_owned(),
+            format!("main.ya `Sized`: {unknown}"),
+            format!("main.ya `A`: {unknown}"),
         ]
     );
 }

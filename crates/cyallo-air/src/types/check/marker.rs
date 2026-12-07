@@ -3,7 +3,10 @@
 //! `Copy` declared by a type's item with no header (`impl Copy for Pair {}`)
 //! and held by each instance whose fields are `Copy` (Q45.7).
 //!
-//! A type gives up a computed marker with `#[not(..)]`. A native type,
+//! A type gives up a computed marker in its header, `record: !Plain { .. }`
+//! (Q34.4), so a marker is a promise its author makes rather than an
+//! accident of its fields; the header is part of the type, so a
+//! type-building `fn` can give one up per instance. A native type,
 //! which has no fields, gets them from `core`'s `impl`s, as
 //! `impl[T: Plain] Plain for Vec(T) {}`; nothing else may write such an
 //! `impl`. A recursive type has a marker unless something in it takes it
@@ -137,12 +140,20 @@ impl Checker<'_, '_, '_> {
             TyKind::Routine { kind, .. } => {
                 kind == RoutineKind::Fn || matches!(m, M::Owned | M::Sized)
             }
+            // A marker its header gives up (Q34.4). `Sized` and `Copy`
+            // can't be: the first follows from the fields, the second is
+            // opted into.
+            TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up)
+                if given_up.contains(m.name()) =>
+            {
+                false
+            }
             TyKind::Shape { kind, fields, .. } => match kind {
                 ShapeKind::Record => fields.into_iter().all(|f| self.has_marker(f.ty, m)),
                 // An object may gain properties, so it lives behind `gc`.
                 ShapeKind::Object | ShapeKind::Dynamic => m == M::Owned,
             },
-            TyKind::Enum(variants) => variants
+            TyKind::Enum(variants, _) => variants
                 .into_iter()
                 .filter_map(|(_, p)| p)
                 .all(|p| self.has_marker(p, m)),
@@ -315,14 +326,6 @@ impl Checker<'_, '_, '_> {
 
     /// The marker `m` of the named type or call `ty`, whose item is `def`.
     fn named_marker(&mut self, ty: TyId, def: DefId, m: Marker) -> bool {
-        // A type can't give up `Sized`: its size follows from its fields.
-        if !matches!(m, Marker::Copy | Marker::Sized)
-            && crate::markers::given_up(self.b.program, def)
-                .iter()
-                .any(|n| n == m.name())
-        {
-            return false;
-        }
         // `Copy` is opted into by the type's item (Q45.7). A named type's
         // one instance was checked at its `impl`; an instance of a
         // type-building `fn` is `Copy` if its fields are.
@@ -352,7 +355,7 @@ impl Checker<'_, '_, '_> {
             },
         };
         match self.kind(body) {
-            TyKind::Shape { .. } | TyKind::Enum(_) => self.compute_marker(body, m),
+            TyKind::Shape { .. } | TyKind::Enum(..) => self.compute_marker(body, m),
             _ => true,
         }
     }
@@ -425,9 +428,9 @@ impl Builder<'_> {
         }
     }
 
-    /// Checks every `impl` of a marker and every `#[not(..)]`: a computed
-    /// marker's `impl` only in `core`, a `Copy` type plain, without a
-    /// destructor and with `Copy` fields, and `#[not(..)]` only on a type.
+    /// Checks every `impl` of a marker: a computed marker's `impl` only in
+    /// `core`, and a `Copy` type plain, without a destructor and with
+    /// `Copy` fields.
     pub(in crate::types) fn check_markers(&mut self, cx: &Context<'_>) {
         let core = cx
             .lang
@@ -508,24 +511,10 @@ impl Builder<'_> {
                 });
             }
         }
-        for index in 0..self.program.files.len() {
-            let file = FileId(crate::program::to_index(index));
-            let program = self.program;
-            for item in program.file(file).hir.item_ids() {
-                let def = DefId { file, item };
-                let spans = crate::markers::not_attributes(self.program, def);
-                if spans.is_empty() || self.is_type_item(def) {
-                    continue;
-                }
-                for span in spans {
-                    self.errors.push(AirError::NotOnType { file, span });
-                }
-            }
-        }
     }
 
-    /// True if `def` declares a type a marker can be given up from: a
-    /// record, object, view or enum, or a type-building `fn`.
+    /// True if `def` declares a nominal type: a record, object, view or
+    /// enum, or a type-building `fn`.
     fn is_type_item(&mut self, def: DefId) -> bool {
         match self.hir(def.file).item(def.item).kind {
             ItemKind::Const { .. } => matches!(

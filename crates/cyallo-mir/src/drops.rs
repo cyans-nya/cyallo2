@@ -105,7 +105,7 @@ impl Inert<'_> {
                     && !self.destructors.may_have(*def)
                     && self.parts(ty, depth)
             }
-            TyKind::Shape { .. } | TyKind::Enum(_) => self.parts(ty, depth),
+            TyKind::Shape { .. } | TyKind::Enum(..) => self.parts(ty, depth),
             _ => false,
         }
     }

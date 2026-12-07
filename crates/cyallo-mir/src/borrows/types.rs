@@ -129,7 +129,7 @@ impl<'a> TypeFacts<'a> {
             TyKind::Apply { def, args } => {
                 self.destructors.heads.contains(def) || self.applied(ty, args, Self::has_destructor)
             }
-            TyKind::Shape { .. } | TyKind::Enum(_) => {
+            TyKind::Shape { .. } | TyKind::Enum(..) => {
                 self.parts(ty, Self::has_destructor).unwrap_or(false)
             }
             _ => true,
