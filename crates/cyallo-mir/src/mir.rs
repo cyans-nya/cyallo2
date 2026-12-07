@@ -107,6 +107,21 @@ pub struct Body {
 }
 
 impl Body {
+    /// Which locals some statement or branch reads or writes, `a[i]`'s
+    /// `i` included; storage markers don't count.
+    pub fn mentioned(&self) -> Vec<bool> {
+        let mut mentioned = vec![false; self.locals.len()];
+        crate::dataflow::visit_places(self, &mut |place| {
+            mentioned[place.local.index()] = true;
+            for step in &place.projection {
+                if let Projection::Index(index) = step {
+                    mentioned[index.index()] = true;
+                }
+            }
+        });
+        mentioned
+    }
+
     /// The local `id`.
     pub fn local(&self, id: LocalId) -> &LocalDecl {
         &self.locals[id.index()]

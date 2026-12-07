@@ -173,7 +173,8 @@ fn desugared_loops_and_question_marks_call_trait_members() {
     );
     assert!(text.contains("= into_iter(move "), "{text}");
     assert!(text.contains("= next(move "), "{text}");
-    assert!(text.contains("_2 = copy _2 + copy _8;"), "{text}");
+    // The item goes straight from `next`'s `Some` into `i`.
+    assert!(text.contains("_2 = copy _2 + copy _7;"), "{text}");
     let text = body(
         "fn first(o: Option(i32)) -> Option(i32) { let n = o?; Some(n + 1) }",
         "first",
@@ -484,4 +485,68 @@ fn a_point_keeps_the_local_it_sets_when_read_after() {
 fn a_local_whose_address_is_taken_is_always_live() {
     let sets = live_sets("fn f(a: i64) -> i64 { let x = a; let r = &x; *r }", "f");
     assert!(sets.iter().all(|s| s.contains(&2)), "{sets:?}");
+}
+
+#[test]
+fn a_negated_condition_swaps_its_branches() {
+    let text = body("fn f(b: bool) -> i32 { if !b { 1 } else { 2 } }", "f");
+    assert!(!text.contains("= !"), "{text}");
+    assert!(text.contains("switch copy _1"), "{text}");
+}
+
+#[test]
+fn an_index_is_copied_only_when_it_could_change() {
+    let text = body("fn f(a: [4]i32, i: usize) -> i32 { a[i] }", "f");
+    assert!(text.contains("_1[_2]"), "{text}");
+    // A `mut` one could change before the element is read..
+    let text = body("fn g(a: [4]i32, mut i: usize) -> i32 { a[i] }", "g");
+    assert!(!text.contains("_1[_2]"), "{text}");
+    // ..but not before an element is written at once.
+    let text = body(
+        "proc h(mut i: usize) { let mut a: [4]i32 = [0; 4]; a[i] = 1; }",
+        "h",
+    );
+    assert!(text.contains("[_1] = 1;"), "{text}");
+}
+
+#[test]
+fn an_arm_that_gives_back_its_binding_writes_the_result() {
+    let text = body(
+        "fn f(o: Option(i32)) -> i32 { match o { Some(x) => x, None => 0 } }",
+        "f",
+    );
+    assert!(text.contains("_0 = copy (_1 as Some);"), "{text}");
+}
+
+#[test]
+fn a_loop_writes_no_unit_and_moves_its_iterator_once() {
+    let text = body(
+        "proc f(n: i32) { let mut i = 0i32; for _ in 0..n { if i < 3 { i += 1; } } }",
+        "f",
+    );
+    // Only the result is a `()` written.
+    assert_eq!(text.matches("= ();").count(), 1, "{text}");
+    assert!(text.contains("_0 = ();"), "{text}");
+    // `_3` is the iterator, which `into_iter` writes itself.
+    assert!(text.contains("_3 = into_iter("), "{text}");
+}
+
+#[test]
+fn a_drop_stays_only_where_there_is_something_to_destroy() {
+    let source = "const Noisy = record { id: i64 };
+                  impl core::ops::Drop for Noisy { proc drop(&mut self) {} }
+                  const Plain = record { id: i64 };
+                  proc noisy() { let x = Noisy { id: 1 }; }
+                  proc counted() { let x = rc 1i64; }
+                  proc generic[T](x: T) {}
+                  proc vector(x: core::vec::Vec(i64)) {}
+                  proc boxed(x: core::boxed::Box(i64)) {}
+                  proc option(x: Option(Noisy)) {}
+                  proc plain() { let x = Plain { id: 1 }; let y = Some(2i64); }";
+    for name in ["noisy", "counted", "generic", "vector", "boxed", "option"] {
+        let text = body(source, name);
+        assert!(text.contains("drop("), "{name}: {text}");
+    }
+    let text = body(source, "plain");
+    assert!(!text.contains("drop("), "{text}");
 }

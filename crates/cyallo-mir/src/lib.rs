@@ -136,13 +136,20 @@ fn finish_for_checking(
     start: usize,
 ) -> std::ops::Range<usize> {
     let end = mir.bodies.len();
+    let destructors = borrows::Destructors::find(program, analysis);
     for body in &mut mir.bodies[start..end] {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
-        body.inline = inline::analyze(body);
-        body.live_in = liveness::analyze(body);
+        drops::forget_inert(program, analysis, &destructors, body);
+        summarize(body);
     }
     start..end
+}
+
+/// Works out what lowering asks of a body once it is final.
+fn summarize(body: &mut Body) {
+    body.inline = inline::analyze(body);
+    body.live_in = liveness::analyze(body);
 }
 
 /// Fails if the analysis found an error.
@@ -162,8 +169,6 @@ fn build_here(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>
     for body in &mut mir.bodies {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
-        body.inline = inline::analyze(body);
-        body.live_in = liveness::analyze(body);
     }
     // A closure's body comes after the body it is written in; it is
     // checked first, so what it needs is proven where it is made (B4.8).
@@ -178,6 +183,10 @@ fn build_here(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>
             &mut closures,
             &mut mir.errors,
         );
+    }
+    for body in &mut mir.bodies {
+        drops::forget_inert(program, analysis, &destructors, body);
+        summarize(body);
     }
     mir.errors
         .sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));

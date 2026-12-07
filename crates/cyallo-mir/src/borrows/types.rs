@@ -24,6 +24,8 @@ const DROP: &str = "Drop";
 pub struct Destructors {
     heads: HashSet<DefId>,
     impls: HashSet<DefId>,
+    /// True if one is for no named type, so it may be for any.
+    open: bool,
 }
 
 impl Destructors {
@@ -57,6 +59,7 @@ impl Destructors {
                         TyKind::Named(def) | TyKind::Apply { def, .. } => Some(*def),
                         _ => None,
                     });
+                found.open |= head.is_none();
                 found.heads.extend(head);
                 found.impls.insert(DefId {
                     file: file_id,
@@ -65,6 +68,12 @@ impl Destructors {
             }
         }
         found
+    }
+
+    /// True if a value of the type `def` declares or builds may have a
+    /// `Drop` impl.
+    pub(crate) fn may_have(&self, def: DefId) -> bool {
+        self.open || self.heads.contains(&def)
     }
 }
 

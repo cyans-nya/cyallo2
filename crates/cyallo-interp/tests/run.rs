@@ -1292,3 +1292,20 @@ fn an_array_of_one_value_is_filled_not_stored_one_by_one() {
     assert_eq!(run(source, "f", &[5]), Ok(vec![7]));
     assert_eq!(run(source, "g", &[1]), Ok(vec![2]));
 }
+
+#[test]
+fn an_index_keeps_the_value_it_had_when_it_was_read() {
+    let source = "fn read() -> i64 {
+                      let a: [3]i64 = [10, 20, 30];
+                      let mut i: usize = 0;
+                      a[i] + { i = 2; 0 }
+                  }
+                  fn write() -> i64 {
+                      let mut a: [3]i64 = [0, 0, 0];
+                      let mut i: usize = 0;
+                      a[i] = { i = 1; 7 };
+                      a[0] * 10 + a[1]
+                  }";
+    assert_eq!(run(source, "read", &[]), Ok(vec![10]));
+    assert_eq!(run(source, "write", &[]), Ok(vec![7]));
+}

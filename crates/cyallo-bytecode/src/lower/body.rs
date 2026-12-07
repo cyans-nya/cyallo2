@@ -233,6 +233,12 @@ pub(super) fn local_types(driver: &Driver<'_>, body: &Body, def: DefId, subst: &
             None => types.concrete(d.ty, subst),
         })
         .collect();
+    // A local no code names holds nothing, whatever it was declared as.
+    for (i, used) in body.mentioned().into_iter().enumerate().skip(sig.len()) {
+        if !used {
+            tys[i] = CTy::Tuple(Vec::new());
+        }
+    }
     for _ in 0..INFER_PASSES {
         let mut changed = false;
         for block in &body.blocks {

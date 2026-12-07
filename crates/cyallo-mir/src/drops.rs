@@ -10,22 +10,122 @@
 //! - A record or tuple some of whose fields were moved out is dropped
 //!   field by field, each field as above.
 //!
+//! [`forget_inert`] then removes, after the borrow checks, the drops that
+//! do nothing.
+//!
 //! [`prune`] tidies a body: it skips blocks that only jump on, and removes
 //! the ones nothing reaches.
 
 use std::collections::HashMap;
 
-use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_air::types::{TyId, TyKind};
-use cyallo_hir::hir::LitKind;
+use cyallo_air::{AnalysisRef, DefId};
+use cyallo_hir::hir::{LitKind, PointerKind, RoutineKind};
 
+use crate::borrows::Destructors;
 use crate::dataflow::{self, Event, Flow, PathId, State};
 use crate::mir::{
     BlockData, BlockId, Body, Constant, LocalDecl, LocalId, LocalKind, Operand, Place, Projection,
     Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use crate::ty::{Types, place_ty};
+
+/// The core types whose values own something no field shows.
+const OWNING: [&str; 3] = ["Vec", "Box", "Int"];
+
+/// How deep a type is looked into before it is taken to need its drop.
+const MAX_DEPTH: u32 = 16;
+
+/// Removes each `drop` of a value that has nothing to destroy, and joins
+/// the blocks that leaves. Run after the borrow checks, which see every
+/// `drop`.
+pub fn forget_inert(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    destructors: &Destructors,
+    body: &mut Body,
+) {
+    let types = Types {
+        program,
+        table: analysis.types,
+    };
+    let owning: Vec<DefId> = OWNING
+        .iter()
+        .filter_map(|&name| analysis.lang.decls.get(name).copied())
+        .collect();
+    let inert = Inert {
+        types,
+        destructors,
+        owning,
+    };
+    let mut changed = false;
+    for block in 0..body.blocks.len() {
+        let TerminatorKind::Drop { place, target } = &body.blocks[block].terminator.kind else {
+            continue;
+        };
+        let target = *target;
+        if inert.holds(place_ty(types, body, place), 0) {
+            body.blocks[block].terminator.kind = TerminatorKind::Goto(target);
+            changed = true;
+        }
+    }
+    if changed {
+        prune(body);
+    }
+}
+
+/// Which types do nothing when a value of them is dropped. Anything not
+/// known for sure keeps its `drop`.
+struct Inert<'a> {
+    types: Types<'a>,
+    destructors: &'a Destructors,
+    owning: Vec<DefId>,
+}
+
+impl Inert<'_> {
+    fn holds(&self, ty: TyId, depth: u32) -> bool {
+        if ty == TyId::NONE || depth > MAX_DEPTH {
+            return false;
+        }
+        let inner = |t: TyId| self.holds(t, depth + 1);
+        match self.types.kind(ty) {
+            TyKind::Prim(p) => !p.is_text() && self.types.is_copy(ty),
+            TyKind::Ref { .. } => true,
+            TyKind::Routine { kind, .. } => *kind == RoutineKind::Fn,
+            // `gc` values have no destructors (Q28); `rc` ones count.
+            TyKind::Pointer { kind, .. } => matches!(
+                kind,
+                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc
+            ),
+            TyKind::Tuple(items) => items.iter().all(|&t| inner(t)),
+            TyKind::Array { elem, .. } => inner(*elem),
+            TyKind::Named(def) | TyKind::Apply { def, .. } => {
+                !self.owning.contains(def)
+                    && !self.destructors.may_have(*def)
+                    && self.parts(ty, depth)
+            }
+            TyKind::Shape { .. } | TyKind::Enum(_) => self.parts(ty, depth),
+            _ => false,
+        }
+    }
+
+    /// True if `ty` has fields or variants, all of them inert.
+    fn parts(&self, ty: TyId, depth: u32) -> bool {
+        if self.types.is_dynamic(ty) {
+            return false;
+        }
+        if let Some(fields) = self.types.fields(ty) {
+            return fields.iter().all(|f| self.holds(f.ty, depth + 1));
+        }
+        self.types.variants(ty).is_some_and(|variants| {
+            variants
+                .iter()
+                .filter_map(|(_, payload)| *payload)
+                .all(|t| self.holds(t, depth + 1))
+        })
+    }
+}
 
 /// What one `drop` becomes: steps run in order.
 enum Step {

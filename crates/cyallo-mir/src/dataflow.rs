@@ -178,7 +178,7 @@ impl MovePaths {
 }
 
 /// Calls `f` on every place a body names.
-fn visit_places(body: &Body, f: &mut impl FnMut(&Place)) {
+pub(crate) fn visit_places(body: &Body, f: &mut impl FnMut(&Place)) {
     let operand = |op: &Operand, f: &mut dyn FnMut(&Place)| {
         if let Operand::Copy(p) | Operand::Move(p) = op {
             f(p);

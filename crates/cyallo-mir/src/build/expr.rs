@@ -15,8 +15,8 @@ use cyallo_lexer::{Span, Symbol};
 
 use super::Builder;
 use crate::mir::{
-    Aggregate, Callee, Constant, FeedbackSlot, Operand, Place, Projection, Rvalue, StatementKind,
-    TerminatorKind,
+    Aggregate, Callee, Constant, FeedbackSlot, LocalId, LocalKind, Operand, Place, Projection,
+    Rvalue, StatementKind, TerminatorKind,
 };
 use crate::ty::FieldAccess;
 
@@ -454,10 +454,18 @@ impl<'a> Builder<'a, '_> {
 
     /// Where the value of `expr` is.
     pub(crate) fn as_place(&mut self, expr: ExprId) -> Access {
+        self.place_of(expr, false)
+    }
+
+    /// [`Self::as_place`], where `written` says the place is written at
+    /// once: `a[i] = v` indexes by `i` itself even if `i` is `mut`, as
+    /// nothing runs in between. Not where the old value is dropped first,
+    /// which runs code.
+    fn place_of(&mut self, expr: ExprId, written: bool) -> Access {
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
-            ExprKind::Paren(inner) => self.as_place(inner),
+            ExprKind::Paren(inner) => self.place_of(inner, written),
             ExprKind::Path(path) => match self.path_value(expr, path) {
                 PathValue::Place(place) => Access::Place(place),
                 other => {
@@ -493,9 +501,16 @@ impl<'a> Builder<'a, '_> {
                 if self.cx.types.elem(ty).is_some()
                     && !self.cx.types.is_record_index(self.cx.ty(index))
                 {
+                    // Whatever runs before the place is used can't change
+                    // an immutable variable, so it needs no copy.
+                    let at_once = written
+                        && matches!(self.cx.hir.expr(index).kind, ExprKind::Path(_))
+                        && self.cx.types.is_copy(self.cx.ty(expr));
                     let at = self.as_operand(index);
-                    let local = self.temp(self.cx.ty(index), span);
-                    self.assign(Place::local(local), Rvalue::Use(at), span);
+                    let local = match self.variable(&at) {
+                        Some(local) if at_once || !self.body.locals[local.index()].mutable => local,
+                        _ => self.index_copy(at, index, span),
+                    };
                     Access::Place(place.project(Projection::Index(local)))
                 } else {
                     // `Index::index(&base, i)`, then what it refers to.
@@ -859,7 +874,7 @@ impl<'a> Builder<'a, '_> {
     /// The `impl`s AIR recorded as chosen at `expr` (B4.6).
     /// The coercion to a trait object of the value of `expr`, unless it
     /// is the one being built.
-    fn dyn_at(&self, expr: ExprId) -> Option<DynCoercion> {
+    pub(crate) fn dyn_at(&self, expr: ExprId) -> Option<DynCoercion> {
         if self.to_dyn == Some(expr) {
             return None;
         }
@@ -1332,8 +1347,25 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Stores `value` into the place `expr` names, dropping what was there.
+    /// The variable or argument `operand` reads whole, if it does.
+    fn variable(&self, operand: &Operand) -> Option<LocalId> {
+        let (Operand::Copy(place) | Operand::Move(place)) = operand else {
+            return None;
+        };
+        let kind = self.body.locals[place.local.index()].kind;
+        (place.projection.is_empty() && matches!(kind, LocalKind::User | LocalKind::Arg))
+            .then_some(place.local)
+    }
+
+    /// A temporary holding the index `at`.
+    fn index_copy(&mut self, at: Operand, index: ExprId, span: Span) -> LocalId {
+        let local = self.temp(self.cx.ty(index), span);
+        self.assign(Place::local(local), Rvalue::Use(at), span);
+        local
+    }
+
     fn store(&mut self, expr: ExprId, value: Operand, span: Span) {
-        match self.as_place(expr) {
+        match self.place_of(expr, true) {
             Access::Place(place) => {
                 let ty = self.place_ty(&place);
                 let ty = if ty == TyId::NONE {
@@ -1403,6 +1435,16 @@ impl<'a> Builder<'a, '_> {
         let node = *self.cx.hir.expr(expr);
         match node.kind {
             ExprKind::Paren(inner) => self.cond(inner, yes, no),
+            // `!x` on a `bool` is `x` with the branches swapped; a user's
+            // `Not` is still a call.
+            ExprKind::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } if self.cx.types.is_primitive(self.cx.ty(operand))
+                && !matches!(self.cx.hir.expr(operand).kind, ExprKind::Let { .. }) =>
+            {
+                self.cond(operand, no, yes);
+            }
             ExprKind::Let { pat, scrutinee } => {
                 self.declare_bindings(pat);
                 let ty = self.cx.ty(scrutinee);

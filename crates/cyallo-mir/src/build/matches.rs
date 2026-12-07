@@ -20,11 +20,14 @@
 use cyallo_air::prim::Prim;
 use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
-use cyallo_hir::hir::{BindingMode, List, LitKind, MatchArm, PatKind, PathRef, RangeKind};
+use cyallo_hir::hir::{
+    BindingMode, ExprKind, List, LitKind, MatchArm, PatKind, PathRef, RangeKind,
+};
 use cyallo_hir::{ExprId, PatId};
 use cyallo_lexer::Span;
 
 use super::Builder;
+use super::expr::Access;
 use crate::error::MirError;
 use crate::exhaustive::{self, variant_index};
 use crate::mir::{
@@ -129,6 +132,11 @@ impl<'a> Builder<'a, '_> {
             self.declare_bindings(arm.pat);
             let matched = self.new_block();
             let failed = self.new_block();
+            if arm.guard.is_none() && self.dyn_at(arm.body).is_none() {
+                self.give = self
+                    .given_back(arm.body)
+                    .map(|local| (local, dest.clone(), false));
+            }
             match arm.guard {
                 None => self.match_candidates(arm.pat, candidates, matched, failed),
                 Some(guard) => self.match_guarded(candidates, guard, matched, failed),
@@ -137,7 +145,9 @@ impl<'a> Builder<'a, '_> {
             // reads for itself.
             let tags = std::mem::take(&mut self.tags);
             self.enter(matched);
-            self.into(dest.clone(), arm.body);
+            if !matches!(self.give.take(), Some((_, _, true))) {
+                self.into(dest.clone(), arm.body);
+            }
             self.exit_scope(depth, arm.span);
             self.goto(join, arm.span);
             self.enter(failed);
@@ -152,6 +162,18 @@ impl<'a> Builder<'a, '_> {
         self.terminate(TerminatorKind::Unreachable, span);
         self.enter(join);
         self.pop_scope(span);
+    }
+
+    /// The local `body` names, if naming one is all it does.
+    fn given_back(&mut self, body: ExprId) -> Option<LocalId> {
+        match self.cx.hir.expr(body).kind {
+            ExprKind::Paren(inner) => self.given_back(inner),
+            ExprKind::Path(_) | ExprKind::Generated(_) => match self.as_place(body) {
+                Access::Place(place) if place.projection.is_empty() => Some(place.local),
+                _ => None,
+            },
+            _ => None,
+        }
     }
 
     /// Reads, into a local each, the tags more than one of `arms`'
@@ -261,7 +283,7 @@ impl<'a> Builder<'a, '_> {
         let span = self.cx.hir.pat(pat).span;
         match otherwise {
             Some(block) => {
-                let unit = self.temp(self.cx.ty(block), span);
+                let unit = self.discard(self.cx.ty(block), span);
                 self.into(Place::local(unit), block);
             }
             None => {
@@ -496,7 +518,15 @@ impl<'a> Builder<'a, '_> {
                     Rvalue::Use(self.read(bind.place.clone(), bind.ty))
                 }
             };
-            self.assign(Place::local(local), value, bind.span);
+            let by_value = matches!(bind.mode, BindingMode::Value | BindingMode::ValueMut);
+            let place = match &mut self.give {
+                Some((given, dest, done)) if *given == local && by_value => {
+                    *done = true;
+                    dest.clone()
+                }
+                _ => Place::local(local),
+            };
+            self.assign(place, value, bind.span);
         }
     }
 

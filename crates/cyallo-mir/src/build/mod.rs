@@ -25,7 +25,7 @@ mod closure;
 mod expr;
 mod matches;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::res::DefId;
@@ -264,6 +264,11 @@ pub(crate) struct Builder<'a, 'm> {
     /// While a `match`'s tests are built: the places whose variant it
     /// read once, before its arms, and the local holding each tag.
     tags: Vec<(Place, LocalId)>,
+    /// The temporaries [`Self::discard`] made.
+    discards: HashSet<LocalId>,
+    /// A `match` arm that only gives back a binding: that binding's local,
+    /// where the arm's value goes, and whether it was put there.
+    pub(crate) give: Option<(LocalId, Place, bool)>,
     /// The expression whose value is being built before it is seen as a
     /// trait object.
     to_dyn: Option<ExprId>,
@@ -302,6 +307,8 @@ impl<'a, 'm> Builder<'a, 'm> {
             env: None,
             guard_places: HashMap::new(),
             tags: Vec::new(),
+            discards: HashSet::new(),
+            give: None,
             to_dyn: None,
         };
         b.current = b.new_block();
@@ -463,6 +470,18 @@ impl<'a, 'm> Builder<'a, 'm> {
         }
     }
 
+    /// True if `pat` binds a desugaring's `<_n>` by value.
+    fn generated_binding(&self, pat: PatId) -> bool {
+        matches!(
+            self.cx.hir.pat(pat).kind,
+            PatKind::Binding {
+                mode: BindingMode::Value | BindingMode::ValueMut,
+                name: BindingName::Generated(_),
+                sub: None,
+            }
+        )
+    }
+
     // ---- Blocks and locals ----
 
     pub(crate) fn new_block(&mut self) -> BlockId {
@@ -487,6 +506,12 @@ impl<'a, 'm> Builder<'a, 'm> {
     }
 
     pub(crate) fn assign(&mut self, place: Place, value: Rvalue, span: Span) {
+        if matches!(value, Rvalue::Use(Operand::Constant(Constant::Unit)))
+            && place.projection.is_empty()
+            && self.discards.contains(&place.local)
+        {
+            return;
+        }
         self.push(StatementKind::Assign(place, value), span);
     }
 
@@ -540,6 +565,13 @@ impl<'a, 'm> Builder<'a, 'm> {
         if let Some(scope) = self.scopes.last_mut() {
             scope.locals.push(local);
         }
+    }
+
+    /// A temporary for a value that is only built, never read.
+    pub(crate) fn discard(&mut self, ty: TyId, span: Span) -> LocalId {
+        let local = self.temp(ty, span);
+        self.discards.insert(local);
+        local
     }
 
     /// A new temporary of type `ty`, live until the end of the statement.
@@ -712,7 +744,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             }
             ExprKind::Paren(inner) => self.effect(inner),
             _ => {
-                let temp = self.temp(self.cx.ty(expr), node.span);
+                let temp = self.discard(self.cx.ty(expr), node.span);
                 self.into(Place::local(temp), expr);
             }
         }
@@ -725,7 +757,7 @@ impl<'a, 'm> Builder<'a, 'm> {
         otherwise: Option<ExprId>,
         span: Span,
     ) {
-        if self.simple_binding(pat).is_some() {
+        if self.simple_binding(pat).is_some() || self.generated_binding(pat) {
             let local = self.declare(pat);
             if let Some(init) = init {
                 self.push_scope(false);
@@ -775,7 +807,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             depth: self.scopes.len(),
         });
         self.push_scope(false);
-        let unit = self.temp(self.cx.ty(body), span);
+        let unit = self.discard(self.cx.ty(body), span);
         self.into(Place::local(unit), body);
         self.pop_scope(span);
         // The back edge: a required safepoint poll site.
