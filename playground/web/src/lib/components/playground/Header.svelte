@@ -23,6 +23,7 @@
   import { count } from '$lib/output'
   import { entryLabel } from '$lib/sample'
   import { playground } from '$lib/state.svelte'
+  import { syncThemeColor } from '$lib/theme'
   import { cn } from '$lib/utils'
 
   let { onOpenShortcuts }: { onOpenShortcuts: () => void } = $props()
@@ -64,6 +65,7 @@
     document.documentElement.classList.toggle('dark', nextDark)
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
     if (meta) meta.content = saved === 'dark' || saved === 'light' ? saved : 'light dark'
+    syncThemeColor()
   }
 
   /** Two-state toggle that removes the override when reverting to the OS scheme. */
@@ -81,6 +83,7 @@
     document.documentElement.classList.toggle('dark', dark)
     const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')
     if (meta) meta.content = override ?? 'light dark'
+    syncThemeColor()
   }
 
   function openExample(example: Example) {
