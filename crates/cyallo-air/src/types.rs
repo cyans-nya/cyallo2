@@ -551,6 +551,24 @@ impl TypeTable {
         Show {
             table: self,
             program,
+            paths: None,
+        }
+        .ty(&mut out, ty);
+        out
+    }
+
+    /// [`Self::display`], with every item's full path.
+    pub(crate) fn display_qualified(
+        &self,
+        program: &Program,
+        resolution: &Resolution,
+        ty: TyId,
+    ) -> String {
+        let mut out = String::new();
+        Show {
+            table: self,
+            program,
+            paths: Some(resolution),
         }
         .ty(&mut out, ty);
         out
@@ -562,6 +580,7 @@ impl TypeTable {
         let show = Show {
             table: self,
             program,
+            paths: None,
         };
         let mut out = String::new();
         if !sig.generics.is_empty() {
@@ -620,6 +639,8 @@ impl TypeTable {
 struct Show<'a> {
     table: &'a TypeTable,
     program: &'a Program,
+    /// Where items are, to write their full paths.
+    paths: Option<&'a Resolution>,
 }
 
 impl Show<'_> {
@@ -796,6 +817,9 @@ impl Show<'_> {
     }
 
     fn def_name(&self, def: DefId) -> String {
+        if let Some(resolution) = self.paths {
+            return crate::paths::item_path(self.program, resolution, def);
+        }
         let hir = &self.program.file(def.file).hir;
         crate::resolve::item_name(hir, def.item)
             .map_or_else(|| "?".to_owned(), |(name, _)| self.program.name(name))

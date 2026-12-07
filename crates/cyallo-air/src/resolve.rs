@@ -84,16 +84,22 @@ pub struct Resolution {
     /// Every item that can be reached by name or is an `impl`, with the
     /// module it is in.
     pub defs: Vec<(DefId, ModuleId)>,
-    /// The items in `defs`, to add each only once.
-    seen: HashSet<DefId>,
+    /// The module of each item in `defs`.
+    modules: HashMap<DefId, ModuleId>,
 }
 
 impl Resolution {
     /// Adds `def` to `defs` unless it is there already.
     fn add_def(&mut self, def: DefId, module: ModuleId) {
-        if self.seen.insert(def) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.modules.entry(def) {
+            entry.insert(module);
             self.defs.push((def, module));
         }
+    }
+
+    /// The module of `def`, if it is in `defs`.
+    pub fn module_of(&self, def: DefId) -> Option<ModuleId> {
+        self.modules.get(&def).copied()
     }
 }
 

@@ -70,21 +70,36 @@ pub fn body<'a>(
     out
 }
 
-/// The name tools show for a body: its routine's or `const`'s, or
-/// `outer::{closure#n}`.
+/// The short name of a body, to find it by: its routine's or `const`'s,
+/// or `outer::{closure#n}`.
 pub fn body_name(program: &Program, mir: &Mir, id: BodyId) -> String {
+    named(mir, id, &|def| def_name(program, def))
+}
+
+/// The name tools show for a body: [`body_name`] with the full path.
+pub fn body_path<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+    mir: &Mir,
+    id: BodyId,
+) -> String {
+    let analysis = analysis.into();
+    named(mir, id, &|def| analysis.qualified_path(program, def))
+}
+
+fn named(mir: &Mir, id: BodyId, item: &dyn Fn(DefId) -> String) -> String {
     let body = &mir.bodies[id.index()];
     match body.owner {
-        BodyOwner::Routine(def) | BodyOwner::Const(def) => def_name(program, def),
+        BodyOwner::Routine(def) | BodyOwner::Const(def) => item(def),
         BodyOwner::Anon { owner, expr } => {
-            format!("{}::{{anon#{}}}", def_name(program, owner), expr.index())
+            format!("{}::{{anon#{}}}", item(owner), expr.index())
         }
         BodyOwner::Closure { parent, .. } => {
             let n = mir.bodies[..id.index()]
                 .iter()
                 .filter(|b| matches!(b.owner, BodyOwner::Closure { parent: p, .. } if p == parent))
                 .count();
-            format!("{}::{{closure#{n}}}", body_name(program, mir, parent))
+            format!("{}::{{closure#{n}}}", named(mir, parent, item))
         }
     }
 }
@@ -105,13 +120,26 @@ impl Printer<'_> {
         if ty == TyId::NONE {
             "?".to_owned()
         } else {
-            self.analysis.types.display(self.program, ty)
+            self.analysis.qualified_type(self.program, ty)
         }
+    }
+
+    fn path(&self, def: DefId) -> String {
+        self.analysis.qualified_path(self.program, def)
+    }
+
+    /// The full path of the lang item `name`.
+    fn lang(&self, name: &str) -> String {
+        self.analysis
+            .lang
+            .decls
+            .get(name)
+            .map_or_else(|| name.to_owned(), |&def| self.path(def))
     }
 
     fn body(&self, out: &mut String, id: BodyId) {
         let body = &self.mir.bodies[id.index()];
-        let name = body_name(self.program, self.mir, id);
+        let name = body_path(self.program, self.analysis, self.mir, id);
         let args: Vec<String> = (1..=body.arg_count as usize)
             .filter_map(|i| body.locals.get(i))
             .enumerate()
@@ -253,9 +281,11 @@ impl Printer<'_> {
 
     fn callee(&self, callee: &Callee) -> String {
         match callee {
-            Callee::Routine(def) => def_name(self.program, *def),
+            Callee::Routine(def) => self.path(*def),
             Callee::Value(op) => self.operand(op),
-            Callee::Operator { trait_name, method } => format!("{trait_name}::{method}"),
+            Callee::Operator { trait_name, method } => {
+                format!("{}::{method}", self.lang(trait_name))
+            }
             Callee::Prop {
                 object,
                 name,
@@ -272,7 +302,7 @@ impl Printer<'_> {
                 } else {
                     ("FromFields", "from_fields")
                 };
-                format!("<{} as {t}>::{m}", self.ty(*ty))
+                format!("<{} as {}>::{m}", self.ty(*ty), self.lang(t))
             }
             Callee::Path(file, expr) => {
                 let span = self.program.file(*file).hir.expr(*expr).span;
@@ -325,9 +355,9 @@ impl Printer<'_> {
         match c {
             Constant::Lit { text, .. } => text.to_string(),
             Constant::Unit => "()".to_owned(),
-            Constant::Routine(def, _) => def_name(self.program, *def),
+            Constant::Routine(def, _) => self.path(*def),
             Constant::ConstArg(..) => "const argument".to_owned(),
-            Constant::Const(def) => format!("const {}", def_name(self.program, *def)),
+            Constant::Const(def) => format!("const {}", self.path(*def)),
             Constant::Param {
                 def,
                 index,
@@ -478,7 +508,7 @@ impl Printer<'_> {
                     .collect();
                 format!(
                     "{} [{}]",
-                    body_name(self.program, self.mir, *body),
+                    body_path(self.program, self.analysis, self.mir, *body),
                     parts.join(", ")
                 )
             }

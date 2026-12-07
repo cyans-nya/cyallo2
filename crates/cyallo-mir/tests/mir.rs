@@ -168,19 +168,31 @@ fn desugared_loops_and_question_marks_call_trait_members() {
         "sum",
     );
     assert!(
-        text.contains("= Range(i32){ start: 0, end: copy _1 };"),
+        text.contains("= core::range::Range(i32){ start: 0, end: copy _1 };"),
         "{text}"
     );
-    assert!(text.contains("= into_iter(move "), "{text}");
-    assert!(text.contains("= next(move "), "{text}");
+    assert!(
+        text.contains("= core::iter::IntoIterator::into_iter(move "),
+        "{text}"
+    );
+    assert!(
+        text.contains("= core::iter::Iterator::next(move "),
+        "{text}"
+    );
     // The item goes straight from `next`'s `Some` into `i`.
     assert!(text.contains("_2 = copy _2 + copy _7;"), "{text}");
     let text = body(
         "fn first(o: Option(i32)) -> Option(i32) { let n = o?; Some(n + 1) }",
         "first",
     );
-    assert!(text.contains("= branch(move _1) -> bb1;"), "{text}");
-    assert!(text.contains("_0 = from_residual(move "), "{text}");
+    assert!(
+        text.contains("= core::ops::Try::branch(move _1) -> bb1;"),
+        "{text}"
+    );
+    assert!(
+        text.contains("_0 = core::ops::FromResidual::from_residual(move "),
+        "{text}"
+    );
 }
 
 #[test]
@@ -528,7 +540,10 @@ fn a_loop_writes_no_unit_and_moves_its_iterator_once() {
     assert_eq!(text.matches("= ();").count(), 1, "{text}");
     assert!(text.contains("_0 = ();"), "{text}");
     // `_3` is the iterator, which `into_iter` writes itself.
-    assert!(text.contains("_3 = into_iter("), "{text}");
+    assert!(
+        text.contains("_3 = core::iter::IntoIterator::into_iter("),
+        "{text}"
+    );
 }
 
 #[test]

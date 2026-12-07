@@ -600,43 +600,54 @@ impl<'a> Types<'a> {
 
     /// `ty` as Cyallo writes it.
     pub fn show(&self, ty: &CTy) -> String {
+        self.written_as(ty, &|def| self.name(def))
+    }
+
+    /// [`Self::show`], with every item's full path.
+    pub fn show_qualified(&self, ty: &CTy) -> String {
+        self.written_as(ty, &|def| self.path(def))
+    }
+
+    /// The full path of the item `def`.
+    pub fn path(&self, def: DefId) -> String {
+        cyallo_air::paths::item_path(self.program, self.analysis.resolution, def)
+    }
+
+    fn written_as(&self, ty: &CTy, item: &dyn Fn(DefId) -> String) -> String {
+        let show = |t: &CTy| self.written_as(t, item);
         match ty {
             CTy::Prim(p) => p.name().to_owned(),
             CTy::Tuple(items) => {
-                let parts: Vec<String> = items.iter().map(|t| self.show(t)).collect();
+                let parts: Vec<String> = items.iter().map(show).collect();
                 format!("({})", parts.join(", "))
             }
-            CTy::Named(def) => self.name(*def),
+            CTy::Named(def) => item(*def),
             CTy::Apply(def, args) => {
                 let parts: Vec<String> = args
                     .iter()
                     .filter_map(|a| match a {
-                        CArg::Ty(t) => Some(self.show(t)),
+                        CArg::Ty(t) => Some(show(t)),
                         CArg::Value(v) => Some(v.to_string()),
-                        CArg::Type(t) => Some(self.show(&self.concrete(*t, &Subst::default()))),
+                        CArg::Type(t) => Some(show(&self.concrete(*t, &Subst::default()))),
                         CArg::Region => None,
                     })
                     .collect();
-                format!("{}({})", self.name(*def), parts.join(", "))
+                format!("{}({})", item(*def), parts.join(", "))
             }
             CTy::Ref { mutable, inner, .. } => {
-                format!(
-                    "&{}{}",
-                    if *mutable { "mut " } else { "" },
-                    self.show(inner)
-                )
+                format!("&{}{}", if *mutable { "mut " } else { "" }, show(inner))
             }
-            CTy::Pointer { inner, .. } => format!("gc {}", self.show(inner)),
+            CTy::Pointer { inner, .. } => format!("gc {}", show(inner)),
             CTy::Array { elem, len } => match len {
-                Some(n) => format!("[{n}]{}", self.show(elem)),
-                None => format!("[_]{}", self.show(elem)),
+                Some(n) => format!("[{n}]{}", show(elem)),
+                None => format!("[_]{}", show(elem)),
             },
-            CTy::Slice(elem) => format!("[]{}", self.show(elem)),
+            CTy::Slice(elem) => format!("[]{}", show(elem)),
             CTy::Shape(..) => "record { .. }".to_owned(),
             CTy::Enum(..) => "enum { .. }".to_owned(),
             CTy::Routine { .. } => "fn(..)".to_owned(),
             CTy::Dyn(traits) => {
-                let names: Vec<String> = traits.iter().map(|&d| self.name(d)).collect();
+                let names: Vec<String> = traits.iter().map(|&d| item(d)).collect();
                 format!("dyn {}", names.join(" + "))
             }
             CTy::Unknown => "_".to_owned(),

@@ -48,6 +48,7 @@ pub mod loader;
 pub mod markers;
 pub mod native;
 pub mod options;
+pub mod paths;
 pub mod prim;
 pub mod program;
 mod reach;

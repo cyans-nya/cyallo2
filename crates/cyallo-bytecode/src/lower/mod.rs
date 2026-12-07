@@ -72,6 +72,8 @@ pub mod type_value;
 mod vref;
 mod vtable;
 
+use cyallo_air::types::{TyArg, TyKind};
+use cyallo_hir::hir::ItemKind;
 use std::collections::HashMap;
 use std::fmt;
 
@@ -405,7 +407,7 @@ impl Driver<'_> {
         if let Some(&index) = self.keys.get(&key) {
             return Ok(index);
         }
-        let name = self.instance_name(def, &subst);
+        let name = self.instance_name(def, &subst, false);
         // A `#[native]` routine of a built-in component with no generic
         // parameters is a stub of the VM's intrinsic or the host's runtime
         // routine; any other routine needs its body.
@@ -437,12 +439,26 @@ impl Driver<'_> {
     }
 
     /// `name`, `Self::name` for a member, and `[T, U]` for its own type
-    /// parameters.
-    fn instance_name(&self, def: DefId, subst: &Subst) -> String {
-        let base = self.types.name(def);
+    /// parameters. `qualified` writes full paths, and `<Self as
+    /// Trait>::name` for a trait's member.
+    fn instance_name(&self, def: DefId, subst: &Subst, qualified: bool) -> String {
+        let show = |ty: &CTy| {
+            if qualified {
+                self.types.show_qualified(ty)
+            } else {
+                self.types.show(ty)
+            }
+        };
         let mut name = match (&subst.self_ty, self.index.is_member(def)) {
-            (Some(self_ty), true) => format!("{}::{base}", self.types.show(self_ty)),
-            _ => base,
+            (Some(self_ty), true) => {
+                let base = self.types.name(def);
+                match self.trait_name(def, subst).filter(|_| qualified) {
+                    Some(of) => format!("<{} as {of}>::{base}", show(self_ty)),
+                    None => format!("{}::{base}", show(self_ty)),
+                }
+            }
+            _ if qualified => self.types.analysis.qualified_path(self.types.program, def),
+            _ => self.types.name(def),
         };
         let mut own: Vec<String> = instance::type_generics(self.types, def)
             .into_iter()
@@ -450,7 +466,7 @@ impl Driver<'_> {
                 subst
                     .params
                     .get(&(def, i))
-                    .map_or_else(|| "_".to_owned(), |t| self.types.show(t))
+                    .map_or_else(|| "_".to_owned(), show)
             })
             .collect();
         own.extend(
@@ -477,6 +493,51 @@ impl Driver<'_> {
             name = format!("{name}({})", values.join(", "));
         }
         name
+    }
+
+    /// The trait the member `def` is of, with its arguments in, if it is a
+    /// trait's.
+    fn trait_name(&self, def: DefId, subst: &Subst) -> Option<String> {
+        if let Some(of) = self.index.trait_of(def) {
+            return Some(self.types.path(of));
+        }
+        let imp = self.index.impl_of(def)?;
+        let ItemKind::Impl { trait_ref, .. } =
+            self.types.program.file(imp.file).hir.item(imp.item).kind
+        else {
+            return None;
+        };
+        let written = self.types.analysis.types.of(imp.file, trait_ref?)?;
+        let TyKind::Apply { def, args } = self.types.analysis.types.kind(written) else {
+            return Some(
+                self.types
+                    .analysis
+                    .qualified_type(self.types.program, written),
+            );
+        };
+        let args: Vec<String> = args
+            .iter()
+            .filter_map(|arg| match arg {
+                TyArg::Ty(ty) => Some(self.types.show_qualified(&self.types.concrete(*ty, subst))),
+                _ => None,
+            })
+            .collect();
+        Some(format!("{}({})", self.types.path(*def), args.join(", ")))
+    }
+
+    /// The name `instance`'s function goes by in the module: full paths.
+    /// [`Instance::name`] stays short, for messages and for the paths of
+    /// native routines.
+    fn function_name(&self, instance: &Instance) -> String {
+        match (&instance.helper, instance.body) {
+            (Some(Helper::Intrinsic(_)), _) => instance.name.clone(),
+            (Some(Helper::Drop(ty)), _) => format!("drop[{}]", self.types.show_qualified(ty)),
+            // A body of its own, in a routine: see `request_body`.
+            _ if instance.key.5.is_some() => {
+                format!("{}::{{anon}}", self.types.path(instance.def))
+            }
+            _ => self.instance_name(instance.def, &instance.subst, true),
+        }
     }
 }
 
@@ -630,6 +691,9 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Low
             let intrinsics = std::mem::take(&mut driver.intrinsics.paths).into_boxed_slice();
             let runtime = std::mem::take(&mut driver.runtime.paths).into_boxed_slice();
             let vtables = std::mem::take(&mut driver.vtables).into_module();
+            for (function, instance) in functions.iter_mut().zip(&driver.instances) {
+                function.name = driver.function_name(instance);
+            }
             dedup_names(&mut functions);
             let mut errors: Vec<LowerError> = bad.into_values().collect();
             errors.sort_by(|a, b| {

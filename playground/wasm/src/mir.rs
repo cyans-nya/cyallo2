@@ -42,7 +42,7 @@ pub fn write_mir(j: &mut Json, program: &Program, analysis: &Analysis, entry: Fi
     j.begin_array();
     for (id, body) in mir.bodies_in(entry) {
         j.begin_object();
-        j.field_str("name", &print::body_name(program, &mir, id));
+        j.field_str("name", &print::body_path(program, analysis, &mir, id));
         write_span(j, Some(body.span));
         j.field_num("blocks", body.blocks.len() as u64);
         j.field_num("locals", body.locals.len() as u64);
