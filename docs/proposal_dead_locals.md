@@ -45,13 +45,15 @@ Using the live set at the *start* of `L`, not after it, is deliberate: it
 includes what the call reads, and keeps what is live after except the
 call's destination, which the callee writes.
 
-Code inlined from a callee has the location of its call, and its locals have
-no MIR local in the root body. Today it holds no loop, no resume point and no
-call that stays in it. **The contract therefore says nothing about inlined
-frames, and that is a limit to write down:** a deoptimization inside inlined
-code cannot be rebuilt from it. If a later tier needs that, inlining must
-record frames (like HotSpot's `JVMState` for scalar-replaced objects), and this
-proposal does not do it.
+Code inlined from a callee has the location of its call, and the callee's
+locals have no MIR local in the root body. It holds no loop, but it **can hold
+resume points**: a callee may write memory or make a call that stays a call.
+There, the root body's locals live at the call are kept as at any resume
+point, but nothing records which callee is running, where in it, or what its
+locals hold. **The contract therefore says nothing about inlined frames:** a
+deoptimization inside inlined code cannot be rebuilt. Nothing needs that yet,
+since no tier deoptimizes. Before one does, inlining must record frames (as
+HotSpot's `JVMState` does), and this proposal does not do it.
 
 ## Mechanism
 
