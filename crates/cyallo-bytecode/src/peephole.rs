@@ -11,6 +11,9 @@
 //! - **Jump threading:** a jump to a `br` goes where it goes, and a `br`
 //!   to a `br.ret` returns. A `br.loop` goes through plain `br`s too, but
 //!   a jump is never moved past a `br.loop`, which charges the budget.
+//! - **Known switches:** a path that sets a register to a constant and
+//!   then reaches a short run of moves ending in a `br.case` on it goes
+//!   straight to the case, with its own copy of the moves.
 //! - **Unreachable code**, and a `br` to the next instruction, are
 //!   dropped.
 //!
@@ -162,9 +165,10 @@ fn ends_flow(op: Op) -> bool {
 impl Assembler {
     /// Cleans up the instructions so far; see the module.
     pub fn optimize(&mut self, limits: Limits) {
-        for _ in 0..6 {
+        for _ in 0..16 {
             let mut changed = self.propagate_copies(limits);
             changed |= self.thread_jumps();
+            changed |= self.fold_switches(limits);
             changed |= self.drop_dead(limits);
             if !changed {
                 break;
@@ -267,6 +271,183 @@ impl Assembler {
             }
         }
         changed
+    }
+
+    /// The most moves copied to thread an edge past a `br.case`.
+    const MAX_COPIED: usize = 6;
+
+    /// Threads one edge into a run of moves and a `br.case` whose value
+    /// the edge's path knows. Gives true if it did.
+    fn fold_switches(&mut self, limits: Limits) -> bool {
+        let targets = self.jump_targets();
+        let n = self.insns.len();
+        let mut consts: Vec<(u32, u64)> = Vec::new();
+        for i in 0..n {
+            // The path that falls into a jump target.
+            if targets[i]
+                && i > 0
+                && !ends_flow(self.insns[i - 1].op)
+                && let Some((copy, to)) = self.known_case(&consts, i, &targets)
+            {
+                let mut seq = copy;
+                seq.push(self.branch_to(to, i - 1));
+                self.insert_at(i, seq);
+                return true;
+            }
+            if targets[i] {
+                consts.clear();
+            }
+            let insn = &self.insns[i];
+            // A jump to a jump target.
+            if insn.op == Op::Br
+                && let Some(&Arg::Target(label)) = insn.args.first()
+                && let Some(j) = self.target_of(label)
+                && j != i + 1
+                && let Some((copy, to)) = self.known_case(&consts, j, &targets)
+            {
+                let mut seq = copy;
+                seq.push(self.branch_to(to, i));
+                self.insns.splice(i..=i, seq.clone());
+                let by = seq.len() - 1;
+                self.shift_after(i, by);
+                return true;
+            }
+            // A branch on what the path knows.
+            match (insn.op, &insn.args[..]) {
+                (Op::BrCase, [Arg::Reg(r), Arg::Table(t)])
+                    if let Some(&(_, value)) = consts.iter().find(|&&(reg, _)| reg == *r)
+                        && let Some((cases, otherwise)) = self.tables.get(*t as usize) =>
+                {
+                    let to = cases
+                        .iter()
+                        .find(|&&(v, _)| v == value)
+                        .map_or(*otherwise, |&(_, l)| l);
+                    self.insns[i].op = Op::Br;
+                    self.insns[i].args = vec![Arg::Target(to)];
+                    return true;
+                }
+                (Op::BrIf, [Arg::Reg(r), Arg::Target(to)])
+                    if let Some(&(_, value)) = consts.iter().find(|&&(reg, _)| reg == *r) =>
+                {
+                    if value != 0 {
+                        let to = *to;
+                        self.insns[i].op = Op::Br;
+                        self.insns[i].args = vec![Arg::Target(to)];
+                        return true;
+                    }
+                    // Never taken.
+                    let mut keep = vec![true; n];
+                    keep[i] = false;
+                    self.remove(&keep);
+                    return true;
+                }
+                _ => {}
+            }
+            let insn = &self.insns[i];
+            let fx = effect(insn.op, &insn.args, limits.returns);
+            if let Some(d) = fx.def
+                && let Arg::Reg(d) = insn.args[d]
+            {
+                consts.retain(|&(r, _)| r != d);
+                match (insn.op, &insn.args[..]) {
+                    (Op::MoveImm, [_, Arg::Imm(v)]) => consts.push((d, *v as u64)),
+                    (Op::MoveReg, [_, Arg::Reg(s)]) => {
+                        if let Some(&(_, v)) = consts.iter().find(|&&(r, _)| r == *s) {
+                            consts.push((d, v));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if fx.kills_all {
+                consts.clear();
+            }
+            if let Some(from) = fx.kills_from {
+                consts.retain(|&(r, _)| r < from);
+            }
+        }
+        false
+    }
+
+    /// If the run of moves at `j` ends in a `br.case` on a register whose
+    /// value `consts` gives, the moves and where the case goes.
+    fn known_case(
+        &self,
+        consts: &[(u32, u64)],
+        j: usize,
+        targets: &[bool],
+    ) -> Option<(Vec<crate::encode::Pending>, Label)> {
+        let mut known = consts.to_vec();
+        let mut k = j;
+        while k < self.insns.len() && k - j <= Self::MAX_COPIED {
+            if k > j && targets[k] {
+                return None;
+            }
+            let insn = &self.insns[k];
+            match (insn.op, &insn.args[..]) {
+                (Op::MoveImm, [Arg::Reg(d), Arg::Imm(v)]) => {
+                    known.retain(|&(r, _)| r != *d);
+                    known.push((*d, *v as u64));
+                }
+                (Op::MoveReg, [Arg::Reg(d), Arg::Reg(s)]) => {
+                    let value = known.iter().find(|&&(r, _)| r == *s).map(|&(_, v)| v);
+                    known.retain(|&(r, _)| r != *d);
+                    known.extend(value.map(|v| (*d, v)));
+                }
+                (Op::BrCase, [Arg::Reg(r), Arg::Table(t)]) => {
+                    let &(_, value) = known.iter().find(|&&(reg, _)| reg == *r)?;
+                    let (cases, otherwise) = self.tables.get(*t as usize)?;
+                    let to = cases
+                        .iter()
+                        .find(|&&(v, _)| v == value)
+                        .map_or(*otherwise, |&(_, l)| l);
+                    return Some((self.insns[j..k].to_vec(), to));
+                }
+                _ => return None,
+            }
+            k += 1;
+        }
+        None
+    }
+
+    /// A `br` to `label`, from the instruction at `from`.
+    fn branch_to(&self, label: Label, from: usize) -> crate::encode::Pending {
+        crate::encode::Pending {
+            op: Op::Br,
+            args: vec![Arg::Target(label)],
+            location: self.insns[from].location,
+        }
+    }
+
+    /// Puts `seq` in front of the instruction at `at`; a label there goes
+    /// on to the instruction, and a mark there to `seq`.
+    fn insert_at(&mut self, at: usize, seq: Vec<crate::encode::Pending>) {
+        let by = seq.len();
+        for slot in self.labels.iter_mut().flatten() {
+            if *slot >= at {
+                *slot += by;
+            }
+        }
+        for m in &mut self.marks {
+            if *m > at {
+                *m += by;
+            }
+        }
+        self.insns.splice(at..at, seq);
+    }
+
+    /// Moves labels and marks past the instruction at `at` on by `by`.
+    fn shift_after(&mut self, at: usize, by: usize) {
+        for slot in self.labels.iter_mut().flatten() {
+            if *slot > at {
+                *slot += by;
+            }
+        }
+        for m in &mut self.marks {
+            if *m > at {
+                *m += by;
+            }
+        }
     }
 
     fn thread_jumps(&mut self) -> bool {
@@ -513,5 +694,45 @@ mod tests {
         a.optimize(LIMITS);
         assert_eq!(ops(&a), [Op::BrCall, Op::BrRet]);
         assert_eq!(a.marks, [1]);
+    }
+
+    #[test]
+    fn a_switch_on_a_value_the_path_set_goes_straight_to_its_case() {
+        let mut a = Assembler::new();
+        let (join, some, none) = (a.label(), a.label(), a.label());
+        let table = a.table(vec![(0, some)], none);
+        a.emit(Op::BrIf, &[Arg::Reg(2), Arg::Target(join)]);
+        a.emit(Op::MoveImm, &[Arg::Reg(16), Arg::Imm(1)]);
+        a.emit(Op::Br, &[Arg::Target(join)]);
+        a.bind(join);
+        a.emit(Op::BrCase, &[Arg::Reg(16), Arg::Table(table)]);
+        a.bind(some);
+        a.emit(Op::MoveImm, &[Arg::Reg(3), Arg::Imm(7)]);
+        a.bind(none);
+        a.emit(Op::BrRet, &[]);
+        a.optimize(LIMITS);
+        // Only the path that doesn't know the value still switches.
+        assert_eq!(
+            ops(&a).iter().filter(|&&o| o == Op::BrCase).count(),
+            1,
+            "{:?}",
+            ops(&a)
+        );
+    }
+
+    #[test]
+    fn a_switch_on_a_known_value_in_a_run_is_a_jump() {
+        let mut a = Assembler::new();
+        let (some, none) = (a.label(), a.label());
+        let table = a.table(vec![(0, some)], none);
+        a.emit(Op::MoveImm, &[Arg::Reg(16), Arg::Imm(0)]);
+        a.emit(Op::BrCase, &[Arg::Reg(16), Arg::Table(table)]);
+        a.bind(none);
+        a.emit(Op::BrRet, &[]);
+        a.bind(some);
+        a.emit(Op::MoveImm, &[Arg::Reg(3), Arg::Imm(7)]);
+        a.emit(Op::BrRet, &[]);
+        a.optimize(LIMITS);
+        assert!(!ops(&a).contains(&Op::BrCase), "{:?}", ops(&a));
     }
 }
