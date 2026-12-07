@@ -1,11 +1,11 @@
 [package]
 name = "cyallo-bytecode"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-cyallo-air = { path = "../cyallo-air" }
-cyallo-hir = { path = "../cyallo-hir" }
-cyallo-lexer = { path = "../cyallo-lexer" }
-cyallo-mir = { path = "../cyallo-mir" }
-dashu-int = "0.6.3"
+cyallo-air.workspace = true
+cyallo-hir.workspace = true
+cyallo-lexer.workspace = true
+cyallo-mir.workspace = true
+dashu-int.workspace = true

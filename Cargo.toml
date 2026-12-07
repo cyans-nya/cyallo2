@@ -1,10 +1,31 @@
 [package]
 name = "cyallo2"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [workspace]
 members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+cyallo-air = { path = "crates/cyallo-air" }
+cyallo-bytecode = { path = "crates/cyallo-bytecode" }
+cyallo-eval = { path = "crates/cyallo-eval" }
+cyallo-highlight = { path = "crates/cyallo-highlight" }
+cyallo-hir = { path = "crates/cyallo-hir" }
+cyallo-interp = { path = "crates/cyallo-interp" }
+cyallo-lexer = { path = "crates/cyallo-lexer" }
+cyallo-lsp = { path = "crates/cyallo-lsp" }
+cyallo-manifest = { path = "crates/cyallo-manifest" }
+cyallo-mir = { path = "crates/cyallo-mir" }
+cyallo-parser = { path = "crates/cyallo-parser" }
+cyallo-run = { path = "crates/cyallo-run" }
+dashu-int = "0.6.3"
+proptest = "1.12.0"
+rustc-hash = "2.1.3"
 
 [[bin]]
 name = "cyallo"
@@ -12,18 +33,18 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.6.9", features = ["derive"] }
-cyallo-air = { path = "crates/cyallo-air" }
-cyallo-eval = { path = "crates/cyallo-eval" }
-cyallo-highlight = { path = "crates/cyallo-highlight" }
-cyallo-hir = { path = "crates/cyallo-hir" }
-cyallo-lexer = { path = "crates/cyallo-lexer" }
-cyallo-parser = { path = "crates/cyallo-parser" }
-cyallo-lsp = { path = "crates/cyallo-lsp" }
-cyallo-manifest = { path = "crates/cyallo-manifest" }
-cyallo-mir = { path = "crates/cyallo-mir" }
-cyallo-run = { path = "crates/cyallo-run" }
+cyallo-air.workspace = true
+cyallo-eval.workspace = true
+cyallo-highlight.workspace = true
+cyallo-hir.workspace = true
+cyallo-lexer.workspace = true
+cyallo-parser.workspace = true
+cyallo-lsp.workspace = true
+cyallo-manifest.workspace = true
+cyallo-mir.workspace = true
+cyallo-run.workspace = true
 mimalloc = "0.1.52"
 oxc_diagnostics = "0.160.0"
 
 [dev-dependencies]
-proptest = "1.12.0"
+proptest.workspace = true

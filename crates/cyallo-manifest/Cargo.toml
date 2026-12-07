@@ -1,8 +1,8 @@
 [package]
 name = "cyallo-manifest"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-cyallo-air = { path = "../cyallo-air" }
+cyallo-air.workspace = true
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse"] }

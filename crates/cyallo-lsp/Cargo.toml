@@ -1,19 +1,19 @@
 [package]
 name = "cyallo-lsp"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-cyallo-air = { path = "../cyallo-air" }
-cyallo-eval = { path = "../cyallo-eval" }
-cyallo-hir = { path = "../cyallo-hir" }
-cyallo-highlight = { path = "../cyallo-highlight" }
-cyallo-lexer = { path = "../cyallo-lexer" }
-cyallo-manifest = { path = "../cyallo-manifest" }
-cyallo-parser = { path = "../cyallo-parser" }
+cyallo-air.workspace = true
+cyallo-eval.workspace = true
+cyallo-hir.workspace = true
+cyallo-highlight.workspace = true
+cyallo-lexer.workspace = true
+cyallo-manifest.workspace = true
+cyallo-parser.workspace = true
 lsp-server = "0.10.0"
 lsp-types = "0.97.0"
 serde_json = "1.0.154"
 
 [dev-dependencies]
-proptest = "1.12.0"
+proptest.workspace = true

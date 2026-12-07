@@ -1,7 +1,7 @@
 [package]
 name = "cyallo-interp"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [features]
 # Bounds-check every operand and register read, for fuzzing and Miri
@@ -19,9 +19,9 @@ dispatch-tail = []
 dispatch-become = []
 
 [dependencies]
-cyallo-bytecode = { path = "../cyallo-bytecode" }
-dashu-int = "0.6.3"
+cyallo-bytecode.workspace = true
+dashu-int.workspace = true
 
 [dev-dependencies]
-cyallo-air = { path = "../cyallo-air" }
-cyallo-mir = { path = "../cyallo-mir" }
+cyallo-air.workspace = true
+cyallo-mir.workspace = true

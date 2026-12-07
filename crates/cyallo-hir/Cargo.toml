@@ -1,11 +1,11 @@
 [package]
 name = "cyallo-hir"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 
 [dependencies]
-cyallo-lexer = { path = "../cyallo-lexer" }
-cyallo-parser = { path = "../cyallo-parser" }
+cyallo-lexer.workspace = true
+cyallo-parser.workspace = true
 
 [dev-dependencies]
-proptest = "1.12.0"
+proptest.workspace = true

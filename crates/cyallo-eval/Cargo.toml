@@ -1,16 +1,16 @@
 [package]
 name = "cyallo-eval"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Runs compile-time code as bytecode on the interpreter while checking (Q44)."
 
 [dependencies]
-rustc-hash = "2.1.3"
-cyallo-air = { path = "../cyallo-air" }
-cyallo-bytecode = { path = "../cyallo-bytecode" }
-cyallo-hir = { path = "../cyallo-hir" }
-cyallo-interp = { path = "../cyallo-interp" }
-cyallo-lexer = { path = "../cyallo-lexer" }
-cyallo-mir = { path = "../cyallo-mir" }
-dashu-int = "0.6.3"
+rustc-hash.workspace = true
+cyallo-air.workspace = true
+cyallo-bytecode.workspace = true
+cyallo-hir.workspace = true
+cyallo-interp.workspace = true
+cyallo-lexer.workspace = true
+cyallo-mir.workspace = true
+dashu-int.workspace = true
 

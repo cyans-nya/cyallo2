@@ -1,15 +1,15 @@
 [package]
 name = "cyallo-run"
-version = "0.1.0"
-edition = "2024"
+version.workspace = true
+edition.workspace = true
 description = "Runs a checked program's `main` on the interpreter, for the command line and the playground."
 
 [dependencies]
-cyallo-air = { path = "../cyallo-air" }
-cyallo-bytecode = { path = "../cyallo-bytecode" }
-cyallo-hir = { path = "../cyallo-hir" }
-cyallo-interp = { path = "../cyallo-interp" }
-cyallo-mir = { path = "../cyallo-mir" }
+cyallo-air.workspace = true
+cyallo-bytecode.workspace = true
+cyallo-hir.workspace = true
+cyallo-interp.workspace = true
+cyallo-mir.workspace = true
 
 [dev-dependencies]
-cyallo-eval = { path = "../cyallo-eval" }
+cyallo-eval.workspace = true
