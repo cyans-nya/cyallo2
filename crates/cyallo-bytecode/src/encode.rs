@@ -142,6 +142,7 @@ impl fmt::Display for EncodeError {
 }
 
 /// An instruction waiting for layout.
+#[derive(Clone)]
 struct Pending {
     op: Op,
     args: Vec<Arg>,
@@ -165,7 +166,7 @@ pub struct Code {
 }
 
 /// Builds one function's code.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Assembler {
     insns: Vec<Pending>,
     /// The instruction each label is bound to.

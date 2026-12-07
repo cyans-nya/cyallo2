@@ -40,41 +40,62 @@ pub(super) fn lower_instance(
     let body = &mir.bodies[body];
     let tys = local_types(driver, body, instance.def, &instance.subst);
     let types = driver.types;
-    let frame = plan_frame(types, body, &tys)?;
+    let mut frame = plan_frame(types, body, &tys)?;
     let area_start = frame.area.next_multiple_of(u64::from(AREA_ALIGN));
-    let mut lowerer = BodyLowerer {
-        types,
-        driver,
-        body,
-        subst: instance.subst.clone(),
-        tys,
-        asm: Assembler::new(),
-        homes: frame.homes,
-        base: frame.base,
-        region: frame.registers,
-        region_size: 0,
-        scratch: 0,
-        area_start,
-        area_scratch: 0,
-        area_scratch_size: 0,
-        labels: Vec::new(),
-        back_edges: back_edges(body),
-        call_area: Vec::new(),
-        call_maps: Vec::new(),
+    // Registers for inlined callees sit below every call window, which
+    // stack maps need; the first pass finds how many, the second keeps
+    // them. Both inline the same calls.
+    let mut reserve = 0u32;
+    let mut lowerer = loop {
+        let mut lowerer = BodyLowerer {
+            types,
+            driver: &mut *driver,
+            body,
+            subst: instance.subst.clone(),
+            tys: tys.clone(),
+            asm: Assembler::new(),
+            homes: frame.homes.clone(),
+            base: frame.base,
+            region: frame.registers + reserve,
+            region_size: 0,
+            scratch: 0,
+            area_start,
+            area_scratch: 0,
+            area_scratch_size: 0,
+            labels: Vec::new(),
+            back_edges: back_edges(body),
+            call_area: Vec::new(),
+            call_maps: Vec::new(),
+            inline_depth: 0,
+            inline_exit: None,
+            inline_cost: 0,
+            inline_next: frame.registers,
+            inline_traces: Vec::new(),
+        };
+        lowerer.labels = body.block_ids().map(|_| lowerer.asm.label()).collect();
+        lowerer
+            .prologue(&frame.incoming)
+            .map_err(|what| (body.span, what))?;
+        for block in body.block_ids() {
+            lowerer.block(block)?;
+        }
+        let used = lowerer.inline_next - frame.registers;
+        if used > reserve {
+            reserve = used;
+            continue;
+        }
+        break lowerer;
     };
-    lowerer.labels = body.block_ids().map(|_| lowerer.asm.label()).collect();
-    lowerer
-        .prologue(&frame.incoming)
-        .map_err(|what| (body.span, what))?;
-    for block in body.block_ids() {
-        lowerer.block(block)?;
-    }
     let area = area_start + lowerer.area_scratch_size;
     let too_large = || (body.span, Unlowered::TooLarge);
     let area = u32::try_from(area)
         .ok()
         .filter(|&a| i32::try_from(a).is_ok())
         .ok_or_else(too_large)?;
+    frame
+        .traces
+        .registers
+        .extend(std::mem::take(&mut lowerer.inline_traces));
     let code = lowerer
         .asm
         .finish()
@@ -139,7 +160,7 @@ pub(super) fn signature_types(
 
 /// Every local's type: as declared, with what an untyped temporary holds
 /// worked out from what is assigned to it.
-fn local_types(driver: &Driver<'_>, body: &Body, def: DefId, subst: &Subst) -> Vec<CTy> {
+pub(super) fn local_types(driver: &Driver<'_>, body: &Body, def: DefId, subst: &Subst) -> Vec<CTy> {
     let types = driver.types;
     let sig = signature_types(types, body, def, subst);
     let mut tys: Vec<CTy> = body
@@ -421,7 +442,7 @@ fn const_argument(
 pub(super) struct BodyLowerer<'d, 'a> {
     pub(super) types: Types<'a>,
     pub(super) driver: &'d mut Driver<'a>,
-    body: &'a Body,
+    pub(super) body: &'a Body,
     /// What fills the instance's parameters.
     pub(super) subst: Subst,
     /// Each local's type.
@@ -444,9 +465,19 @@ pub(super) struct BodyLowerer<'d, 'a> {
     /// How many scratch bytes the area needs, at most.
     pub(super) area_scratch_size: u64,
     /// Each block's label.
-    labels: Vec<Label>,
+    pub(super) labels: Vec<Label>,
     /// The edges that close a loop, as (from, to) blocks.
-    back_edges: HashSet<(u32, u32)>,
+    pub(super) back_edges: HashSet<(u32, u32)>,
+    /// How many callee bodies deep the code being lowered is inlined.
+    pub(super) inline_depth: u32,
+    /// Where a `return` goes while a callee is inlined.
+    pub(super) inline_exit: Option<Label>,
+    /// The next register an inlined callee's locals take.
+    pub(super) inline_next: u32,
+    /// The cost of everything inlined into this body so far.
+    pub(super) inline_cost: u32,
+    /// Where the registers of inlined callees hold references.
+    pub(super) inline_traces: Vec<Trace>,
     /// Where the arguments the call being lowered copied into the area's
     /// scratch hold references.
     pub(super) call_area: Vec<Trace>,
@@ -473,23 +504,29 @@ fn only_markers(block: &cyallo_mir::mir::BlockData) -> bool {
 }
 
 impl BodyLowerer<'_, '_> {
-    fn block(&mut self, block: BlockId) -> Result<(), Failure> {
+    pub(super) fn block(&mut self, block: BlockId) -> Result<(), Failure> {
         self.asm.bind(self.labels[block.index()]);
         let data = self.body.block(block);
+        // Code inlined from a callee stays at its call's location.
+        let located = self.inline_depth == 0;
         for (i, statement) in data.statements.iter().enumerate() {
-            self.asm.at(MirLocation {
-                block: block.0,
-                statement: to_u32(i),
-            });
+            if located {
+                self.asm.at(MirLocation {
+                    block: block.0,
+                    statement: to_u32(i),
+                });
+            }
             self.scratch = 0;
             self.area_scratch = 0;
             self.statement(&statement.kind)
                 .map_err(|what| (statement.span, what))?;
         }
-        self.asm.at(MirLocation {
-            block: block.0,
-            statement: to_u32(data.statements.len()),
-        });
+        if located {
+            self.asm.at(MirLocation {
+                block: block.0,
+                statement: to_u32(data.statements.len()),
+            });
+        }
         self.scratch = 0;
         self.area_scratch = 0;
         self.terminator(block, &data.terminator.kind)
@@ -794,6 +831,14 @@ impl BodyLowerer<'_, '_> {
                 Ok(())
             }
             TerminatorKind::Return => {
+                if let Some(exit) = self.inline_exit {
+                    // The callee's result is in place; go on after the
+                    // call.
+                    if block.index() + 1 != self.body.blocks.len() {
+                        self.asm.emit(Op::Br, &[Arg::Target(exit)]);
+                    }
+                    return Ok(());
+                }
                 // A result whose address was taken moves from the area to
                 // the result registers.
                 if let (Home::Area(offset), Some(base)) = (self.homes[0], self.base) {
@@ -860,13 +905,14 @@ impl BodyLowerer<'_, '_> {
             return;
         }
         // A block that only returns needn't be jumped to.
-        if !self.back_edges.contains(&(from.0, target.0))
-            && !matches!(self.homes[0], Home::Area(_))
+        if !self.back_edges.contains(&(from.0, target.0)) && !matches!(self.homes[0], Home::Area(_))
         {
             let data = self.body.block(target);
-            if only_markers(data) && matches!(data.terminator.kind, TerminatorKind::Return)
-            {
-                self.asm.emit(Op::BrRet, &[]);
+            if only_markers(data) && matches!(data.terminator.kind, TerminatorKind::Return) {
+                match self.inline_exit {
+                    Some(exit) => self.asm.emit(Op::Br, &[Arg::Target(exit)]),
+                    None => self.asm.emit(Op::BrRet, &[]),
+                }
                 return;
             }
         }
@@ -942,7 +988,7 @@ fn may_overlap(place: &Place, rvalue: &Rvalue) -> bool {
 
 /// The edges of `body`'s graph that close a loop: those to a block still
 /// on the path of a depth-first walk from the start.
-fn back_edges(body: &Body) -> HashSet<(u32, u32)> {
+pub(super) fn back_edges(body: &Body) -> HashSet<(u32, u32)> {
     #[derive(Clone, Copy, PartialEq)]
     enum Mark {
         New,

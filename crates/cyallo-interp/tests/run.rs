@@ -1187,5 +1187,56 @@ fn lowering_stays_compact() {
     // (with `1` loaded twice).
     assert!(count(fib, "fib") <= 21);
     assert!(count(sum, "sum") <= 13);
-    assert!(count(consts, "k") <= 8, "a constant already in a register is not loaded again");
+    assert!(
+        count(consts, "k") <= 8,
+        "a constant already in a register is not loaded again"
+    );
+}
+
+/// How many `br.call` the function `name` of `source` lowers to.
+fn calls(source: &str, name: &str) -> usize {
+    let (_, lowered) = lowered(source);
+    let at = lowered
+        .module
+        .function(name)
+        .expect("the function is lowered");
+    let text =
+        cyallo_bytecode::disasm::function(&lowered.module, &lowered.module.functions[at as usize]);
+    println!("{text}");
+    text.lines().filter(|l| l.contains("br.call")).count()
+}
+
+#[test]
+fn a_small_callee_is_inlined() {
+    let source = "fn double(x: i64) -> i64 { x + x }
+                  fn quad(x: i64) -> i64 { double(double(x)) }";
+    assert_eq!(calls(source, "quad"), 0);
+    assert_eq!(run(source, "quad", &[i(5)]), Ok(vec![i(20)]));
+}
+
+#[test]
+fn a_for_loop_over_a_range_makes_no_call() {
+    let source = "fn sum(n: i64) -> i64 { let mut t: i64 = 0; for i in 0..n { t = t + i; } t }";
+    assert_eq!(calls(source, "sum"), 0);
+    assert_eq!(run(source, "sum", &[i(10)]), Ok(vec![i(45)]));
+    assert_eq!(run(source, "sum", &[i(0)]), Ok(vec![i(0)]));
+}
+
+#[test]
+fn a_callee_that_loops_or_recurses_is_called() {
+    let source = "fn spin(n: i64) -> i64 { let mut t: i64 = 0; let mut k: i64 = 0; while k < n { t = t + k; k = k + 1; } t }
+                  fn fact(n: i64) -> i64 { if n < 2 { 1 } else { n * fact(n - 1) } }
+                  fn a(n: i64) -> i64 { spin(n) }
+                  fn b(n: i64) -> i64 { fact(n) }";
+    assert_eq!(calls(source, "a"), 1);
+    assert_eq!(calls(source, "b"), 1);
+    assert_eq!(run(source, "a", &[i(5)]), Ok(vec![i(10)]));
+    assert_eq!(run(source, "b", &[i(5)]), Ok(vec![i(120)]));
+}
+
+#[test]
+fn an_inlined_callee_still_traps_as_it_should() {
+    let source = "fn div(a: i64, b: i64) -> i64 { a / b }
+                  fn go(a: i64) -> i64 { div(a, 0) }";
+    assert!(run(source, "go", &[i(1)]).is_err());
 }

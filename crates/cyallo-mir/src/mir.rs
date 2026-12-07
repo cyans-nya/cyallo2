@@ -98,6 +98,9 @@ pub struct Body {
     pub blocks: Vec<BlockData>,
     /// How many feedback slots its dynamic operations use.
     pub feedback_slots: u32,
+    /// What inlining it would cost, worked out once its drops are
+    /// elaborated; not inlined until then.
+    pub inline: crate::inline::InlineInfo,
 }
 
 impl Body {

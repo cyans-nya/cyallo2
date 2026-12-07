@@ -59,6 +59,7 @@ mod cty;
 mod drop;
 mod frame;
 mod gate;
+mod inline;
 mod instance;
 mod int;
 mod layout;

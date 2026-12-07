@@ -27,6 +27,7 @@ mod dataflow;
 pub mod drops;
 pub mod error;
 pub mod exhaustive;
+pub mod inline;
 pub mod mir;
 pub mod moves;
 pub mod print;
@@ -137,6 +138,7 @@ fn finish_for_checking(
     for body in &mut mir.bodies[start..end] {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
+        body.inline = inline::analyze(body);
     }
     start..end
 }
@@ -158,6 +160,7 @@ fn build_here(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>
     for body in &mut mir.bodies {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
+        body.inline = inline::analyze(body);
     }
     // A closure's body comes after the body it is written in; it is
     // checked first, so what it needs is proven where it is made (B4.8).

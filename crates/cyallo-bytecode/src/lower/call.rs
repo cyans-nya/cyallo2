@@ -24,7 +24,7 @@ use crate::encode::Arg;
 use crate::op::Op;
 
 /// How a result or argument passes.
-enum Pass {
+pub(super) enum Pass {
     /// In registers holding these.
     Regs(Vec<Scalar>),
     /// By address, in one register.
@@ -65,7 +65,12 @@ impl BodyLowerer<'_, '_> {
         }
         let resolved = resolve(self.driver, callee, args, &self.subst, &arg_tys, &dest_ty)?;
         match resolved.target {
-            Target::Body { def, subst } => self.call_body(def, *subst, args, dest),
+            Target::Body { def, subst } => {
+                if self.try_inline(def, &subst, args, dest)? {
+                    return Ok(());
+                }
+                self.call_body(def, *subst, args, dest)
+            }
             Target::Builtin(builtin) => {
                 let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
                 self.builtin(builtin, &self_ty, &resolved.ret, args, dest)
