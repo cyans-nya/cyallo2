@@ -2,13 +2,15 @@
 //! function whose code is one call then `br.ret`, called by an ordinary
 //! `br.call`, so its callers can't tell it from a routine written in
 //! Cyallo (Q43.2). A routine of `core` is the VM's intrinsic, called by
-//! `br.call.intr k`; one of another built-in component, such as `debug`,
-//! is the host's runtime routine, called by `br.call.rt k`. Each is found
+//! `br.call.intr k`, unless it takes or gives a type value; that one, and
+//! one of another built-in component, such as `debug`, is the host's
+//! runtime routine, called by `br.call.rt k`. Each is found
 //! by the routine's path when the module is loaded.
 
 use cyallo_air::native::builtin_module_path;
 
 use cyallo_air::DefId;
+use cyallo_air::prim::Prim;
 
 use super::body::Failure;
 use super::cty::{CTy, Subst, Types};
@@ -60,7 +62,12 @@ pub(super) fn lower_stub(
         }
     };
     let path = format!("{module}::{}", instance.name);
-    let call = if component == CORE {
+    // A routine of `core` that takes or gives a type value decides about
+    // types, which only the host knows (Q44.8).
+    let on_types = native_signature(types, def, &instance.subst)
+        .iter()
+        .any(|ty| matches!(ty, CTy::Prim(Prim::Type | Prim::Constraint)));
+    let call = if component == CORE && !on_types {
         let k = driver.intrinsics.index(path);
         (Op::BrCallIntr, Arg::Intrinsic(k))
     } else {

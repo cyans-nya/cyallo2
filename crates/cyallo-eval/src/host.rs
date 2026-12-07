@@ -1,11 +1,15 @@
 //! The host routines code run while checking calls: deciding things about
-//! type values from the type table (Q44.8).
+//! type values from the type table (Q44.8), and `core`'s routines that
+//! take or give one, as `core::marker::without` (Q34.4).
 
 use cyallo_air::AnalysisRef;
 use cyallo_air::res::{Local, Res};
 use cyallo_air::resolve::Resolution;
-use cyallo_air::types::{Expansion, TyArg, TyId, TyKind, TypeTable, Written, children};
-use cyallo_bytecode::lower::type_value::{DESCRIPTION_HEADER, TYPE_EQ, TypeWord, decode};
+use cyallo_air::lang::LangItems;
+use cyallo_air::types::{Expansion, GivenUp, TyArg, TyId, TyKind, TypeTable, Written, children};
+use cyallo_bytecode::lower::type_value::{
+    DESCRIPTION_HEADER, TYPE_EQ, TypeWord, decode, given_up, with_given_up,
+};
 use cyallo_interp::{Memory, Runtime, RuntimeRoutine, Trap};
 
 /// How many aliases are followed, and how deeply a type is searched,
@@ -15,11 +19,19 @@ const MAX_DEPTH: u32 = 64;
 /// The id [`TYPE_EQ`] is known by.
 const EQ: u32 = 0;
 
+/// `core::marker::without(t, m)`: the type value `t` with the marker `m`
+/// given up, as a header would give it up.
+const WITHOUT: &str = "core::marker::without";
+
+/// The id [`WITHOUT`] is known by.
+const GIVE_UP: u32 = 1;
+
 /// What answers the routines; it reads the type table checking has built
 /// so far.
 pub(crate) struct Host<'a> {
     types: &'a TypeTable,
     resolution: &'a Resolution,
+    lang: &'a LangItems,
 }
 
 impl<'a> Host<'a> {
@@ -27,6 +39,7 @@ impl<'a> Host<'a> {
         Self {
             types: analysis.types,
             resolution: analysis.resolution,
+            lang: analysis.lang,
         }
     }
 
@@ -114,8 +127,59 @@ impl<'a> Host<'a> {
             || children(kind).any(|t| self.has_call(t, depth + 1))
     }
 
+    /// `without(ty, marker)`: the type value `ty` with the marker
+    /// `marker`, a constraint value, given up too (Q34.4). `ty` must be a
+    /// record, object, view or enum written in place: a named type's
+    /// promises belong to its own header.
+    fn give_up(&self, memory: &Memory<'_>, ty: u64, marker: u64) -> Result<u64, Trap> {
+        let not_marker = Trap::Refused(
+            "`without` gives up `Plain`, `Owned`, `Send` or `Sync`, and this isn't one",
+        );
+        let TypeWord::Handle(marker) = decode(marker) else {
+            return Err(not_marker);
+        };
+        let marker = self.unalias(marker);
+        let name = match self.types.kind(marker) {
+            TyKind::Named(def) | TyKind::Const(def) => GivenUp::MARKERS
+                .into_iter()
+                .find(|&name| self.lang.decls.get(name) == Some(def)),
+            TyKind::Param { .. } | TyKind::ConstParam { .. } => return Err(Trap::Undecided),
+            _ => None,
+        };
+        let name = name.ok_or(not_marker)?;
+        // What the type is: a description's is the type as written, with
+        // the `fn`'s parameters still in it.
+        let written = match decode(ty) {
+            TypeWord::Handle(t) => t,
+            TypeWord::Built(at) => {
+                let words = description(memory, at)?;
+                match words.first().map(|&w| decode(w)) {
+                    Some(TypeWord::Handle(t)) => t,
+                    _ => return Err(Trap::BadAddress),
+                }
+            }
+        };
+        match self.types.kind(written) {
+            TyKind::Shape { .. } | TyKind::Enum(..) => {}
+            // Known once the parameter's argument is in: AIR checks it
+            // when the run gives the type back.
+            TyKind::Param { .. } | TyKind::ConstParam { .. } => {}
+            _ => {
+                return Err(Trap::Refused(
+                    "`without` gives up a marker only on a record, object, view or enum written in place: a named type gives it up in its own header",
+                ));
+            }
+        }
+        let had = GivenUp::from_bits(given_up(ty));
+        Ok(with_given_up(ty, had.with(name).bits()))
+    }
+
     /// True if the type values `a` and `b` are the same type.
     fn same_words(&self, memory: &Memory<'_>, a: u64, b: u64) -> Result<bool, Trap> {
+        // Giving up a marker makes another type.
+        if given_up(a) != given_up(b) {
+            return Ok(false);
+        }
         match (decode(a), decode(b)) {
             (TypeWord::Handle(a), TypeWord::Handle(b)) => self.same(a, b),
             // Two types built the same way, from the same arguments.
@@ -152,8 +216,13 @@ fn description(memory: &Memory<'_>, at: u64) -> Result<Vec<u64>, Trap> {
 
 impl Runtime for Host<'_> {
     fn find(&self, path: &str) -> Option<RuntimeRoutine> {
-        (path == TYPE_EQ).then_some(RuntimeRoutine {
-            id: EQ,
+        let id = match path {
+            TYPE_EQ => EQ,
+            WITHOUT => GIVE_UP,
+            _ => return None,
+        };
+        Some(RuntimeRoutine {
+            id,
             params: 2,
             returns: 1,
         })
@@ -169,6 +238,10 @@ impl Runtime for Host<'_> {
         match (id, args, out) {
             (EQ, &[a, b], [result]) => {
                 *result = u64::from(self.same_words(memory, a, b)?);
+                Ok(())
+            }
+            (GIVE_UP, &[ty, marker], [result]) => {
+                *result = self.give_up(memory, ty, marker)?;
                 Ok(())
             }
             _ => Err(Trap::Host),

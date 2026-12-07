@@ -752,6 +752,17 @@ pub enum AirError {
         /// The name.
         span: Span,
     },
+    /// A type a run gave back with markers given up, as by
+    /// `core::marker::without`, that isn't a record, object, view or enum
+    /// written in place (Q34.4): found once a parameter's argument is in.
+    WithoutNamedType {
+        /// The file.
+        file: FileId,
+        /// The type-building `fn` or `const` the run made it for.
+        span: Span,
+        /// The type given.
+        ty: String,
+    },
     /// `_` on a record written inline, which is structural, so it can't
     /// grow without becoming another type (Q30.8).
     InlineNonExhaustive {
@@ -999,6 +1010,7 @@ impl AirError {
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
             | Self::UnknownMarker { file, span }
+            | Self::WithoutNamedType { file, span, .. }
             | Self::NativeOutsideBuiltin { file, span }
             | Self::ReturnOutsideRoutine { file, span }
             | Self::QuestionOutsideRoutine { file, span }
@@ -1304,6 +1316,10 @@ impl fmt::Display for AirError {
             Self::TypeAliasCycle { .. } => {
                 f.write_str("this type alias refers to itself")
             }
+            Self::WithoutNamedType { ty, .. } => write!(
+                f,
+                "`without` gives up a marker only on a record, object, view or enum written in place, not on `{ty}`: a named type gives it up in its own header"
+            ),
             Self::UnknownMarker { .. } => f.write_str(
                 "not a computed marker: a type's header can give up `!Plain`, `!Owned`, `!Send` or `!Sync`",
             ),

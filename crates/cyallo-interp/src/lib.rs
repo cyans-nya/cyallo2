@@ -105,11 +105,15 @@ pub enum Trap {
     /// whether a type with a generic parameter in it is `u8` (Q44.8): a
     /// host routine says so.
     Undecided,
+    /// A routine the host provides refused what it was given, for the
+    /// reason given: an error in the program, reported where it called.
+    Refused(&'static str),
 }
 
 impl fmt::Display for Trap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        f.write_str(match *self {
+            Self::Refused(why) => why,
             Self::Overflow => "integer arithmetic overflowed",
             Self::DivideByZero => "an integer was divided by zero",
             Self::ShiftOverflow => "a shift by at least the width of its type",

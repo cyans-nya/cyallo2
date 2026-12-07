@@ -36,6 +36,24 @@ pub const Send = trait {};
 #[lang = "Sync"]
 pub const Sync = trait {};
 
+/// The type value `t` with the computed marker `m` given up, as a header
+/// would give it up: `without(record { x: i32 }, Plain)` is
+/// `record: !Plain { x: i32 }` (Q34.4). It runs while checking, on type
+/// values, so a type-building `fn` can decide per instance:
+///
+/// ```
+/// fn Cell(const shared: bool) -> type {
+///     let base = record { x: i32 };
+///     if shared { without(base, Send) } else { base }
+/// }
+/// ```
+///
+/// `t` must be a record, object, view or enum written in place: a named
+/// type's promises belong to its own header. `m` is `Plain`, `Owned`,
+/// `Send` or `Sync`.
+#[cyallo::runtime]
+pub fn without(t: type, m: constraint) -> type;
+
 /// A value copied rather than moved: plain, with no destructor, and every
 /// field `Copy` (Q36.3).
 #[lang = "Copy"]

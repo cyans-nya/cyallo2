@@ -141,6 +141,24 @@ impl GivenUp {
         self.0 == 0
     }
 
+    /// The bits, one for each of [`GivenUp::MARKERS`] in order: how a type
+    /// value run while checking carries them (Q44.8).
+    pub fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// The set the bits `bits` give, as [`GivenUp::bits`] makes them;
+    /// bits past the markers are dropped.
+    pub fn from_bits(bits: u8) -> GivenUp {
+        GivenUp(bits & ((1 << Self::MARKERS.len()) - 1))
+    }
+
+    /// These and `other` together.
+    #[must_use]
+    pub fn union(self, other: GivenUp) -> GivenUp {
+        GivenUp(self.0 | other.0)
+    }
+
     /// The names given up, in [`GivenUp::MARKERS`] order.
     pub fn names(self) -> impl Iterator<Item = &'static str> {
         Self::MARKERS
@@ -1545,15 +1563,24 @@ impl<'a> Builder<'a> {
             .collect()
     }
 
-    /// True if the routine `def` returns `type`.
+    /// True if the routine `def` is a type-building `fn`: it returns
+    /// `type` from `const` parameters only, so a call of it is a type,
+    /// known by the `fn` and its arguments (Q26). One that takes a type as
+    /// an ordinary parameter, `fn without(t: type, m: constraint) -> type`,
+    /// is a routine on type values instead: a call of it runs.
     fn builds_type(&self, def: DefId) -> bool {
         let hir = self.hir(def.file);
         let ItemKind::Routine(routine) = hir.item(def.item).kind else {
             return false;
         };
-        routine.ret.is_some_and(|ret| {
-            self.is_type_type(def.file, ret) || self.is_prim(def.file, ret, Prim::Constraint)
-        })
+        let consts_only = hir
+            .list(routine.params)
+            .iter()
+            .all(|p| matches!(p.kind, ParamKind::Const { .. } | ParamKind::Lifetime(_)));
+        consts_only
+            && routine.ret.is_some_and(|ret| {
+                self.is_type_type(def.file, ret) || self.is_prim(def.file, ret, Prim::Constraint)
+            })
     }
 
     /// True if `ty` is the path naming the primitive `prim`.

@@ -1000,3 +1000,52 @@ fn a_view_never_holds_a_borrow() {
         ]
     );
 }
+
+/// `core::marker::without` runs while checking, on type values: it gives
+/// up a marker on a record or enum written in place, whether the body
+/// writes it in the call or computes it first (Q34.4).
+#[test]
+fn without_gives_up_a_marker() {
+    let (program, analysis) = check(
+        "use core::marker::{without, Plain, Send};
+         fn Build(const not_plain: bool) -> type {
+             let base = record { foo: bool };
+             if not_plain { without(base, Plain) } else { base }
+         }
+         fn Direct(const T: type) -> type { without(record { x: T }, Plain) }
+         fn Twice(const T: type) -> type {
+             let t = without(record { x: T }, Plain);
+             without(t, Send)
+         }
+         const W: type = without(record { x: i32 }, Plain);
+         const Point = record { x: i32 };
+         fn Named(const b: bool) -> type { if b { without(Point, Plain) } else { Point } }
+         fn NotMarker(const T: type) -> type { without(record { x: T }, Point) }
+         fn needs[T: Plain](x: T) {}
+         fn needs_send[T: Send](x: T) {}
+         proc main() {
+             let a: Build(true) = .{ foo: true };
+             let b: Build(false) = .{ foo: true };
+             let c: Direct(i32) = .{ x: 1 };
+             let t: Twice(i32) = .{ x: 1 };
+             let w: W = .{ x: 1 };
+             let n: Named(true) = .{ x: 1 };
+             needs(a);
+             needs(b);
+             needs(c);
+             needs_send(t);
+             needs(w);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`without(Point, Plain)`: evaluating this while checking panicked: `without` gives up a marker only on a record, object, view or enum written in place: a named type gives it up in its own header",
+            "`Point`: expected `constraint`, found `type`",
+            "`needs`: `Build(true)` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `Direct(i32)` doesn't implement `Plain`, which `T` requires here",
+            "`needs_send`: `Twice(i32)` doesn't implement `Send`, which `T` requires here",
+            "`needs`: `record: !Plain { x: i32 }` doesn't implement `Plain`, which `T` requires here",
+        ]
+    );
+}

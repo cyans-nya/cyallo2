@@ -19,7 +19,7 @@ use dashu_int::IBig;
 use rustc_hash::FxHashSet as HashSet;
 
 use super::check::value_fits;
-use super::{Builder, ConstClass, FUEL, ParamSig, TyArg, TyId, TyKind, Written};
+use super::{Builder, ConstClass, FUEL, GivenUp, ParamSig, TyArg, TyId, TyKind, Written};
 use crate::AnalysisRef;
 use crate::error::AirError;
 use crate::prim::Prim;
@@ -157,6 +157,9 @@ pub enum Evaluated {
     Built {
         /// The type as written, with the `fn`'s parameters in it.
         template: TyId,
+        /// The markers a host routine, as `core::marker::without`, gave
+        /// up on it while it ran (Q34.4).
+        given_up: GivenUp,
     },
     /// The run had to decide something about a type with a generic
     /// parameter in it, as `T == u8` in a generic `fn`, so the call stays
@@ -200,8 +203,8 @@ pub(super) enum Outcome {
     /// A value, or a type the run didn't build.
     Value(Value),
     /// A type built from the `fn`'s parameters: the template to put them
-    /// in.
-    Built(TyId),
+    /// in, and the markers given up on it.
+    Built(TyId, GivenUp),
     /// It decided something about a generic parameter.
     Stuck,
     /// No value: it can't run, or what stopped it is reported.
@@ -241,7 +244,9 @@ impl Builder<'_> {
             let (file, span) = at;
             let stop = match result {
                 Evaluated::Value(value) => return Outcome::Value(value),
-                Evaluated::Built { template } => return Outcome::Built(template),
+                Evaluated::Built { template, given_up } => {
+                    return Outcome::Built(template, given_up);
+                }
                 Evaluated::Stuck => return Outcome::Stuck,
                 Evaluated::Cannot => return Outcome::None,
                 Evaluated::Needs { bodies, consts } => {
@@ -302,7 +307,12 @@ impl Builder<'_> {
             let at = (def.file, self.const_span(def));
             match self.run(Target::Const(def), at) {
                 Outcome::Value(value) => Some(value),
-                Outcome::Built(_) | Outcome::Stuck | Outcome::None => None,
+                // A `const` has no parameters to put in: only the markers
+                // given up.
+                Outcome::Built(template, given_up) => self
+                    .give_up_reporting(template, given_up, at)
+                    .map(Value::Type),
+                Outcome::Stuck | Outcome::None => None,
             }
         } else {
             None
@@ -455,7 +465,10 @@ impl Builder<'_> {
         }
         match self.run(Target::Expr { file, expr, owner }, (file, node.span)) {
             Outcome::Value(value) => Some(value),
-            Outcome::Built(_) | Outcome::Stuck | Outcome::None => None,
+            Outcome::Built(template, given_up) => self
+                .give_up_reporting(template, given_up, (file, node.span))
+                .map(Value::Type),
+            Outcome::Stuck | Outcome::None => None,
         }
     }
 

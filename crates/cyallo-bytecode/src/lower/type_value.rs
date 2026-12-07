@@ -9,7 +9,13 @@
 //!
 //! Deciding something about types, as `T == u8`, calls the host's
 //! [`TYPE_EQ`], which reads the type table: the interpreter itself knows
-//! nothing of types.
+//! nothing of types. So does any routine of `core` that takes or gives a
+//! type value, as `core::marker::without`: the host provides it.
+//!
+//! The top byte holds the markers given up on the type, a bit for each
+//! (Q34.4): a host routine sets them, and AIR applies them once the run
+//! gives the type back. Neither a handle nor an address reaches that
+//! byte.
 
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
@@ -34,6 +40,9 @@ use crate::op::Op;
 /// parameter in it.
 pub const TYPE_EQ: &str = "check::type_eq";
 
+/// Where the given-up markers' bits start in a type value's word.
+const GIVEN_UP_SHIFT: u32 = 56;
+
 /// The words a description holds before its parameters' words: the type
 /// as written, and how many words follow.
 pub const DESCRIPTION_HEADER: usize = 2;
@@ -55,8 +64,20 @@ pub enum TypeWord {
     Built(u64),
 }
 
-/// What `word` is.
+/// The markers given up on the type value `word`, as
+/// [`cyallo_air::types::GivenUp::bits`] makes them.
+pub fn given_up(word: u64) -> u8 {
+    (word >> GIVEN_UP_SHIFT) as u8
+}
+
+/// `word` with the markers `bits` given up instead.
+pub fn with_given_up(word: u64, bits: u8) -> u64 {
+    (word & ((1 << GIVEN_UP_SHIFT) - 1)) | (u64::from(bits) << GIVEN_UP_SHIFT)
+}
+
+/// What `word` is, apart from the markers given up on it.
 pub fn decode(word: u64) -> TypeWord {
+    let word = with_given_up(word, 0);
     if word & HANDLE == HANDLE {
         TypeWord::Handle(TyId::from_raw(u32::try_from(word >> 1).unwrap_or(u32::MAX)))
     } else {

@@ -23,9 +23,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use cyallo_air::prim::Prim;
 use cyallo_air::types::comptime::{Arg, Evaluate, Evaluated, Request, Target};
-use cyallo_air::types::{TyId, Value};
+use cyallo_air::types::{GivenUp, TyId, Value};
 use cyallo_air::{Analysis, DefId, FileId, Program, ThreadError};
-use cyallo_bytecode::lower::type_value::{TypeWord, decode};
+use cyallo_bytecode::lower::type_value::{TypeWord, decode, given_up as given_up_bits};
 use cyallo_bytecode::lower::{CArg, CTy, Lowered, Root, Subst, Types, Unlowered, lower_roots};
 use cyallo_hir::ExprId;
 use cyallo_interp::{Trap, Vm};
@@ -95,10 +95,17 @@ impl Evaluate for Evaluator {
         };
         let ty = types.concrete(start.ty, &Subst::default());
         if let (CTy::Prim(Prim::Type | Prim::Constraint), &[word]) = (&ty, registers.as_slice()) {
+            let given_up = GivenUp::from_bits(given_up_bits(word));
             return match decode(word) {
-                TypeWord::Handle(ty) => Evaluated::Value(Value::Type(ty)),
+                TypeWord::Handle(ty) if given_up.is_empty() => Evaluated::Value(Value::Type(ty)),
+                // A type AIR has, with markers given up: one with no
+                // parameters to put in.
+                TypeWord::Handle(template) => Evaluated::Built { template, given_up },
                 TypeWord::Built(at) => read::template(&memory, at)
-                    .map_or(Evaluated::Cannot, |template| Evaluated::Built { template }),
+                    .map_or(Evaluated::Cannot, |template| Evaluated::Built {
+                        template,
+                        given_up,
+                    }),
             };
         }
         read::value(types, &ty, &registers, &memory, indirect)
@@ -263,6 +270,7 @@ impl Evaluator {
             | Trap::ShiftOverflow
             | Trap::OutOfBounds
             | Trap::CharBoundary
+            | Trap::Refused(_)
             | Trap::Unreachable => Evaluated::Panic {
                 // A helper lowering made has no source: where its caller
                 // called it is the place.

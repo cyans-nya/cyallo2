@@ -30,7 +30,7 @@ use cyallo_hir::hir::{ExprKind, ItemKind, ParamKind, ShapeKind, TypeKind};
 use cyallo_lexer::{Span, Symbol};
 use rustc_hash::FxHashMap as HashMap;
 
-use super::{Builder, FieldTy, NominalKind, Region, TyArg, TyId, TyKind, Written};
+use super::{Builder, FieldTy, GivenUp, NominalKind, Region, TyArg, TyId, TyKind, Written};
 use crate::error::AirError;
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
@@ -179,15 +179,15 @@ impl Builder<'_> {
         if !stmts.is_empty() {
             return true;
         }
-        tail.is_some_and(|tail| {
-            !matches!(
-                self.hir(file).expr(tail).kind,
-                ExprKind::Type(_)
-                    | ExprKind::Path(_)
-                    | ExprKind::Call { .. }
-                    | ExprKind::Tuple(_)
-                    | ExprKind::Lit(_)
-            )
+        tail.is_some_and(|tail| match self.hir(file).expr(tail).kind {
+            ExprKind::Type(_) | ExprKind::Path(_) | ExprKind::Tuple(_) | ExprKind::Lit(_) => false,
+            // A call of a type-building `fn` is a type; one of any other
+            // routine, as `core::marker::without`, runs.
+            ExprKind::Call { callee, .. } => !matches!(
+                self.resolution.exprs.get(&(file, callee)),
+                Some(Res::Def(callee)) if self.table.routines.get(callee).is_some_and(|s| s.builds_type)
+            ),
+            _ => true,
         })
     }
 
@@ -200,11 +200,12 @@ impl Builder<'_> {
         let Some(body) = routine.body else {
             return Expansion::Native;
         };
-        let ExprKind::Block { stmts, tail, .. } = self.hir(file).expr(body).kind else {
+        let ExprKind::Block { tail, .. } = self.hir(file).expr(body).kind else {
             return Expansion::Stuck;
         };
-        // A body that runs statements first is run by the value evaluator.
-        if !stmts.is_empty() {
+        // A body that runs statements first, or calls a routine on type
+        // values, is run by the value evaluator.
+        if self.computes(def) {
             return self.expand_by_running(def, args);
         }
         let Some(tail) = tail else {
@@ -266,9 +267,14 @@ impl Builder<'_> {
     fn expand_by_running(&mut self, def: DefId, args: &[TyArg]) -> Expansion {
         let ty = match self.run_type_fn(def, args) {
             super::comptime::Outcome::Value(super::Value::Type(ty)) => ty,
-            super::comptime::Outcome::Built(template) => {
+            super::comptime::Outcome::Built(template, given_up) => {
                 let subst = Subst::new(self, def, args);
-                self.subst(&subst, template)
+                let ty = self.subst(&subst, template);
+                let at = (def.file, self.routine_name_span(def));
+                match self.give_up_reporting(ty, given_up, at) {
+                    Some(ty) => ty,
+                    None => return Expansion::Stuck,
+                }
             }
             super::comptime::Outcome::Value(_) => {
                 let span = self.routine_name_span(def);
@@ -294,6 +300,49 @@ impl Builder<'_> {
             },
             _ => Expansion::Alias(ty),
         }
+    }
+
+    /// `ty` with the markers `given_up` given up too, as a host routine
+    /// such as `core::marker::without` gave them up while a run made it
+    /// (Q34.4). Only a record, object, view or enum written in place can
+    /// give one up; any other type is reported at `at`, once however many
+    /// instances make it.
+    pub(super) fn give_up_reporting(
+        &mut self,
+        ty: TyId,
+        given_up: GivenUp,
+        (file, span): (FileId, Span),
+    ) -> Option<TyId> {
+        if given_up.is_empty() {
+            return Some(ty);
+        }
+        let kind = match self.table.kind(ty).clone() {
+            TyKind::Shape {
+                kind,
+                fields,
+                open,
+                given_up: had,
+            } => TyKind::Shape {
+                kind,
+                fields,
+                open,
+                given_up: had.union(given_up),
+            },
+            TyKind::Enum(variants, had) => TyKind::Enum(variants, had.union(given_up)),
+            TyKind::Error => return None,
+            _ => {
+                let error = AirError::WithoutNamedType {
+                    file,
+                    span,
+                    ty: self.table.display(self.program, ty),
+                };
+                if !self.errors.contains(&error) {
+                    self.errors.push(error);
+                }
+                return None;
+            }
+        };
+        Some(self.table.intern(kind))
     }
 
     /// Reports that `def`'s body gives no type, once however often it is
