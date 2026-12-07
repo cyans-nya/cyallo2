@@ -69,6 +69,7 @@ mod place;
 mod stub;
 mod trace;
 pub mod type_value;
+mod vref;
 mod vtable;
 
 use std::collections::HashMap;

@@ -45,7 +45,12 @@ pub(super) struct Frame {
 /// or as an address, then every other local, each in registers unless
 /// its address is taken or it has none, when it lives in the frame area
 /// (Q39.7).
-pub(super) fn plan_frame(types: Types<'_>, body: &Body, tys: &[CTy]) -> Result<Frame, Failure> {
+pub(super) fn plan_frame(
+    types: Types<'_>,
+    body: &Body,
+    tys: &[CTy],
+    promoted: &std::collections::HashSet<usize>,
+) -> Result<Frame, Failure> {
     let taken = address_taken(body);
     let signature = body.arg_count as usize;
     let mut next = 0u32;
@@ -85,7 +90,7 @@ pub(super) fn plan_frame(types: Types<'_>, body: &Body, tys: &[CTy]) -> Result<F
                 if in_signature {
                     frame.incoming.push((next, count));
                 }
-                if taken[i] {
+                if taken[i] && !(promoted.contains(&i) && !in_signature) {
                     if in_signature {
                         // It arrives in registers, where it is when the
                         // frame block moves at entry, and the prologue

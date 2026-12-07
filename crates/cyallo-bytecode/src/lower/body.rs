@@ -40,13 +40,18 @@ pub(super) fn lower_instance(
     let body = &mir.bodies[body];
     let tys = local_types(driver, body, instance.def, &instance.subst);
     let types = driver.types;
-    let mut frame = plan_frame(types, body, &tys)?;
-    let area_start = frame.area.next_multiple_of(u64::from(AREA_ALIGN));
     // Registers for inlined callees sit below every call window, which
     // stack maps need; the first pass finds how many, the second keeps
-    // them. Both inline the same calls.
+    // them. Both inline the same calls. A promoted local that a virtual
+    // reference to it gives up goes back to memory, and the body is
+    // lowered again.
+    let candidates = super::vref::promotable(types, body, &tys);
+    let mut denied: HashSet<usize> = HashSet::new();
     let mut reserve = 0u32;
-    let mut lowerer = loop {
+    let (mut lowerer, mut frame, area_start) = loop {
+        let promoted: HashSet<usize> = candidates.difference(&denied).copied().collect();
+        let frame = plan_frame(types, body, &tys, &promoted)?;
+        let area_start = frame.area.next_multiple_of(u64::from(AREA_ALIGN));
         let mut lowerer = BodyLowerer {
             types,
             driver: &mut *driver,
@@ -69,22 +74,37 @@ pub(super) fn lower_instance(
             inline_depth: 0,
             inline_exit: None,
             inline_cost: 0,
+            vrefs: vec![None; body.locals.len()],
+            defs: super::vref::def_counts(body),
+            promoted,
+            denied: denied.clone(),
             inline_next: frame.registers,
             inline_traces: Vec::new(),
         };
         lowerer.labels = body.block_ids().map(|_| lowerer.asm.label()).collect();
-        lowerer
+        lowerer.resolve_vrefs();
+        let mut lowered = lowerer
             .prologue(&frame.incoming)
-            .map_err(|what| (body.span, what))?;
-        for block in body.block_ids() {
-            lowerer.block(block)?;
+            .map_err(|what| (body.span, what));
+        if lowered.is_ok() {
+            for block in body.block_ids() {
+                lowered = lowerer.block(block);
+                if lowered.is_err() {
+                    break;
+                }
+            }
         }
+        if lowerer.denied.len() > denied.len() {
+            denied = lowerer.denied.clone();
+            continue;
+        }
+        lowered?;
         let used = lowerer.inline_next - frame.registers;
         if used > reserve {
             reserve = used;
             continue;
         }
-        break lowerer;
+        break (lowerer, frame, area_start);
     };
     let area = area_start + lowerer.area_scratch_size;
     let too_large = || (body.span, Unlowered::TooLarge);
@@ -477,6 +497,15 @@ pub(super) struct BodyLowerer<'d, 'a> {
     pub(super) inline_depth: u32,
     /// Where a `return` goes while a callee is inlined.
     pub(super) inline_exit: Option<Label>,
+    /// What each local stands for if it is a virtual reference.
+    pub(super) vrefs: Vec<Option<super::vref::Vref>>,
+    /// How many times each local is assigned.
+    pub(super) defs: Vec<u32>,
+    /// The locals of the instance's own body kept in registers though
+    /// their address is taken.
+    pub(super) promoted: HashSet<usize>,
+    /// The promoted locals that had to go back to memory.
+    pub(super) denied: HashSet<usize>,
     /// The next register an inlined callee's locals take.
     pub(super) inline_next: u32,
     /// The cost of everything inlined into this body so far.
@@ -550,6 +579,10 @@ impl BodyLowerer<'_, '_> {
     /// built from may be there too, as in `t = (t.1, t.0)`: then it is
     /// built apart and moved in.
     fn assign_place(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), Unlowered> {
+        // A virtual reference is made by nothing.
+        if place.projection.is_empty() && self.vrefs[place.local.index()].is_some() {
+            return Ok(());
+        }
         let at = self.place(place)?;
         let apart = may_overlap(place, rvalue);
         if self.types.layout(&at.ty).is_ok() {

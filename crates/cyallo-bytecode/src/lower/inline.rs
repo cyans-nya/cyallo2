@@ -97,7 +97,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         if cost > THRESHOLD || self.inline_cost + cost > MAX_TOTAL {
             return Ok(false);
         }
-        let Ok(frame) = plan_frame(types, callee, &tys) else {
+        let Ok(frame) = plan_frame(types, callee, &tys, &Default::default()) else {
             return Ok(false);
         };
         // Everything in registers, passed and given in them.
@@ -179,7 +179,17 @@ impl<'a> BodyLowerer<'_, 'a> {
         // The arguments, in the caller's terms, into the callee's
         // parameters.
         self.scratch = 0;
+        let callee_defs = super::vref::def_counts(callee);
+        let mut bound: Vec<Option<super::vref::Vref>> = vec![None; callee.locals.len()];
         for (i, arg) in args.iter().enumerate() {
+            // A virtual reference is passed on as it is, to a parameter
+            // nothing assigns.
+            if callee_defs[i + 1] == 0
+                && let Some(v) = self.vref_arg(arg)
+            {
+                bound[i + 1] = Some(v);
+                continue;
+            }
             let Pass::Regs(scalars) = &passes[i + 1] else {
                 return Err(Unlowered::Place);
             };
@@ -203,8 +213,11 @@ impl<'a> BodyLowerer<'_, 'a> {
             std::mem::replace(&mut self.back_edges, super::body::back_edges(callee)),
             self.inline_exit.replace(exit),
             self.base.take(),
+            std::mem::replace(&mut self.vrefs, bound),
+            std::mem::replace(&mut self.defs, callee_defs),
         );
         self.inline_depth += 1;
+        self.resolve_vrefs();
         let mut lowered = Ok(());
         for block in callee.block_ids() {
             if let Err((_, what)) = self.block(block) {
@@ -221,6 +234,8 @@ impl<'a> BodyLowerer<'_, 'a> {
         self.back_edges = outer.5;
         self.inline_exit = outer.6;
         self.base = outer.7;
+        self.vrefs = outer.8;
+        self.defs = outer.9;
         lowered?;
         self.asm.bind(exit);
 

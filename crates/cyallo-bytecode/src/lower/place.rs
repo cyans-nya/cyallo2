@@ -138,10 +138,24 @@ impl<'a> BodyLowerer<'_, 'a> {
     pub(super) fn place(&mut self, place: &Place) -> Result<At, Unlowered> {
         let types = self.types;
         let local = place.local.index();
-        let mut loc = self.home(local)?;
-        let mut ty = self.tys[local].clone();
-        let mut len = None;
-        for step in &place.projection {
+        // A virtual reference stands for what it points to; `*r` starts
+        // there, and any other use of it needs an address it hasn't.
+        let (mut loc, mut ty, mut len, steps) = match &self.vrefs[local] {
+            Some(v) if place.projection.first() == Some(&Projection::Deref) => {
+                (v.at.loc, v.at.ty.clone(), v.at.len, &place.projection[1..])
+            }
+            Some(v) => {
+                let root = v.root;
+                return Err(self.escape(root));
+            }
+            None => (
+                self.home(local)?,
+                self.tys[local].clone(),
+                None,
+                &place.projection[..],
+            ),
+        };
+        for step in steps {
             let mut next_len = None;
             let (next_loc, next_ty) = match (step, loc) {
                 (Projection::Field(name), Loc::Regs(r)) => {

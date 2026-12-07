@@ -425,6 +425,13 @@ impl BodyLowerer<'_, '_> {
                 self.emit_binary(out.first, BinaryOp::Add, tag, out.first, gt)?;
                 self.emit_binary(out.first, BinaryOp::Sub, tag, out.first, lt)?;
             }
+            Builtin::Assign(op) if let Some(v) = self.vref_arg(&args[0]) => {
+                let Loc::Regs(r) = v.at.loc else {
+                    return Err(Unlowered::Place);
+                };
+                let b = self.operand(&args[1], &one)?.first;
+                self.emit_binary(r, op, scalar, r, b)?;
+            }
             Builtin::Assign(op) => {
                 let ptr = self.operand(&args[0], &word)?.first;
                 let b = self.operand(&args[1], &one)?.first;
@@ -437,6 +444,15 @@ impl BodyLowerer<'_, '_> {
                 let a = self.operand(&args[0], &one)?.first;
                 let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue("this operator"))?;
                 self.asm.emit(op, &[Arg::Reg(out.first), Arg::Reg(a)]);
+            }
+            Builtin::Forward if let Some(v) = self.vref_arg(&args[0]) => {
+                let Loc::Regs(r) = v.at.loc else {
+                    return Err(Unlowered::Place);
+                };
+                let step = self.scratch(1);
+                self.copy(out.first, r, 1);
+                self.asm.load(step, 1);
+                self.emit_binary(r, BinaryOp::Add, scalar, r, step)?;
             }
             Builtin::Forward => {
                 let ptr = self.operand(&args[0], &word)?.first;
@@ -457,6 +473,9 @@ impl BodyLowerer<'_, '_> {
     fn value(&mut self, operand: &Operand, scalar: Scalar, by_ref: bool) -> Result<u32, Unlowered> {
         if !by_ref {
             return Ok(self.operand(operand, &[scalar])?.first);
+        }
+        if let Some(v) = self.vref_arg(operand) {
+            return Ok(self.read(&v.at)?.first);
         }
         let ptr = self.operand(operand, &[Scalar::Word])?.first;
         let v = self.scratch(1);

@@ -1240,3 +1240,32 @@ fn an_inlined_callee_still_traps_as_it_should() {
                   fn go(a: i64) -> i64 { div(a, 0) }";
     assert!(run(source, "go", &[i(1)]).is_err());
 }
+
+#[test]
+fn a_range_loop_keeps_its_iterator_in_registers() {
+    let source = "fn sum(n: i64) -> i64 { let mut t: i64 = 0; for i in 0..n { t = t + i; } t }";
+    let (_, lowered) = lowered(source);
+    let at = lowered.module.function("sum").expect("lowered");
+    let f = &lowered.module.functions[at as usize];
+    assert_eq!(f.area, 0, "no frame area for the iterator");
+    let text = cyallo_bytecode::disasm::function(&lowered.module, f);
+    assert!(!text.contains("mem."), "{text}");
+}
+
+#[test]
+fn a_reference_that_escapes_sends_its_target_back_to_memory() {
+    // `bump` is called, not inlined (it loops), so the reference to `n`
+    // needs an address.
+    let source =
+        "fn bump(x: &mut i64) { let mut k: i64 = 0; while k < 3 { *x = *x + 1; k = k + 1; } }
+                  fn go(a: i64) -> i64 { let mut n: i64 = a; bump(&mut n); n }";
+    assert_eq!(run(source, "go", &[i(10)]), Ok(vec![i(13)]));
+}
+
+#[test]
+fn a_reference_to_a_field_is_followed_through_an_inlined_callee() {
+    let source = "const P = record { a: i64, b: i64 };
+                  fn inc(x: &mut i64) { *x = *x + 1; }
+                  fn go(a: i64) -> i64 { let mut p = P { a: a, b: 5 }; inc(&mut p.b); inc(&mut p.b); p.a + p.b }";
+    assert_eq!(run(source, "go", &[i(1)]), Ok(vec![i(8)]));
+}
