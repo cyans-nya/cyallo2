@@ -154,13 +154,14 @@
   * {
     @apply border-border outline-ring/50;
   }
-  /* --background is the single page color: Safari's toolbar tint samples
-     html/body, and theme-color is derived from it in src/lib/theme.ts. */
+  /* --surface is the single chrome color: html/body paint it (Safari's toolbar
+     tint samples them), and theme-color is derived from it in src/lib/theme.ts.
+     The header uses bg-surface too, so the browser chrome matches it. */
   html {
-    @apply bg-background font-sans;
+    @apply bg-surface font-sans;
   }
   body {
-    @apply bg-background text-foreground antialiased selection:bg-brand/22;
+    @apply bg-surface text-foreground antialiased selection:bg-brand/22;
   }
   code,
   pre,

@@ -1,11 +1,11 @@
 /**
- * The page color is defined once: the `--background` custom property in
+ * The browser-chrome color is defined once: the `--surface` custom property in
  * `src/app.css`. `html` and `body` paint it, and this module reads it back for
  * the `theme-color` meta tag that tints Safari's toolbar. Nothing else states
  * the color, so changing the theme in app.css updates every place.
  */
 
-const SOURCE_VAR = '--background'
+const SOURCE_VAR = '--surface'
 
 /** Resolve the current page color to a `#rrggbb` string, respecting the active `.dark` class. */
 function resolvePageColor(): string | null {
