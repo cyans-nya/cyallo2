@@ -220,10 +220,14 @@ impl Assembler {
     }
 
     /// Drops what [`Self::known`] holds that `op` may change: a compute
-    /// instruction writes only its first register, and anything else, as
-    /// a call or a copy of several registers, may write any.
+    /// instruction writes only its first register, a write to memory none,
+    /// and anything else, as a call or a copy of several registers, may
+    /// write any.
     fn forget(&mut self, op: Op, args: &[Arg]) {
         let name = op.mnemonic();
+        if name.starts_with("mem.store") || matches!(op, Op::MemCopy | Op::MemFill) {
+            return;
+        }
         let computes = (["math.", "cmp.", "bits."]
             .iter()
             .any(|prefix| name.starts_with(prefix))

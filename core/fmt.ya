@@ -52,7 +52,7 @@ fn write_char_utf8[W: Write + ?Plain](out: &mut W, c: char) -> Result {
 /// The one to four bytes UTF-8 makes of `c`, and how many.
 fn char_bytes(c: char) -> ([4]u8, usize) {
     let code = c as u32;
-    let mut bytes: [4]u8 = [0, 0, 0, 0];
+    let mut bytes: [4]u8 = [0; 4];
     // One byte below 0x80; else a lead byte with the length in its high
     // bits, then `10xxxxxx` bytes of six bits each.
     let len: usize = if code < 0x80 {
@@ -80,7 +80,7 @@ fn char_bytes(c: char) -> ([4]u8, usize) {
 /// Writes `magnitude` in decimal, after a `-` when `negative`.
 fn write_integer[W: Write + ?Plain](out: &mut W, negative: bool, magnitude: u64) -> Result {
     // `u64::MAX` has 20 digits.
-    let mut digits: [20]u8 = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut digits: [20]u8 = [0; 20];
     let mut at: usize = 20;
     let mut n = magnitude;
     loop {

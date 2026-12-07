@@ -757,22 +757,35 @@ impl<'a> BodyLowerer<'_, 'a> {
                 if array.len == 0 {
                     return Ok(());
                 }
-                self.write_operand(ptr, offset, &array.elem, value)?;
-                if array.len > 1 && array.stride > 0 {
-                    let at = self.address_register(ptr, offset);
-                    self.asm.emit(
-                        Op::MemFill,
-                        &[
-                            Arg::Reg(at),
-                            Arg::Imm(imm(array.stride)),
-                            Arg::Imm(imm(array.len)),
-                        ],
-                    );
-                }
-                Ok(())
+                self.fill(ptr, offset, ty, value)
             }
             _ => Err(Unlowered::Rvalue("this kind of value of an array type")),
         }
+    }
+
+    /// Writes `value` to every element of the array type `ty` at
+    /// `ptr + offset`: once, then copied along (`mem.fill`).
+    fn fill(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        value: &Operand,
+    ) -> Result<(), Unlowered> {
+        let array = self.types.array(ty).map_err(Unlowered::Type)?;
+        self.write_operand(ptr, offset, &array.elem, value)?;
+        if array.len > 1 && array.stride > 0 {
+            let at = self.address_register(ptr, offset);
+            self.asm.emit(
+                Op::MemFill,
+                &[
+                    Arg::Reg(at),
+                    Arg::Imm(imm(array.stride)),
+                    Arg::Imm(imm(array.len)),
+                ],
+            );
+        }
+        Ok(())
     }
 
     /// Writes an operand of type `ty` to memory at `ptr + offset`.
@@ -811,6 +824,13 @@ impl<'a> BodyLowerer<'_, 'a> {
         kind: &Aggregate,
         operands: &[Operand],
     ) -> Result<(), Unlowered> {
+        // `[0, 0, 0, 0]` is `[0; 4]` written out.
+        if let (Aggregate::Array, [first @ Operand::Constant(_), rest @ ..]) = (kind, operands)
+            && !rest.is_empty()
+            && rest.iter().all(|o| o == first)
+        {
+            return self.fill(ptr, offset, ty, first);
+        }
         let types = self.types;
         let mut parts = Vec::with_capacity(operands.len());
         match kind {

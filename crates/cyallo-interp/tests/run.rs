@@ -1276,3 +1276,19 @@ fn a_reference_to_a_field_is_followed_through_an_inlined_callee() {
                   fn go(a: i64) -> i64 { let mut p = P { a: a, b: 5 }; inc(&mut p.b); inc(&mut p.b); p.a + p.b }";
     assert_eq!(run(source, "go", &[i(1)]), Ok(vec![i(8)]));
 }
+
+#[test]
+fn an_array_of_one_value_is_filled_not_stored_one_by_one() {
+    let source = "fn f(i: usize) -> u8 { let a: [6]u8 = [7, 7, 7, 7, 7, 7]; a[i] }
+                  fn g(i: usize) -> u8 { let a: [3]u8 = [1, 2, 1]; a[i] }";
+    let (_, lowered) = lowered(source);
+    let text = |name: &str| {
+        let f = lowered.module.function(name).expect("lowered") as usize;
+        cyallo_bytecode::disasm::function(&lowered.module, &lowered.module.functions[f])
+    };
+    assert_eq!(text("f").matches("mem.store").count(), 1, "{}", text("f"));
+    assert_eq!(text("f").matches("mem.fill").count(), 1, "{}", text("f"));
+    assert_eq!(text("g").matches("mem.store").count(), 3, "{}", text("g"));
+    assert_eq!(run(source, "f", &[5]), Ok(vec![7]));
+    assert_eq!(run(source, "g", &[1]), Ok(vec![2]));
+}
