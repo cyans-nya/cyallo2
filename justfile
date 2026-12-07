@@ -10,3 +10,8 @@ playground_build:
 playground_deploy:
     vp build
     vpx cf deploy ./dist
+
+# nextest skips doctests, so they run separately.
+test:
+    cargo nextest run --workspace
+    cargo test --workspace --doc
