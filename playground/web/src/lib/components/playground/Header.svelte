@@ -124,7 +124,7 @@
   })
 </script>
 
-<header class="bg-surface flex h-12 shrink-0 items-center gap-2.5 border-b px-3 sm:gap-3 sm:px-4">
+<header class="bg-surface flex h-12 shrink-0 items-center gap-2.5 px-3 sm:gap-3 sm:px-4">
   <!-- Wordmark (no placeholder logo) -->
   <h1 class="cy-label shrink-0 text-sm font-semibold tracking-tight">
     Cyallo <span class="text-muted-foreground font-normal max-md:sr-only">Playground</span>
