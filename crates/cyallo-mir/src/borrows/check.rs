@@ -13,7 +13,7 @@ use super::types::TypeFacts;
 use super::{At, Points, index_locals, operand_place, place_name, rvalue_operands};
 use crate::bits::BitSet;
 use crate::dataflow::{self, Flow, State};
-use crate::error::{Access, Change, LoanKind, MirError};
+use crate::error::{Access, Change, Immutable, LoanKind, MirError};
 use crate::mir::{
     BlockId, Body, Callee, LocalKind, LocalName, Operand, Place, Projection, Rvalue, StatementKind,
     TerminatorKind,
@@ -565,14 +565,18 @@ impl<'a> Checker<'a, '_, '_> {
             return;
         };
         if self.behind_shared(place) {
-            self.not_mutable(name, change, None, span);
+            self.not_mutable(name, change, Immutable::Shared, span);
             return;
         }
         if place.has_deref() {
             return;
         }
         let local = body.local(place.local);
-        if local.mutable || !matches!(local.name, Some(LocalName::Ident(_))) {
+        // Of the generated bindings, only a `|>`'s can be named by the
+        // user, as `$`. A desugaring that changes its own declares it
+        // `mut`.
+        let piped = matches!(local.name, Some(LocalName::Generated(_)));
+        if local.mutable || !(piped || matches!(local.name, Some(LocalName::Ident(_)))) {
             return;
         }
         if !matches!(local.kind, LocalKind::User | LocalKind::Arg) {
@@ -595,8 +599,15 @@ impl<'a> Checker<'a, '_, '_> {
                 return;
             }
         }
-        let base = place_name(self.program, body, &Place::local(place.local));
-        self.not_mutable(name, change, base, span);
+        let why = if piped {
+            Immutable::Piped
+        } else {
+            let Some(base) = place_name(self.program, body, &Place::local(place.local)) else {
+                return;
+            };
+            Immutable::Local(base)
+        };
+        self.not_mutable(name, change, why, span);
     }
 
     /// True if `place` goes through a `&`.
@@ -623,7 +634,7 @@ impl<'a> Checker<'a, '_, '_> {
         false
     }
 
-    fn not_mutable(&mut self, name: String, change: Change, base: Option<String>, span: Span) {
+    fn not_mutable(&mut self, name: String, change: Change, why: Immutable, span: Span) {
         if !self.reported.insert((span.start, span.end)) {
             return;
         }
@@ -632,7 +643,7 @@ impl<'a> Checker<'a, '_, '_> {
             span,
             name,
             change,
-            base,
+            why,
         });
     }
 }

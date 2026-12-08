@@ -118,7 +118,7 @@ Two indexes always overlap, since their values aren't known. A shallow access ov
 - `&mut` to a local not declared `mut`.
 - Any write through `*r` where `r: &T`, or `&mut *r` there.
 
-A `mut` binding that is never written is not an error (a lint may come later). `self` taken by value isn't checked: there is no `mut self` to write (the syntax has `self`, `&self` and `&mut self` only), so it counts as `mut`. A closure's captures are its own to change.
+A `mut` binding that is never written is not an error (a lint may come later). `self` taken by value isn't checked: there is no `mut self` to write (the syntax has `self`, `&self` and `&mut self` only), so it counts as `mut`. A closure's captures are its own to change. A `|>`'s `$` is a local never declared `mut` (S40).
 
 **B2.6. Two-phase borrows** (Q45.2, as Rust). These `&mut` borrows are two-phase:
 

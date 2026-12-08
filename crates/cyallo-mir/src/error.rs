@@ -65,6 +65,17 @@ pub enum Change {
     BorrowMut,
 }
 
+/// Why a place can't be changed (B2.5).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Immutable {
+    /// It is reached through a `&`.
+    Shared,
+    /// This variable of the user's isn't declared `mut`.
+    Local(String),
+    /// It is part of the value a `|>` pipes, `$`, which is never `mut`.
+    Piped,
+}
+
 /// A region a lifetime error names (B1.7).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegionName {
@@ -159,9 +170,8 @@ pub enum MirError {
         name: String,
         /// What the change is.
         change: Change,
-        /// The variable not declared `mut`; `None` when the place is
-        /// behind a `&`.
-        base: Option<String>,
+        /// Why the place can't change.
+        why: Immutable,
     },
     /// A region from outside the body that must outlive another it isn't
     /// known to (B1.7).
@@ -315,19 +325,27 @@ impl fmt::Display for MirError {
                 }
             }
             Self::NotMutable {
-                name, change, base, ..
+                name, change, why, ..
             } => {
                 let what = match change {
                     Change::Assign => "assigned",
                     Change::BorrowMut => "borrowed as mutable",
                 };
-                match base {
-                    None => write!(f, "`{name}` can't be {what}: it is behind a `&` reference"),
-                    Some(base) if base == name && *change == Change::Assign => {
+                match why {
+                    Immutable::Shared => {
+                        write!(f, "`{name}` can't be {what}: it is behind a `&` reference")
+                    }
+                    Immutable::Local(base) if base == name && *change == Change::Assign => {
                         write!(f, "`{name}` is assigned twice, but isn't declared `mut`")
                     }
-                    Some(base) => {
+                    Immutable::Local(base) => {
                         write!(f, "`{name}` can't be {what}: `{base}` isn't declared `mut`")
+                    }
+                    Immutable::Piped => {
+                        write!(
+                            f,
+                            "`{name}` can't be {what}: the value `|>` pipes is never `mut`"
+                        )
                     }
                 }
             }

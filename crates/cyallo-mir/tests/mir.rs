@@ -586,3 +586,20 @@ fn a_piped_value_moves_as_a_local_does() {
         Some("_1 = f::{closure#0} [<_1>: copy _2];")
     );
 }
+
+#[test]
+fn a_piped_value_is_not_mutable() {
+    assert_eq!(
+        mir_errors("proc f(v: i64) -> i64 { v |> { $ = 4; $ } }"),
+        ["`$ = 4`: `$` can't be assigned: the value `|>` pipes is never `mut`"]
+    );
+    assert_eq!(
+        mir_errors("proc f(v: i64) -> i64 { v |> { let r = &mut $; *r = 9; $ } }"),
+        ["`&mut $`: `$` can't be borrowed as mutable: the value `|>` pipes is never `mut`"]
+    );
+    // Through a `&mut` that was piped in, the write is to what it points at.
+    assert_eq!(
+        mir_errors("proc f(v: &mut i64) { v |> { *$ = 4; } }"),
+        [] as [&str; 0]
+    );
+}

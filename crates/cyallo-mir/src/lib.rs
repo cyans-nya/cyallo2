@@ -40,7 +40,7 @@ use cyallo_air::program::FileId;
 use cyallo_air::{AnalysisRef, DefId, Program};
 use cyallo_hir::ExprId;
 
-pub use error::{Access, Behind, BuildError, Change, LoanKind, MirError, RegionName};
+pub use error::{Access, Behind, BuildError, Change, Immutable, LoanKind, MirError, RegionName};
 pub use mir::{Body, BodyId, BodyOwner};
 
 /// The MIR of a program, and the problems found building and checking it.
