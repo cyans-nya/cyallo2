@@ -31,6 +31,7 @@ Research notes for the type checker in AIR's second half (see [Analyzed IR](./de
 - **An obligation** is a trait bound that must hold. Selection gives a resolution, an error, or *ambiguity* ("not yet sure"), usually because a type is still an inference variable ([dev guide: trait resolution](https://rustc-dev-guide.rust-lang.org/traits/resolution.html)).
 - **The fulfillment context** is a worklist of pending obligations. Solving one may add nested ones, and solving them "constrains inference variables" (same page). The checker retries the worklist as it goes, and again after fallback, because fallback can unblock stalled goals ([`fallback.rs`](https://github.com/rust-lang/rust/blob/7f04ca52bddaf079d06bb4b9c8088089117ed8af/compiler/rustc_hir_typeck/src/fallback.rs#L22-L45)).
 - **Candidates.** A goal is proved by an `Impl` candidate (a written `impl`) or a `ParamEnv` candidate (a bound assumed in the current generic body). Inside `fn f<T: Clone>`, `T: Clone` is assumed, because callers prove it ([dev guide: the new solver](https://rustc-dev-guide.rust-lang.org/solve/trait-solving.html)). This is what "checked once against the bounds" means in practice. The same page lists equality on associated items (`<Vec<T> as IntoIterator>::Item == T`) as another kind of goal, which is the kind of bound Q23.6 asks about.
+- **A type that must be known.** When a type is still an inference variable where its structure is needed, or an obligation stays ambiguous after fallback, rustc reports E0282, "type annotations needed" ([error index: E0282](https://doc.rust-lang.org/error_codes/E0282.html)).
 - **Two solvers.** The old solver is still documented, and a new one is in progress (same pages). Both share the shape that matters here: goals, a parameter environment, and success, ambiguity or error.
 
 ### Literal fallback
@@ -151,7 +152,7 @@ The hard case for Cyallo is a call like `List(T)` inside a generic body, where `
 
 ## What carries over to Cyallo
 
-Options, with what each costs. None is chosen here.
+Options, with what each costs. None is chosen here; where the checker has since chosen, the [design note](./design_note.md#analyzed-ir) says so.
 
 **Overall shape of the checker**
 
