@@ -1,5 +1,7 @@
 # Cyallo docs
 
+> **Debugging:** never print to stderr or stdout from the compiler. The CLI holds both locks while the compiler runs on another thread, so `eprintln!`, `println!` or `dbg!` hangs it. Write to a file; see [AGENTS.md](../AGENTS.md#debug-output-never-stderr-or-stdout).
+
 | Document | What it covers |
 | --- | --- |
 | [Design note](./design_note.md) | The language and its implementation: pipeline, IRs, desugarings, backend rules |
