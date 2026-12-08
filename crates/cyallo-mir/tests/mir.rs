@@ -136,7 +136,7 @@ fn text_form_of_a_branch() {
 #[test]
 fn a_dynamic_property_is_an_operation_and_a_declared_field_a_place() {
     let text = body(
-        "proc props(o: gc object { name: i32 }) -> i32 {
+        "proc props(o: gc object { name: i32, .. }) -> i32 {
              o.score = 1;
              o.name
          }",

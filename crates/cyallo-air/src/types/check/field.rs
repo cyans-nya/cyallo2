@@ -3,12 +3,11 @@
 use super::known::{Known, Lookup};
 use super::obligation::Wait;
 use super::{
-    AirError, Checker, ConstClass, DefId, ExprId, ExprKind, FieldName, FieldTy,
-    HashSet, ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyArg, TyId, TyKind,
-    VarKind,
+    AirError, Arc, Checker, ConstClass, DefId, ExprId, ExprKind, FieldName, FieldTy, HashSet,
+    ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyArg, TyId, TyKind, VarKind,
 };
 use crate::reasons::NoLiteral;
-use crate::types::Variant;
+use crate::types::{GivenUp, Region, Variant};
 use cyallo_hir::hir::{FieldInit, List, LiteralRest, ShapeKind};
 
 /// What a typed literal's path names.
@@ -54,9 +53,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// The type of `base.name`. Reading an optional field (`name?: T`)
-    /// gives an `Option(T)`; `writing` it takes a `T`. Reading a field a
-    /// type doesn't declare is reported, an object's or open view's too;
-    /// writing one adds a property to an object or open view at run time.
+    /// gives an `Option(T)`; `writing` it takes a `T`. A property an open
+    /// object or view (`..`) doesn't list is read as an
+    /// `Option(&dynamic { .. })`, and writing one adds it at run time. On
+    /// any other type, a field it doesn't declare is reported.
     pub(super) fn field(&mut self, expr: ExprId, base: TyId, name: Symbol, writing: bool) -> TyId {
         let base = self.deref_all(base);
         let span = self.span(expr);
@@ -67,7 +67,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     Some(f) if f.optional && !writing => self.option_of(f.ty),
                     Some(f) => f.ty,
                     // A property added at run time, of a type not known.
-                    None if writing && self.adds_properties(base) => self.pending(),
+                    None if writing && self.is_open(base) => self.pending(),
+                    None if self.is_open(base) => self.undeclared_read(),
                     None => {
                         let name = self.b.program.name(name);
                         self.no_field(expr, base, &name)
@@ -119,13 +120,30 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         )
     }
 
-    /// True for an `object` or an open view, which may gain properties
-    /// at run time.
-    fn adds_properties(&mut self, ty: TyId) -> bool {
+    /// True for an object or view open with `..`, which may have
+    /// properties it doesn't list, added at run time.
+    fn is_open(&mut self, ty: TyId) -> bool {
         matches!(
             self.shape_of(ty),
-            Some((ShapeKind::Object, ..) | (ShapeKind::Dynamic, _, true))
+            Some((ShapeKind::Object | ShapeKind::Dynamic, _, true))
         )
+    }
+
+    /// The type of reading a property an open object or view doesn't
+    /// list: `Option(&dynamic { .. })`, `None` when it isn't there.
+    fn undeclared_read(&mut self) -> TyId {
+        let view = self.intern(TyKind::Shape {
+            kind: ShapeKind::Dynamic,
+            fields: Arc::from([]),
+            open: true,
+            given_up: GivenUp::NONE,
+        });
+        let borrowed = self.intern(TyKind::Ref {
+            region: Region::Elided,
+            mutable: false,
+            inner: view,
+        });
+        self.option_of(borrowed)
     }
 
     pub(super) fn no_field(&mut self, expr: ExprId, ty: TyId, name: &str) -> TyId {
@@ -235,7 +253,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let Some(enum_ty) = self.enum_type(def, expected) else {
             return LiteralPath::Other;
         };
-        match self.variants_of(enum_ty).and_then(|v| v.get(index as usize).copied()) {
+        match self
+            .variants_of(enum_ty)
+            .and_then(|v| v.get(index as usize).copied())
+        {
             Some(variant) => LiteralPath::Variant(enum_ty, variant),
             None => LiteralPath::Other,
         }
@@ -454,7 +475,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             Lookup::Unbound(_) | Lookup::Pending | Lookup::Reported => return,
         };
-        let TyKind::Shape { fields: written, .. } = self.kind(record) else {
+        let TyKind::Shape {
+            fields: written, ..
+        } = self.kind(record)
+        else {
             return;
         };
         let (fields, rest) = match self.b.program.file(self.file).hir.expr(expr).kind {
@@ -527,8 +551,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             (FieldName::Ident(_), Some(res)) => self.res(None, res, None),
             // A name that resolves to nothing is reported by resolution;
             // a generated field always has a value.
-            (FieldName::Ident(_) | FieldName::Lang(_), None)
-            | (FieldName::Lang(_), Some(_)) => self.reported(),
+            (FieldName::Ident(_) | FieldName::Lang(_), None) | (FieldName::Lang(_), Some(_)) => {
+                self.reported()
+            }
         }
     }
 }

@@ -129,7 +129,7 @@ fn what_doesnt_belong_is_removed() {
             "impl Tr for T { fn f() {} }",
         ),
         (As::Type, "record { a?: T }", "record { a: T }"),
-        (As::Type, "object { a: T, .. }", "object { a: T }"),
+        (As::Type, "record { a: T, .. }", "record { a: T }"),
         (
             As::Expr,
             "match t { (.., a, ..) => a }",

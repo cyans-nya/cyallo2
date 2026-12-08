@@ -420,9 +420,10 @@ fn type_errors() {
                 "(record (a? T))\nerror 10..11: only `dynamic` fields can be optional, not `record` fields\n  fix 10..11: \"\"",
             ),
             (
-                "object { a: T, .. }",
-                "(object (a T) ..)\nerror 15..17: only `dynamic` can be open with `..`, not `object`\n  fix 13..17: \"\"",
+                "record { a: T, .. }",
+                "(record (a T) ..)\nerror 15..17: a record's fields are fixed: only an `object` or `dynamic` view can be open with `..`\n  fix 13..17: \"\"",
             ),
+            ("object { a: T, .. }", "(object (a T) ..)"),
             (
                 "dynamic { .., a: T }",
                 "(dynamic ..)\nerror 14..15: expected `}`, found identifier",

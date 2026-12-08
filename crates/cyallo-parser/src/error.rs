@@ -428,10 +428,8 @@ pub enum ParseError {
         /// The suggested insertion: `!`.
         fix: Fix,
     },
-    /// `..` in a `record` or `object`.
-    OpenShapeOutsideDynamic {
-        /// The shape it is in.
-        shape: ShapeKind,
+    /// `..` in a `record`: only an `object` or `dynamic` view is open.
+    OpenRecord {
         /// The `..`.
         span: Span,
         /// The suggested replacement.
@@ -605,7 +603,7 @@ impl ParseError {
             | Self::FnWithCaptures { fix, .. }
             | Self::ClosureReturnNeedsBlock { fix, .. }
             | Self::OptionalFieldOutsideDynamic { fix, .. }
-            | Self::OpenShapeOutsideDynamic { fix, .. }
+            | Self::OpenRecord { fix, .. }
             | Self::NonExhaustiveView { fix, .. }
             | Self::MarkerWithoutBang { fix, .. }
             | Self::PubFieldInView { fix, .. }
@@ -654,7 +652,7 @@ impl ParseError {
             | Self::FnWithCaptures { span, .. }
             | Self::ClosureReturnNeedsBlock { span, .. }
             | Self::OptionalFieldOutsideDynamic { span, .. }
-            | Self::OpenShapeOutsideDynamic { span, .. }
+            | Self::OpenRecord { span, .. }
             | Self::NonExhaustiveView { span, .. }
             | Self::MarkerWithoutBang { span, .. }
             | Self::PubFieldInView { span, .. }
@@ -794,10 +792,8 @@ impl fmt::Display for ParseError {
             Self::NonExhaustiveView { .. } => f.write_str(
                 "`_` marks a record or enum that may grow; a `dynamic` view that allows more fields is open with `..`",
             ),
-            Self::OpenShapeOutsideDynamic { shape, .. } => write!(
-                f,
-                "only `dynamic` can be open with `..`, not `{}`",
-                shape_word(*shape)
+            Self::OpenRecord { .. } => f.write_str(
+                "a record's fields are fixed: only an `object` or `dynamic` view can be open with `..`",
             ),
             Self::MissingPointer { qualifier, .. } => write!(f, "{qualifier}"),
             Self::LetOutsideCondition { .. } => {

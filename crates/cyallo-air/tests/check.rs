@@ -342,7 +342,7 @@ fn initializers_delete_and_the_methods_core_gives() {
              let w: Vec(i64) = Vec::[1, 2];
              let built = Vec(u16)::[7; 4];
              let o = Opts::{ size: 3 };
-             let g: gc object { name: bool } = gc .{ name: true };
+             let g: gc object { name: bool, .. } = gc .{ name: true };
              let gone = delete g.score;
              let xs = [1u8, 2, 3];
              let n = xs.len();
@@ -381,6 +381,8 @@ fn what_initializers_and_delete_reject() {
              let p = Point::[1];
              let g: gc object { name: bool } = gc .{ name: true };
              delete g.name;
+             delete g.score;
+             g.score = 1;
              let view: &mut dynamic { a?: i32, b: i32 } = todo();
              let a = delete view.a;
              delete view.b;
@@ -397,6 +399,8 @@ fn what_initializers_and_delete_reject() {
             "`nope: 1`: `Params` has no field `nope`",
             "`Point::[1]`: `Point` has no list initializer: it doesn't implement `FromList`",
             "`delete g.name`: `name` can't be deleted: `object { name: bool }` guarantees it, so it always exists",
+            "`delete g.score`: `object { name: bool }` has no field `score`",
+            "`g.score`: `object { name: bool }` has no field `score`",
             "`delete view.b`: `b` can't be deleted: `dynamic { a?: i32, b: i32 }` guarantees it, so it always exists",
             "`delete view.c`: `dynamic { a?: i32, b: i32 }` has no field `c`",
             "`delete r.x`: `x` can't be deleted: `Point` guarantees it, so it always exists",
@@ -937,7 +941,7 @@ fn delete_needs_mutable_access() {
              let shared = delete w.x;
              let v: &mut dynamic { x?: i32 } = &mut p;
              let changed = delete v.x;
-             let o: gc object { name: bool } = gc .{ name: true };
+             let o: gc object { name: bool, .. } = gc .{ name: true };
              let added = delete o.score;
              let f: frozen gc dynamic { score?: i32, .. } = frozen gc .{ score: 1 };
              let frozen = delete f.score;
@@ -1527,4 +1531,40 @@ fn what_names_no_value_or_no_type_is_reported() {
             "`delete f.g`: `{integer}` has no field `g`",
         ]
     );
+}
+
+#[test]
+fn only_what_is_open_has_properties_it_doesnt_list() {
+    // `..` decides: an object or view without it has only what it lists.
+    let (program, analysis) = check(
+        "const Closed = object { name: i32 };
+         const Open = object { name: i32, .. };
+         proc main() {
+             let c: gc Closed = gc .{ name: 1 };
+             c.score = 10;
+             let a = c.score;
+             let o: gc Open = gc .{ name: 1 };
+             o.score = 10;
+             let read = o.score;
+             let n: i32 = o.score;
+             let gone = delete o.score;
+             let v: gc dynamic { name: i32 } = c;
+             let w = v.zz;
+             let x: gc dynamic { name: i32, .. } = o;
+             let y = x.zz;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`c.score`: `Closed` has no field `score`",
+            "`c.score`: `Closed` has no field `score`",
+            "`o.score`: expected `i32`, found `Option(&dynamic { .. })`",
+            "`v.zz`: `dynamic { name: i32 }` has no field `zz`",
+        ]
+    );
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("read"), "Option(&dynamic { .. })");
+    assert_eq!(ty("y"), "Option(&dynamic { .. })");
+    assert_eq!(ty("gone"), "Result(Option(_), Fixed)");
 }

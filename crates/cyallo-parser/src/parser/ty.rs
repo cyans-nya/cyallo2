@@ -724,7 +724,7 @@ impl Parser<'_> {
             if p.at(TokenKind::DotDot) {
                 let before = p.prev_kind().zip(p.prev_span());
                 let span = p.bump().span;
-                if kind != ShapeKind::Dynamic {
+                if kind == ShapeKind::Record {
                     // Remove the `..` with the comma before it.
                     let remove = match before {
                         Some((TokenKind::Comma, comma)) => Span {
@@ -733,8 +733,7 @@ impl Parser<'_> {
                         },
                         _ => span,
                     };
-                    p.diagnostics.push(ParseError::OpenShapeOutsideDynamic {
-                        shape: kind,
+                    p.diagnostics.push(ParseError::OpenRecord {
                         span,
                         fix: Fix::one(Edit::delete(remove)),
                     });

@@ -268,9 +268,9 @@ impl Checker<'_, '_, '_> {
             (ShapeKind::Object, Some(_)) => true,
             // A view's field without `?` is guaranteed.
             (ShapeKind::Dynamic, Some(f)) => !f.optional,
-            // A property added at runtime, of a type not known.
-            (ShapeKind::Object, None) => return self.pending(),
-            (ShapeKind::Dynamic, None) if open => return self.pending(),
+            // An open object or view may have properties it doesn't list,
+            // added at run time.
+            (ShapeKind::Object | ShapeKind::Dynamic, None) if open => false,
             (_, None) => {
                 let text = self.b.program.name(name);
                 return self.no_field(expr, ty, &text);
@@ -278,8 +278,8 @@ impl Checker<'_, '_, '_> {
         };
         let field = match field {
             Some(f) => f.ty,
-            // Every case without the field returned above.
-            None => self.reported(),
+            // A property it doesn't list, of a type not known.
+            None => self.pending(),
         };
         if fixed {
             let resolved = self.resolve(ty);
