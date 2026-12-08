@@ -18,7 +18,7 @@ Gathered from the [design note](./design_note.md) and the [open questions](./ope
 - **A marker header** after `record`, `object`, `dynamic` or `enum` gives up computed markers, as a trait's header lists its supertraits: `record: !Plain { .. }`, `enum: !Send + !Sync { A, B }` (Q34.4). Only `Plain`, `Owned`, `Send` and `Sync` can be given up. A type-building `fn` that decides while it runs calls `core::marker::without(t, Plain)` on a type value instead.
 - **Two kinds of routine:** `fn` (pure) and `proc` (general).
 - **Parameters known during checking** are marked `const`: `fn List(const T: type) -> type`.
-- **Type aliases are `const` items:** `const Meters = f64;`. `type` is a built-in type name, not a keyword.
+- **A `const` names a type:** `const Meters = f64;` is another name for `f64`, not a new type. `type` is a built-in type name, not a keyword.
 - **Modules** come from explicit `mod` declarations.
 - **Range literals** follow Rust's `core::range` types.
 - **Lexical rules** (identifiers, numbers, strings, comments) are in the lexer. Block comments nest, as in Rust.
@@ -34,11 +34,11 @@ fn area(w: u32, h: u32) -> u32 { w * h }
 
 ## Declaring types
 
-- **Every named type is a `const` item** (S3): records, enums, traits and aliases alike. A type-building `fn` returns the same kind of value, so there is one way to name a type. There is no `struct`: `record` replaces it.
+- **Every named type is a `const` item** (S3): records, enums, traits and other types alike. A type-building `fn` returns the same kind of value, so there is one way to name a type. There is no `struct`: `record` replaces it.
 - **An enum variant is `Name: Type` or a bare `Name`** (S5), so a payload is exactly one type, of any kind.
 - **Traits are `const` items too, and implementations are `impl` blocks** (S7), as in Rust. Methods go in `impl Point { .. }`.
 - **A trait can declare associated `const` items**, such as `const Item: type;`, and each `impl` gives them a value (`const Item = u32;`).
-- **A record is nominal when it is named** by a `const` item or built by a type-building `fn`, and structural when written inline. `impl` blocks go on nominal types only.
+- **Each `record { .. }` or `enum { .. }` expression is a type of its own**, named or inline; a `.{ .. }` with no destination type is an anonymous record, which may become a record type with the same fields ([Type identity](./design_note.md#type-identity)). `impl` blocks go on named types only.
 
 ```rust
 const Point = record { x: f64, y: f64 };
@@ -153,7 +153,7 @@ Why: a `proc` closure is a capability. Whatever it captures, it can use (a file 
 - **A `use` in a block** works as in Rust: its names are visible in the whole block and in the items nested there, as the block's items are. A module can't be declared in a block.
 - **A `use` must name something:** `use *;`, `use {};`, `use self;`, `use crate;` and `use super;` are errors. It imports modules, items and variants that are there: not a variant an enum doesn't have, nor an associated item.
 - **Visibility** (S18): three levels. An unmarked item is visible everywhere in its own component. `pub` exports it to other components. `priv` restricts it to its module and the modules inside it. There is no `pub(crate)` or `pub(super)`. `pub` and `priv` are not allowed on trait members, trait implementations or world entries.
-- **Fields take their record's visibility** (S18): a field of a named `record { .. }` or `object { .. }` is visible wherever the record is, unless marked `priv`: `record { priv bytes: Vec(u8) }`. `pub` on a field is an error, since a field can't be more visible than its record. `dynamic { .. }` fields take no marker, and neither do the fields of an inline structural record, which belongs to no module. An enum's variants take the enum's visibility, and `pub` or `priv` on one is an error.
+- **Fields take their record's visibility** (S18): a field of a named `record { .. }` or `object { .. }` is visible wherever the record is, unless marked `priv`: `record { priv bytes: Vec(u8) }`. `pub` on a field is an error, since a field can't be more visible than its record. `dynamic { .. }` fields take no marker, and neither do the fields of an inline record, which has no routines of its own to build it. An enum's variants take the enum's visibility, and `pub` or `priv` on one is an error.
 - **A type that may grow** (S35) ends its members with `_`, as Zig's non-exhaustive enums do: `record { x: f64, _ }`, `object { name: Utf8, _ }`, `enum { A, B, _ }`. Other components can't build such a record with a literal, and their patterns on it need `..`; a `match` on such an enum needs a catch-all. Nothing may follow the `_`. Only a named record takes one. In `dynamic { .. }`, `_` is an error that suggests `..`, which is how a view allows more fields.
 - **Attributes** (S19): Rust's `#[name(..)]` and `#[name = literal]` on items, for example for tests, native routines (`#[cyallo::runtime]`, or `#[cyallo::runtime(blocking)]` for one that may block), and lang items in `core` (`#[lang = "Range"]`), which only `core` may bind.
 - **A native routine has no body:** `#[cyallo::runtime] pub fn panic(kind: PanicKind, message: Utf8) -> never;`. Only the built-in components (`core`, `std`, `raw`) may declare one.
