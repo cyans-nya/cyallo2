@@ -181,9 +181,9 @@ fn has_loop(body: &Body) -> bool {
     }
     marks[0] = Mark::Open;
     while let Some(&mut (block, ref mut next)) = stack.last_mut() {
-        let successors = body.blocks[block].terminator.kind.successors();
-        match successors.get(*next) {
-            Some(&to) => {
+        let mut successors = body.blocks[block].terminator.kind.successors();
+        match successors.nth(*next) {
+            Some(to) => {
                 *next += 1;
                 match marks[to.index()] {
                     Mark::Open => return true,

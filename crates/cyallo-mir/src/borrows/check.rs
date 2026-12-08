@@ -1,16 +1,17 @@
 //! Loans, and the accesses that conflict with them (B2, B3), and `mut`
 //! (B2.5).
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use cyallo_air::program::Program;
 use cyallo_lexer::Span;
 
-use super::bits::BitSet;
 use super::liveness::drop_acts;
 use super::regions::{Regions, Var};
 use super::types::TypeFacts;
 use super::{At, Points, index_locals, operand_place, place_name, rvalue_operands};
+use crate::bits::BitSet;
 use crate::dataflow::{self, Flow, State};
 use crate::error::{Access, Change, LoanKind, MirError};
 use crate::mir::{
@@ -46,9 +47,10 @@ enum Depth {
     Deep,
 }
 
-/// One access at a point.
-struct Touch {
-    place: Place,
+/// One access at a point. Its place is borrowed from the body, except a
+/// local's whole place or a loan's, which hold no projection to copy.
+struct Touch<'a> {
+    place: Cow<'a, Place>,
     kind: Kind,
     depth: Depth,
     access: Access,
@@ -83,15 +85,21 @@ pub(super) fn run(
     };
     let entry = checker.in_scope();
     let flow = dataflow::analyze(body);
+    // Each block starts from its entry state, copied into buffers kept for
+    // the whole body, as are the accesses of each point.
+    let mut state = BitSet::new(0);
+    let mut init = flow.entry[0].clone();
+    let mut touches = Vec::new();
     for block in body.block_ids() {
-        let mut state = entry[block.index()].clone();
-        let mut init = flow.entry[block.index()].clone();
-        let at: Vec<_> = points.of_block(body, block).collect();
-        for (point, at) in at {
+        state.clone_from(&entry[block.index()]);
+        init.clone_from(&flow.entry[block.index()]);
+        for (point, at) in points.of_block(body, block) {
             checker.leave_regions(&mut state, point);
             checker.mutability(&at, &init, &flow);
-            for touch in checker.touches(&at, point) {
-                checker.check(&state, &touch, point, block, at.span());
+            touches.clear();
+            checker.touches(&at, point, &mut touches);
+            for touch in &touches {
+                checker.check(&state, touch, point, block, at.span());
             }
             checker.transfer(&mut state, &at, point);
             advance(&mut init, &flow, &at);
@@ -139,10 +147,7 @@ fn loans(body: &Body, points: &Points, regions: &Regions) -> Vec<Loan> {
 fn use_of(body: &Body, points: &Points, holder: &Place) -> Option<usize> {
     for block in body.block_ids() {
         for (point, at) in points.of_block(body, block) {
-            if operands(&at)
-                .into_iter()
-                .any(|op| operand_place(op) == Some(holder))
-            {
+            if operands(&at).any(|op| operand_place(op) == Some(holder)) {
                 return Some(point);
             }
         }
@@ -151,26 +156,32 @@ fn use_of(body: &Body, points: &Points, holder: &Place) -> Option<usize> {
 }
 
 /// The operands a point reads.
-fn operands<'a>(at: &At<'a>) -> Vec<&'a Operand> {
-    match at {
-        At::Statement(stmt) => match &stmt.kind {
-            StatementKind::Assign(_, value) => rvalue_operands(value),
-            StatementKind::SetProp { object, value, .. } => vec![object, value],
-            _ => Vec::new(),
-        },
-        At::Terminator(term) => match &term.kind {
-            TerminatorKind::Switch { discr, .. } => vec![discr],
-            TerminatorKind::Call { callee, args, .. } => {
-                let mut out: Vec<&Operand> = Vec::new();
-                if let Callee::Value(op) | Callee::Prop { object: op, .. } = callee {
-                    out.push(op);
+fn operands<'a>(at: &At<'a>) -> impl Iterator<Item = &'a Operand> {
+    let (pair, rvalue, args): ([Option<&'a Operand>; 2], Option<&'a Rvalue>, &'a [Operand]) =
+        match at {
+            At::Statement(stmt) => match &stmt.kind {
+                StatementKind::Assign(_, value) => ([None, None], Some(value), &[]),
+                StatementKind::SetProp { object, value, .. } => {
+                    ([Some(object), Some(value)], None, &[])
                 }
-                out.extend(args);
-                out
-            }
-            _ => Vec::new(),
-        },
-    }
+                _ => ([None, None], None, &[]),
+            },
+            At::Terminator(term) => match &term.kind {
+                TerminatorKind::Switch { discr, .. } => ([Some(discr), None], None, &[]),
+                TerminatorKind::Call { callee, args, .. } => {
+                    let callee = match callee {
+                        Callee::Value(op) | Callee::Prop { object: op, .. } => Some(op),
+                        _ => None,
+                    };
+                    ([callee, None], None, args)
+                }
+                _ => ([None, None], None, &[]),
+            },
+        };
+    pair.into_iter()
+        .flatten()
+        .chain(rvalue.into_iter().flat_map(rvalue_operands))
+        .chain(args)
 }
 
 /// Moves the initialization state past one point.
@@ -221,7 +232,7 @@ struct Checker<'a, 'f, 't> {
     found: Vec<MirError>,
 }
 
-impl Checker<'_, '_, '_> {
+impl<'a> Checker<'a, '_, '_> {
     /// The loans in scope as each block begins (B2.1).
     fn in_scope(&mut self) -> Vec<BitSet> {
         let count = self.loans.len();
@@ -300,22 +311,21 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The accesses a point makes, in order (B2.2).
-    fn touches(&mut self, at: &At<'_>, point: usize) -> Vec<Touch> {
-        let mut out = Vec::new();
+    fn touches(&mut self, at: &At<'a>, point: usize, out: &mut impl Extend<Touch<'a>>) {
         for op in operands(at) {
             if let Some(place) = operand_place(op) {
                 let (kind, access) = match op {
                     Operand::Move(_) => (Kind::Write, Access::Move),
                     _ => (Kind::Read, Access::Use),
                 };
-                self.index_reads(place, &mut out);
-                out.push(Touch {
-                    place: place.clone(),
+                self.index_reads(place, out);
+                out.extend([Touch {
+                    place: Cow::Borrowed(place),
                     kind,
                     depth: Depth::Deep,
                     access,
                     activates: None,
-                });
+                }]);
                 // The one use of a two-phase borrow activates it (B2.6).
                 for (i, loan) in self.loans.iter().enumerate() {
                     if let Some((Some(used), holder)) = loan.two_phase
@@ -323,13 +333,13 @@ impl Checker<'_, '_, '_> {
                         && place.projection.is_empty()
                         && place.local == holder
                     {
-                        out.push(Touch {
-                            place: loan.place.clone(),
+                        out.extend([Touch {
+                            place: Cow::Owned(loan.place.clone()),
                             kind: Kind::Write,
                             depth: Depth::Deep,
                             access: Access::BorrowMut,
                             activates: Some(i),
-                        });
+                        }]);
                     }
                 }
             }
@@ -343,10 +353,10 @@ impl Checker<'_, '_, '_> {
                             place,
                             two_phase,
                         } => {
-                            self.index_reads(place, &mut out);
+                            self.index_reads(place, out);
                             let writes = *mutable && !*two_phase;
-                            out.push(Touch {
-                                place: place.clone(),
+                            out.extend([Touch {
+                                place: Cow::Borrowed(place),
                                 kind: if writes { Kind::Write } else { Kind::Read },
                                 depth: Depth::Deep,
                                 access: if *mutable {
@@ -355,77 +365,74 @@ impl Checker<'_, '_, '_> {
                                     Access::BorrowShared
                                 },
                                 activates: None,
-                            });
+                            }]);
                         }
                         Rvalue::Discriminant(place) | Rvalue::Len(place) => {
-                            self.index_reads(place, &mut out);
-                            out.push(Touch {
-                                place: place.clone(),
+                            self.index_reads(place, out);
+                            out.extend([Touch {
+                                place: Cow::Borrowed(place),
                                 kind: Kind::Read,
                                 depth: Depth::Shallow,
                                 access: Access::Use,
                                 activates: None,
-                            });
+                            }]);
                         }
                         _ => {}
                     }
-                    self.index_reads(dest, &mut out);
-                    out.push(Touch {
-                        place: dest.clone(),
+                    self.index_reads(dest, out);
+                    out.extend([Touch {
+                        place: Cow::Borrowed(dest),
                         kind: Kind::Write,
                         depth: Depth::Shallow,
                         access: Access::Assign,
                         activates: None,
-                    });
+                    }]);
                 }
-                StatementKind::StorageDead(local) => out.push(Touch {
-                    place: Place::local(*local),
+                StatementKind::StorageDead(local) => out.extend([Touch {
+                    place: Cow::Owned(Place::local(*local)),
                     kind: Kind::Write,
                     depth: Depth::Shallow,
                     access: Access::StorageEnd,
                     activates: None,
-                }),
+                }]),
                 _ => {}
             },
             At::Terminator(term) => match &term.kind {
                 TerminatorKind::Call { dest, .. } => {
-                    self.index_reads(dest, &mut out);
-                    out.push(Touch {
-                        place: dest.clone(),
+                    self.index_reads(dest, out);
+                    out.extend([Touch {
+                        place: Cow::Borrowed(dest),
                         kind: Kind::Write,
                         depth: Depth::Shallow,
                         access: Access::Assign,
                         activates: None,
-                    });
+                    }]);
                 }
                 TerminatorKind::Drop { place, .. }
                     if drop_acts(self.body, place, self.facts, &self.regions.locals) =>
                 {
-                    out.push(Touch {
-                        place: place.clone(),
+                    out.extend([Touch {
+                        place: Cow::Borrowed(place),
                         kind: Kind::Write,
                         depth: Depth::Deep,
                         access: Access::Drop,
                         activates: None,
-                    });
+                    }]);
                 }
                 _ => {}
             },
         }
-        out
     }
 
     /// The reads of the locals a place indexes by.
-    fn index_reads(&self, place: &Place, out: &mut Vec<Touch>) {
-        for local in index_locals(place) {
-            out.push(Touch {
-                place: Place::local(local),
-                kind: Kind::Read,
-                depth: Depth::Shallow,
-                access: Access::Use,
-                activates: None,
-            });
-        }
+    fn index_reads(&self, place: &Place, out: &mut impl Extend<Touch<'a>>) {
+        out.extend(index_locals(place).map(|local| Touch {
+            place: Cow::Owned(Place::local(local)),
+            kind: Kind::Read,
+            depth: Depth::Shallow,
+            access: Access::Use,
+            activates: None,
+        }));
     }
 
     /// Checks one access against the loans in scope (B2.3).
@@ -495,11 +502,7 @@ impl Checker<'_, '_, '_> {
         };
         let spans = self.point_spans();
         let mut seen = HashSet::new();
-        let mut queue: VecDeque<usize> = self
-            .points
-            .successors(self.body, block, point)
-            .into_iter()
-            .collect();
+        let mut queue: VecDeque<usize> = self.points.successors(self.body, block, point).collect();
         while let Some(p) = queue.pop_front() {
             if !seen.insert(p) || !self.regions.contains(region, p) {
                 continue;

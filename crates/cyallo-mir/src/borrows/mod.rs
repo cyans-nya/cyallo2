@@ -17,7 +17,6 @@
 //!    (B2.3), with two-phase borrows (B2.6), drops (B3) and `mut`
 //!    (B2.5).
 
-mod bits;
 mod check;
 mod closures;
 mod layout;
@@ -34,8 +33,8 @@ use cyallo_lexer::Span;
 
 use crate::error::MirError;
 use crate::mir::{
-    BlockId, Body, BodyId, BodyOwner, LocalId, LocalKind, LocalName, Operand, Place, Projection,
-    Rvalue, Statement, Terminator,
+    BlockId, Body, BodyId, BodyOwner, Capture, LocalId, LocalKind, LocalName, Operand, Place,
+    Projection, Rvalue, Statement, Terminator,
 };
 use crate::ty::Types;
 
@@ -135,25 +134,32 @@ impl Points {
 
     /// The points that may come right after `point`, the last of `block`
     /// if it is its terminator.
-    pub fn successors(&self, body: &Body, block: BlockId, point: usize) -> Vec<usize> {
+    pub fn successors<'a>(
+        &'a self,
+        body: &'a Body,
+        block: BlockId,
+        point: usize,
+    ) -> impl Iterator<Item = usize> + 'a {
         let last = self.entry(block) + body.block(block).statements.len();
-        if point < last {
-            vec![point + 1]
+        let (next, ends) = if point < last {
+            (Some(point + 1), None)
         } else {
-            body.block(block)
-                .terminator
-                .kind
-                .successors()
-                .into_iter()
-                .map(|b| self.entry(b))
-                .collect()
-        }
+            (None, Some(body.block(block).terminator.kind.successors()))
+        };
+        next.into_iter()
+            .chain(ends.into_iter().flatten().map(|b| self.entry(b)))
+    }
+
+    /// `block`'s points, in order.
+    pub fn range(&self, body: &Body, block: BlockId) -> std::ops::Range<usize> {
+        let first = self.entry(block);
+        first..first + body.block(block).statements.len() + 1
     }
 }
 
 /// The operands an rvalue reads, in order.
-pub(super) fn rvalue_operands(value: &Rvalue) -> Vec<&Operand> {
-    match value {
+pub(super) fn rvalue_operands(value: &Rvalue) -> impl Iterator<Item = &Operand> {
+    let (pair, list, captures): ([Option<&Operand>; 2], &[Operand], &[Capture]) = match value {
         Rvalue::Use(op)
         | Rvalue::Unary(_, op)
         | Rvalue::Cast { operand: op, .. }
@@ -161,12 +167,16 @@ pub(super) fn rvalue_operands(value: &Rvalue) -> Vec<&Operand> {
         | Rvalue::Alloc(_, op)
         | Rvalue::Specialize(op)
         | Rvalue::GetProp { object: op, .. }
-        | Rvalue::DeleteProp { object: op, .. } => vec![op],
-        Rvalue::Binary(_, a, b) | Rvalue::Repeat(a, b) => vec![a, b],
-        Rvalue::Aggregate(_, ops) => ops.iter().collect(),
-        Rvalue::Closure { captures, .. } => captures.iter().map(|c| &c.operand).collect(),
-        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) => Vec::new(),
-    }
+        | Rvalue::DeleteProp { object: op, .. } => ([Some(op), None], &[], &[]),
+        Rvalue::Binary(_, a, b) | Rvalue::Repeat(a, b) => ([Some(a), Some(b)], &[], &[]),
+        Rvalue::Aggregate(_, ops) => ([None, None], ops, &[]),
+        Rvalue::Closure { captures, .. } => ([None, None], &[], captures),
+        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) => ([None, None], &[], &[]),
+    };
+    pair.into_iter()
+        .flatten()
+        .chain(list)
+        .chain(captures.iter().map(|c| &c.operand))
 }
 
 /// The place an operand reads, if it reads one.

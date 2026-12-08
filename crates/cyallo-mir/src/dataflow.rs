@@ -314,37 +314,7 @@ pub(crate) fn terminator_events(kind: &TerminatorKind) -> Vec<Event<'_>> {
 }
 
 /// A set of move paths.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Set(Vec<u64>);
-
-impl Set {
-    fn new(len: usize) -> Self {
-        Self(vec![0; len.div_ceil(64)])
-    }
-
-    pub fn contains(&self, i: usize) -> bool {
-        self.0[i / 64] & (1 << (i % 64)) != 0
-    }
-
-    fn insert(&mut self, i: usize) {
-        self.0[i / 64] |= 1 << (i % 64);
-    }
-
-    fn remove(&mut self, i: usize) {
-        self.0[i / 64] &= !(1 << (i % 64));
-    }
-
-    /// Adds `other`; true if anything changed.
-    fn union(&mut self, other: &Self) -> bool {
-        let mut changed = false;
-        for (a, b) in self.0.iter_mut().zip(&other.0) {
-            let next = *a | *b;
-            changed |= next != *a;
-            *a = next;
-        }
-        changed
-    }
-}
+pub(crate) type Set = crate::bits::BitSet;
 
 /// What may be true of every move path at one point.
 #[derive(Clone, Debug, PartialEq, Eq)]

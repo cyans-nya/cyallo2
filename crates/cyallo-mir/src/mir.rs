@@ -133,7 +133,7 @@ impl Body {
     }
 
     /// Every block's id, in order.
-    pub fn block_ids(&self) -> impl Iterator<Item = BlockId> + use<> {
+    pub fn block_ids(&self) -> impl DoubleEndedIterator<Item = BlockId> + use<> {
         (0..self.blocks.len() as u32).map(BlockId)
     }
 }
@@ -577,19 +577,16 @@ pub enum TerminatorKind {
 
 impl TerminatorKind {
     /// Where it may go next.
-    pub fn successors(&self) -> Vec<BlockId> {
-        match self {
-            Self::Goto(t) | Self::Drop { target: t, .. } => vec![*t],
+    pub fn successors(&self) -> impl Iterator<Item = BlockId> + '_ {
+        let (cases, last): (&[(u128, BlockId)], Option<BlockId>) = match self {
+            Self::Goto(t) | Self::Drop { target: t, .. } => (&[], Some(*t)),
             Self::Switch {
                 targets, otherwise, ..
-            } => targets
-                .iter()
-                .map(|&(_, t)| t)
-                .chain(std::iter::once(*otherwise))
-                .collect(),
-            Self::Call { target, .. } => target.iter().copied().collect(),
-            Self::Return | Self::Unreachable => Vec::new(),
-        }
+            } => (targets, Some(*otherwise)),
+            Self::Call { target, .. } => (&[], *target),
+            Self::Return | Self::Unreachable => (&[], None),
+        };
+        cases.iter().map(|&(_, t)| t).chain(last)
     }
 
     /// Every successor, to rewrite.

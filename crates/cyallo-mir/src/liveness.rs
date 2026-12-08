@@ -11,6 +11,7 @@
 //! A point's set also has the local it sets, if that is read afterwards:
 //! its code may write it and then still write memory.
 
+use crate::bits::BitSet;
 use crate::mir::{
     Body, Callee, LocalId, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
 };
@@ -132,7 +133,6 @@ fn address_taken(body: &Body) -> Vec<usize> {
 /// The locals live at each point of `body`.
 pub fn analyze(body: &Body) -> LiveIn {
     let locals = body.locals.len();
-    let words = locals.div_ceil(64).max(1);
     let points: Vec<Vec<Point>> = body
         .blocks
         .iter()
@@ -146,50 +146,48 @@ pub fn analyze(body: &Body) -> LiveIn {
             v
         })
         .collect();
-    let mut always = vec![0u64; words];
+    let mut always = BitSet::new(locals);
     for l in address_taken(body) {
-        always[l / 64] |= 1 << (l % 64);
+        always.insert(l);
     }
     // The live set at the start of each block.
-    let mut block_in: Vec<Vec<u64>> = vec![always.clone(); body.blocks.len()];
-    let mut live: Vec<Vec<Vec<u64>>> = points
+    let mut block_in: Vec<BitSet> = vec![always.clone(); body.blocks.len()];
+    let mut live: Vec<Vec<BitSet>> = points
         .iter()
         .map(|p| vec![always.clone(); p.len()])
         .collect();
+    // Buffers for the set being built and a point's, kept across passes.
+    let mut now = always.clone();
+    let mut at = always.clone();
     loop {
         let mut changed = false;
         for b in (0..body.blocks.len()).rev() {
-            let mut now = always.clone();
+            now.clone_from(&always);
             for s in body.blocks[b].terminator.kind.successors() {
-                for (n, v) in now.iter_mut().zip(&block_in[s.index()]) {
-                    *n |= v;
-                }
+                now.union(&block_in[s.index()]);
             }
             for (i, point) in points[b].iter().enumerate().rev() {
                 // The local it sets, if read after.
-                let set = point
-                    .def
-                    .map(|d| (d / 64, 1u64 << (d % 64)))
-                    .filter(|&(w, bit)| now[w] & bit != 0);
-                if let Some((w, bit)) = set
-                    && always[w] & bit == 0
+                let set = point.def.filter(|&d| now.contains(d));
+                if let Some(d) = set
+                    && !always.contains(d)
                 {
-                    now[w] &= !bit;
+                    now.remove(d);
                 }
                 for &u in &point.uses {
-                    now[u / 64] |= 1 << (u % 64);
+                    now.insert(u);
                 }
-                let mut at = now.clone();
-                if let Some((w, bit)) = set {
-                    at[w] |= bit;
+                at.clone_from(&now);
+                if let Some(d) = set {
+                    at.insert(d);
                 }
                 if live[b][i] != at {
-                    live[b][i] = at;
+                    std::mem::swap(&mut live[b][i], &mut at);
                     changed = true;
                 }
             }
             if block_in[b] != now {
-                block_in[b] = now;
+                block_in[b].clone_from(&now);
                 changed = true;
             }
         }
@@ -201,13 +199,13 @@ pub fn analyze(body: &Body) -> LiveIn {
         .map(|block| {
             block
                 .into_iter()
-                .map(|bits| {
-                    (0..locals)
-                        .filter(|&l| bits[l / 64] >> (l % 64) & 1 == 1)
-                        .map(|l| LocalId(l as u32))
-                        .collect()
-                })
+                .map(|bits| bits.iter().map(|l| LocalId(to_u32(l))).collect())
                 .collect()
         })
         .collect()
+}
+
+/// A local's index as `u32`; a body has fewer locals than that.
+fn to_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
 }

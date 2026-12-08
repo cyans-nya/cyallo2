@@ -1,11 +1,24 @@
-//! A fixed-size set of small numbers: points, locals or loans.
+//! A fixed-size set of small numbers: points, locals, loans, move paths
+//! or registers.
 
 /// How many numbers one word holds.
 const WORD: usize = u64::BITS as usize;
 
-/// A set of numbers below a fixed bound.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct BitSet(Vec<u64>);
+/// A set of numbers below a fixed bound: one bit each, in words.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BitSet(Vec<u64>);
+
+impl Clone for BitSet {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+
+    /// Copies `source` into the words already held, so a set reused as a
+    /// buffer allocates only when it grows.
+    fn clone_from(&mut self, source: &Self) {
+        self.0.clone_from(&source.0);
+    }
+}
 
 impl BitSet {
     /// An empty set of numbers below `len`.
@@ -13,6 +26,7 @@ impl BitSet {
         Self(vec![0; len.div_ceil(WORD)])
     }
 
+    /// True if `i` is in the set.
     pub fn contains(&self, i: usize) -> bool {
         self.0[i / WORD] & (1 << (i % WORD)) != 0
     }
@@ -25,6 +39,12 @@ impl BitSet {
         *word != before
     }
 
+    /// Removes every number.
+    pub fn clear(&mut self) {
+        self.0.fill(0);
+    }
+
+    /// Removes `i`.
     pub fn remove(&mut self, i: usize) {
         self.0[i / WORD] &= !(1 << (i % WORD));
     }

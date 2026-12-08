@@ -1,9 +1,9 @@
 //! Liveness (B1.3), and what a drop does to it (B3).
 
-use super::bits::BitSet;
 use super::regions::{Liveness, LocalRegions};
 use super::types::TypeFacts;
 use super::{At, Points, index_locals, operand_place, rvalue_operands};
+use crate::bits::BitSet;
 use crate::mir::{Body, Callee, LocalId, Place, Rvalue, StatementKind, TerminatorKind};
 use crate::ty::place_ty;
 
@@ -29,14 +29,15 @@ pub(super) fn liveness(
         }
     }
     let mut live_in = vec![BitSet::new(locals); count];
+    // One set reused for every point: each is built here, then swapped in
+    // only when it differs.
+    let mut live = BitSet::new(locals);
     let mut changed = true;
     while changed {
         changed = false;
-        let blocks: Vec<_> = body.block_ids().collect();
-        for &block in blocks.iter().rev() {
-            let block_points: Vec<usize> = points.of_block(body, block).map(|(p, _)| p).collect();
-            for &point in block_points.iter().rev() {
-                let mut live = BitSet::new(locals);
+        for block in body.block_ids().rev() {
+            for point in points.range(body, block).rev() {
+                live.clear();
                 for next in points.successors(body, block, point) {
                     live.union(&live_in[next]);
                 }
@@ -47,7 +48,7 @@ pub(super) fn liveness(
                     live.insert(u.index());
                 }
                 if live_in[point] != live {
-                    live_in[point] = live;
+                    std::mem::swap(&mut live_in[point], &mut live);
                     changed = true;
                 }
             }

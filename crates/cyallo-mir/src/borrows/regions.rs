@@ -19,7 +19,6 @@ use cyallo_air::program::Program;
 use cyallo_air::types::{Chosen, ChosenFor, Region, TyId, TyKind};
 use cyallo_lexer::{Span, Symbol};
 
-use super::bits::BitSet;
 use super::closures::{Closures, Need, SELF, Slot};
 use super::layout::{Cx, Layouts};
 use super::liveness::liveness;
@@ -28,6 +27,7 @@ use super::sig::{self, Mode};
 use super::types::TypeFacts;
 use super::universals::{Universals, known_facts, region_name};
 use super::{At, Points, rvalue_operands};
+use crate::bits::BitSet;
 use crate::error::{MirError, RegionName};
 use crate::mir::{
     Aggregate, Body, BodyId, BodyOwner, Callee, Capture, Constant, LocalId, LocalKind, LocalName,

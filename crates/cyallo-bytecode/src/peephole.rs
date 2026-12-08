@@ -29,6 +29,7 @@
 use crate::encode::{Arg, Assembler, Label};
 use crate::module::MirLocation;
 use crate::op::Op;
+use cyallo_mir::bits::BitSet;
 
 /// What the optimizer needs to know of the function.
 #[derive(Clone, Copy)]
@@ -186,6 +187,15 @@ fn unknown() -> Effect {
     }
 }
 
+/// How many times the clean-ups run over a function at most: each round
+/// may open chances for the others, so they repeat until none changes or
+/// this many have run.
+const MAX_ROUNDS: usize = 16;
+
+/// How many jumps to jumps are followed from one jump, so a cycle of them
+/// ends.
+const MAX_JUMP_CHAIN: usize = 8;
+
 /// True if control never goes on to the next instruction.
 fn ends_flow(op: Op) -> bool {
     matches!(op, Op::Br | Op::BrLoop | Op::BrRet | Op::Trap)
@@ -194,7 +204,7 @@ fn ends_flow(op: Op) -> bool {
 impl Assembler {
     /// Cleans up the instructions so far; see the module.
     pub fn optimize(&mut self, limits: Limits<'_>) {
-        for _ in 0..16 {
+        for _ in 0..MAX_ROUNDS {
             let mut changed = self.propagate_copies(limits);
             changed |= self.thread_jumps();
             changed |= self.fold_switches(limits);
@@ -216,11 +226,10 @@ impl Assembler {
     }
 
     /// Where instruction `i` may go next, as instruction indices.
-    fn successors(&self, i: usize) -> Vec<usize> {
+    fn successors(&self, i: usize, out: &mut impl Extend<usize>) {
         let insn = &self.insns[i];
-        let mut out = Vec::new();
         if !ends_flow(insn.op) && i + 1 < self.insns.len() {
-            out.push(i + 1);
+            out.extend([i + 1]);
         }
         for arg in &insn.args {
             match *arg {
@@ -236,7 +245,6 @@ impl Assembler {
                 _ => {}
             }
         }
-        out
     }
 
     /// Which instructions some jump goes to.
@@ -506,7 +514,7 @@ impl Assembler {
             let Some(&Arg::Target(mut label)) = self.insns[i].args.last() else {
                 continue;
             };
-            for _ in 0..8 {
+            for _ in 0..MAX_JUMP_CHAIN {
                 let Some(at) = self.target_of(label) else {
                     break;
                 };
@@ -556,42 +564,50 @@ impl Assembler {
             if std::mem::replace(&mut reach[i], true) {
                 continue;
             }
-            stack.extend(self.successors(i));
+            self.successors(i, &mut stack);
         }
         // Liveness.
-        let words = (limits.registers as usize).div_ceil(64) + 1;
         let regs = limits.registers;
         let fxs: Vec<Effect> = self
             .insns
             .iter()
             .map(|p| effect(p.op, &p.args, limits.returns))
             .collect();
-        let set = |bits: &mut Vec<u64>, r: u32| {
+        let set = |bits: &mut BitSet, r: u32| {
             if r < regs {
-                bits[r as usize / 64] |= 1 << (r % 64);
+                bits.insert(r as usize);
             }
         };
-        let get = |bits: &Vec<u64>, r: u32| r < regs && bits[r as usize / 64] >> (r % 64) & 1 == 1;
-        let mut live_in: Vec<Vec<u64>> = vec![vec![0; words]; n];
-        let mut live_out: Vec<Vec<u64>> = vec![vec![0; words]; n];
-        let succs: Vec<Vec<usize>> = (0..n).map(|i| self.successors(i)).collect();
+        let get = |bits: &BitSet, r: u32| r < regs && bits.contains(r as usize);
+        let empty = BitSet::new(regs as usize);
+        let mut live_in: Vec<BitSet> = vec![empty.clone(); n];
+        let mut live_out: Vec<BitSet> = vec![empty.clone(); n];
+        // Each instruction's successors, `succs[starts[i]..starts[i + 1]]`.
+        let mut succs = Vec::new();
+        let mut starts = Vec::with_capacity(n + 1);
+        for i in 0..n {
+            starts.push(succs.len());
+            self.successors(i, &mut succs);
+        }
+        starts.push(succs.len());
         let needed = self.needed(limits);
+        // Buffers for one instruction's sets, kept across passes.
+        let mut out = empty.clone();
+        let mut inn = empty;
         loop {
             let mut changed = false;
             for i in (0..n).rev() {
-                let mut out = vec![0u64; words];
-                for &s in &succs[i] {
-                    for (o, v) in out.iter_mut().zip(&live_in[s]) {
-                        *o |= v;
-                    }
+                out.clear();
+                for &s in &succs[starts[i]..starts[i + 1]] {
+                    out.union(&live_in[s]);
                 }
-                let mut inn = out.clone();
+                inn.clone_from(&out);
                 let fx = &fxs[i];
                 if let Some(d) = fx.def
                     && let Arg::Reg(d) = self.insns[i].args[d]
                     && d < regs
                 {
-                    inn[d as usize / 64] &= !(1 << (d % 64));
+                    inn.remove(d as usize);
                 }
                 for &u in &fx.uses {
                     if let Arg::Reg(r) = self.insns[i].args[u] {
@@ -611,8 +627,8 @@ impl Assembler {
                     set(&mut inn, r);
                 }
                 if out != live_out[i] || inn != live_in[i] {
-                    live_out[i] = out;
-                    live_in[i] = inn;
+                    std::mem::swap(&mut live_out[i], &mut out);
+                    std::mem::swap(&mut live_in[i], &mut inn);
                     changed = true;
                 }
             }

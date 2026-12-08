@@ -21,6 +21,7 @@
 //!
 //! [`print`] writes MIR as text, for people to read.
 
+pub mod bits;
 pub mod borrows;
 pub mod build;
 mod dataflow;

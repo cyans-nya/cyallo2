@@ -1067,9 +1067,9 @@ pub(super) fn back_edges(body: &Body) -> HashSet<(u32, u32)> {
     let mut stack = vec![(BlockId::START, 0usize)];
     marks[0] = Mark::OnPath;
     while let Some(&mut (block, ref mut next)) = stack.last_mut() {
-        let successors = body.block(block).terminator.kind.successors();
-        match successors.get(*next) {
-            Some(&to) => {
+        let mut successors = body.block(block).terminator.kind.successors();
+        match successors.nth(*next) {
+            Some(to) => {
                 *next += 1;
                 match marks[to.index()] {
                     Mark::New => {
