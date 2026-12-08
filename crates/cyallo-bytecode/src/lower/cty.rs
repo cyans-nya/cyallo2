@@ -778,8 +778,29 @@ impl Types<'_> {
     fn call(&self, def: DefId, args: Arc<[CArg]>, depth: u32) -> CTy {
         match self.call_body(def, &args, depth) {
             Some(CallBody::Names(ty)) => ty,
-            _ => CTy::Apply(def, args),
+            _ => CTy::Apply(def, self.used_args(def, args)),
         }
+    }
+
+    /// `args` with each argument `def`'s body doesn't use left out, as a
+    /// lifetime is: it isn't part of the type (Q46.1), so `Pair(i32, u8)`
+    /// and `Pair(i32, bool)` are one type when the body uses only the
+    /// first.
+    fn used_args(&self, def: DefId, args: Arc<[CArg]>) -> Arc<[CArg]> {
+        let table = self.analysis.types;
+        if (0..args.len()).all(|i| table.body_uses(def, i)) {
+            return args;
+        }
+        args.iter()
+            .enumerate()
+            .map(|(i, arg)| {
+                if table.body_uses(def, i) {
+                    arg.clone()
+                } else {
+                    CArg::Region
+                }
+            })
+            .collect()
     }
 
     /// What `def(args)` gives: `None` for a `#[cyallo::runtime]` type,
@@ -865,7 +886,8 @@ impl Types<'_> {
                     None => self.written_value(*w, &Subst::default()).as_ref() == Some(v),
                 },
                 (TyArg::Ty(t), CArg::Ty(c)) => self.concrete(*t, &Subst::default()) == *c,
-                (TyArg::Region(_), CArg::Region) => true,
+                // A lifetime, or an argument the body doesn't use.
+                (_, CArg::Region) => true,
                 _ => false,
             })
     }

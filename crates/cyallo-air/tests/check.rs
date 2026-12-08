@@ -1158,10 +1158,18 @@ const ARGUMENT_KINDS: [(&str, &str, &str, &str, &str, &str); 13] = [
 #[test]
 fn type_arguments_are_the_same_exactly_when_their_values_are() {
     for (name, ty, decls, value, same, other) in ARGUMENT_KINDS {
+        // A body that runs can't read an array argument yet: it isn't run
+        // for one. `const_values_compare_and_hash_by_representation` still
+        // compares array values.
+        if name == "array" {
+            continue;
+        }
+        // The body reads `v`, so the argument is part of the type (Q46.1):
+        // a body that runs counts every value it reads.
         let body = if name == "computed" {
-            "record { x: i32 } |> $"
+            "let kept = v; record { x: i32 } |> $"
         } else {
-            "record { x: i32 }"
+            "let kept = v; record { x: i32 }"
         };
         let (program, analysis) = check(&format!(
             "{decls}
@@ -1765,5 +1773,31 @@ fn a_call_that_gives_an_existing_type_is_that_type() {
     assert_eq!(
         errors(&program, &analysis),
         ["`a`: expected `MyVec(11)`, found `MyVec(10)`"]
+    );
+}
+
+/// A call of a type-building `fn` is the type its body makes from the
+/// arguments it uses, as in Zig: one the body never uses isn't part of the
+/// type (Q46.1).
+#[test]
+fn a_type_is_its_expression_and_the_arguments_its_body_uses() {
+    let (program, analysis) = check(
+        "fn Pair(const T: type, const U: type) -> type { record { a: T } }
+         fn Both(const T: type, const U: type) -> type { record { a: T, b: U } }
+         fn take(p: Pair(i32, bool)) -> i32 { p.a }
+         proc main() {
+             let p: Pair(i32, u8) = .{ a: 1 };
+             let n = take(p);
+             let q: Pair(i64, u8) = p;
+             let b: Both(i32, u8) = .{ a: 1, b: 2 };
+             let c: Both(i32, bool) = b;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`p`: expected `Pair(i64, u8)`, found `Pair(i32, u8)`",
+            "`b`: expected `Both(i32, bool)`, found `Both(i32, u8)`",
+        ]
     );
 }

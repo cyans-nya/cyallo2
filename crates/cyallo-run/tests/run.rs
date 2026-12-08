@@ -632,3 +632,15 @@ fn an_anonymous_record_becomes_a_record_type_by_field_name() {
                   }";
     assert_eq!(returned(source), value("51234"));
 }
+
+#[test]
+fn an_argument_the_body_doesnt_use_is_no_part_of_the_type() {
+    let source = "fn Pair(const T: type, const U: type) -> type { record { a: T } }
+                  fn take(p: Pair(i64, bool)) -> i64 { p.a }
+                  proc main() -> i64 {
+                      let p: Pair(i64, u8) = .{ a: 40 };
+                      let q: Pair(i64, ()) = p;
+                      take(q) + 2
+                  }";
+    assert_eq!(returned(source), value("42"));
+}

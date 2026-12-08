@@ -162,6 +162,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// type meets a type argument. Each pair is matched by name, so a new
     /// kind of argument must say how it compares.
     pub(super) fn same_type_arg(&mut self, def: DefId, index: usize, p: &TyArg, q: &TyArg) -> bool {
+        // An argument the body never uses isn't part of the type (Q46.1):
+        // the two still agree where they can, so a variable there is
+        // filled, but a mismatch is no mismatch.
+        if !self.b.table.body_uses(def, index) {
+            self.probe(|c| c.same_arg_at(def, index, p, q));
+            return true;
+        }
+        self.same_arg_at(def, index, p, q)
+    }
+
+    /// [`Self::same_type_arg`] for an argument the body uses.
+    fn same_arg_at(&mut self, def: DefId, index: usize, p: &TyArg, q: &TyArg) -> bool {
         match (p, q) {
             (TyArg::Ty(p), TyArg::Ty(q)) => self.unify(*p, *q),
             (TyArg::Value(p), TyArg::Value(q)) => {

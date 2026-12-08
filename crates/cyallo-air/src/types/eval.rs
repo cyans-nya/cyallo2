@@ -67,6 +67,7 @@ impl Builder<'_> {
     /// Expands every call in the table, and the calls those expansions
     /// contain, until none is left or the fuel runs out.
     pub(super) fn expand_all(&mut self) {
+        self.record_uses();
         // Each type-building `fn`'s body once, with its parameters as they
         // are, so a body that gives no type is reported even if nothing
         // calls it. With no arguments, substitution leaves it unchanged.
@@ -124,6 +125,54 @@ impl Builder<'_> {
                 );
             }
         }
+    }
+
+    /// Which `const` parameters each type-building `fn`'s body uses: every
+    /// name that resolves to one, inside the body (Q46.1). Zig keys a type
+    /// on what its declaration uses; a body that runs statements counts
+    /// what any of them uses, which may keep two calls apart that Zig
+    /// would merge.
+    fn record_uses(&mut self) {
+        let mut bodies: HashMap<DefId, Span> = HashMap::default();
+        for (&def, sig) in &self.table.routines {
+            if !sig.builds_type {
+                continue;
+            }
+            let hir = self.hir(def.file);
+            if let ItemKind::Routine(routine) = hir.item(def.item).kind
+                && let Some(body) = routine.body
+            {
+                bodies.insert(def, hir.expr(body).span);
+            }
+        }
+        let mut uses: HashMap<DefId, u64> = bodies.keys().map(|&def| (def, 0)).collect();
+        let mut note = |res: &Res, file: FileId, span: Span| {
+            let &Res::Local(Local::ConstParam { def, index }) = res else {
+                return;
+            };
+            let Some(body) = bodies.get(&def) else {
+                return;
+            };
+            if def.file != file || span.start < body.start || span.end > body.end {
+                return;
+            }
+            if let Some(bits) = uses.get_mut(&def) {
+                // Past the tracked positions, `body_uses` answers true.
+                if index < u64::BITS {
+                    *bits |= 1 << index;
+                }
+            }
+        };
+        for (&(file, expr), res) in &self.resolution.exprs {
+            note(res, file, self.hir(file).expr(expr).span);
+        }
+        for (&(file, ty), res) in &self.resolution.types {
+            note(res, file, self.hir(file).ty(ty).span);
+        }
+        for (&(file, literal, _), res) in &self.resolution.shorthands {
+            note(res, file, self.hir(file).expr(literal).span);
+        }
+        self.table.uses = uses;
     }
 
     /// How deeply calls nest in `ty`'s arguments.

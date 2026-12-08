@@ -447,6 +447,11 @@ pub struct TypeTable {
     /// For each type-building `fn`, the calls of it in `expansions`: where
     /// a later stage finds an instance by its arguments.
     pub instances: HashMap<DefId, Vec<TyId>>,
+    /// For each type-building `fn` with a body, which of its `const`
+    /// parameters the body uses, one bit each: a call is the type its body
+    /// makes from those, so two calls that differ only in another argument
+    /// are one type, as in Zig ("Type identity", Q46.1).
+    pub uses: HashMap<DefId, u64>,
     /// The type of each expression in a checked body (stage 3): for each
     /// file, by expression index; [`TyId::NONE`] where none was checked.
     expr_types: Vec<Vec<TyId>>,
@@ -670,6 +675,17 @@ impl TypeTable {
     /// What the call `ty` expands to, if it is a call stage 2 expanded.
     pub fn expansion(&self, ty: TyId) -> Option<&Expansion> {
         self.expansions.get(&ty)
+    }
+
+    /// True if the body of the type-building `fn` `def` uses its
+    /// `index`-th parameter, so a call's argument there is part of the
+    /// type. True where that isn't known: a `#[cyallo::runtime]` type, or
+    /// a position past what is tracked.
+    pub fn body_uses(&self, def: DefId, index: usize) -> bool {
+        match (self.uses.get(&def), u32::try_from(index)) {
+            (Some(bits), Ok(i)) if i < u64::BITS => bits & (1 << i) != 0,
+            _ => true,
+        }
     }
 
     /// `ty`, or the type it names if it is a call that makes no new type:
