@@ -670,7 +670,7 @@ fn expand_row(row: Vec<Pat>, out: &mut Vec<Vec<Pat>>) {
             }
         }
         Pat::Or(_) => {}
-        _ => out.push(row),
+        _ => out.extend([row]),
     }
 }
 

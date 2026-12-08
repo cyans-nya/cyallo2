@@ -160,7 +160,12 @@ pub(super) fn plan_frame(
 }
 
 /// Traces a local of type `ty` living in the frame area at `home`.
-fn trace_area(types: Types<'_>, ty: &CTy, home: Home, out: &mut Vec<Trace>) -> Result<(), Unlaid> {
+fn trace_area(
+    types: Types<'_>,
+    ty: &CTy,
+    home: Home,
+    out: &mut impl Extend<Trace>,
+) -> Result<(), Unlaid> {
     match home {
         Home::Area(offset) => types.trace_mem(ty, u64::from(offset), out),
         _ => Ok(()),

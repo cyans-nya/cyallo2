@@ -456,11 +456,17 @@ impl<'a> Layouts<'a> {
     /// B4.3: the facts a value laid out as `rty` needs to be well-formed,
     /// as `(sup, sub)`: `&'a T` needs `T: 'a`, and a built type what its
     /// fields need.
-    pub fn implied(&mut self, g: &mut Graph, rty: &RTy, out: &mut Vec<(Var, Var)>) {
+    pub fn implied(&mut self, g: &mut Graph, rty: &RTy, out: &mut impl Extend<(Var, Var)>) {
         self.implied_at(g, rty, out, 0);
     }
 
-    fn implied_at(&mut self, g: &mut Graph, rty: &RTy, out: &mut Vec<(Var, Var)>, depth: u32) {
+    fn implied_at(
+        &mut self,
+        g: &mut Graph,
+        rty: &RTy,
+        out: &mut impl Extend<(Var, Var)>,
+        depth: u32,
+    ) {
         match rty {
             RTy::Ref {
                 region: Lt::Var(r),

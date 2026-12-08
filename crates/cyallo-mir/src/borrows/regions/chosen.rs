@@ -103,7 +103,7 @@ impl Builder<'_, '_, '_> {
         &mut self,
         def: cyallo_air::DefId,
         nested: &[Chosen],
-        facts: &mut Vec<(Var, Var)>,
+        facts: &mut impl Extend<(Var, Var)>,
     ) -> Option<RTy> {
         let (rty, written) = sig::impl_header(&mut self.layouts, &mut self.g, def)?;
         facts.extend(written);

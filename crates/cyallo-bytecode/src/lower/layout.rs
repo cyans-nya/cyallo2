@@ -175,12 +175,12 @@ impl Mem {
 /// Fields laid out one after another: where each starts, and the whole.
 pub(super) fn sequence(
     fields: impl IntoIterator<Item = Mem>,
-    offsets: &mut Vec<u64>,
+    offsets: &mut impl Extend<u64>,
 ) -> Option<Mem> {
     let (mut end, mut align) = (0u64, 1u64);
     for field in fields {
         let at = end.checked_next_multiple_of(field.align)?;
-        offsets.push(at);
+        offsets.extend([at]);
         end = at.checked_add(field.size)?;
         align = align.max(field.align);
     }
@@ -213,32 +213,30 @@ impl Types<'_> {
         Ok(out)
     }
 
-    fn lay(&self, ty: &CTy, out: &mut Vec<Scalar>, depth: u32) -> Result<(), Unlaid> {
+    fn lay(&self, ty: &CTy, out: &mut impl Extend<Scalar>, depth: u32) -> Result<(), Unlaid> {
         if depth > MAX_DEPTH {
             return Err(self.unlaid(ty));
         }
         match ty {
             CTy::Prim(Prim::Never) => {}
             // A type value, run while checking (Q44.8).
-            CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => out.push(Scalar::Word),
-            CTy::Prim(p) => out.push(Scalar::of(*p).ok_or_else(|| self.unlaid(ty))?),
+            CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => out.extend([Scalar::Word]),
+            CTy::Prim(p) => out.extend([Scalar::of(*p).ok_or_else(|| self.unlaid(ty))?]),
             CTy::Tuple(items) => {
                 for item in items {
                     self.lay(item, out, depth + 1)?;
                 }
             }
-            CTy::Ref { sized: true, .. } => out.push(Scalar::Word),
+            CTy::Ref { sized: true, .. } => out.extend([Scalar::Word]),
             CTy::Pointer {
                 kind: PointerKind::Rc,
                 ..
-            } => out.push(Scalar::Word),
+            } => out.extend([Scalar::Word]),
             // A slice or text carries its length beside the address, and
             // a trait object its vtable's index.
             _ if is_fat_ref(ty) => out.extend(FAT_REF),
-            _ if self.is_int(ty) => out.push(Scalar::Int),
-            _ if self.owned_words(ty).is_some() => {
-                out.extend_from_slice(self.owned_words(ty).unwrap_or_default());
-            }
+            _ if self.is_int(ty) => out.extend([Scalar::Int]),
+            _ if let Some(words) = self.owned_words(ty) => out.extend(words.iter().copied()),
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
                     for (_, field) in &fields {
@@ -254,7 +252,7 @@ impl Types<'_> {
                             widest = widest.max(inner.len());
                         }
                     }
-                    out.push(TAG);
+                    out.extend([TAG]);
                     out.extend(std::iter::repeat_n(Scalar::Word, widest));
                 }
                 _ => return Err(self.unlaid(ty)),

@@ -128,19 +128,19 @@ fn point_uses(
     (uses, def)
 }
 
-fn read(place: &Place, uses: &mut Vec<LocalId>) {
-    uses.push(place.local);
+fn read(place: &Place, uses: &mut impl Extend<LocalId>) {
+    uses.extend([place.local]);
     uses.extend(index_locals(place));
 }
 
 /// A write sets a whole local, or uses the local it writes through.
-fn write(place: &Place, uses: &mut Vec<LocalId>) -> Option<LocalId> {
+fn write(place: &Place, uses: &mut impl Extend<LocalId>) -> Option<LocalId> {
     uses.extend(index_locals(place));
     if place.projection.is_empty() {
         Some(place.local)
     } else {
         if place.has_deref() {
-            uses.push(place.local);
+            uses.extend([place.local]);
         }
         None
     }

@@ -16,7 +16,12 @@ use crate::module::Trace;
 impl Types<'_> {
     /// Adds to `out` where a value of type `ty`, in registers from
     /// `first`, holds references.
-    pub fn trace_regs(&self, ty: &CTy, first: u32, out: &mut Vec<Trace>) -> Result<(), Unlaid> {
+    pub fn trace_regs(
+        &self,
+        ty: &CTy,
+        first: u32,
+        out: &mut impl Extend<Trace>,
+    ) -> Result<(), Unlaid> {
         let mut at = first;
         self.regs_at(ty, &mut at, out, 0)
     }
@@ -25,7 +30,7 @@ impl Types<'_> {
         &self,
         ty: &CTy,
         at: &mut u32,
-        out: &mut Vec<Trace>,
+        out: &mut impl Extend<Trace>,
         depth: u32,
     ) -> Result<(), Unlaid> {
         if depth > MAX_DEPTH {
@@ -38,11 +43,11 @@ impl Types<'_> {
                 }
             }
             CTy::Ref { sized: true, .. } => {
-                out.push(Trace::Addr(*at));
+                out.extend([Trace::Addr(*at)]);
                 *at += 1;
             }
             _ if is_fat_ref(ty) => {
-                out.push(Trace::Addr(*at));
+                out.extend([Trace::Addr(*at)]);
                 *at += 2;
             }
             // An `rc` value, a `Vec` and a `Box` are on the heap, which never
@@ -83,7 +88,12 @@ impl Types<'_> {
 
     /// Adds to `out` where a value of type `ty`, in memory from byte
     /// `offset`, holds references.
-    pub fn trace_mem(&self, ty: &CTy, offset: u64, out: &mut Vec<Trace>) -> Result<(), Unlaid> {
+    pub fn trace_mem(
+        &self,
+        ty: &CTy,
+        offset: u64,
+        out: &mut impl Extend<Trace>,
+    ) -> Result<(), Unlaid> {
         self.mem_trace_at(ty, offset, out, 0)
     }
 
@@ -91,7 +101,7 @@ impl Types<'_> {
         &self,
         ty: &CTy,
         at: u64,
-        out: &mut Vec<Trace>,
+        out: &mut impl Extend<Trace>,
         depth: u32,
     ) -> Result<(), Unlaid> {
         if depth > MAX_DEPTH {
@@ -99,9 +109,9 @@ impl Types<'_> {
         }
         let slot = |at: u64| u32::try_from(at).map_err(|_| self.unlaid(ty));
         match ty {
-            CTy::Ref { sized: true, .. } => out.push(Trace::Addr(slot(at)?)),
+            CTy::Ref { sized: true, .. } => out.extend([Trace::Addr(slot(at)?)]),
             // The address comes first, at the value's own offset.
-            _ if is_fat_ref(ty) => out.push(Trace::Addr(slot(at)?)),
+            _ if is_fat_ref(ty) => out.extend([Trace::Addr(slot(at)?)]),
             CTy::Prim(_)
             | CTy::Pointer {
                 kind: PointerKind::Rc,
@@ -116,11 +126,11 @@ impl Types<'_> {
                 let mut items = Vec::new();
                 self.mem_trace_at(elem, at, &mut items, depth + 1)?;
                 if !items.is_empty() {
-                    out.push(Trace::Repeat {
+                    out.extend([Trace::Repeat {
                         count: u32::try_from(*len).map_err(|_| self.unlaid(ty))?,
                         stride: slot(self.mem(elem)?.size)?,
                         items: items.into_boxed_slice(),
-                    });
+                    }]);
                 }
             }
             _ => match self.expand(ty) {
@@ -150,7 +160,7 @@ impl Types<'_> {
         ty: &CTy,
         fields: impl Iterator<Item = &'t CTy> + Clone,
         at: u64,
-        out: &mut Vec<Trace>,
+        out: &mut impl Extend<Trace>,
         depth: u32,
     ) -> Result<(), Unlaid> {
         let mut mems = Vec::new();
@@ -167,13 +177,13 @@ impl Types<'_> {
 }
 
 /// Adds the case of variant `value` if its payload holds a reference.
-fn push_case(out: &mut Vec<Trace>, tag: u32, value: usize, items: Vec<Trace>) {
+fn push_case(out: &mut impl Extend<Trace>, tag: u32, value: usize, items: Vec<Trace>) {
     if !items.is_empty() {
-        out.push(Trace::Case {
+        out.extend([Trace::Case {
             tag,
             value: value as u64,
             items: items.into_boxed_slice(),
-        });
+        }]);
     }
 }
 

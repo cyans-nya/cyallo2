@@ -27,22 +27,22 @@ struct Point {
     def: Option<usize>,
 }
 
-fn place_uses(place: &Place, out: &mut Vec<usize>) {
-    out.push(place.local.index());
+fn place_uses(place: &Place, out: &mut impl Extend<usize>) {
+    out.extend([place.local.index()]);
     for step in &place.projection {
         if let Projection::Index(l) = step {
-            out.push(l.index());
+            out.extend([l.index()]);
         }
     }
 }
 
-fn operand_uses(operand: &Operand, out: &mut Vec<usize>) {
+fn operand_uses(operand: &Operand, out: &mut impl Extend<usize>) {
     if let Operand::Copy(p) | Operand::Move(p) = operand {
         place_uses(p, out);
     }
 }
 
-fn rvalue_uses(rvalue: &Rvalue, out: &mut Vec<usize>) {
+fn rvalue_uses(rvalue: &Rvalue, out: &mut impl Extend<usize>) {
     match rvalue {
         Rvalue::Use(o)
         | Rvalue::Unary(_, o)

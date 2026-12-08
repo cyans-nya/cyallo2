@@ -194,7 +194,7 @@ pub(super) fn solve(
             let (file, span) = (body.file, body.span);
             let longer = region_name(program, g.universals[i].1);
             let shorter = region_name(program, g.universals[j].1);
-            errors.push(if drop {
+            errors.extend([if drop {
                 MirError::DropAssumesMore {
                     file,
                     span,
@@ -208,7 +208,7 @@ pub(super) fn solve(
                     longer,
                     shorter,
                 }
-            });
+            }]);
         }
     }
     builder.known.extend(&builder.unproven);
@@ -340,7 +340,7 @@ struct Builder<'b, 'f, 'a> {
 impl Builder<'_, '_, '_> {
     /// The layouts of the arguments and the result, from the signature
     /// (B4.1), with the facts it lets the body assume (B4.3).
-    fn signature(&mut self, errors: &mut Vec<MirError>) -> Vec<RTy> {
+    fn signature(&mut self, errors: &mut impl Extend<MirError>) -> Vec<RTy> {
         let body = self.body;
         let arity = body.arg_count as usize;
         let arg_types: Vec<TyId> = body.locals[1..=arity].iter().map(|l| l.ty).collect();
@@ -350,10 +350,10 @@ impl Builder<'_, '_, '_> {
                 {
                     Some(inst) => {
                         if inst.needs_name {
-                            errors.push(MirError::ElisionNeedsName {
+                            errors.extend([MirError::ElisionNeedsName {
                                 file: body.file,
                                 span: body.span,
-                            });
+                            }]);
                         }
                         self.names = inst.names;
                         if let Some(Some(member)) = sig::trait_member(&self.layouts, def) {

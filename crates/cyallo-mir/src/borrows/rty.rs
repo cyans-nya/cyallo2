@@ -124,26 +124,25 @@ impl RTy {
         out
     }
 
-    fn collect(&self, out: &mut Vec<Var>) {
-        let lt = |lt: &Lt, out: &mut Vec<Var>| {
-            if let Lt::Var(v) = lt {
-                out.push(*v);
-            }
+    fn collect(&self, out: &mut impl Extend<Var>) {
+        let var = |lt: &Lt| match lt {
+            Lt::Var(v) => Some(*v),
+            _ => None,
         };
         match self {
             Self::None | Self::Hole(_) => {}
             Self::Ref { region, inner, .. } => {
-                lt(region, out);
+                out.extend(var(region));
                 inner.collect(out);
             }
-            Self::Lifetime(l) => lt(l, out),
+            Self::Lifetime(l) => out.extend(var(l)),
             Self::Node { parts, .. } => parts.iter().for_each(|(_, p)| p.collect(out)),
             Self::Routine(r) => {
-                lt(&r.capture, out);
+                out.extend(var(&r.capture));
                 r.params.iter().for_each(|p| p.collect(out));
                 r.ret.collect(out);
             }
-            Self::Opaque(v) => out.push(*v),
+            Self::Opaque(v) => out.extend([*v]),
         }
     }
 
@@ -189,9 +188,9 @@ impl RTy {
         out
     }
 
-    fn holes_into(&self, out: &mut Vec<Option<Key>>) {
+    fn holes_into(&self, out: &mut impl Extend<Option<Key>>) {
         match self {
-            Self::Hole(k) => out.push(*k),
+            Self::Hole(k) => out.extend([*k]),
             Self::None | Self::Opaque(_) | Self::Lifetime(_) => {}
             Self::Ref { inner, .. } => inner.holes_into(out),
             Self::Node { parts, .. } => parts.iter().for_each(|(_, p)| p.holes_into(out)),
