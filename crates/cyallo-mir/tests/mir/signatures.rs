@@ -133,7 +133,7 @@ fn a_closure_type_is_bounded_by_an_elided_lifetime() {
     // Q45.5: a parameter's has a lifetime of its own.
     accepts(
         "proc run(f: proc(i64)) { f(1i64) }\n\
-         proc g() { let mut t = 0i64; run(proc [&mut t] |y: i64| { *t = *t + y; }); }",
+         proc g() { let mut t = 0i64; run(proc [&mut t] |y: i64| { t = t + y; }); }",
     );
 }
 
@@ -146,7 +146,7 @@ fn a_closure_keeps_its_parameters_out_of_its_captures() {
         &["`out.push(x)`: lifetime may not live long enough: `'1` must outlive the captured `out`"],
     );
     accepts(
-        "proc f(xs: &Vec(i64)) { let mut t = 0i64; let g = proc [&mut t, xs] || { *t = *t + 1i64; }; g(); }",
+        "proc f(xs: &Vec(i64)) { let mut t = 0i64; let g = proc [&mut t, xs] || { t = t + 1i64; }; g(); }",
     );
 }
 

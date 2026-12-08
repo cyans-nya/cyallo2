@@ -94,6 +94,8 @@ impl AirError {
             | Self::UnfixedLiteral { file, span }
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
+            | Self::TypeNeeded { file, span }
+            | Self::NoVariant { file, span, .. }
             | Self::UnknownMarker { file, span }
             | Self::WithoutNamedType { file, span, .. }
             | Self::NativeOutsideBuiltin { file, span }
@@ -389,6 +391,10 @@ impl fmt::Display for AirError {
             ),
             Self::BadOperand { op, ty, .. } => write!(f, "`{op}` doesn't apply to `{ty}`"),
             Self::BadCast { from, to, .. } => write!(f, "`{from}` can't be cast to `{to}` with `as`"),
+            Self::TypeNeeded { .. } => f.write_str(
+                "the type of this must be known here; write it, as in `let x: T = ..`",
+            ),
+            Self::NoVariant { ty, name, .. } => write!(f, "`{ty}` has no variant `{name}`"),
             Self::TypeFnNotType { .. } => {
                 f.write_str("a type-building `fn` must end with a type")
             }

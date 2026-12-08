@@ -1,9 +1,24 @@
 //! Patterns, and the closures that bind them.
 
+use super::known::{Known, Lookup};
+use super::obligation::Wait;
 use super::{
-    AirError, Arc, BindingName, Checker, LangTarget, LitKind, PatId, PatKind, PathRef, Prim,
-    Region, Res, RoutineKind, Span, Symbol, TyId, TyKind, VarKind, has_rest, is_rest,
+    AirError, Arc, BindingName, Checker, ConstClass, ItemKind, LangTarget, LitKind, PatId, PatKind,
+    PathRef, Prim, Region, Res, RoutineKind, Span, Symbol, TyId, TyKind, VarKind, is_rest,
 };
+use cyallo_hir::hir::FieldPat;
+
+/// What a pattern's path names.
+enum PatPath {
+    /// A variant of the matched enum, and its payload's type if it has one.
+    Variant(Option<TyId>),
+    /// A type.
+    Type(TyId),
+    /// Something not known while checking this body.
+    Pending,
+    /// Something already reported.
+    Reported,
+}
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `fn |x| e` or `proc [..] |x| e`: a routine value. Its parameter
@@ -139,98 +154,364 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             PatKind::Tuple(items) => {
                 let items = self.b.program.file(self.file).hir.list(items);
-                let t = self.deref_pattern(ty);
-                match self.kind(t) {
-                    TyKind::Tuple(tys) if !has_rest(self, items) && tys.len() != items.len() => {
-                        self.pattern_mismatch(node.span, t, &format!("a tuple of {}", items.len()));
-                    }
-                    TyKind::Tuple(tys) => {
-                        let rest_at = items.iter().position(|&p| is_rest(self, p));
-                        for (i, &p) in items.iter().enumerate() {
-                            let ty = match rest_at {
-                                Some(r) if i > r => tys.get(tys.len() - (items.len() - i)).copied(),
-                                _ => tys.get(i).copied(),
-                            };
-                            match ty {
-                                Some(ty) => self.pattern(p, ty),
-                                None => {
-                                    let u = self.unknown();
-                                    self.pattern(p, u);
-                                }
-                            }
-                        }
-                    }
-                    TyKind::Var(_) if !has_rest(self, items) => {
-                        let tys: Vec<TyId> =
-                            items.iter().map(|_| self.fresh(VarKind::Any)).collect();
-                        let tuple = self.intern(TyKind::Tuple(tys.as_slice().into()));
-                        self.unify(t, tuple);
-                        for (&p, ty) in items.iter().zip(tys) {
-                            self.pattern(p, ty);
-                        }
-                    }
-                    _ => {
-                        for &p in items {
-                            let u = self.unknown();
-                            self.pattern(p, u);
-                        }
-                    }
-                }
+                self.tuple_pattern(pat, items, ty, None);
             }
             PatKind::TupleStruct { path, elems } => {
                 let elems = self.b.program.file(self.file).hir.list(elems);
-                let payload = self.variant_payload(pat, path, ty, node.span);
-                match (payload, elems) {
-                    (Some(Some(payload)), [one]) => self.pattern(*one, payload),
-                    (Some(Some(payload)), many) => {
+                match self.pattern_path(pat, path, ty, node.span) {
+                    PatPath::Variant(Some(payload)) => match elems {
+                        [one] => self.pattern(*one, payload),
                         // A tuple payload, written as several elements.
-                        let t = self.shallow(payload);
-                        let tys = match self.kind(t) {
-                            TyKind::Tuple(tys) if tys.len() == many.len() => tys,
-                            _ => Arc::from([]),
-                        };
-                        for (i, &p) in many.iter().enumerate() {
-                            let ty = match tys.get(i) {
-                                Some(&t) => t,
-                                None => self.unknown(),
-                            };
-                            self.pattern(p, ty);
-                        }
+                        many => self.tuple_pattern(pat, many, payload, None),
+                    },
+                    PatPath::Variant(None) => {
+                        let unit = self.unit();
+                        let what = format!("a payload of {}", elems.len());
+                        self.pattern_mismatch(node.span, unit, &what);
+                        self.reported_patterns(elems);
                     }
-                    (_, elems) => {
-                        for &p in elems {
-                            let u = self.unknown();
-                            self.pattern(p, u);
-                        }
+                    PatPath::Type(t) => {
+                        self.pattern_mismatch(node.span, t, "a variant");
+                        self.reported_patterns(elems);
                     }
+                    PatPath::Pending => self.pending_patterns(elems),
+                    PatPath::Reported => self.reported_patterns(elems),
                 }
             }
             PatKind::Path(path) => match self.b.resolution.pats.get(&(self.file, pat)) {
                 // A `const` named by a longer path, as `limits::MAX`.
                 Some(&res @ Res::Def(_)) => self.value_pattern(node.span, res, ty),
+                _ => match self.pattern_path(pat, path, ty, node.span) {
+                    PatPath::Variant(_) | PatPath::Pending | PatPath::Reported => {}
+                    PatPath::Type(t) => self.pattern_mismatch(node.span, t, "a type"),
+                },
+            },
+            PatKind::Struct { path, fields, rest } => {
+                let fields = self.b.program.file(self.file).hir.list(fields);
+                match self.pattern_path(pat, path, ty, node.span) {
+                    PatPath::Variant(Some(payload)) => {
+                        self.record_pattern(pat, fields, rest, payload, None);
+                    }
+                    PatPath::Variant(None) => {
+                        let unit = self.unit();
+                        self.pattern_mismatch(node.span, unit, "a record");
+                        self.reported_fields(fields);
+                    }
+                    PatPath::Type(t) => {
+                        let target = self.deref_pattern(ty);
+                        self.coerce(t, target, node.span);
+                        self.record_pattern(pat, fields, rest, t, None);
+                    }
+                    PatPath::Pending => {
+                        for f in fields {
+                            let pending = self.pending();
+                            self.pattern(f.pat, pending);
+                        }
+                    }
+                    PatPath::Reported => self.reported_fields(fields),
+                }
+            }
+            PatKind::AnonStruct { fields, rest } => {
+                let fields = self.b.program.file(self.file).hir.list(fields);
+                self.record_pattern(pat, fields, rest, ty, None);
+            }
+        }
+    }
+
+    /// `(a, b)` against `ty`. `parts` are the types the items were given
+    /// while `ty` waited for a variable; none when they are checked now.
+    fn tuple_pattern(&mut self, pat: PatId, items: &[PatId], ty: TyId, parts: Option<&[TyId]>) {
+        let span = self.b.program.file(self.file).hir.pat(pat).span;
+        let t = self.deref_pattern(ty);
+        let rest_at = items.iter().position(|&p| is_rest(self, p));
+        match self.known(t) {
+            Known::Is(t) => match self.kind(t) {
+                TyKind::Tuple(tys) if rest_at.is_none() && tys.len() != items.len() => {
+                    self.pattern_mismatch(span, t, &format!("a tuple of {}", items.len()));
+                    self.reported_parts(items, parts);
+                }
+                TyKind::Tuple(tys) if rest_at.is_some() && tys.len() + 1 < items.len() => {
+                    let least = items.len() - 1;
+                    self.pattern_mismatch(span, t, &format!("a tuple of at least {least}"));
+                    self.reported_parts(items, parts);
+                }
+                TyKind::Tuple(tys) => {
+                    for (i, &p) in items.iter().enumerate() {
+                        let item_ty = match rest_at {
+                            Some(r) if i == r => continue,
+                            Some(r) if i > r => tys[tys.len() - (items.len() - i)],
+                            _ => tys[i],
+                        };
+                        self.sub_pattern(p, parts.map(|parts| parts[i]), item_ty);
+                    }
+                }
                 _ => {
-                    self.variant_payload(pat, path, ty, node.span);
+                    self.pattern_mismatch(span, t, &format!("a tuple of {}", items.len()));
+                    self.reported_parts(items, parts);
                 }
             },
-            PatKind::Struct { fields, rest, .. } | PatKind::AnonStruct { fields, rest } => {
-                let fields = self.b.program.file(self.file).hir.list(fields);
-                let t = self.deref_pattern(ty);
+            // Without `..`, the pattern says how many items there are.
+            Known::Unbound(var) if rest_at.is_none() && parts.is_none() => {
+                let tys: Vec<TyId> = items.iter().map(|_| self.fresh(VarKind::Any)).collect();
+                let tuple = self.intern(TyKind::Tuple(tys.as_slice().into()));
+                self.unify(var, tuple);
+                for (&p, ty) in items.iter().zip(tys) {
+                    self.pattern(p, ty);
+                }
+            }
+            Known::Unbound(var) => self.wait_pattern(pat, items.len(), var, |c, i, part| {
+                c.pattern(items[i], part);
+            }),
+            Known::Pending => match parts {
+                Some(_) => {}
+                None => self.pending_patterns(items),
+            },
+            Known::Reported => self.reported_parts(items, parts),
+        }
+    }
+
+    /// `Point { x, y: p }` or `.{ x, .. }` against `ty`, the type it
+    /// names or the one it matches. `parts` as for [`Self::tuple_pattern`].
+    fn record_pattern(
+        &mut self,
+        pat: PatId,
+        fields: &[FieldPat],
+        rest: bool,
+        ty: TyId,
+        parts: Option<&[TyId]>,
+    ) {
+        let span = self.b.program.file(self.file).hir.pat(pat).span;
+        let t = self.deref_pattern(ty);
+        match self.fields(t) {
+            Lookup::Found(declared) => {
                 let named: Vec<(Symbol, Span)> =
                     fields.iter().map(|f| (f.name.name, f.name.span)).collect();
                 self.check_struct_pattern(pat, t, &named, rest);
-                let declared = self.fields_of(t);
-                for f in fields {
-                    let fty = match declared
-                        .as_ref()
-                        .and_then(|d| d.iter().find(|d| d.name == f.name.name))
-                    {
+                for (i, f) in fields.iter().enumerate() {
+                    let field_ty = match declared.iter().find(|d| d.name == f.name.name) {
                         Some(d) => d.ty,
-                        None => self.unknown(),
+                        None => {
+                            let resolved = self.resolve(t);
+                            self.b.errors.push(AirError::NoField {
+                                file: self.file,
+                                span: f.name.span,
+                                ty: self.b.table.display(self.b.program, resolved),
+                                name: self.b.program.name(f.name.name),
+                            });
+                            self.reported()
+                        }
                     };
-                    self.pattern(f.pat, fty);
+                    self.sub_pattern(f.pat, parts.map(|parts| parts[i]), field_ty);
                 }
             }
+            Lookup::Missing => {
+                self.pattern_mismatch(span, t, "a record");
+                let pats: Vec<PatId> = fields.iter().map(|f| f.pat).collect();
+                self.reported_parts(&pats, parts);
+            }
+            Lookup::Unbound(var) => self.wait_pattern(pat, fields.len(), var, |c, i, part| {
+                c.pattern(fields[i].pat, part);
+            }),
+            Lookup::Pending => {
+                if parts.is_none() {
+                    for f in fields {
+                        let pending = self.pending();
+                        self.pattern(f.pat, pending);
+                    }
+                }
+            }
+            Lookup::Reported => {
+                let pats: Vec<PatId> = fields.iter().map(|f| f.pat).collect();
+                self.reported_parts(&pats, parts);
+            }
         }
+    }
+
+    /// Gives each of a pattern's `count` parts a fresh variable, typing it
+    /// with `each`, and keeps the pattern to check once `var` is bound.
+    fn wait_pattern(
+        &mut self,
+        pat: PatId,
+        count: usize,
+        var: TyId,
+        mut each: impl FnMut(&mut Self, usize, TyId),
+    ) {
+        let parts: Box<[TyId]> = (0..count).map(|_| self.fresh(VarKind::Any)).collect();
+        for (i, &part) in parts.iter().enumerate() {
+            each(self, i, part);
+        }
+        let span = self.b.program.file(self.file).hir.pat(pat).span;
+        self.wait_as(span, var, var, Wait::Pattern { pat, parts });
+    }
+
+    /// Checks the pattern `pat`, whose parts were typed as `parts` while
+    /// `ty` waited for a variable, now that it is bound.
+    pub(super) fn pattern_parts(&mut self, pat: PatId, ty: TyId, parts: &[TyId]) {
+        let hir = &self.b.program.file(self.file).hir;
+        match hir.pat(pat).kind {
+            PatKind::Tuple(items) | PatKind::TupleStruct { elems: items, .. } => {
+                let items = hir.list(items);
+                self.tuple_pattern(pat, items, ty, Some(parts));
+            }
+            PatKind::Struct { fields, rest, .. } | PatKind::AnonStruct { fields, rest } => {
+                let fields = hir.list(fields);
+                self.record_pattern(pat, fields, rest, ty, Some(parts));
+            }
+            _ => {}
+        }
+    }
+
+    /// A part of a pattern: checked now against `ty`, or, if it was given
+    /// the variable `part` while its pattern waited, that variable is `ty`.
+    fn sub_pattern(&mut self, pat: PatId, part: Option<TyId>, ty: TyId) {
+        match part {
+            Some(part) => {
+                let span = self.b.program.file(self.file).hir.pat(pat).span;
+                self.coerce(ty, part, span);
+            }
+            None => self.pattern(pat, ty),
+        }
+    }
+
+    /// Types patterns whose type holds something already reported.
+    fn reported_patterns(&mut self, pats: &[PatId]) {
+        for &p in pats {
+            let reported = self.reported();
+            self.pattern(p, reported);
+        }
+    }
+
+    fn reported_fields(&mut self, fields: &[FieldPat]) {
+        for f in fields {
+            let reported = self.reported();
+            self.pattern(f.pat, reported);
+        }
+    }
+
+    /// As [`Self::reported_patterns`], or nothing for parts already typed.
+    fn reported_parts(&mut self, pats: &[PatId], parts: Option<&[TyId]>) {
+        match parts {
+            Some(parts) => {
+                for &part in parts {
+                    let reported = self.reported();
+                    self.unify(part, reported);
+                }
+            }
+            None => self.reported_patterns(pats),
+        }
+    }
+
+    /// Types patterns whose type isn't known while checking this body.
+    fn pending_patterns(&mut self, pats: &[PatId]) {
+        for &p in pats {
+            let pending = self.pending();
+            self.pattern(p, pending);
+        }
+    }
+
+    /// What a pattern's path names, its enum checked against the matched
+    /// type `ty` when it names a variant.
+    fn pattern_path(&mut self, pat: PatId, path: PathRef, ty: TyId, span: Span) -> PatPath {
+        let (def, index) = match path {
+            PathRef::Lang(item) => match self.cx.lang.get(item) {
+                Some(LangTarget::Variant { def, index }) => (def, index),
+                Some(LangTarget::Item(def)) => return self.pattern_type(Res::Def(def), span),
+                // A missing lang item is reported where lang items are read.
+                _ => return PatPath::Reported,
+            },
+            PathRef::Written(written) => {
+                let res = self.b.resolution.pats.get(&(self.file, pat)).copied();
+                match res {
+                    Some(Res::Variant { def, index }) => (def, index),
+                    Some(Res::Deferred { .. }) => {
+                        let Some((base, name)) = self.path_base_in(written, res) else {
+                            return PatPath::Reported;
+                        };
+                        return match self.variant_named(span, base, name) {
+                            Some(Some((_, payload))) => {
+                                let target = self.deref_pattern(ty);
+                                self.coerce(base, target, span);
+                                PatPath::Variant(payload)
+                            }
+                            Some(None) => PatPath::Reported,
+                            // An associated `const` as a pattern, as
+                            // `i64::MAX`, isn't checked yet.
+                            None => {
+                                self.incomplete = true;
+                                PatPath::Pending
+                            }
+                        };
+                    }
+                    // Reported by resolution.
+                    None => return PatPath::Reported,
+                    Some(res) => return self.pattern_type(res, written.span),
+                }
+            }
+        };
+        let target = self.deref_pattern(ty);
+        let Some(enum_ty) = self.enum_type(def, Some(target)) else {
+            return PatPath::Reported;
+        };
+        self.coerce(enum_ty, target, span);
+        match self
+            .variants_of(enum_ty)
+            .and_then(|v| v.get(index as usize).copied())
+        {
+            Some((_, payload)) => PatPath::Variant(payload),
+            None => PatPath::Reported,
+        }
+    }
+
+    /// The type a pattern's path names, as `Point` in `Point { x, y }`.
+    fn pattern_type(&mut self, res: Res, span: Span) -> PatPath {
+        match res {
+            Res::Def(def) => match self.b.program.file(def.file).hir.item(def.item).kind {
+                ItemKind::Const { .. } => match self.b.const_class(def) {
+                    ConstClass::Nominal(_) => PatPath::Type(self.intern(TyKind::Named(def))),
+                    ConstClass::Alias(ty) => PatPath::Type(ty),
+                    ConstClass::Computed => PatPath::Type(self.intern(TyKind::Const(def))),
+                    ConstClass::Value => self.not_a_type_pattern(span),
+                },
+                ItemKind::Routine(_) => match self.enum_type(def, None) {
+                    Some(ty)
+                        if self
+                            .b
+                            .table
+                            .routines
+                            .get(&def)
+                            .is_some_and(|s| s.builds_type) =>
+                    {
+                        PatPath::Type(ty)
+                    }
+                    _ => self.not_a_type_pattern(span),
+                },
+                _ => self.not_a_type_pattern(span),
+            },
+            Res::Primitive(name) => match self.b.primitives.get(&name).copied() {
+                Some(prim) => PatPath::Type(self.prim(prim)),
+                None => PatPath::Reported,
+            },
+            Res::SelfType => match self.self_ty {
+                Some(ty) => PatPath::Type(ty),
+                None => PatPath::Reported,
+            },
+            Res::Module(_)
+            | Res::Component(_)
+            | Res::Variant { .. }
+            | Res::Local(_)
+            | Res::Lang(_)
+            | Res::SelfValue
+            | Res::Deferred { .. } => self.not_a_type_pattern(span),
+        }
+    }
+
+    /// Reports a pattern's path at `span` that names no type.
+    fn not_a_type_pattern(&mut self, span: Span) -> PatPath {
+        self.b.errors.push(AirError::NotAType {
+            file: self.file,
+            span,
+        });
+        PatPath::Reported
     }
 
     /// A pattern looks through references to what they point to, as
@@ -241,36 +522,6 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             t = self.shallow(inner);
         }
         t
-    }
-
-    /// For a pattern naming a variant: checks that its enum is `ty`, and
-    /// gives the variant's payload type (the outer `Option`), if any (the
-    /// inner).
-    pub(super) fn variant_payload(
-        &mut self,
-        pat: PatId,
-        path: PathRef,
-        ty: TyId,
-        span: Span,
-    ) -> Option<Option<TyId>> {
-        let (def, index) = match path {
-            PathRef::Lang(item) => match self.cx.lang.get(item)? {
-                LangTarget::Variant { def, index } => (def, index),
-                _ => return None,
-            },
-            PathRef::Written(_) => match self.b.resolution.pats.get(&(self.file, pat))? {
-                Res::Variant { def, index } => (*def, *index),
-                _ => {
-                    self.incomplete = true;
-                    return None;
-                }
-            },
-        };
-        let target = self.deref_pattern(ty);
-        let enum_ty = self.enum_type(def, Some(target))?;
-        self.coerce(enum_ty, target, span);
-        let variants = self.variants_of(enum_ty)?;
-        variants.get(index as usize).map(|(_, p)| *p)
     }
 
     pub(super) fn pattern_mismatch(&mut self, span: Span, ty: TyId, what: &str) {

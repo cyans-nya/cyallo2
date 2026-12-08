@@ -345,6 +345,18 @@ impl Checker<'_, '_, '_> {
         else {
             return None;
         };
+        let res = self.b.resolution.exprs.get(&(self.file, expr)).copied();
+        self.path_base_in(path, res)
+    }
+
+    /// The type the written `path` starts with, as [`Self::path_base`]
+    /// finds it; `res` is what resolution made of the whole path.
+    pub(super) fn path_base_in(
+        &mut self,
+        path: cyallo_hir::hir::Path,
+        res: Option<Res>,
+    ) -> Option<(TyId, Symbol)> {
+        let hir = &self.b.program.file(self.file).hir;
         let segments = hir.list(path.segments);
         let (last, rest) = segments.split_last()?;
         let SegmentName::Ident(name) = last.name else {
@@ -360,9 +372,8 @@ impl Checker<'_, '_, '_> {
                     self.prim(p)
                 } else {
                     // A named type, or a generic parameter of this routine.
-                    match self.b.resolution.exprs.get(&(self.file, expr)) {
+                    match res {
                         Some(Res::Deferred { base: Some(def) }) => {
-                            let def = *def;
                             match self.b.program.file(def.file).hir.item(def.item).kind {
                                 ItemKind::Const { .. } => self.intern(TyKind::Named(def)),
                                 ItemKind::Routine(r) => {

@@ -211,9 +211,9 @@ fn borrows_end_at_their_last_use() {
     );
     accepts("fn f(xs: &Vec(i64)) -> Option(&i64) { xs.get(0) }");
     accepts(
-        "proc f(o: &Option(i64)) -> i64 { match o { Option::Some(n) => *n, Option::None => 0 } }",
+        "proc f(o: &Option(i64)) -> i64 { match o { Option::Some(n) => n, Option::None => 0 } }",
     );
     accepts(
-        "proc f(mut o: Option(i64)) { match &mut o { Option::Some(n) => { *n = 1; } Option::None => {} } }",
+        "proc f(mut o: Option(i64)) { match &mut o { Option::Some(ref mut n) => { *n = 1; } Option::None => {} } }",
     );
 }

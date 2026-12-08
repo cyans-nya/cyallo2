@@ -134,6 +134,8 @@ impl fmt::Display for NotDyn {
 pub enum NoLiteral {
     /// A variant with no payload, or one that isn't a record.
     NoRecord { variant: String },
+    /// The type isn't a record, object or view.
+    NotRecord,
     /// It has fields hidden here.
     Hidden { fields: Vec<String> },
     /// Another component's record that may gain fields (`_`).
@@ -146,6 +148,7 @@ impl fmt::Display for NoLiteral {
             Self::NoRecord { variant } => {
                 write!(f, "its variant `{variant}` doesn't hold a record")
             }
+            Self::NotRecord => f.write_str("it isn't a record, object or view"),
             Self::Hidden { fields } => {
                 let (noun, verb) = if fields.len() == 1 {
                     ("field", "is")

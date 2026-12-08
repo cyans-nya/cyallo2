@@ -1,5 +1,7 @@
 //! Operators and casts, built in and through traits.
 
+use super::known::Known;
+use super::obligation::Wait;
 use super::{
     AirError, Arc, BinaryOp, Checker, ExprId, ExprKind, LitKind, PointerKind, Prim, PrimClass,
     Region, Span, TyArg, TyId, TyKind, UnaryOp, VarKind, assign_op, assign_op_text,
@@ -26,42 +28,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     _ => self.expr(operand, expected),
                 };
-                let t = self.shallow(ty);
-                match self.kind(t) {
-                    TyKind::Prim(p) if p.is_signed() || p.is_float() => ty,
-                    TyKind::Var(_) => ty,
-                    TyKind::Prim(p) => self.bad_operand(expr, "-", p),
-                    _ => {
-                        self.want_operator(expr, "Neg", t, None);
-                        self.unary_trait(expr, "Neg", "-", t)
-                    }
-                }
+                self.unary_on(expr, op, ty)
             }
             UnaryOp::Not => {
                 let ty = self.expr(operand, expected);
-                let t = self.shallow(ty);
-                match self.kind(t) {
-                    TyKind::Prim(p) if p == Prim::Bool || p.is_int() => ty,
-                    TyKind::Var(_) => ty,
-                    TyKind::Prim(p) => self.bad_operand(expr, "!", p),
-                    _ => {
-                        self.want_operator(expr, "Not", t, None);
-                        self.unary_trait(expr, "Not", "!", t)
-                    }
-                }
+                self.unary_on(expr, op, ty)
             }
             UnaryOp::Deref => {
                 let ty = self.expr(operand, None);
                 self.note_through(expr, ty, None);
-                let t = self.shallow(ty);
-                match self.kind(t) {
-                    TyKind::Ref { inner, .. }
-                    | TyKind::Pointer {
-                        kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
-                        inner,
-                    } => inner,
-                    _ => self.unknown(),
-                }
+                self.deref_of(expr, ty)
             }
             UnaryOp::Ref | UnaryOp::RefMut => {
                 let hint = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
@@ -83,6 +59,97 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     mutable: op == UnaryOp::RefMut,
                     inner,
                 })
+            }
+        }
+    }
+
+    /// `-ty` or `!ty`: built in on primitives, otherwise through `Neg`
+    /// or `Not`.
+    pub(super) fn unary_on(&mut self, expr: ExprId, op: UnaryOp, ty: TyId) -> TyId {
+        let (trait_name, text) = match op {
+            UnaryOp::Not => ("Not", "!"),
+            _ => ("Neg", "-"),
+        };
+        let t = match self.known(ty) {
+            Known::Is(t) => t,
+            Known::Unbound(var) => {
+                let span = self.span(expr);
+                return self.wait(
+                    span,
+                    var,
+                    Wait::Unary {
+                        expr,
+                        op,
+                        operand: ty,
+                    },
+                );
+            }
+            Known::Pending => return self.pending(),
+            Known::Reported => return self.reported(),
+        };
+        let applies = |p: Prim| match op {
+            UnaryOp::Not => p == Prim::Bool || p.is_int(),
+            _ => p.is_signed() || p.is_float(),
+        };
+        match self.kind(t) {
+            TyKind::Prim(p) if applies(p) => ty,
+            TyKind::Prim(p) => self.bad_operand(expr, text, p),
+            // A literal's variable: an integer or float literal is negated
+            // or inverted as the type it becomes, checked once it is one.
+            TyKind::Var(id) => match self.var(id).map(|i| self.vars[i].kind) {
+                Some(VarKind::Int) => ty,
+                Some(VarKind::Float) if op == UnaryOp::Neg => ty,
+                _ => {
+                    let resolved = self.resolve(t);
+                    let shown = self.b.table.display(self.b.program, resolved);
+                    self.bad_operand_text(expr, text, &shown)
+                }
+            },
+            _ => {
+                self.want_operator(expr, trait_name, t, None);
+                self.unary_trait(expr, trait_name, text, t)
+            }
+        }
+    }
+
+    /// `*ty`: what a reference or pointer points to, or a `Deref` `impl`'s
+    /// `Target`.
+    pub(super) fn deref_of(&mut self, expr: ExprId, ty: TyId) -> TyId {
+        let t = match self.known(ty) {
+            Known::Is(t) => t,
+            Known::Unbound(var) => {
+                let span = self.span(expr);
+                return self.wait(span, var, Wait::Deref { expr, operand: ty });
+            }
+            Known::Pending => return self.pending(),
+            Known::Reported => return self.reported(),
+        };
+        match self.kind(t) {
+            TyKind::Ref { inner, .. }
+            | TyKind::Pointer {
+                kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
+                inner,
+            } => inner,
+            TyKind::Prim(p) => self.bad_operand(expr, "*", p),
+            _ => {
+                let target = match (
+                    self.operator_trait("Deref"),
+                    self.b.program.intern("Target"),
+                ) {
+                    (Some(deref), Some(target)) => self.project(t, target, Some(deref)),
+                    _ => None,
+                };
+                match target {
+                    Some(target) => {
+                        self.want_operator(expr, "Deref", t, None);
+                        target
+                    }
+                    None => {
+                        let resolved = self.resolve(t);
+                        let shown = self.b.table.display(self.b.program, resolved);
+                        self.bad_operand_text(expr, "*", &shown)
+                    }
+                }
             }
         }
     }
@@ -233,39 +300,22 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// `value as T`: between numeric types, `bool` and `char` to integers,
-    /// and `u8` to `char`.
+    /// and `u8` to `char`; otherwise only what converts without `as`
+    /// (Q26.3). Anything else is reported.
     pub(super) fn cast(&mut self, expr: ExprId, from: TyId, to: TyId) {
-        let f = self.shallow(from);
-        let t = self.shallow(to);
-        // A literal takes the target type when it can.
-        if let TyKind::Var(id) = self.kind(f) {
-            if self.unify(f, t) {
+        let span = self.span(expr);
+        let f = match self.known(from) {
+            Known::Is(f) => f,
+            Known::Unbound(var) => {
+                self.wait(span, var, Wait::Cast { expr, from, to });
                 return;
             }
-            // A number literal casts to another numeric type; a string
-            // literal is text, which `as` doesn't convert.
-            let kind = self.var(id).map(|i| self.vars[i].kind);
-            let target_numeric =
-                matches!(self.kind(t), TyKind::Prim(p) if p.is_int() || p.is_float());
-            let ok = match kind {
-                Some(VarKind::Int | VarKind::Float) => target_numeric,
-                Some(VarKind::Str) => false,
-                _ => {
-                    self.incomplete = true;
-                    true
-                }
-            };
-            if !ok {
-                let (fr, tr) = (self.resolve(f), self.resolve(t));
-                self.b.errors.push(AirError::BadCast {
-                    file: self.file,
-                    span: self.span(expr),
-                    from: self.b.table.display(self.b.program, fr),
-                    to: self.b.table.display(self.b.program, tr),
-                });
-            }
-            return;
-        }
+            Known::Pending | Known::Reported => return,
+        };
+        let t = match self.known(to) {
+            Known::Is(t) => t,
+            Known::Unbound(_) | Known::Pending | Known::Reported => return,
+        };
         let ok = match (self.kind(f), self.kind(t)) {
             (TyKind::Prim(a), TyKind::Prim(b)) => {
                 (a.is_number() && b.is_number())
@@ -273,17 +323,44 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     || (a == Prim::U8 && b == Prim::Char)
                     || a == b
             }
+            // A literal takes the target type when it can, and a number
+            // literal casts to any numeric type; a string literal is text,
+            // which `as` doesn't convert.
+            (TyKind::Var(id), target) => {
+                let numeric = matches!(target, TyKind::Prim(p) if p.is_number());
+                self.unify(f, t)
+                    || (numeric
+                        && matches!(
+                            self.var(id).map(|i| self.vars[i].kind),
+                            Some(VarKind::Int | VarKind::Float)
+                        ))
+            }
             _ => {
-                // Other casts need types stage 3b knows.
-                self.incomplete = true;
-                true
+                let value = match self.b.program.file(self.file).hir.expr(expr).kind {
+                    ExprKind::Cast { value, .. } => Some(value),
+                    _ => None,
+                };
+                if self.coerces(f, t) {
+                    if let Some((source, object)) = self.pending_dyn.take() {
+                        self.want_dyn(value, source, (t, object), span);
+                    }
+                    self.report_view_notes(span);
+                    return;
+                }
+                if self.report_view_notes(span) {
+                    return;
+                }
+                false
             }
         };
         if !ok {
             let (fr, tr) = (self.resolve(f), self.resolve(t));
+            if self.has_error(fr) || self.has_error(tr) {
+                return;
+            }
             self.b.errors.push(AirError::BadCast {
                 file: self.file,
-                span: self.span(expr),
+                span,
                 from: self.b.table.display(self.b.program, fr),
                 to: self.b.table.display(self.b.program, tr),
             });
@@ -297,7 +374,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 def,
                 args: Arc::from([TyArg::Ty(inner)]),
             }),
-            None => self.unknown(),
+            // A missing lang item is reported where lang items are read.
+            None => self.reported(),
         }
     }
 
@@ -341,7 +419,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn trait_operator(
         &mut self,
         span: Span,
-        (trait_name, text): (&str, &str),
+        (trait_name, text): (&'static str, &'static str),
         left: TyId,
         right: TyId,
     ) -> TyId {
@@ -351,13 +429,29 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 out
             }
             None => {
-                let l = self.shallow(left);
-                if matches!(
-                    self.kind(l),
-                    TyKind::Var(_) | TyKind::Unknown | TyKind::Error | TyKind::Deferred(..)
-                ) {
-                    return self.unknown();
+                // Something reported on the right says nothing new here.
+                match self.known(right) {
+                    Known::Reported => return self.reported(),
+                    Known::Pending => return self.pending(),
+                    Known::Is(_) | Known::Unbound(_) => {}
                 }
+                let l = match self.known(left) {
+                    Known::Is(l) => l,
+                    Known::Unbound(var) => {
+                        return self.wait(
+                            span,
+                            var,
+                            Wait::Operator {
+                                trait_name,
+                                text,
+                                left,
+                                right,
+                            },
+                        );
+                    }
+                    Known::Pending => return self.pending(),
+                    Known::Reported => return self.reported(),
+                };
                 let resolved = self.resolve(l);
                 let ty = self.b.table.display(self.b.program, resolved);
                 self.b.errors.push(AirError::BadOperand {
@@ -379,12 +473,6 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         op: &str,
         ty: TyId,
     ) -> TyId {
-        if matches!(
-            self.kind(ty),
-            TyKind::Unknown | TyKind::Error | TyKind::Deferred(..)
-        ) {
-            return self.unknown();
-        }
         match self.operator_output(trait_name, ty, None) {
             Some(out) => {
                 let span = self.span(expr);
@@ -403,7 +491,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `PartialOrd`.
     /// References compare by what they point to, as Rust's
     /// `impl PartialEq for &A` does.
-    pub(super) fn comparable(&mut self, span: Span, op: BinaryOp, ty: TyId, trait_name: &str) {
+    pub(super) fn comparable(
+        &mut self,
+        span: Span,
+        op: BinaryOp,
+        ty: TyId,
+        trait_name: &'static str,
+    ) {
         let mut t = self.shallow(ty);
         for _ in 0..crate::types::MAX_NESTING {
             match self.kind(t) {
@@ -411,15 +505,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 _ => break,
             }
         }
-        if matches!(
-            self.kind(t),
-            TyKind::Prim(_)
-                | TyKind::Var(_)
-                | TyKind::Unknown
-                | TyKind::Error
-                | TyKind::Deferred(..)
-                | TyKind::Const(_)
-        ) {
+        let t = match self.known(t) {
+            Known::Is(t) => t,
+            Known::Unbound(var) => {
+                self.wait(span, var, Wait::Compare { op, ty, trait_name });
+                return;
+            }
+            Known::Pending | Known::Reported => return,
+        };
+        if matches!(self.kind(t), TyKind::Prim(_) | TyKind::Var(_)) {
             return;
         }
         let Some(trait_def) = self.operator_trait(trait_name) else {

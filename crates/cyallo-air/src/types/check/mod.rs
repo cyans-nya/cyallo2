@@ -50,7 +50,9 @@ mod expr;
 mod field;
 mod hidden;
 mod init;
+mod known;
 mod marker;
+mod obligation;
 mod operator;
 mod path;
 mod pattern;
@@ -305,9 +307,12 @@ struct Checker<'c, 'b, 'a> {
     lets: Vec<(PatId, Span)>,
     /// Each expression's type, to resolve at the end.
     exprs: Vec<(ExprId, TyId)>,
-    /// True once something stage 3a can't check appears; then an unfixed
-    /// literal is not reported, since stage 3b may fix it.
+    /// True once a type that isn't known while checking this body appears
+    /// ([`known::Known::Pending`]); then an unfixed literal is not
+    /// reported, since that type may have fixed it.
     incomplete: bool,
+    /// The questions waiting for a variable to be bound.
+    obligations: Vec<obligation::Obligation>,
     /// The trait a default method is in.
     trait_def: Option<DefId>,
     /// How deeply associated `const`s are being looked up.
@@ -414,6 +419,7 @@ pub(in crate::types) struct Buffers {
     inits: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
+    obligations: Vec<obligation::Obligation>,
 }
 
 impl Buffers {
@@ -438,6 +444,7 @@ impl Buffers {
         self.inits.clear();
         self.pending_sites.clear();
         self.targets.clear();
+        self.obligations.clear();
     }
 }
 
@@ -463,6 +470,7 @@ impl Drop for Checker<'_, '_, '_> {
             inits: std::mem::take(&mut self.inits),
             pending_sites: std::mem::take(&mut self.pending_sites),
             targets: std::mem::take(&mut self.targets),
+            obligations: std::mem::take(&mut self.obligations),
         };
         buffers.clear();
         self.b.checker_buffers = buffers;
@@ -496,6 +504,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             lets: buffers.lets,
             exprs: buffers.exprs,
             incomplete: false,
+            obligations: buffers.obligations,
             trait_def: None,
             projecting: 0,
             view_notes: buffers.view_notes,
@@ -740,10 +749,6 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
 fn is_rest(c: &Checker<'_, '_, '_>, pat: PatId) -> bool {
     matches!(c.b.program.file(c.file).hir.pat(pat).kind, PatKind::Rest)
-}
-
-fn has_rest(c: &Checker<'_, '_, '_>, pats: &[PatId]) -> bool {
-    pats.iter().any(|&p| is_rest(c, p))
 }
 
 /// How much a kind of routine may do: a routine converts to a kind that

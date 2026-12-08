@@ -1,5 +1,7 @@
 //! Calls and method calls: choosing the callee, its arguments and bounds.
 
+use super::known::Known;
+use super::obligation::Wait;
 use super::{
     AirError, Arc, BoundCheck, Checker, DefId, ExprId, ItemKind, ParamSig, PointerKind, Prim, Res,
     RoutineKind, Symbol, TyId, TyKind, VarKind, Wanted, marker, traits,
@@ -35,7 +37,95 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return self.trait_member_call(expr, trait_def, member, args, expected);
         }
         let callee_ty = self.expr(callee, expected);
-        let t = self.shallow(callee_ty);
+        match self.known(callee_ty) {
+            Known::Is(_) => self.call_with(expr, callee, callee_ty, Args::Written(args), expected),
+            Known::Unbound(var) => {
+                let typed = self.typed_args(args);
+                let span = self.span(expr);
+                self.wait(
+                    span,
+                    var,
+                    Wait::Call {
+                        expr,
+                        callee,
+                        callee_ty,
+                        args: typed,
+                    },
+                )
+            }
+            Known::Pending => {
+                self.typed_args(args);
+                self.pending()
+            }
+            Known::Reported => {
+                self.typed_args(args);
+                self.reported()
+            }
+        }
+    }
+
+    /// Each argument with its type, checked with nothing expected, for a
+    /// call that waits for its callee's or receiver's type. Kept with the
+    /// waiting question, so allocated only then.
+    pub(super) fn typed_args(&mut self, args: &[ExprId]) -> Box<[(ExprId, TyId)]> {
+        args.iter().map(|&a| (a, self.expr(a, None))).collect()
+    }
+
+    /// The argument at `i`, checked against `param` if there is one.
+    pub(super) fn arg(&mut self, args: Args<'_>, i: usize, param: Option<TyId>) -> TyId {
+        match args {
+            Args::Written(written) => match param {
+                Some(p) => self.expect(written[i], p),
+                None => self.expr(written[i], None),
+            },
+            Args::Typed(typed) => {
+                let (arg, ty) = typed[i];
+                if let Some(p) = param {
+                    let span = self.span(arg);
+                    self.coercing = Some(arg);
+                    self.coerce(ty, p, span);
+                }
+                ty
+            }
+        }
+    }
+
+    /// `callee(args)` once the callee's type is known, as `call` asks it,
+    /// or again with the arguments' types found while it waited.
+    pub(super) fn call_typed(
+        &mut self,
+        expr: ExprId,
+        callee: ExprId,
+        callee_ty: TyId,
+        args: &[(ExprId, TyId)],
+        expected: Option<TyId>,
+    ) -> TyId {
+        self.call_with(expr, callee, callee_ty, Args::Typed(args), expected)
+    }
+
+    fn call_with(
+        &mut self,
+        expr: ExprId,
+        callee: ExprId,
+        callee_ty: TyId,
+        args: Args<'_>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        let t = match self.known(callee_ty) {
+            Known::Is(t) => t,
+            Known::Unbound(_) | Known::Pending => {
+                for i in 0..args.len() {
+                    self.arg(args, i, None);
+                }
+                return self.pending();
+            }
+            Known::Reported => {
+                for i in 0..args.len() {
+                    self.arg(args, i, None);
+                }
+                return self.reported();
+            }
+        };
         match self.kind(t) {
             TyKind::Routine { kind, params, ret } => {
                 if params.len() != args.len() {
@@ -51,15 +141,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.coerces(ret, e);
                 }
                 let mut typed = Vec::with_capacity(args.len());
-                for (i, &arg) in args.iter().enumerate() {
-                    match params.get(i) {
-                        Some(&p) => {
-                            let ty = self.expect(arg, p);
-                            typed.push((arg, ty, p));
-                        }
-                        None => {
-                            self.expr(arg, None);
-                        }
+                for i in 0..args.len() {
+                    let param = params.get(i).copied();
+                    let ty = self.arg(args, i, param);
+                    if let Some(p) = param {
+                        typed.push((args.expr(i), ty, p));
                     }
                 }
                 self.note_const_args(callee, &typed);
@@ -80,15 +166,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 ret
             }
-            TyKind::Var(_) | TyKind::Unknown | TyKind::Error => {
-                for &arg in args {
-                    self.expr(arg, None);
-                }
-                self.unknown()
-            }
             _ => {
-                for &arg in args {
-                    self.expr(arg, None);
+                for i in 0..args.len() {
+                    self.arg(args, i, None);
                 }
                 let resolved = self.resolve(t);
                 self.b.errors.push(AirError::NotCallable {
@@ -96,7 +176,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     span: self.span(callee),
                     ty: self.b.table.display(self.b.program, resolved),
                 });
-                self.intern(TyKind::Error)
+                self.reported()
             }
         }
     }
@@ -148,13 +228,27 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
+    /// `receiver.name(args)` again, with the arguments' types found while
+    /// it waited for the receiver's type.
+    pub(super) fn method_typed(
+        &mut self,
+        expr: ExprId,
+        receiver: ExprId,
+        recv: TyId,
+        name: Symbol,
+        args: &[(ExprId, TyId)],
+        expected: Option<TyId>,
+    ) -> TyId {
+        self.method_call(expr, receiver, recv, name, Args::Typed(args), expected)
+    }
+
     pub(super) fn method_call(
         &mut self,
         expr: ExprId,
         receiver: ExprId,
         recv: TyId,
         name: Symbol,
-        args: &[ExprId],
+        args: Args<'_>,
         expected: Option<TyId>,
     ) -> TyId {
         let mut step = self.fix_text(recv);
@@ -175,10 +269,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.scope = None;
         self.report_ambiguous(expr, name);
         let Some(found) = found else {
-            for &arg in args {
-                self.expr(arg, None);
-            }
-            return self.no_method(expr, step, name);
+            return self.not_found(expr, (receiver, recv), step, name, args, expected);
         };
         self.check_dyn_method(expr, step, found.def);
         self.b.table.resolved.insert(
@@ -189,7 +280,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             },
         );
         let Some((self_param, params, ret)) = self.found_signature(&found, Some(expr)) else {
-            return self.unknown();
+            // A method with no signature is reported where it is declared.
+            for i in 0..args.len() {
+                self.arg(args, i, None);
+            }
+            return self.reported();
         };
         let ret = self.check_args(expr, &params, args, ret, expected);
         let kind = self
@@ -213,8 +308,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 typed.push((receiver, recv, p));
             }
             let found_args = std::mem::take(&mut self.arg_types);
-            for ((&arg, &ty), &p) in args.iter().zip(&found_args).zip(&params) {
-                typed.push((arg, ty, p));
+            for (i, (&ty, &p)) in found_args.iter().zip(&params).enumerate() {
+                typed.push((args.expr(i), ty, p));
             }
             self.note_call(expr, None, kind, Some(found.def), &typed);
         }
@@ -433,21 +528,93 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
+    /// `receiver.name(args)` where no `impl` gives `name` for `step`, the
+    /// receiver's type or what it was reached through: a property call on
+    /// an object or view (Q35.8), a wait for a type not bound yet, or a
+    /// report.
+    fn not_found(
+        &mut self,
+        expr: ExprId,
+        (receiver, recv): (ExprId, TyId),
+        step: TyId,
+        name: Symbol,
+        args: Args<'_>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        match self.known(step) {
+            Known::Is(_) => {}
+            Known::Unbound(var) => {
+                let typed = match args {
+                    Args::Written(written) => self.typed_args(written),
+                    Args::Typed(typed) => typed.into(),
+                };
+                let span = self.span(expr);
+                return self.wait(
+                    span,
+                    var,
+                    Wait::Method {
+                        expr,
+                        receiver,
+                        recv,
+                        name,
+                        args: typed,
+                    },
+                );
+            }
+            Known::Pending | Known::Reported => {
+                for i in 0..args.len() {
+                    self.arg(args, i, None);
+                }
+                return if matches!(self.known(step), Known::Pending) {
+                    self.pending()
+                } else {
+                    self.reported()
+                };
+            }
+        }
+        // On an object or view, `o.f()` calls the property `f`, which it
+        // must declare (Q35.8).
+        if self.is_dynamic(step)
+            && let Some(field) = self
+                .fields_of(step)
+                .and_then(|fields| fields.iter().find(|f| f.name == name).cloned())
+        {
+            let property = if field.optional {
+                self.option_of(field.ty)
+            } else {
+                field.ty
+            };
+            let callee = self.shallow(property);
+            return match self.kind(callee) {
+                TyKind::Routine { params, ret, .. } => {
+                    self.check_args(expr, &params, args, ret, expected)
+                }
+                _ => {
+                    for i in 0..args.len() {
+                        self.arg(args, i, None);
+                    }
+                    let resolved = self.resolve(property);
+                    self.b.errors.push(AirError::NotCallable {
+                        file: self.file,
+                        span: self.span(expr),
+                        ty: self.b.table.display(self.b.program, resolved),
+                    });
+                    self.reported()
+                }
+            };
+        }
+        for i in 0..args.len() {
+            self.arg(args, i, None);
+        }
+        self.no_method(expr, step, name)
+    }
+
     /// Reports that `ty` has no method `name`, unless its type isn't known.
     pub(super) fn no_method(&mut self, expr: ExprId, ty: TyId, name: Symbol) -> TyId {
-        let ty = self.shallow(ty);
-        match self.kind(ty) {
-            TyKind::Var(_)
-            | TyKind::Unknown
-            | TyKind::Error
-            | TyKind::Deferred(..)
-            | TyKind::Const(_)
-            | TyKind::Inline(..) => return self.unknown(),
-            _ => {}
-        }
-        // On an object or view, `o.f()` calls the property `f` (Q35.8).
-        if self.is_dynamic(ty) {
-            return self.unknown();
+        match self.known(ty) {
+            Known::Is(_) => {}
+            Known::Unbound(_) | Known::Pending => return self.pending(),
+            Known::Reported => return self.reported(),
         }
         let resolved = self.resolve(ty);
         self.b.errors.push(AirError::NoMethod {
@@ -456,7 +623,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ty: self.b.table.display(self.b.program, resolved),
             name: self.b.program.name(name),
         });
-        self.intern(TyKind::Error)
+        self.reported()
     }
 
     /// Checks call arguments against `params`, and gives `ret`.
@@ -464,7 +631,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         &mut self,
         expr: ExprId,
         params: &[TyId],
-        args: &[ExprId],
+        args: Args<'_>,
         ret: TyId,
         expected: Option<TyId>,
     ) -> TyId {
@@ -480,11 +647,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.coerces(ret, e);
         }
         let mut found = Vec::with_capacity(args.len());
-        for (i, &arg) in args.iter().enumerate() {
-            found.push(match params.get(i) {
-                Some(&p) => self.expect(arg, p),
-                None => self.expr(arg, None),
-            });
+        for i in 0..args.len() {
+            let param = params.get(i).copied();
+            found.push(self.arg(args, i, param));
         }
         self.arg_types = found;
         ret
@@ -494,7 +659,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// its receiver as the first parameter, or a variant.
     pub(super) fn associated(&mut self, expr: ExprId, expected: Option<TyId>) -> TyId {
         let Some((base, name)) = self.path_base(expr) else {
-            return self.unknown();
+            // Resolution found the path and its base; only a path through
+            // something that isn't a type is left, which it reported.
+            return self.reported();
         };
         self.scope = self.member_scope(expr);
         let found = self.lookup(base, name);
@@ -509,7 +676,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 },
             );
             let Some((receiver, params, ret)) = self.found_signature(&found, Some(expr)) else {
-                return self.unknown();
+                // A member with no signature is reported where it is
+                // declared.
+                return self.reported();
             };
             let kind = self
                 .b
@@ -522,7 +691,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         // A variant through the type: `Self::Some`.
         if let Some(variants) = self.variants_of(base)
-            && let Some((_, payload)) = variants.iter().find(|(n, _)| *n == name).cloned()
+            && let Some((_, payload)) = variants.iter().find(|(n, _)| *n == name).copied()
         {
             let base = self.shallow(base);
             return match payload {
@@ -536,5 +705,31 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         let _ = expected;
         self.no_method(expr, base, name)
+    }
+}
+
+/// A call's arguments: as written, or with the types found for them while
+/// the call waited for its callee's or receiver's type.
+#[derive(Clone, Copy)]
+pub(super) enum Args<'x> {
+    /// Not checked yet.
+    Written(&'x [ExprId]),
+    /// Checked with nothing expected, each with its type.
+    Typed(&'x [(ExprId, TyId)]),
+}
+
+impl Args<'_> {
+    pub(super) fn len(self) -> usize {
+        match self {
+            Self::Written(args) => args.len(),
+            Self::Typed(args) => args.len(),
+        }
+    }
+
+    pub(super) fn expr(self, i: usize) -> ExprId {
+        match self {
+            Self::Written(args) => args[i],
+            Self::Typed(args) => args[i].0,
+        }
     }
 }

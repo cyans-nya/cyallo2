@@ -1,6 +1,9 @@
 //! Checking expressions, blocks and statements.
 
 use super::assign::Target;
+use super::field::LiteralPath;
+use super::known::Known;
+use super::obligation::Wait;
 use super::{
     AllocKind, Arc, CastKind, Checker, ExprId, ExprKind, LitKind, LoopTy, PatId, PatKind,
     PointerKind, Prim, Region, Span, StmtKind, TyId, TyKind, VarKind, literal_text, suffix,
@@ -125,12 +128,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::TypedLiteral { path, fields, rest } => {
                 match self.literal_variant(expr, path, expected) {
-                    Some((enum_ty, variant)) => {
+                    LiteralPath::Variant(enum_ty, variant) => {
                         self.variant_literal(expr, enum_ty, variant, fields, rest)
                     }
-                    None => {
-                        let ty = self.literal_type(expr, path);
-                        self.literal_fields(expr, ty, fields, rest, expected)
+                    LiteralPath::Other => match self.literal_type(expr, path) {
+                        Some(ty) => self.literal_fields(expr, Some(ty), fields, rest, expected),
+                        None => {
+                            // What is written is still checked.
+                            self.literal_fields(expr, None, fields, rest, None);
+                            self.reported()
+                        }
+                    },
+                    LiteralPath::Reported => {
+                        self.literal_fields(expr, None, fields, rest, None);
+                        self.reported()
                     }
                 }
             }
@@ -187,7 +198,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             } => {
                 let recv = self.expr(receiver, None);
                 let args = self.list(args);
-                self.method_call(expr, receiver, recv, method.name, args, expected)
+                self.method_call(
+                    expr,
+                    receiver,
+                    recv,
+                    method.name,
+                    super::call::Args::Written(args),
+                    expected,
+                )
             }
             ExprKind::Closure(closure) => self.closure(closure, expected),
             ExprKind::ListInit {
@@ -210,64 +228,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::TupleIndex { base, index, .. } => {
                 let base_ty = self.expr(base, None);
-                let base_ty = self.deref_all(base_ty);
-                match self.kind(base_ty) {
-                    TyKind::Tuple(items) => match items.get(index as usize) {
-                        Some(&ty) => ty,
-                        None => self.no_field(expr, base_ty, &index.to_string()),
-                    },
-                    TyKind::Var(_) | TyKind::Unknown | TyKind::Error => self.unknown(),
-                    _ => self.no_field(expr, base_ty, &index.to_string()),
-                }
+                self.tuple_index(expr, base_ty, index)
             }
             ExprKind::Index { base, index } => {
                 let base_ty = self.expr(base, None);
                 let base_ty = self.fix_text(base_ty);
-                let base_ty = self.deref_all(base_ty);
-                match self.kind(base_ty) {
-                    TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
-                        let index_ty = self.expr(index, None);
-                        let shallow = self.shallow(index_ty);
-                        if matches!(self.kind(shallow), TyKind::Named(_) | TyKind::Apply { .. }) {
-                            // By a range: through `Index`, as the slice an
-                            // array is seen as.
-                            let slice = self.intern(TyKind::Slice(elem));
-                            self.want_operator(expr, "Index", slice, Some(index_ty));
-                            match self.operator_output("Index", slice, Some(index_ty)) {
-                                Some(out) => out,
-                                None => {
-                                    let shown = self.b.table.display(self.b.program, slice);
-                                    self.bad_operand_text(expr, "[]", &shown)
-                                }
-                            }
-                        } else {
-                            let usize = self.prim(Prim::Usize);
-                            let span = self.span(index);
-                            self.coerce(index_ty, usize, span);
-                            elem
-                        }
-                    }
-                    TyKind::Var(_) | TyKind::Unknown | TyKind::Error => {
-                        self.expr(index, None);
-                        self.unknown()
-                    }
-                    _ => {
-                        let index_ty = self.expr(index, None);
-                        self.want_operator(expr, "Index", base_ty, Some(index_ty));
-                        match self.operator_output("Index", base_ty, Some(index_ty)) {
-                            Some(out) => {
-                                let span = self.span(expr);
-                                self.note_operator(span, "[]", base_ty);
-                                out
-                            }
-                            None => {
-                                let resolved = self.resolve(base_ty);
-                                let ty = self.b.table.display(self.b.program, resolved);
-                                self.bad_operand_text(expr, "[]", &ty)
-                            }
-                        }
-                    }
-                }
+                let index_ty = self.expr(index, None);
+                self.index_on(expr, index, base_ty, index_ty)
             }
             ExprKind::If { arms, otherwise } => {
                 let arms = self.b.program.file(self.file).hir.list(arms);
@@ -395,6 +362,74 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let ty = self.b.ty(self.file, t);
                 let prim = self.type_or_constraint(ty);
                 self.prim(prim)
+            }
+        }
+    }
+
+    /// `base[index]`: an array or slice by `usize`, or by a range or
+    /// anything else through `Index`.
+    pub(super) fn index_on(
+        &mut self,
+        expr: ExprId,
+        index: ExprId,
+        base_ty: TyId,
+        index_ty: TyId,
+    ) -> TyId {
+        let base_ty = self.deref_all(base_ty);
+        let t = match self.known(base_ty) {
+            Known::Is(t) => t,
+            Known::Unbound(var) => {
+                let span = self.span(expr);
+                return self.wait(
+                    span,
+                    var,
+                    Wait::Index {
+                        expr,
+                        index,
+                        base: base_ty,
+                        index_ty,
+                    },
+                );
+            }
+            Known::Pending => return self.pending(),
+            Known::Reported => return self.reported(),
+        };
+        match self.kind(t) {
+            TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
+                let shallow = self.shallow(index_ty);
+                if matches!(self.kind(shallow), TyKind::Named(_) | TyKind::Apply { .. }) {
+                    // By a range: through `Index`, as the slice an array is
+                    // seen as.
+                    let slice = self.intern(TyKind::Slice(elem));
+                    self.want_operator(expr, "Index", slice, Some(index_ty));
+                    match self.operator_output("Index", slice, Some(index_ty)) {
+                        Some(out) => out,
+                        None => {
+                            let shown = self.b.table.display(self.b.program, slice);
+                            self.bad_operand_text(expr, "[]", &shown)
+                        }
+                    }
+                } else {
+                    let usize = self.prim(Prim::Usize);
+                    let span = self.span(index);
+                    self.coerce(index_ty, usize, span);
+                    elem
+                }
+            }
+            _ => {
+                self.want_operator(expr, "Index", t, Some(index_ty));
+                match self.operator_output("Index", t, Some(index_ty)) {
+                    Some(out) => {
+                        let span = self.span(expr);
+                        self.note_operator(span, "[]", t);
+                        out
+                    }
+                    None => {
+                        let resolved = self.resolve(t);
+                        let ty = self.b.table.display(self.b.program, resolved);
+                        self.bad_operand_text(expr, "[]", &ty)
+                    }
+                }
             }
         }
     }

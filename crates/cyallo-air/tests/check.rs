@@ -1387,3 +1387,116 @@ fn an_anonymous_literal_only_builds_a_record() {
         ]
     );
 }
+
+#[test]
+fn an_operation_a_known_type_lacks_is_reported() {
+    let (program, analysis) = check(
+        "const Point = record { x: f64 };
+         fn field[T](t: T) -> i32 { t.foo }
+         proc main() {
+             let x = 1u8;
+             let y = *x;
+             let p = Point { x: 1.0 };
+             let q = *p;
+             let c = true as (u8, u8);
+             let d = p as u8;
+             let o: Option(i32) = Option::None;
+             let f = o.foo;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`t.foo`: `T` has no field `foo`",
+            "`*x`: `*` doesn't apply to `u8`",
+            "`*p`: `*` doesn't apply to `Point`",
+            "`true as (u8, u8)`: `bool` can't be cast to `(u8, u8)` with `as`",
+            "`p as u8`: `Point` can't be cast to `u8` with `as`",
+            "`o.foo`: `Option(i32)` has no field `foo`",
+        ]
+    );
+}
+
+#[test]
+fn a_pattern_must_fit_a_known_type() {
+    let (program, analysis) = check(
+        "const Point = record { x: f64 };
+         const E = enum { A, B: (i32, i32) };
+         proc main() {
+             let (a, b) = 1u8;
+             let .{ c } = 1u8;
+             let Point { x } = 1u8;
+             let p = Point { x: 1.0 };
+             let (d, e) = p;
+             let Point { zz } = p;
+             match E::A { E::Nope => {}, _ => {} }
+             match E::A { E::B(f, g, h) => {}, _ => {} }
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`(a, b)`: expected `u8`, found `a tuple of 2`",
+            "`.{ c }`: expected `u8`, found `a record`",
+            "`Point { x }`: expected `u8`, found `Point`",
+            "`(d, e)`: expected `Point`, found `a tuple of 2`",
+            "`zz`: `Point` has no field `zz`",
+            "`E::Nope`: `E` has no variant `Nope`",
+            "`E::B(f, g, h)`: expected `(i32, i32)`, found `a tuple of 3`",
+        ]
+    );
+}
+
+#[test]
+fn braces_only_build_what_has_fields() {
+    let (program, analysis) = check(
+        "const E = enum { A, B: record { a: i32 } };
+         const N = i64;
+         const V = 3;
+         proc main() {
+             let e = E { a: 1 };
+             let n = N { a: 1 };
+             let v = V { a: 1 };
+             let w = E::Nope { a: 1 };
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`E { a: 1 }`: a literal can't build `E` here: it isn't a record, object or view",
+            "`N { a: 1 }`: a literal can't build `i64` here: it isn't a record, object or view",
+            "`V`: this names no type",
+            "`E::Nope { a: 1 }`: `E` has no variant `Nope`",
+        ]
+    );
+}
+
+#[test]
+fn a_question_about_an_unbound_type_waits_for_it() {
+    let (program, analysis) = check(
+        "const Point = record { x: f64 };
+         fn pick[T](a: T, b: T) -> T { a }
+         fn make[T]() -> T { make() }
+         proc main() {
+             let p: Point = .{ x: 1.0 };
+             let a = pick(.{ zz: true }, p);
+             let b = pick(.{ x: 2.0 }, p);
+             let c = pick(.{ y: 1 }, .{ y: 2 });
+             let d = make();
+             let e = d.foo;
+             let f = make();
+             let g: Point = f;
+             let h = f.x;
+             let i = f.zz;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`.{ zz: true }`: missing fields: `x`",
+            "`zz: true`: `Point` has no field `zz`",
+            "`d.foo`: the type of this must be known here; write it, as in `let x: T = ..`",
+            "`f.zz`: `Point` has no field `zz`",
+        ]
+    );
+}

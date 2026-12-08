@@ -199,10 +199,15 @@ fn locals_shadow_and_scope_like_rust() {
          fn f() {} fn g(h: fn(i32) -> i32) {}
          const Some = 0;",
     )]);
-    // `v` is only bound in the `then` block, so the `else` block can't see it.
+    // `v` is only bound in the `then` block, so the `else` block can't see
+    // it. The `const` named `Some` hides the variant, so `Some(v)` names a
+    // value, not a variant or type.
     assert_eq!(
         errors(&program, &analysis),
-        ["main.ya `v`: cannot find this name"]
+        [
+            "main.ya `v`: cannot find this name",
+            "main.ya `Some`: this names no type"
+        ]
     );
     // The `N` pattern names the const, and the bare `n` binds a local.
     let own = entry_file(&program, root);
@@ -349,12 +354,12 @@ fn a_name_is_bound_once_and_by_every_alternative() {
     let (program, _, analysis) = check(&[(
         "main.ya",
         "proc main() {
-             let (a, a) = 1;
+             let (a, a) = (1, 1);
              let twice = fn |b, b| 1;
              f(1, 2);
              match 1 { x | 2 => { x; }, _ => {} }
-             match 1 { (y, 1) | (1, z) => { y; z; }, _ => {} }
-             match 1 { (v, v | v) => {}, _ => {} }
+             match (1, 1) { (y, 1) | (1, z) => { y; z; }, _ => {} }
+             match (1, 1) { (v, v | v) => {}, _ => {} }
          }
          proc f(c: i32, c: i32) {}
          proc g[T, T](const N: usize, N: i32) {}",
@@ -410,8 +415,8 @@ fn the_alternatives_of_an_or_pattern_bind_one_local() {
     let (program, _, analysis) = check(&[(
         "main.ya",
         "proc main() {
-             match 1 { (w, 1) | (1, w) | (w, 2) => { w; }, _ => {} }
-             let (p, q) = 1;
+             match (1, 1) { (w, 1) | (1, w) | (w, 2) => { w; }, _ => {} }
+             let (p, q) = (1, 2);
              let p = p;
          }",
     )]);
@@ -1107,7 +1112,10 @@ fn the_prelude_is_in_every_module_and_ranks_last() {
                  m::f();
              }",
         ),
-        ("m.ya", "const Ok = 5; pub fn f() -> i32 { Ok + Err(1) }"),
+        (
+            "m.ya",
+            "const Ok = 5; pub fn f() -> Result(i32, i32) { Err(Ok + 1) }",
+        ),
     ]);
     assert_eq!(errors(&program, &analysis), Vec::<String>::new());
     // In `main.ya`, `Some` and `None` are `Option`'s variants.

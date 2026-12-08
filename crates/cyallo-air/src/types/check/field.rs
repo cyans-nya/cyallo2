@@ -1,51 +1,27 @@
 //! Fields and variants: reading a field, and record literals.
 
+use super::known::{Known, Lookup};
+use super::obligation::Wait;
 use super::{
-    AirError, Arc, BindingName, Checker, ConstClass, DefId, Expansion, ExprId, ExprKind, FieldName,
-    FieldTy, HashSet, ItemKind, LangTarget, PatKind, PathRef, PointerKind, Res, Symbol, TyArg,
-    TyId, TyKind, VarKind,
+    AirError, Checker, ConstClass, DefId, ExprId, ExprKind, FieldName, FieldTy,
+    HashSet, ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyArg, TyId, TyKind,
+    VarKind,
 };
 use crate::reasons::NoLiteral;
 use crate::types::Variant;
+use cyallo_hir::hir::{FieldInit, List, LiteralRest, ShapeKind};
+
+/// What a typed literal's path names.
+pub(super) enum LiteralPath {
+    /// A variant: its enum's type, and the variant.
+    Variant(TyId, Variant),
+    /// Not a variant: a type, or something reported.
+    Other,
+    /// A variant its enum doesn't have, reported.
+    Reported,
+}
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
-    /// The variants of an enum type, with its arguments put in.
-    pub(super) fn variants_of(&mut self, ty: TyId) -> Option<Arc<[crate::types::Variant]>> {
-        let ty = self.shallow(ty);
-        let body = match self.kind(ty) {
-            TyKind::Enum(..) => ty,
-            TyKind::Named(def) => self.named_body(def)?,
-            TyKind::Apply { .. } => match self.expansion(ty)? {
-                Expansion::Nominal { body, .. } => body,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        match self.kind(body) {
-            TyKind::Enum(variants, _) => Some(variants),
-            _ => None,
-        }
-    }
-
-    /// The fields of a record, object or view type, with its arguments put
-    /// in.
-    pub(super) fn fields_of(&mut self, ty: TyId) -> Option<Arc<[FieldTy]>> {
-        let ty = self.shallow(ty);
-        let body = match self.kind(ty) {
-            TyKind::Shape { .. } => ty,
-            TyKind::Named(def) => self.named_body(def)?,
-            TyKind::Apply { .. } => match self.expansion(ty)? {
-                Expansion::Nominal { body, .. } => body,
-                _ => return None,
-            },
-            _ => return None,
-        };
-        match self.kind(body) {
-            TyKind::Shape { fields, .. } => Some(fields),
-            _ => None,
-        }
-    }
-
     /// The structure a `const` named type is written with.
     pub(super) fn named_body(&mut self, def: DefId) -> Option<TyId> {
         let ItemKind::Const {
@@ -78,66 +54,77 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// The type of `base.name`. Reading an optional field (`name?: T`)
-    /// gives an `Option(T)`; `writing` it takes a `T`.
+    /// gives an `Option(T)`; `writing` it takes a `T`. Reading a field a
+    /// type doesn't declare is reported, an object's or open view's too;
+    /// writing one adds a property to an object or open view at run time.
     pub(super) fn field(&mut self, expr: ExprId, base: TyId, name: Symbol, writing: bool) -> TyId {
         let base = self.deref_all(base);
         let span = self.span(expr);
-        self.check_field_access(span, base, name);
-        match self.kind(base) {
-            TyKind::Var(_)
-            | TyKind::Unknown
-            | TyKind::Error
-            | TyKind::Param { .. }
-            | TyKind::ConstParam { .. }
-            | TyKind::Deferred(..)
-            | TyKind::Const(_) => {
-                return self.unknown();
+        match self.fields(base) {
+            Lookup::Found(fields) => {
+                self.check_field_access(span, base, name);
+                match fields.iter().find(|f| f.name == name) {
+                    Some(f) if f.optional && !writing => self.option_of(f.ty),
+                    Some(f) => f.ty,
+                    // A property added at run time, of a type not known.
+                    None if writing && self.adds_properties(base) => self.pending(),
+                    None => {
+                        let name = self.b.program.name(name);
+                        self.no_field(expr, base, &name)
+                    }
+                }
             }
-            // Properties of objects and views are looked up at runtime.
-            TyKind::Shape {
-                kind: cyallo_hir::hir::ShapeKind::Object | cyallo_hir::hir::ShapeKind::Dynamic,
-                ..
-            } => {}
-            _ => {}
+            Lookup::Missing => {
+                let name = self.b.program.name(name);
+                self.no_field(expr, base, &name)
+            }
+            Lookup::Unbound(var) => self.wait(
+                span,
+                var,
+                Wait::Field {
+                    expr,
+                    base,
+                    name,
+                    writing,
+                },
+            ),
+            Lookup::Pending => self.pending(),
+            Lookup::Reported => self.reported(),
         }
-        match self.fields_of(base) {
-            Some(fields) => match fields.iter().find(|f| f.name == name) {
-                Some(f) if f.optional && !writing => self.option_of(f.ty),
-                Some(f) => f.ty,
-                None if self.is_dynamic(base) => self.unknown(),
-                None => {
-                    let name = self.b.program.name(name);
-                    self.no_field(expr, base, &name)
-                }
+    }
+
+    /// `base.index` on a tuple.
+    pub(super) fn tuple_index(&mut self, expr: ExprId, base: TyId, index: u32) -> TyId {
+        let base = self.deref_all(base);
+        match self.known(base) {
+            Known::Is(t) => match self.kind(t) {
+                TyKind::Tuple(items) if (index as usize) < items.len() => items[index as usize],
+                _ => self.no_field(expr, t, &index.to_string()),
             },
-            None => match self.kind(base) {
-                TyKind::Apply { .. } => self.unknown(),
-                _ => {
-                    let name = self.b.program.name(name);
-                    self.no_field(expr, base, &name)
-                }
-            },
+            Known::Unbound(var) => {
+                let span = self.span(expr);
+                self.wait(span, var, Wait::TupleIndex { expr, base, index })
+            }
+            Known::Pending => self.pending(),
+            Known::Reported => self.reported(),
         }
     }
 
     /// True for an `object` or `dynamic` type, whose other properties are
     /// looked up at runtime.
     pub(super) fn is_dynamic(&mut self, ty: TyId) -> bool {
-        let ty = self.shallow(ty);
-        let body = match self.kind(ty) {
-            TyKind::Named(def) => self.named_body(def),
-            TyKind::Apply { .. } => match self.expansion(ty) {
-                Some(Expansion::Nominal { body, .. }) => Some(body),
-                _ => None,
-            },
-            _ => Some(ty),
-        };
         matches!(
-            body.map(|b| self.kind(b)),
-            Some(TyKind::Shape {
-                kind: cyallo_hir::hir::ShapeKind::Object | cyallo_hir::hir::ShapeKind::Dynamic,
-                ..
-            })
+            self.shape_of(ty),
+            Some((ShapeKind::Object | ShapeKind::Dynamic, ..))
+        )
+    }
+
+    /// True for an `object` or an open view, which may gain properties
+    /// at run time.
+    fn adds_properties(&mut self, ty: TyId) -> bool {
+        matches!(
+            self.shape_of(ty),
+            Some((ShapeKind::Object, ..) | (ShapeKind::Dynamic, _, true))
         )
     }
 
@@ -149,37 +136,70 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ty: self.b.table.display(self.b.program, ty),
             name: name.to_owned(),
         });
-        self.intern(TyKind::Error)
+        self.reported()
     }
 
     /// The type a typed literal names: `Point{ .. }`, or a generated range.
+    /// `None` if it names no type, which is reported here, or by
+    /// resolution for a name that resolves to nothing.
     pub(super) fn literal_type(&mut self, expr: ExprId, path: PathRef) -> Option<TyId> {
         let def = match path {
-            PathRef::Lang(item) => match self.cx.lang.get(item)? {
-                LangTarget::Item(def) => def,
+            PathRef::Lang(item) => match self.cx.lang.get(item) {
+                Some(LangTarget::Item(def)) => def,
+                // A missing lang item is reported where lang items are read.
                 _ => return None,
             },
-            PathRef::Written(_) => match self.b.resolution.exprs.get(&(self.file, expr))? {
-                Res::Def(def) => *def,
-                Res::SelfType => return self.self_ty,
-                _ => return None,
+            PathRef::Written(_) => match self.b.resolution.exprs.get(&(self.file, expr)) {
+                Some(&Res::Def(def)) => def,
+                Some(Res::SelfType) => return self.self_ty,
+                Some(Res::Primitive(name)) => {
+                    let prim = self.b.primitives.get(name).copied()?;
+                    return Some(self.prim(prim));
+                }
+                // Reported by resolution.
+                None => return None,
+                Some(_) => return self.not_a_type(expr),
             },
         };
         match self.b.program.file(def.file).hir.item(def.item).kind {
             ItemKind::Const { .. } => match self.b.const_class(def) {
                 ConstClass::Nominal(_) => Some(self.intern(TyKind::Named(def))),
                 ConstClass::Alias(ty) => Some(ty),
-                _ => None,
+                ConstClass::Computed => Some(self.intern(TyKind::Const(def))),
+                ConstClass::Value => self.not_a_type(expr),
             },
-            ItemKind::Routine(routine) => {
+            ItemKind::Routine(routine)
+                if self
+                    .b
+                    .table
+                    .routines
+                    .get(&def)
+                    .is_some_and(|s| s.builds_type) =>
+            {
                 let count = self.b.program.file(def.file).hir.list(routine.params).len();
                 let args = (0..count)
                     .map(|_| TyArg::Ty(self.fresh(VarKind::Any)))
                     .collect();
                 Some(self.intern(TyKind::Apply { def, args }))
             }
-            _ => None,
+            _ => self.not_a_type(expr),
         }
+    }
+
+    /// Reports that the path of the literal `expr` names no type.
+    fn not_a_type(&mut self, expr: ExprId) -> Option<TyId> {
+        let span = match self.b.program.file(self.file).hir.expr(expr).kind {
+            ExprKind::TypedLiteral {
+                path: PathRef::Written(path),
+                ..
+            } => path.span,
+            _ => self.span(expr),
+        };
+        self.b.errors.push(AirError::NotAType {
+            file: self.file,
+            span,
+        });
+        None
     }
 
     /// The enum and variant a typed literal's path names, if it names one:
@@ -189,27 +209,64 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         expr: ExprId,
         path: PathRef,
         expected: Option<TyId>,
-    ) -> Option<(TyId, Variant)> {
+    ) -> LiteralPath {
         let (def, index) = match path {
-            PathRef::Lang(item) => match self.cx.lang.get(item)? {
-                LangTarget::Variant { def, index } => (def, index),
-                _ => return None,
+            PathRef::Lang(item) => match self.cx.lang.get(item) {
+                Some(LangTarget::Variant { def, index }) => (def, index),
+                _ => return LiteralPath::Other,
             },
-            PathRef::Written(_) => match *self.b.resolution.exprs.get(&(self.file, expr))? {
-                Res::Variant { def, index } => (def, index),
+            PathRef::Written(_) => match self.b.resolution.exprs.get(&(self.file, expr)) {
+                Some(&Res::Variant { def, index }) => (def, index),
                 // Through the type, as `associated` finds one.
-                Res::Deferred { .. } => {
-                    let (base, name) = self.path_base(expr)?;
-                    let variants = self.variants_of(base)?;
-                    let variant = variants.iter().find(|(n, _)| *n == name)?;
-                    return Some((base, *variant));
+                Some(Res::Deferred { .. }) => {
+                    let Some((base, name)) = self.path_base(expr) else {
+                        return LiteralPath::Other;
+                    };
+                    let span = self.span(expr);
+                    return match self.variant_named(span, base, name) {
+                        Some(Some(variant)) => LiteralPath::Variant(base, variant),
+                        Some(None) => LiteralPath::Reported,
+                        None => LiteralPath::Other,
+                    };
                 }
-                _ => return None,
+                _ => return LiteralPath::Other,
             },
         };
-        let enum_ty = self.enum_type(def, expected)?;
-        let variant = *self.variants_of(enum_ty)?.get(index as usize)?;
-        Some((enum_ty, variant))
+        let Some(enum_ty) = self.enum_type(def, expected) else {
+            return LiteralPath::Other;
+        };
+        match self.variants_of(enum_ty).and_then(|v| v.get(index as usize).copied()) {
+            Some(variant) => LiteralPath::Variant(enum_ty, variant),
+            None => LiteralPath::Other,
+        }
+    }
+
+    /// The variant `name` of `base`, reached through the type as in
+    /// `Self::Rect`: `Some(Some(_))` if it has it, `Some(None)` if `base` is
+    /// an enum without it, which is reported, and `None` if `base` isn't
+    /// known to be an enum.
+    pub(super) fn variant_named(
+        &mut self,
+        span: cyallo_lexer::Span,
+        base: TyId,
+        name: Symbol,
+    ) -> Option<Option<Variant>> {
+        match self.variants(base) {
+            Lookup::Found(variants) => match variants.iter().find(|(n, _)| *n == name) {
+                Some(&variant) => Some(Some(variant)),
+                None => {
+                    let shown = self.resolve(base);
+                    self.b.errors.push(AirError::NoVariant {
+                        file: self.file,
+                        span,
+                        ty: self.b.table.display(self.b.program, shown),
+                        name: self.b.program.name(name),
+                    });
+                    Some(None)
+                }
+            },
+            Lookup::Missing | Lookup::Unbound(_) | Lookup::Pending | Lookup::Reported => None,
+        }
     }
 
     /// A literal of a variant: the braces are a literal of its payload, and
@@ -219,8 +276,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         expr: ExprId,
         enum_ty: TyId,
         (name, payload): Variant,
-        fields: cyallo_hir::hir::List<cyallo_hir::hir::FieldInit>,
-        rest: Option<cyallo_hir::hir::LiteralRest>,
+        fields: List<FieldInit>,
+        rest: Option<LiteralRest>,
     ) -> TyId {
         match payload.map(|p| self.shallow(p)) {
             // Nothing fixes the payload yet, so it is a record of what is
@@ -243,7 +300,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     },
                 });
                 // What is written is still checked.
-                self.literal_fields(expr, None, fields, rest, None);
+                self.record_of(expr, fields, rest, None);
             }
         }
         enum_ty
@@ -254,8 +311,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn anon_literal(
         &mut self,
         expr: ExprId,
-        fields: cyallo_hir::hir::List<cyallo_hir::hir::FieldInit>,
-        rest: Option<cyallo_hir::hir::LiteralRest>,
+        fields: List<FieldInit>,
+        rest: Option<LiteralRest>,
         expected: Option<TyId>,
     ) -> TyId {
         let expected = expected.filter(|&ty| self.may_have_fields(ty));
@@ -264,23 +321,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// False if `ty` is known to be something braces can't build.
     fn may_have_fields(&mut self, ty: TyId) -> bool {
-        let ty = self.shallow(ty);
-        self.fields_of(ty).is_some()
-            || match self.kind(ty) {
-                // A literal's variable becomes a number or a string.
-                TyKind::Var(id) => self
-                    .var(id)
-                    .is_none_or(|i| self.vars[i].kind == VarKind::Any),
-                TyKind::Apply { .. } => {
-                    matches!(self.expansion(ty), None | Some(Expansion::Stuck))
-                }
-                TyKind::Unknown
-                | TyKind::Error
-                | TyKind::SelfTy
-                | TyKind::Deferred(..)
-                | TyKind::Const(_) => true,
-                _ => false,
-            }
+        match self.fields(ty) {
+            Lookup::Found(_) | Lookup::Unbound(_) | Lookup::Pending | Lookup::Reported => true,
+            Lookup::Missing => false,
+        }
     }
 
     /// The fields of a literal, checked against the type's: `ty` is the
@@ -290,48 +334,48 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         &mut self,
         expr: ExprId,
         ty: Option<TyId>,
-        fields: cyallo_hir::hir::List<cyallo_hir::hir::FieldInit>,
-        rest: Option<cyallo_hir::hir::LiteralRest>,
+        fields: List<FieldInit>,
+        rest: Option<LiteralRest>,
         expected: Option<TyId>,
     ) -> TyId {
-        let inits = self.b.program.file(self.file).hir.list(fields);
-        let target = ty.or(expected);
-        let declared = target.and_then(|t| self.fields_of(t));
-        let Some(declared) = declared else {
-            // No type to check against.
-            let mut tys = Vec::new();
-            for init in inits {
-                let name = self.field_name(init.name);
-                let value_ty = match init.value {
-                    Some(v) => self.expr(v, None),
-                    None => self.shorthand(init.name),
-                };
-                tys.push(FieldTy {
-                    name,
-                    ty: value_ty,
-                    optional: false,
-                });
-            }
-            if let Some(base) = rest.and_then(|r| r.base) {
-                self.expr(base, target);
-            }
-            return match target {
-                Some(t) => {
-                    self.incomplete = true;
-                    t
-                }
-                None => self.intern(TyKind::Shape {
-                    kind: cyallo_hir::hir::ShapeKind::Record,
-                    fields: tys.into(),
-                    open: false,
-                    given_up: crate::types::GivenUp::NONE,
-                }),
-            };
+        let Some(target) = ty.or(expected) else {
+            return self.record_of(expr, fields, rest, None);
         };
-        let target = target.expect("fields came from a target");
+        let declared = match self.fields(target) {
+            Lookup::Found(declared) => declared,
+            Lookup::Missing => {
+                let shown = self.resolve(target);
+                self.b.errors.push(AirError::CantBuild {
+                    file: self.file,
+                    span: self.span(expr),
+                    ty: self.b.table.display(self.b.program, shown),
+                    why: NoLiteral::NotRecord,
+                });
+                // What is written is still checked.
+                self.record_of(expr, fields, rest, None);
+                return self.reported();
+            }
+            Lookup::Unbound(var) => {
+                // Checked once something fixes the variable.
+                let record = self.record_of(expr, fields, rest, Some(var));
+                let span = self.span(expr);
+                self.wait_as(span, var, var, Wait::Literal { expr, record });
+                return var;
+            }
+            Lookup::Pending => {
+                self.record_of(expr, fields, rest, Some(target));
+                self.incomplete = true;
+                return target;
+            }
+            Lookup::Reported => {
+                self.record_of(expr, fields, rest, Some(target));
+                return target;
+            }
+        };
+        let inits = self.b.program.file(self.file).hir.list(fields);
         let cant_build = self.check_literal(expr, target);
         let mut given = HashSet::default();
-        for init in inits {
+        for (index, init) in inits.iter().enumerate() {
             let name = self.field_name(init.name);
             given.insert(name);
             let want = declared.iter().find(|f| f.name == name).map(|f| f.ty);
@@ -340,20 +384,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.expect(v, want);
                 }
                 (Some(want), None) => {
-                    let found = self.shorthand(init.name);
+                    let found = self.shorthand(expr, index, init.name);
                     self.coerce(found, want, init.span);
                 }
                 (None, value) => {
                     if let Some(v) = value {
                         self.expr(v, None);
                     }
-                    let resolved = self.resolve(target);
-                    self.b.errors.push(AirError::NoField {
-                        file: self.file,
-                        span: init.span,
-                        ty: self.b.table.display(self.b.program, resolved),
-                        name: self.b.program.name(name),
-                    });
+                    self.unknown_field(init.span, target, name);
                 }
             }
         }
@@ -363,22 +401,115 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.expect(base, target);
                 }
             }
-            None => {
-                let missing: Vec<String> = declared
-                    .iter()
-                    .filter(|f| !given.contains(&f.name) && !f.optional)
-                    .map(|f| format!("`{}`", self.b.program.name(f.name)))
-                    .collect();
-                if !missing.is_empty() && !cant_build && !self.is_dynamic(target) {
-                    self.b.errors.push(AirError::MissingFields {
-                        file: self.file,
-                        span: self.span(expr),
-                        names: missing.join(", "),
-                    });
-                }
-            }
+            None if !cant_build => self.missing_fields(expr, target, &declared, &given),
+            None => {}
         }
         target
+    }
+
+    /// The record of what a literal writes, with nothing to check it
+    /// against; `..base`, if any, is checked against `target`.
+    fn record_of(
+        &mut self,
+        expr: ExprId,
+        fields: List<FieldInit>,
+        rest: Option<LiteralRest>,
+        target: Option<TyId>,
+    ) -> TyId {
+        let inits = self.b.program.file(self.file).hir.list(fields);
+        let mut tys = Vec::with_capacity(inits.len());
+        for (index, init) in inits.iter().enumerate() {
+            let name = self.field_name(init.name);
+            let value_ty = match init.value {
+                Some(v) => self.expr(v, None),
+                None => self.shorthand(expr, index, init.name),
+            };
+            tys.push(FieldTy {
+                name,
+                ty: value_ty,
+                optional: false,
+            });
+        }
+        if let Some(base) = rest.and_then(|r| r.base) {
+            self.expr(base, target);
+        }
+        self.intern(TyKind::Shape {
+            kind: ShapeKind::Record,
+            fields: tys.into(),
+            open: false,
+            given_up: crate::types::GivenUp::NONE,
+        })
+    }
+
+    /// Checks `.{ .. }`, whose fields were typed as `record` while its type
+    /// waited for a variable, against `target`, now bound.
+    pub(super) fn literal_against(&mut self, expr: ExprId, record: TyId, target: TyId) {
+        let span = self.span(expr);
+        let declared = match self.fields(target) {
+            Lookup::Found(declared) => declared,
+            // A record where something else is expected.
+            Lookup::Missing => {
+                self.coerce(record, target, span);
+                return;
+            }
+            Lookup::Unbound(_) | Lookup::Pending | Lookup::Reported => return,
+        };
+        let TyKind::Shape { fields: written, .. } = self.kind(record) else {
+            return;
+        };
+        let (fields, rest) = match self.b.program.file(self.file).hir.expr(expr).kind {
+            ExprKind::AnonLiteral { fields, rest } => (fields, rest),
+            _ => return,
+        };
+        let inits = self.b.program.file(self.file).hir.list(fields);
+        let cant_build = self.check_literal(expr, target);
+        let mut given = HashSet::default();
+        for (init, field) in inits.iter().zip(written.iter()) {
+            given.insert(field.name);
+            match declared.iter().find(|f| f.name == field.name) {
+                Some(want) => self.coerce(field.ty, want.ty, init.span),
+                None => self.unknown_field(init.span, target, field.name),
+            }
+        }
+        if rest.is_none() && !cant_build {
+            self.missing_fields(expr, target, &declared, &given);
+        }
+    }
+
+    /// Reports a literal's field `name` that `target` doesn't have.
+    fn unknown_field(&mut self, span: cyallo_lexer::Span, target: TyId, name: Symbol) {
+        let resolved = self.resolve(target);
+        self.b.errors.push(AirError::NoField {
+            file: self.file,
+            span,
+            ty: self.b.table.display(self.b.program, resolved),
+            name: self.b.program.name(name),
+        });
+    }
+
+    /// Reports the fields of `target` a literal without `..` leaves out.
+    fn missing_fields(
+        &mut self,
+        expr: ExprId,
+        target: TyId,
+        declared: &[FieldTy],
+        given: &HashSet<Symbol>,
+    ) {
+        if self.is_dynamic(target) {
+            return;
+        }
+        let missing: Vec<String> = declared
+            .iter()
+            .filter(|f| !given.contains(&f.name) && !f.optional)
+            .map(|f| format!("`{}`", self.b.program.name(f.name)))
+            .collect();
+        if !missing.is_empty() {
+            self.b.errors.push(AirError::MissingFields {
+                file: self.file,
+                span: self.span(expr),
+                names: missing.join(", "),
+            });
+        }
     }
 
     pub(super) fn field_name(&self, name: FieldName) -> Symbol {
@@ -388,25 +519,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
-    /// The value of a shorthand field `x`, the variable of that name.
-    pub(super) fn shorthand(&mut self, name: FieldName) -> TyId {
-        let FieldName::Ident(ident) = name else {
-            return self.unknown();
-        };
-        // The resolver records a shorthand by the literal and its position;
-        // the variable's binding is found by name among the locals here.
-        let hir = &self.b.program.file(self.file).hir;
-        let found = self
-            .locals
-            .iter()
-            .find(|(pat, _)| {
-                matches!(hir.pat(**pat).kind, PatKind::Binding { name: BindingName::Ident(n), .. }
-                    if n.name == ident.name)
-            })
-            .map(|(_, &ty)| ty);
-        match found {
-            Some(ty) => ty,
-            None => self.unknown(),
+    /// The value of the shorthand field at `index` of the literal `expr`:
+    /// what its name resolves to.
+    pub(super) fn shorthand(&mut self, expr: ExprId, index: usize, name: FieldName) -> TyId {
+        let key = (self.file, expr, crate::program::to_index(index));
+        match (name, self.b.resolution.shorthands.get(&key).copied()) {
+            (FieldName::Ident(_), Some(res)) => self.res(None, res, None),
+            // A name that resolves to nothing is reported by resolution;
+            // a generated field always has a value.
+            (FieldName::Ident(_) | FieldName::Lang(_), None)
+            | (FieldName::Lang(_), Some(_)) => self.reported(),
         }
     }
 }

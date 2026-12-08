@@ -696,6 +696,25 @@ pub enum AirError {
         /// The type.
         ty: String,
     },
+    /// An operation on a value whose type nothing fixed by the end of the
+    /// body, as Rust's E0282.
+    TypeNeeded {
+        /// The file.
+        file: FileId,
+        /// The operation.
+        span: Span,
+    },
+    /// A path naming a variant its enum doesn't have.
+    NoVariant {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+        /// The enum.
+        ty: String,
+        /// The name.
+        name: String,
+    },
     /// An `as` cast between types it doesn't convert.
     BadCast {
         /// The file.
