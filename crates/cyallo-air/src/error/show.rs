@@ -30,6 +30,7 @@ impl AirError {
             | Self::PrivateInPublic { file, span }
             | Self::CapitalBinding { file, span }
             | Self::InlineNonExhaustive { file, span }
+            | Self::InlineImpl { file, span }
             | Self::NotAType { file, span }
             | Self::ShadowedPrimitive { file, span, .. }
             | Self::ArgumentsOnType { file, span }
@@ -476,6 +477,9 @@ impl fmt::Display for AirError {
             ),
             Self::InlineNonExhaustive { .. } => f.write_str(
                 "no other component can name a record written inline, so it can't be marked `_` to grow later; name the record with a `const`",
+            ),
+            Self::InlineImpl { .. } => f.write_str(
+                "a record or enum written here is a type of its own that nothing else can name, so this `impl` could never be used; name the type with a `const` and implement that",
             ),
             Self::CapitalBinding { .. } => f.write_str(
                 "no `const` of this name is in scope, so this is a new binding, which matches anything; a binding is named in lower case",

@@ -1221,6 +1221,31 @@ fn only_named_records_hide_fields() {
     );
 }
 
+/// An `impl` goes on a named type: a record or enum written in its header
+/// is a type of its own that nothing else can name (Q46.3).
+#[test]
+fn an_impl_goes_on_a_named_type() {
+    let (program, _, analysis) = check(&[(
+        "main.ya",
+        "const Show = trait { fn show(&self) -> i32; };
+         const Point = record { x: i32 };
+         impl Show for Point { fn show(&self) -> i32 { self.x } }
+         impl Show for record { x: i32 } { fn show(&self) -> i32 { self.x } }
+         impl enum { A, B } { fn a() -> i32 { 1 } }
+         proc main() {}",
+    )]);
+    let inline = "a record or enum written here is a type of its own that nothing else \
+                  can name, so this `impl` could never be used; name the type with a `const` \
+                  and implement that";
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("main.ya `record {{ x: i32 }}`: {inline}"),
+            format!("main.ya `enum {{ A, B }}`: {inline}"),
+        ]
+    );
+}
+
 /// A `pub` interface that names an item other components can't name is
 /// a warning (Q30.7). A `priv` field isn't part of the interface.
 #[test]

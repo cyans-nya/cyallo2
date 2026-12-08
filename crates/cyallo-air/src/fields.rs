@@ -9,7 +9,7 @@
 use std::collections::HashSet;
 
 use cyallo_hir::Hir;
-use cyallo_hir::hir::{ExprKind, ItemKind, TypeKind, Visibility};
+use cyallo_hir::hir::{ExprKind, ItemKind, ShapeKind, TypeKind, Visibility};
 
 use crate::error::AirError;
 use crate::program::{FileId, Program, to_index};
@@ -47,6 +47,24 @@ pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
                         span: field.span,
                     }]);
                 }
+            }
+        }
+        for item in hir.items() {
+            let ItemKind::Impl { self_ty, .. } = item.kind else {
+                continue;
+            };
+            let ty = hir.ty(self_ty);
+            if matches!(
+                ty.kind,
+                TypeKind::Shape {
+                    kind: ShapeKind::Record,
+                    ..
+                } | TypeKind::Enum { .. }
+            ) {
+                errors.extend([AirError::InlineImpl {
+                    file,
+                    span: ty.span,
+                }]);
             }
         }
     }

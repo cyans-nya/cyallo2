@@ -901,6 +901,15 @@ pub enum AirError {
         /// The record.
         span: Span,
     },
+    /// An `impl` for a record or enum written in its header: a type of its
+    /// own that nothing else can name, so the `impl` could never be used
+    /// ("Type identity").
+    InlineImpl {
+        /// The file.
+        file: FileId,
+        /// The record or enum.
+        span: Span,
+    },
     /// A warning: a new binding whose name starts with an upper-case
     /// letter, probably a `const` that isn't in scope (Q24, AIR 3).
     CapitalBinding {
