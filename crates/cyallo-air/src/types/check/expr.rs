@@ -143,12 +143,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::Binary { first, rest } => self.binary(first, rest, expected),
             ExprKind::Assign { op, place, value } => {
-                self.writing_field = matches!(
-                    self.b.program.file(self.file).hir.expr(place).kind,
-                    ExprKind::Field { .. }
-                );
+                let mark = self.targets.len();
+                self.gather_targets(place, op == cyallo_hir::hir::AssignOp::Assign);
                 let target = self.expr(place, None);
-                self.check_frozen_write(place);
+                self.check_targets(mark);
                 if op == cyallo_hir::hir::AssignOp::Assign {
                     self.expect(value, target);
                 } else {
@@ -197,8 +195,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Delete(place) => self.delete(expr, place),
             ExprKind::Instantiate { .. } | ExprKind::Specialize { .. } => self.unknown(),
             ExprKind::Field { base, name } => {
-                // Taken first, so a field read in `base` isn't a write.
-                let writing = std::mem::take(&mut self.writing_field);
+                let writing = self.targets.contains(&expr);
                 let base_ty = self.expr(base, None);
                 self.note_through(expr, base_ty, None);
                 self.field(expr, base_ty, name.name, writing)

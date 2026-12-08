@@ -508,3 +508,16 @@ fn a_record_is_a_const_argument() {
                   }";
     assert_eq!(returned(source), value("27"));
 }
+
+#[test]
+fn assignment_destructures_nested_tuples() {
+    let source = "proc main() -> i64 {
+                      let mut a = 1;
+                      let mut b = 2;
+                      let mut c = 3;
+                      ((a, b), c) = ((c, a), b);
+                      (_, c) = (0, c * 4);
+                      a * 100 + b * 10 + c
+                  }";
+    assert_eq!(returned(source), value("318"));
+}

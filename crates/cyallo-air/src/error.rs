@@ -409,6 +409,15 @@ pub enum AirError {
         /// The named record.
         ty: String,
     },
+    /// An assignment to something that can't keep the value.
+    Unassignable {
+        /// The file.
+        file: FileId,
+        /// What is assigned to.
+        span: Span,
+        /// Why it can't be.
+        why: Unassignable,
+    },
     /// A write into a `frozen gc` object (Q34.2).
     FrozenWrite {
         /// The file.
@@ -940,4 +949,13 @@ impl fmt::Display for ArgKind {
             Self::Lifetime => "a lifetime",
         })
     }
+}
+
+/// Why an expression can't be assigned to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unassignable {
+    /// It isn't a place: a value, such as a call's, or an item's name.
+    NotAPlace,
+    /// It is part of a temporary value, dropped with whatever is written.
+    Temporary,
 }

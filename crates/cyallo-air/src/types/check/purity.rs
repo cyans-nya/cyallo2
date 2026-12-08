@@ -400,7 +400,7 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The type checking gave `expr`, if it has been checked.
-    fn recorded_type(&self, expr: ExprId) -> Option<TyId> {
+    pub(super) fn recorded_type(&self, expr: ExprId) -> Option<TyId> {
         self.exprs
             .iter()
             .rev()

@@ -43,6 +43,7 @@ use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
 
+mod assign;
 mod body;
 mod call;
 mod expr;
@@ -318,9 +319,9 @@ struct Checker<'c, 'b, 'a> {
     scope: Option<Vec<DefId>>,
     /// The traits that gave the last method looked up, when more than one.
     ambiguous: Vec<DefId>,
-    /// Set while the field an assignment writes is checked: writing an
-    /// optional field takes a `T`, where reading it gives an `Option(T)`.
-    writing_field: bool,
+    /// What the assignments being typed write to, innermost last: a
+    /// field among them is written, not read.
+    targets: Vec<ExprId>,
     /// The bounds of generic routines used, to check once inference is
     /// done.
     bound_checks: Vec<BoundCheck>,
@@ -412,6 +413,7 @@ pub(in crate::types) struct Buffers {
     arg_types: Vec<TyId>,
     inits: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
+    targets: Vec<ExprId>,
 }
 
 impl Buffers {
@@ -435,6 +437,7 @@ impl Buffers {
         self.arg_types.clear();
         self.inits.clear();
         self.pending_sites.clear();
+        self.targets.clear();
     }
 }
 
@@ -459,6 +462,7 @@ impl Drop for Checker<'_, '_, '_> {
             arg_types: std::mem::take(&mut self.arg_types),
             inits: std::mem::take(&mut self.inits),
             pending_sites: std::mem::take(&mut self.pending_sites),
+            targets: std::mem::take(&mut self.targets),
         };
         buffers.clear();
         self.b.checker_buffers = buffers;
@@ -497,7 +501,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             view_notes: buffers.view_notes,
             scope: None,
             ambiguous: buffers.ambiguous,
-            writing_field: false,
+            targets: buffers.targets,
             bound_checks: buffers.bound_checks,
             pure: None,
             param_pats: buffers.param_pats,

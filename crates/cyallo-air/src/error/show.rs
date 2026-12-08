@@ -1,6 +1,6 @@
 //! How each [`AirError`] is located and written.
 
-use super::{AirError, FileId, LoopKind, Span, fmt};
+use super::{AirError, FileId, LoopKind, Span, Unassignable, fmt};
 
 impl AirError {
     /// Whether this is a warning: something worth fixing that doesn't stop
@@ -55,6 +55,7 @@ impl AirError {
             | Self::Impure { file, span, .. }
             | Self::UnsafeCall { file, span }
             | Self::FrozenWrite { file, span, .. }
+            | Self::Unassignable { file, span, .. }
             | Self::HiddenConversion { file, span, .. }
             | Self::EvalMemory { file, span }
             | Self::DeleteNeedsMut { file, span, .. }
@@ -242,6 +243,18 @@ impl fmt::Display for AirError {
             Self::HiddenConversion { field, ty, .. } => write!(
                 f,
                 "`{ty}` and a structural record convert only where every field is visible, and `{field}` is hidden here"
+            ),
+            Self::Unassignable {
+                why: Unassignable::NotAPlace,
+                ..
+            } => f.write_str(
+                "this can't be assigned to: only a variable, a field, an element or `*pointer` can",
+            ),
+            Self::Unassignable {
+                why: Unassignable::Temporary,
+                ..
+            } => f.write_str(
+                "this writes into a temporary value, which is then dropped: bind it with `let mut` first",
             ),
             Self::FrozenWrite { ty, .. } => write!(
                 f,

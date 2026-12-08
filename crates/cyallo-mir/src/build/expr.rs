@@ -546,36 +546,21 @@ impl<'a> Builder<'a, '_> {
         (op, place, value): (AssignOp, ExprId, ExprId),
         span: Span,
     ) {
-        let target = *self.cx.hir.expr(place);
         if op == AssignOp::Assign {
-            match target.kind {
-                ExprKind::Underscore => {
-                    let temp = self.temp(self.cx.ty(value), span);
-                    self.into(Place::local(temp), value);
-                    return;
-                }
-                ExprKind::Tuple(items) => {
-                    // `(a, b) = (b, a)`: the value first, then each part.
-                    let ty = self.cx.ty(value);
-                    let temp = self.temp(ty, span);
-                    self.into(Place::local(temp), value);
-                    for (i, &item) in self.list(items).iter().enumerate() {
-                        let part = Place::local(temp).project(Projection::TupleField(i as u32));
-                        let part_ty = self.place_ty(&part);
-                        let operand = self.read(part, part_ty);
-                        self.store(item, operand, span);
-                    }
-                    return;
-                }
-                _ => {}
+            if self.destructures(place) {
+                // `(a, b) = (b, a)`: the value first, then each part.
+                let temp = self.temp(self.cx.ty(value), span);
+                self.into(Place::local(temp), value);
+                self.destructure(place, Place::local(temp), span);
+            } else {
+                let operand = self.as_operand(value);
+                self.store(place, operand, span);
             }
-            let operand = self.as_operand(value);
-            self.store(place, operand, span);
             return;
         }
         let ty = self.cx.ty(place);
         let binary = binary_of(op);
-        match self.as_place(place) {
+        match self.target_of(place, false) {
             Access::Place(target) if self.cx.types.is_primitive(ty) => {
                 let b = self.as_operand(value);
                 let a = Operand::Copy(target.clone());
@@ -635,7 +620,35 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    /// Stores `value` into the place `expr` names, dropping what was there.
+    /// True if `=` takes the value apart to write `target`'s parts.
+    fn destructures(&self, target: ExprId) -> bool {
+        match self.cx.hir.expr(target).kind {
+            ExprKind::Paren(inner) => self.destructures(inner),
+            ExprKind::Underscore | ExprKind::Tuple(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Writes the parts of the value at `from` into the places the
+    /// destructuring `target` names.
+    fn destructure(&mut self, target: ExprId, from: Place, span: Span) {
+        match self.cx.hir.expr(target).kind {
+            ExprKind::Paren(inner) => self.destructure(inner, from, span),
+            ExprKind::Underscore => {}
+            ExprKind::Tuple(items) => {
+                for (i, &item) in self.list(items).iter().enumerate() {
+                    let part = from.project(Projection::TupleField(i as u32));
+                    self.destructure(item, part, span);
+                }
+            }
+            _ => {
+                let ty = self.place_ty(&from);
+                let operand = self.read(from, ty);
+                self.store(target, operand, span);
+            }
+        }
+    }
+
     /// The variable or argument `operand` reads whole, if it does.
     fn variable(&self, operand: &Operand) -> Option<LocalId> {
         let (Operand::Copy(place) | Operand::Move(place)) = operand else {
@@ -653,8 +666,36 @@ impl<'a> Builder<'a, '_> {
         local
     }
 
+    /// What an assignment to `expr` writes: never a temporary made to
+    /// hold the expression's value, where the write would be lost. AIR
+    /// has reported an `expr` that names no place.
+    fn target_of(&mut self, expr: ExprId, at_once: bool) -> Access {
+        if self.names_place(expr) {
+            self.place_of(expr, at_once)
+        } else {
+            Access::Place(self.error_place(self.cx.hir.expr(expr).span))
+        }
+    }
+
+    /// True if `expr` is written as a place is.
+    fn names_place(&self, expr: ExprId) -> bool {
+        match self.cx.hir.expr(expr).kind {
+            ExprKind::Paren(inner) => self.names_place(inner),
+            ExprKind::Path(_)
+            | ExprKind::Generated(_)
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary {
+                op: UnaryOp::Deref, ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    /// Stores `value` into the place `expr` names, dropping what was there.
     fn store(&mut self, expr: ExprId, value: Operand, span: Span) {
-        match self.place_of(expr, true) {
+        match self.target_of(expr, true) {
             Access::Place(place) => {
                 let ty = self.place_ty(&place);
                 let ty = if ty == TyId::NONE {

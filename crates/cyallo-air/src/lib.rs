@@ -60,7 +60,7 @@ pub mod types;
 
 pub use analyzer::{Analyzer, RequireError, Required};
 pub use cyallo_parser::DEFAULT_MAX_HEIGHT;
-pub use error::AirError;
+pub use error::{AirError, Unassignable};
 pub use lang::{LangItems, LangTarget};
 pub use loader::{DirLoader, Loader, MemoryLoader};
 pub use options::{DEFAULT_STACK_SIZE, Options, ThreadError};

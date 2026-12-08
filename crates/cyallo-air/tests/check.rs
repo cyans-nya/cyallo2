@@ -1237,3 +1237,47 @@ fn a_record_argument_builds_a_type() {
         ]
     );
 }
+
+#[test]
+fn only_a_place_is_assigned_to() {
+    let (program, analysis) = check(
+        "const R = record { x: i64 };
+         const LIMIT: i64 = 1;
+         fn make() -> R { R { x: 1 } }
+         fn f(r: &mut R) -> &mut R { r }
+         proc kept(mut r: R, p: &mut i64, g: gc R) {
+             let mut a: i64 = 0;
+             let mut b: [2]i64 = [0, 1];
+             (a) = 1;
+             r.x = 2;
+             b[0] = 3;
+             *p = 4;
+             g.x = 5;
+             f(&mut r).x = 6;
+             (a, (b[1], _)) = (7, (8, 9));
+             _ = make();
+         }
+         proc lost() {
+             let mut a: i64 = 0;
+             make() = make();
+             LIMIT += 1;
+             (a, a + 1) = (1, 2);
+             make().x = 3;
+             R { x: 1 }.x = 4;
+         }",
+    );
+    let not_a_place = "this can't be assigned to: only a variable, a field, an element or \
+                       `*pointer` can";
+    let temporary = "this writes into a temporary value, which is then dropped: bind it with \
+                     `let mut` first";
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`make()`: {not_a_place}"),
+            format!("`LIMIT`: {not_a_place}"),
+            format!("`a + 1`: {not_a_place}"),
+            format!("`make().x`: {temporary}"),
+            format!("`R {{ x: 1 }}.x`: {temporary}"),
+        ]
+    );
+}
