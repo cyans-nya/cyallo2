@@ -15,6 +15,7 @@
 //! itself.
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::sync::Arc;
 
 use cyallo_hir::hir::{
     ConstArg, ExprKind, GenericParamKind, ItemKind, List, ParamKind, PointerKind, RoutineKind,
@@ -189,7 +190,11 @@ pub struct FieldTy {
     pub optional: bool,
 }
 
-/// What a type is.
+/// An enum's variant: its name, and its payload's type if it has one.
+pub type Variant = (Symbol, Option<TyId>);
+
+/// What a type is. Its lists are shared, so a copy of a kind costs no
+/// allocation.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum TyKind {
     /// A type that was already reported, or that no name resolves.
@@ -197,7 +202,7 @@ pub enum TyKind {
     /// A built-in type, such as `i32`, `utf8` or `type`.
     Prim(Prim),
     /// `()`, `(T,)` or `(A, B)`.
-    Tuple(Vec<TyId>),
+    Tuple(Arc<[TyId]>),
     /// `[N]T`.
     Array {
         /// The element type.
@@ -231,7 +236,7 @@ pub enum TyKind {
         /// The type-building routine.
         def: DefId,
         /// Its arguments.
-        args: Vec<TyArg>,
+        args: Arc<[TyArg]>,
     },
     /// The type a `const` gives, which only evaluation can tell.
     Const(DefId),
@@ -259,27 +264,27 @@ pub enum TyKind {
         /// The trait.
         base: TyId,
         /// Each associated `const` and its value.
-        constraints: Vec<(Symbol, TyId)>,
+        constraints: Arc<[(Symbol, TyId)]>,
     },
     /// A record, object or view written inline: structural.
     Shape {
         /// Which kind.
         kind: ShapeKind,
         /// Its fields, in order.
-        fields: Vec<FieldTy>,
+        fields: Arc<[FieldTy]>,
         /// `..` at the end of a `dynamic` view.
         open: bool,
         /// The markers its header gives up: `record: !Plain { .. }`.
         given_up: GivenUp,
     },
     /// An enum written inline, and the markers its header gives up.
-    Enum(Vec<(Symbol, Option<TyId>)>, GivenUp),
+    Enum(Arc<[Variant]>, GivenUp),
     /// A trait or world written inline rather than as a `const`'s value.
     Inline(FileId, TypeId),
     /// `dyn A + B`.
-    Dyn(Vec<TyId>),
+    Dyn(Arc<[TyId]>),
     /// `A + B`, where a bound goes.
-    Bounds(Vec<TyId>),
+    Bounds(Arc<[TyId]>),
     /// `?Sized`, where a bound goes: the parameter may be unsized (Q41.3).
     Maybe(TyId),
     /// An inference variable, while a body is checked (stage 3).
@@ -294,7 +299,7 @@ pub enum TyKind {
         /// Which kind.
         kind: RoutineKind,
         /// The parameter types.
-        params: Vec<TyId>,
+        params: Arc<[TyId]>,
         /// The return type; `()` when none is written.
         ret: TyId,
     },
@@ -1066,7 +1071,7 @@ pub fn build<'a>(
         },
     };
     builder.table.intern(TyKind::Error);
-    builder.unit_id = builder.table.intern(TyKind::Tuple(Vec::new()));
+    builder.unit_id = builder.table.intern(TyKind::Tuple(Arc::from([])));
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(to_index(index));
         // A type is built after the types inside it, so going backwards
@@ -1217,7 +1222,7 @@ impl<'a> Builder<'a> {
     }
 
     fn unit(&mut self) -> TyId {
-        self.table.intern(TyKind::Tuple(Vec::new()))
+        self.table.intern(TyKind::Tuple(Arc::from([])))
     }
 
     fn error(&mut self) -> TyId {
@@ -1264,7 +1269,7 @@ impl<'a> Builder<'a> {
         id
     }
 
-    fn types(&mut self, file: FileId, list: List<TypeId>) -> Vec<TyId> {
+    fn types(&mut self, file: FileId, list: List<TypeId>) -> Arc<[TyId]> {
         let ids = self.hir(file).list(list);
         ids.iter().map(|&t| self.ty(file, t)).collect()
     }
@@ -1322,7 +1327,7 @@ impl<'a> Builder<'a> {
                 let inner = self.ty(file, inner);
                 match self.table.kind(inner).clone() {
                     TyKind::Bounds(bounds) => TyKind::Dyn(bounds),
-                    _ => TyKind::Dyn(vec![inner]),
+                    _ => TyKind::Dyn(Arc::from([inner])),
                 }
             }
             TypeKind::Bounds(list) => TyKind::Bounds(self.types(file, list)),
@@ -1419,7 +1424,10 @@ impl<'a> Builder<'a> {
                 }
                 ItemKind::Routine(_) if self.builds_type(def) => {
                     let args = self.args(file, def, args, span);
-                    return Some(TyKind::Apply { def, args });
+                    return Some(TyKind::Apply {
+                        def,
+                        args: args.into(),
+                    });
                 }
                 _ => return self.not_a_type(file, span),
             },
@@ -1818,7 +1826,7 @@ impl<'a> Builder<'a> {
                 let items = items
                     .iter()
                     .map(|&item| self.expr_type(file, item))
-                    .collect::<Option<Vec<_>>>()?;
+                    .collect::<Option<Arc<[_]>>>()?;
                 Some(self.table.intern(TyKind::Tuple(items)))
             }
             ExprKind::Call { callee, args } => {

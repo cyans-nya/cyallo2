@@ -29,6 +29,7 @@
 use cyallo_hir::hir::{ExprKind, ItemKind, ParamKind, ShapeKind, TypeKind};
 use cyallo_lexer::{Span, Symbol};
 use rustc_hash::FxHashMap as HashMap;
+use std::sync::Arc;
 
 use super::{Builder, FieldTy, GivenUp, NominalKind, Region, TyArg, TyId, TyKind, Written};
 use crate::error::AirError;
@@ -386,7 +387,8 @@ impl Builder<'_> {
             TyKind::Apply { def, args } => TyKind::Apply {
                 def,
                 args: args
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|arg| match arg {
                         TyArg::Ty(t) => TyArg::Ty(self.subst(subst, t)),
                         TyArg::Value(w) => self.subst_arg_value(subst, w),
@@ -397,7 +399,8 @@ impl Builder<'_> {
             TyKind::Constrained { base, constraints } => TyKind::Constrained {
                 base: self.subst(subst, base),
                 constraints: constraints
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|(name, t)| (name, self.subst(subst, t)))
                     .collect(),
             },
@@ -410,17 +413,18 @@ impl Builder<'_> {
                 kind,
                 given_up,
                 fields: fields
-                    .into_iter()
+                    .iter()
                     .map(|f| FieldTy {
                         ty: self.subst(subst, f.ty),
-                        ..f
+                        ..f.clone()
                     })
                     .collect(),
                 open,
             },
             TyKind::Enum(variants, given_up) => TyKind::Enum(
                 variants
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(|(name, payload)| (name, payload.map(|p| self.subst(subst, p))))
                     .collect(),
                 given_up,
@@ -437,7 +441,7 @@ impl Builder<'_> {
         self.table.intern(new)
     }
 
-    fn subst_all(&mut self, subst: &Subst, items: &[TyId]) -> Vec<TyId> {
+    fn subst_all(&mut self, subst: &Subst, items: &[TyId]) -> Arc<[TyId]> {
         items.iter().map(|&t| self.subst(subst, t)).collect()
     }
 

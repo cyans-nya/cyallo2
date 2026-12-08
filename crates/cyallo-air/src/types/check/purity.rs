@@ -517,27 +517,24 @@ impl Checker<'_, '_, '_> {
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Routine { kind, .. } => kind != RoutineKind::Fn,
-            TyKind::Tuple(items) => items.into_iter().any(|t| self.holds_proc(t, depth + 1)),
+            TyKind::Tuple(items) => items.iter().copied().any(|t| self.holds_proc(t, depth + 1)),
             TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.holds_proc(elem, depth + 1),
             TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => {
                 self.holds_proc(inner, depth + 1)
             }
             TyKind::Enum(variants, _) => variants
-                .into_iter()
+                .iter()
+                .cloned()
                 .filter_map(|(_, p)| p)
                 .any(|p| self.holds_proc(p, depth + 1)),
-            TyKind::Shape { fields, .. } => {
-                fields.into_iter().any(|f| self.holds_proc(f.ty, depth + 1))
-            }
+            TyKind::Shape { fields, .. } => fields.iter().any(|f| self.holds_proc(f.ty, depth + 1)),
             TyKind::Named(_) => match self.shape_of(ty) {
-                Some((_, fields, _)) => {
-                    fields.into_iter().any(|f| self.holds_proc(f.ty, depth + 1))
-                }
+                Some((_, fields, _)) => fields.iter().any(|f| self.holds_proc(f.ty, depth + 1)),
                 None => self
                     .variants_of(ty)
                     .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|(_, p)| p)
+                    .iter()
+                    .filter_map(|&(_, p)| p)
                     .any(|p| self.holds_proc(p, depth + 1)),
             },
             TyKind::Apply { args, .. } => match self.expansion(ty) {
@@ -545,7 +542,7 @@ impl Checker<'_, '_, '_> {
                 Some(Expansion::Alias(to)) => self.holds_proc(to, depth + 1),
                 // A native type such as `Vec(proc(i32))` holds what it is
                 // given; so may one not expanded.
-                _ => args.into_iter().any(|a| match a {
+                _ => args.iter().any(|a| match *a {
                     crate::types::TyArg::Ty(t) => self.holds_proc(t, depth + 1),
                     _ => false,
                 }),

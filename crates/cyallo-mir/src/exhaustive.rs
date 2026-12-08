@@ -559,7 +559,7 @@ impl<'a> Checker<'a> {
                 TyKind::Tuple(tys) => {
                     let parts: Vec<String> = fields
                         .iter()
-                        .zip(tys)
+                        .zip(tys.iter())
                         .map(|(f, &t)| self.show(f, t))
                         .collect();
                     if parts.len() == 1 {

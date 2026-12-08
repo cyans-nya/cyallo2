@@ -31,6 +31,7 @@ use cyallo_hir::{ExprId, PatId};
 use cyallo_lexer::{Span, Symbol};
 use dashu_int::IBig;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::sync::Arc;
 
 use super::{
     Builder, ConstClass, Expansion, FieldTy, LitTy, ParamSig, Region, TyArg, TyId, TyKind,
@@ -655,7 +656,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let kind = self.kind(ty);
         let mut go = |c: &mut Self, t: TyId| f(c, t).unwrap_or(t);
         let new = match kind {
-            TyKind::Tuple(items) => TyKind::Tuple(items.into_iter().map(|t| go(self, t)).collect()),
+            TyKind::Tuple(items) => TyKind::Tuple(items.iter().map(|&t| go(self, t)).collect()),
             TyKind::Array { elem, len } => TyKind::Array {
                 elem: go(self, elem),
                 len,
@@ -677,10 +678,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             TyKind::Apply { def, args } => TyKind::Apply {
                 def,
                 args: args
-                    .into_iter()
-                    .map(|a| match a {
+                    .iter()
+                    .map(|a| match *a {
                         TyArg::Ty(t) => TyArg::Ty(go(self, t)),
-                        other => other,
+                        ref other => other.clone(),
                     })
                     .collect(),
             },
@@ -693,24 +694,24 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 kind,
                 given_up,
                 fields: fields
-                    .into_iter()
+                    .iter()
                     .map(|f| FieldTy {
                         ty: go(self, f.ty),
-                        ..f
+                        ..f.clone()
                     })
                     .collect(),
                 open,
             },
             TyKind::Enum(variants, given_up) => TyKind::Enum(
                 variants
-                    .into_iter()
-                    .map(|(n, p)| (n, p.map(|p| go(self, p))))
+                    .iter()
+                    .map(|&(n, p)| (n, p.map(|p| go(self, p))))
                     .collect(),
                 given_up,
             ),
             TyKind::Routine { kind, params, ret } => TyKind::Routine {
                 kind,
-                params: params.into_iter().map(|t| go(self, t)).collect(),
+                params: params.iter().map(|&t| go(self, t)).collect(),
                 ret: go(self, ret),
             },
             _ => return ty,
@@ -758,11 +759,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             (TyKind::Var(x), _) => self.bind(*x, b),
             (_, TyKind::Var(y)) => self.bind(*y, a),
             (TyKind::Tuple(x), TyKind::Tuple(y)) => {
-                x.len() == y.len()
-                    && x.clone()
-                        .iter()
-                        .zip(y.clone())
-                        .all(|(p, q)| self.unify(*p, q))
+                x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| self.unify(*p, *q))
             }
             (TyKind::Array { elem: x, len: n }, TyKind::Array { elem: y, len: m }) => {
                 self.same_length(*n, *m) && self.unify(*x, *y)
@@ -788,7 +785,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 d1 == d2
                     && x.len() == y.len()
                     && x.iter()
-                        .zip(y)
+                        .zip(y.iter())
                         .enumerate()
                         .all(|(i, (p, q))| self.same_type_arg(def, i, p, q))
             }
@@ -806,9 +803,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ) => {
                 k1 == k2
                     && x.len() == y.len()
-                    && x.clone()
-                        .iter()
-                        .zip(y.clone())
+                    && x.iter()
+                        .zip(y.iter())
                         .all(|(p, q)| p.name == q.name && self.unify(p.ty, q.ty))
             }
             // A `fn` and a `proc` are different types; `coerces` lets a `fn`
@@ -827,11 +823,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ) => {
                 k1 == k2
                     && p1.len() == p2.len()
-                    && p1
-                        .clone()
-                        .iter()
-                        .zip(p2.clone())
-                        .all(|(p, q)| self.unify(*p, q))
+                    && p1.iter().zip(p2.iter()).all(|(p, q)| self.unify(*p, *q))
                     && self.unify(*r1, *r2)
             }
             // Types only evaluation or stage 3b can tell apart.
@@ -1082,7 +1074,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 },
             ) if routine_rank(k1) < routine_rank(k2) => {
                 p1.len() == p2.len()
-                    && p1.iter().zip(p2).all(|(p, q)| self.unify(*p, q))
+                    && p1.iter().zip(p2.iter()).all(|(p, q)| self.unify(*p, *q))
                     && self.unify(r1, r2)
             }
             _ => self.unify(f, e),
@@ -1357,7 +1349,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let items = self.list(items);
                 let hints = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
                     Some(TyKind::Tuple(h)) if h.len() == items.len() => h,
-                    _ => Vec::new(),
+                    _ => Arc::from([]),
                 };
                 let tys = items
                     .iter()
@@ -1914,7 +1906,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let (params, ret) = self.instantiate(at, def, &sig);
                 self.intern(TyKind::Routine {
                     kind: sig.kind,
-                    params,
+                    params: params.into(),
                     ret,
                 })
             }
@@ -2069,7 +2061,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Some((_, None)) => enum_ty,
             Some((_, Some(payload))) => self.intern(TyKind::Routine {
                 kind: RoutineKind::Fn,
-                params: vec![payload],
+                params: Arc::from([payload]),
                 ret: enum_ty,
             }),
             None => self.unknown(),
@@ -2099,7 +2091,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// The variants of an enum type, with its arguments put in.
-    fn variants_of(&mut self, ty: TyId) -> Option<Vec<(Symbol, Option<TyId>)>> {
+    fn variants_of(&mut self, ty: TyId) -> Option<Arc<[crate::types::Variant]>> {
         let ty = self.shallow(ty);
         let body = match self.kind(ty) {
             TyKind::Enum(..) => ty,
@@ -2118,7 +2110,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// The fields of a record, object or view type, with its arguments put
     /// in.
-    fn fields_of(&mut self, ty: TyId) -> Option<Vec<FieldTy>> {
+    fn fields_of(&mut self, ty: TyId) -> Option<Arc<[FieldTy]>> {
         let ty = self.shallow(ty);
         let body = match self.kind(ty) {
             TyKind::Shape { .. } => ty,
@@ -2310,7 +2302,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 None => self.intern(TyKind::Shape {
                     kind: cyallo_hir::hir::ShapeKind::Record,
-                    fields: tys,
+                    fields: tys.into(),
                     open: false,
                     given_up: crate::types::GivenUp::NONE,
                 }),
@@ -2686,7 +2678,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.cx.lang.decls.get("Option") {
             Some(&def) => self.intern(TyKind::Apply {
                 def,
-                args: vec![TyArg::Ty(inner)],
+                args: Arc::from([TyArg::Ty(inner)]),
             }),
             None => self.unknown(),
         }
@@ -3209,7 +3201,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 None => base,
                 Some(p) => self.intern(TyKind::Routine {
                     kind: RoutineKind::Fn,
-                    params: vec![p],
+                    params: Arc::from([p]),
                     ret: base,
                 }),
             };
@@ -3369,7 +3361,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Some(TyKind::Routine {
                 params: hp, ret, ..
             }) if hp.len() == params.len() => (hp, Some(ret)),
-            _ => (Vec::new(), None),
+            _ => (Arc::from([]), None),
         };
         let mut tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
@@ -3412,7 +3404,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         };
         self.intern(TyKind::Routine {
             kind,
-            params: tys,
+            params: tys.into(),
             ret,
         })
     }
@@ -3513,7 +3505,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     TyKind::Var(_) if !has_rest(self, items) => {
                         let tys: Vec<TyId> =
                             items.iter().map(|_| self.fresh(VarKind::Any)).collect();
-                        let tuple = self.intern(TyKind::Tuple(tys.clone()));
+                        let tuple = self.intern(TyKind::Tuple(tys.as_slice().into()));
                         self.unify(t, tuple);
                         for (&p, ty) in items.iter().zip(tys) {
                             self.pattern(p, ty);
@@ -3537,7 +3529,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         let t = self.shallow(payload);
                         let tys = match self.kind(t) {
                             TyKind::Tuple(tys) if tys.len() == many.len() => tys,
-                            _ => Vec::new(),
+                            _ => Arc::from([]),
                         };
                         for (i, &p) in many.iter().enumerate() {
                             let ty = match tys.get(i) {

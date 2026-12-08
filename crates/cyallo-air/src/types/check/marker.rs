@@ -111,7 +111,7 @@ impl Checker<'_, '_, '_> {
                 M::Copy => !p.is_text(),
                 _ => true,
             },
-            TyKind::Tuple(items) => items.into_iter().all(|t| self.has_marker(t, m)),
+            TyKind::Tuple(items) => items.iter().copied().all(|t| self.has_marker(t, m)),
             TyKind::Array { elem, .. } => self.has_marker(elem, m),
             TyKind::Slice(elem) => !matches!(m, M::Copy | M::Sized) && self.has_marker(elem, m),
             // A reference or pointer is sized whatever it points to: a
@@ -149,12 +149,13 @@ impl Checker<'_, '_, '_> {
                 false
             }
             TyKind::Shape { kind, fields, .. } => match kind {
-                ShapeKind::Record => fields.into_iter().all(|f| self.has_marker(f.ty, m)),
+                ShapeKind::Record => fields.iter().all(|f| self.has_marker(f.ty, m)),
                 // An object may gain properties, so it lives behind `gc`.
                 ShapeKind::Object | ShapeKind::Dynamic => m == M::Owned,
             },
             TyKind::Enum(variants, _) => variants
-                .into_iter()
+                .iter()
+                .cloned()
                 .filter_map(|(_, p)| p)
                 .all(|p| self.has_marker(p, m)),
             TyKind::Named(def) | TyKind::Apply { def, .. } => self.named_marker(ty, def, m),
@@ -172,7 +173,7 @@ impl Checker<'_, '_, '_> {
                 bounds.into_iter().any(|b| self.bound_gives(b, m))
             }
             TyKind::Dyn(_) if m == M::Sized => false,
-            TyKind::Dyn(bounds) => bounds.into_iter().any(|b| self.bound_gives(b, m)),
+            TyKind::Dyn(bounds) => bounds.iter().copied().any(|b| self.bound_gives(b, m)),
             _ => true,
         }
     }
@@ -243,7 +244,7 @@ impl Checker<'_, '_, '_> {
     fn lifts(&mut self, bound: TyId, m: Marker) -> bool {
         match self.kind(bound) {
             TyKind::Maybe(inner) => self.is_marker_trait(inner, m),
-            TyKind::Bounds(list) => list.into_iter().any(|b| self.lifts(b, m)),
+            TyKind::Bounds(list) => list.iter().copied().any(|b| self.lifts(b, m)),
             _ => false,
         }
     }

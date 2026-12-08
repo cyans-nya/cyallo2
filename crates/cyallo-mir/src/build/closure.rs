@@ -116,7 +116,7 @@ impl Builder<'_, '_> {
         let ty = self.cx.ty(expr);
         let (param_tys, ret) = match self.cx.types.kind(ty) {
             TyKind::Routine { params, ret, .. } => (params.clone(), *ret),
-            _ => (Vec::new(), self.cx.ty(closure.body)),
+            _ => (std::sync::Arc::from([]), self.cx.ty(closure.body)),
         };
         let span = self.body.span;
         self.new_local(LocalKind::Return, ret, None, span);

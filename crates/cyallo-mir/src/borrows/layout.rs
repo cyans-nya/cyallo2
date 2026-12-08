@@ -393,7 +393,7 @@ impl<'a> Layouts<'a> {
                 self.uses(def, lifetimes, *inner, v.then(inner_v), out);
             }
             TyKind::Tuple(items) => {
-                for &t in items {
+                for &t in items.iter() {
                     self.uses(def, lifetimes, t, v, out);
                 }
             }
@@ -420,7 +420,7 @@ impl<'a> Layouts<'a> {
                 }
             }
             TyKind::Routine { params, ret, .. } => {
-                for &p in params {
+                for &p in params.iter() {
                     self.uses(def, lifetimes, p, v.then(Variance::Contra), out);
                 }
                 self.uses(def, lifetimes, *ret, v, out);
@@ -431,12 +431,12 @@ impl<'a> Layouts<'a> {
                 } else {
                     Variance::Inv
                 };
-                for f in fields {
+                for f in fields.iter() {
                     self.uses(def, lifetimes, f.ty, fv, out);
                 }
             }
             TyKind::Enum(variants, _) => {
-                for &(_, payload) in variants {
+                for &(_, payload) in variants.iter() {
                     if let Some(p) = payload {
                         self.uses(def, lifetimes, p, v, out);
                     }

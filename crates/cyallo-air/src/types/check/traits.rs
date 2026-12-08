@@ -634,7 +634,8 @@ impl Checker<'_, '_, '_> {
     pub(super) fn bound_traits(&mut self, bound: TyId) -> Vec<TyId> {
         match self.kind(bound) {
             TyKind::Bounds(list) => list
-                .into_iter()
+                .iter()
+                .cloned()
                 .flat_map(|b| self.bound_traits(b))
                 .collect(),
             TyKind::Constrained { base, .. } => vec![base],
@@ -925,8 +926,8 @@ impl Checker<'_, '_, '_> {
     fn bind_trait_args(&mut self, written: TyId, trait_def: DefId, inst: &mut Inst) {
         let written = self.inst(written, inst);
         if let TyKind::Apply { args, .. } = self.kind(written) {
-            for (i, arg) in args.into_iter().enumerate() {
-                if let TyArg::Ty(t) = arg {
+            for (i, arg) in args.iter().enumerate() {
+                if let TyArg::Ty(t) = *arg {
                     inst.const_params
                         .insert((trait_def, crate::program::to_index(i)), t);
                 }

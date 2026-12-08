@@ -12,6 +12,7 @@ use crate::error::AirError;
 use crate::prim::Prim;
 use crate::res::Res;
 use crate::types::{PointerKind, TyArg, TyId, TyKind, Written};
+use std::sync::Arc;
 
 impl Checker<'_, '_, '_> {
     /// `target::[elements]` or `target::[value; count]`.
@@ -128,7 +129,10 @@ impl Checker<'_, '_, '_> {
             }
             args.push(TyArg::Ty(self.fresh(super::VarKind::Any)));
         }
-        Some(self.intern(TyKind::Apply { def, args }))
+        Some(self.intern(TyKind::Apply {
+            def,
+            args: args.into(),
+        }))
     }
 
     /// The associated `const` `member` of `ty`'s `impl` of the lang trait
@@ -193,7 +197,7 @@ impl Checker<'_, '_, '_> {
         let fixed = self.intern(TyKind::Named(fixed));
         self.intern(TyKind::Apply {
             def: result,
-            args: vec![TyArg::Ty(removed_or_none), TyArg::Ty(fixed)],
+            args: Arc::from([TyArg::Ty(removed_or_none), TyArg::Ty(fixed)]),
         })
     }
 
@@ -277,7 +281,7 @@ impl Checker<'_, '_, '_> {
     pub(super) fn shape_of(
         &mut self,
         ty: TyId,
-    ) -> Option<(ShapeKind, Vec<crate::types::FieldTy>, bool)> {
+    ) -> Option<(ShapeKind, Arc<[crate::types::FieldTy]>, bool)> {
         let ty = self.shallow(ty);
         let body = match self.kind(ty) {
             TyKind::Named(def) => self.named_body(def)?,

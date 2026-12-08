@@ -237,14 +237,18 @@ impl Checker<'_, '_, '_> {
     pub(super) fn visible_fields(
         &mut self,
         ty: TyId,
-        fields: Vec<crate::types::FieldTy>,
-    ) -> Vec<crate::types::FieldTy> {
+        fields: std::sync::Arc<[crate::types::FieldTy]>,
+    ) -> std::sync::Arc<[crate::types::FieldTy]> {
         let Some(origin) = self.origin(ty) else {
             return fields;
         };
+        if !fields.iter().any(|f| self.hidden(&origin, f.name)) {
+            return fields;
+        }
         fields
-            .into_iter()
+            .iter()
             .filter(|f| !self.hidden(&origin, f.name))
+            .cloned()
             .collect()
     }
 }

@@ -79,7 +79,7 @@ impl Checker<'_, '_, '_> {
         if mine.len() != theirs.len() {
             return Some(false);
         }
-        for field in &mine {
+        for field in mine.iter() {
             let Some(match_) = theirs.iter().find(|t| t.name == field.name) else {
                 return Some(false);
             };
@@ -88,7 +88,7 @@ impl Checker<'_, '_, '_> {
             }
         }
         let origin = self.origin(nominal)?;
-        for field in &mine {
+        for field in mine.iter() {
             if self.hidden(&origin, field.name) {
                 self.view_notes = vec![ViewNote::Hidden {
                     field: field.name,
@@ -122,7 +122,7 @@ impl Checker<'_, '_, '_> {
         if kind != ShapeKind::Dynamic && !self.has_marker(f, super::marker::Marker::Owned) {
             notes.push(ViewNote::Borrows { source: f });
         }
-        for want in &view_fields {
+        for want in view_fields.iter() {
             let have = fields.iter().find(|f| f.name == want.name).cloned();
             match have {
                 None if want.optional => {

@@ -74,7 +74,7 @@ impl Checker<'_, '_, '_> {
         let mut chosen = Vec::new();
         let mut ok = true;
         let mut traits = Vec::new();
-        for b in bounds {
+        for &b in bounds.iter() {
             for t in self.bound_traits(b) {
                 if !traits.contains(&t) {
                     traits.push(t);
@@ -177,7 +177,7 @@ impl Checker<'_, '_, '_> {
             return;
         }
         let shown = self.b.table.display(self.b.program, inner);
-        for b in bounds {
+        for &b in bounds.iter() {
             for trait_ty in self.bound_traits(b) {
                 if !self.implements(inner, trait_ty, 0) {
                     self.b.errors.push(AirError::DowncastNever {
