@@ -1,5 +1,16 @@
 Before writing code, read [docs/code_quality_enforcements.md](docs/code_quality_enforcements.md) and follow it. Also read [docs/design_note.md](docs/design_note.md) for the language and its pipeline, and the doc for the area you touch: [syntax](docs/syntax.md) for the parser, [borrow checking](docs/borrow_check.md) for the borrow checker, and [open questions](docs/open_questions.md) before a design decision. [docs/README.md](docs/README.md) lists every doc.
 
+## Debug output: never stderr or stdout
+
+`cyallo check` and `cyallo run` hold the locks on stdout and stderr for the whole command (`src/main.rs`), while the compiler works on another thread. An `eprintln!`, `println!` or `dbg!` added to a compiler crate for debugging blocks forever: the command hangs with no output. Write debug output to a file instead, and remove it when done:
+
+```rust
+use std::io::Write as _;
+if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/path/to/debug.log") {
+    let _ = writeln!(f, "{value:?}");
+}
+```
+
 <!-- gitbutler-agent-setup:start -->
 ## Version control
 
