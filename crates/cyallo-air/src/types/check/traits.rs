@@ -332,10 +332,17 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The type an associated item path starts with: `Point` in
-    /// `Point::new`, `i32` in `i32::MAX`, or `Self`.
+    /// `Point::new`, `i32` in `i32::MAX`, or `Self`. `expr` is the path,
+    /// or a literal of it.
     pub(super) fn path_base(&mut self, expr: ExprId) -> Option<(TyId, Symbol)> {
+        use cyallo_hir::hir::PathRef;
         let hir = &self.b.program.file(self.file).hir;
-        let ExprKind::Path(cyallo_hir::hir::PathRef::Written(path)) = hir.expr(expr).kind else {
+        let (ExprKind::Path(PathRef::Written(path))
+        | ExprKind::TypedLiteral {
+            path: PathRef::Written(path),
+            ..
+        }) = hir.expr(expr).kind
+        else {
             return None;
         };
         let segments = hir.list(path.segments);

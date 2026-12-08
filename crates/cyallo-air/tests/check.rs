@@ -1305,3 +1305,55 @@ fn a_destructuring_target_is_a_record_of_places() {
         ]
     );
 }
+
+#[test]
+fn a_variant_literal_has_the_enum_type() {
+    let (program, analysis) = check(
+        "const Shape = enum { Rect: record { w: i64 }, Dot };
+         const Size = record { w: i64 };
+         const Sized = enum { Of: Size };
+         fn Maybe(const T: type) -> type { enum { Just: record { v: T }, Nope } }
+         impl Shape { fn unit() -> Self { Self::Rect{ w: 1 } } }
+         proc main() {
+             let s = Shape::Rect{ w: 1 };
+             let named = Sized::Of{ w: 2 };
+             let built = Maybe::Just{ v: 3u8 };
+             let around = Some{ x: 4u8 };
+             let base: Size = .{ w: 5 };
+             let from = Shape::Rect{ ..base };
+             let u = Shape::unit();
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("s"), "Shape");
+    assert_eq!(ty("named"), "Sized");
+    assert_eq!(ty("built"), "Maybe(u8)");
+    assert_eq!(ty("around"), "Option(record { x: u8 })");
+    assert_eq!(ty("from"), "Shape");
+}
+
+#[test]
+fn a_variant_literal_checks_its_payload_fields() {
+    let (program, analysis) = check(
+        "const Shape = enum { Rect: record { w: i64 }, Dot, Round: i64 };
+         impl Shape { fn bad() -> Self { Self::Rect{ w: false } } }
+         proc main() {
+             let s: Shape = Shape::Rect{ w: true, zz: 1 };
+             let empty = Shape::Rect{};
+             let dot = Shape::Dot{};
+             let round = Shape::Round{ r: 1 };
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`false`: expected `i64`, found `bool`",
+            "`true`: expected `i64`, found `bool`",
+            "`zz: 1`: `record { w: i64 }` has no field `zz`",
+            "`Shape::Rect{}`: missing fields: `w`",
+            "`Shape::Dot{}`: a literal can't build `Shape` here: its variant `Dot` doesn't hold a record",
+            "`Shape::Round{ r: 1 }`: a literal can't build `Shape` here: its variant `Round` doesn't hold a record",
+        ]
+    );
+}

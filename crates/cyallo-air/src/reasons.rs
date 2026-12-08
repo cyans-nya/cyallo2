@@ -129,9 +129,11 @@ impl fmt::Display for NotDyn {
     }
 }
 
-/// Why a literal can't build a record here (Q30).
+/// Why a literal can't build a type here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum NoLiteral {
+    /// A variant with no payload, or one that isn't a record.
+    NoRecord { variant: String },
     /// It has fields hidden here.
     Hidden { fields: Vec<String> },
     /// Another component's record that may gain fields (`_`).
@@ -141,6 +143,9 @@ pub enum NoLiteral {
 impl fmt::Display for NoLiteral {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::NoRecord { variant } => {
+                write!(f, "its variant `{variant}` doesn't hold a record")
+            }
             Self::Hidden { fields } => {
                 let (noun, verb) = if fields.len() == 1 {
                     ("field", "is")

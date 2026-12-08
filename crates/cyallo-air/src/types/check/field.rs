@@ -5,6 +5,8 @@ use super::{
     FieldTy, HashSet, ItemKind, LangTarget, PatKind, PathRef, PointerKind, Res, Symbol, TyArg,
     TyId, TyKind, VarKind,
 };
+use crate::reasons::NoLiteral;
+use crate::types::Variant;
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// The variants of an enum type, with its arguments put in.
@@ -178,6 +180,89 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             _ => None,
         }
+    }
+
+    /// The enum and variant a typed literal's path names, if it names one:
+    /// `Shape::Rect{ .. }` or `Self::Rect{ .. }`.
+    pub(super) fn literal_variant(
+        &mut self,
+        expr: ExprId,
+        path: PathRef,
+        expected: Option<TyId>,
+    ) -> Option<(TyId, Variant)> {
+        let (def, index) = match path {
+            PathRef::Lang(item) => match self.cx.lang.get(item)? {
+                LangTarget::Variant { def, index } => (def, index),
+                _ => return None,
+            },
+            PathRef::Written(_) => match *self.b.resolution.exprs.get(&(self.file, expr))? {
+                Res::Variant { def, index } => (def, index),
+                // Through the type, as `associated` finds one.
+                Res::Deferred { .. } => {
+                    let (base, name) = self.path_base(expr)?;
+                    let variants = self.variants_of(base)?;
+                    let variant = variants.iter().find(|(n, _)| *n == name)?;
+                    return Some((base, *variant));
+                }
+                _ => return None,
+            },
+        };
+        let enum_ty = self.enum_type(def, expected)?;
+        let variant = *self.variants_of(enum_ty)?.get(index as usize)?;
+        Some((enum_ty, variant))
+    }
+
+    /// A literal of a variant: the braces are a literal of its payload, and
+    /// the value is the enum's.
+    pub(super) fn variant_literal(
+        &mut self,
+        expr: ExprId,
+        enum_ty: TyId,
+        (name, payload): Variant,
+        fields: cyallo_hir::hir::List<cyallo_hir::hir::FieldInit>,
+        rest: Option<cyallo_hir::hir::LiteralRest>,
+    ) -> TyId {
+        match payload.map(|p| self.shallow(p)) {
+            // Nothing fixes the payload yet, so it is a record of what is
+            // written.
+            Some(payload) if rest.is_none() && matches!(self.kind(payload), TyKind::Var(_)) => {
+                let record = self.literal_fields(expr, None, fields, None, None);
+                self.coerce(record, payload, self.span(expr));
+            }
+            Some(payload) if self.may_have_fields(payload) => {
+                self.literal_fields(expr, Some(payload), fields, rest, None);
+            }
+            _ => {
+                let shown = self.resolve(enum_ty);
+                self.b.errors.push(AirError::CantBuild {
+                    file: self.file,
+                    span: self.span(expr),
+                    ty: self.b.table.display(self.b.program, shown),
+                    why: NoLiteral::NoRecord {
+                        variant: self.b.program.name(name),
+                    },
+                });
+                // What is written is still checked.
+                self.literal_fields(expr, None, fields, rest, None);
+            }
+        }
+        enum_ty
+    }
+
+    /// False if `ty` is known to be something braces can't build.
+    fn may_have_fields(&mut self, ty: TyId) -> bool {
+        self.fields_of(ty).is_some()
+            || match self.kind(ty) {
+                TyKind::Var(_)
+                | TyKind::Unknown
+                | TyKind::Error
+                | TyKind::SelfTy
+                | TyKind::Deferred(..)
+                | TyKind::Const(_) => true,
+                // A call that evaluation hasn't unfolded.
+                TyKind::Apply { .. } => self.variants_of(ty).is_none(),
+                _ => false,
+            }
     }
 
     /// The fields of a literal, checked against the type's: `ty` is the

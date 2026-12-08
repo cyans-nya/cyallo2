@@ -124,8 +124,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.literal_fields(expr, None, fields, rest, expected)
             }
             ExprKind::TypedLiteral { path, fields, rest } => {
-                let ty = self.literal_type(expr, path);
-                self.literal_fields(expr, ty, fields, rest, expected)
+                match self.literal_variant(expr, path, expected) {
+                    Some((enum_ty, variant)) => {
+                        self.variant_literal(expr, enum_ty, variant, fields, rest)
+                    }
+                    None => {
+                        let ty = self.literal_type(expr, path);
+                        self.literal_fields(expr, ty, fields, rest, expected)
+                    }
+                }
             }
             ExprKind::Unary { op, operand } => self.unary(expr, op, operand, expected),
             ExprKind::Alloc { kind, value } => {

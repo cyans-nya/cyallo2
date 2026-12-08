@@ -350,13 +350,14 @@ pub enum AirError {
         /// The field.
         name: String,
     },
-    /// A literal of a record it can't build here (Q30.2, Q30.8).
+    /// A literal of a type it can't build here: a record (Q30.2, Q30.8),
+    /// or a variant that holds none.
     CantBuild {
         /// The file.
         file: FileId,
         /// The literal.
         span: Span,
-        /// The record.
+        /// The type.
         ty: String,
         /// Why.
         why: NoLiteral,
