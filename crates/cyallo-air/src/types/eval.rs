@@ -380,9 +380,7 @@ impl Builder<'_> {
                 open,
                 given_up: had.union(given_up),
             },
-            TyKind::Enum(variants, had, site) => {
-                TyKind::Enum(variants, had.union(given_up), site)
-            }
+            TyKind::Enum(variants, had, site) => TyKind::Enum(variants, had.union(given_up), site),
             TyKind::Error => return None,
             _ => {
                 let error = AirError::WithoutNamedType {

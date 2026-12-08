@@ -228,7 +228,11 @@ impl Show<'_> {
                 if *open {
                     out.push_str(if fields.is_empty() { " .." } else { ", .." });
                 }
-                out.push_str(if anonymous && fields.is_empty() { "}" } else { " }" });
+                out.push_str(if anonymous && fields.is_empty() {
+                    "}"
+                } else {
+                    " }"
+                });
             }
             TyKind::Enum(variants, given_up, _) => {
                 out.push_str("enum");

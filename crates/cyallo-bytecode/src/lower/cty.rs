@@ -853,9 +853,11 @@ impl Types<'_> {
                 body: *body,
                 subst: Subst::default(),
             }),
-            Expansion::Alias(to) => Some(CallBody::Names(
-                self.concrete_at(*to, &Subst::default(), depth + 1),
-            )),
+            Expansion::Alias(to) => Some(CallBody::Names(self.concrete_at(
+                *to,
+                &Subst::default(),
+                depth + 1,
+            ))),
             Expansion::Native | Expansion::Stuck => None,
         }
     }
