@@ -303,7 +303,8 @@ fn plural(n: usize, one: &'static str, many: &'static str) -> &'static str {
 }
 
 /// A fix in words, for a report's help line: each edit as
-/// "replace `old` with `new`", or "insert `new`" for an empty range.
+/// "replace `old` with `new`", "insert `new`" for an empty range, or
+/// "remove `old`" for an empty replacement.
 fn describe_fix(source: &[u8], fix: &cyallo_parser::error::Fix) -> String {
     let parts: Vec<String> = fix
         .edits
@@ -315,6 +316,8 @@ fn describe_fix(source: &[u8], fix: &cyallo_parser::error::Fix) -> String {
                 .unwrap_or_default();
             if old.is_empty() {
                 format!("insert `{}`", edit.text)
+            } else if edit.text.is_empty() {
+                format!("remove `{old}`")
             } else {
                 format!("replace `{old}` with `{}`", edit.text)
             }
