@@ -12,9 +12,7 @@ use cyallo_air::{MemoryLoader, Options, analyze, load_with_core};
 /// Module files in the generated program.
 const MODULES: usize = 64;
 
-/// Groups of routines in each module file. Past about 64, checking a
-/// module reports `Shape`'s field types as naming no type (a limit in
-/// checking, not in this benchmark), so it stays under that.
+/// Groups of routines in each module file.
 const GROUPS: usize = 60;
 
 /// Timed runs of each measurement; the best one is reported.
@@ -25,11 +23,12 @@ const MS_PER_SECOND: f64 = 1000.0;
 
 /// One module file: per group, an enum `match`, an insertion sort over an
 /// array, a binary search giving an `Option`, a pipe, and a `proc` that
-/// uses them all; the first group calls the previous module.
+/// uses them all; the first group calls the previous module. No name is
+/// a primitive's: a `proc f64` would hide the type `f64`.
 fn module(index: usize) -> String {
     let mut out = String::new();
     if index > 0 {
-        out.push_str(&format!("use super::m{}::f0 as prev;\n", index - 1));
+        out.push_str(&format!("use super::m{}::run0 as prev;\n", index - 1));
     }
     out.push_str(
         "const Shape = enum { Square: f64, Rect: record { w: f64, h: f64 }, Circle: f64 };\n",
@@ -79,7 +78,7 @@ fn module(index: usize) -> String {
              fn mix{g}(x: usize) -> usize {{\n\
              \x20   x |> $ ^ ($ << 13) |> $ ^ ($ >> 7) |> $ + {g}\n\
              }}\n\
-             pub proc f{g}(seed: usize) -> usize {{\n\
+             pub proc run{g}(seed: usize) -> usize {{\n\
              \x20   let shapes: [3]Shape = [\n\
              \x20       Shape::Square(2.0),\n\
              \x20       Shape::Rect(.{{ w: 3.0, h: 1.5 }}),\n\
@@ -103,7 +102,7 @@ fn program() -> Vec<(String, String)> {
         main.push_str(&format!("mod m{i};\n"));
     }
     main.push_str(&format!(
-        "proc main() {{ let r = m{}::f0(1); debug::println(&r); }}\n",
+        "proc main() {{ let r = m{}::run0(1); debug::println(&r); }}\n",
         MODULES - 1
     ));
     let mut files = vec![("main.ya".to_owned(), main)];
@@ -171,8 +170,8 @@ fn main() {
             );
         }),
     );
-    let lowered =
-        cyallo_bytecode::lower::lower(&program, &analysis, &mir, None).expect("lowering is allowed");
+    let lowered = cyallo_bytecode::lower::lower(&program, &analysis, &mir, None)
+        .expect("lowering is allowed");
     println!(
         "\n{} routines lowered, {} not",
         lowered.routines.len(),
