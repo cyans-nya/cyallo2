@@ -1353,8 +1353,8 @@ fn only_built_in_components_declare_native_routines() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "main.ya `#[cyallo::runtime]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[cyallo::runtime]` routines",
-            "main.ya `#[cyallo::runtime(blocking)]`: only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[cyallo::runtime]` routines",
+            "main.ya `#[cyallo::runtime]`: only built-in components may declare `#[cyallo::runtime]` routines",
+            "main.ya `#[cyallo::runtime(blocking)]`: only built-in components may declare `#[cyallo::runtime]` routines",
         ]
     );
 }

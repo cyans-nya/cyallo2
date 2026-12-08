@@ -1086,7 +1086,7 @@ impl fmt::Display for AirError {
             ),
             Self::Unresolved { .. } => f.write_str("cannot find this name"),
             Self::NativeOutsideBuiltin { .. } => f.write_str(
-                "only the built-in components (`core`, `debug`, `std` and `raw`) may declare `#[cyallo::runtime]` routines",
+                "only built-in components may declare `#[cyallo::runtime]` routines",
             ),
             Self::Private { .. } => f.write_str(
                 "this item is `priv`: it is visible only in its module and the modules inside it",
