@@ -359,14 +359,15 @@ impl Lowerer<'_> {
         const MARK: Desugaring = Desugaring::Pipe;
         // `$` in the first operand names an outer pipe's value.
         let mut value = self.expr(first);
-        let mut stmts = Vec::new();
-        let stages: Vec<ast::PipeStage> = self.ast.list(stages).to_vec();
-        for stage in stages {
+        // A stage may hold a block, so the `let`s go on the scratch stack.
+        let stmts = self.hir.list_mark();
+        let ast = self.ast;
+        for &stage in ast.list(stages) {
             // let <_n> = value;
             let local = self.gen_local();
             self.hir.record_piped(local, value);
             let pat = self.gen_binding(local, span, MARK);
-            stmts.push(self.gen_stmt(
+            let stmt = self.gen_stmt(
                 StmtKind::Let {
                     pat,
                     ty: None,
@@ -375,7 +376,8 @@ impl Lowerer<'_> {
                 },
                 span,
                 MARK,
-            ));
+            );
+            self.hir.list_push(stmt);
             self.topics.push(local);
             let rhs = self.expr(stage.rhs);
             self.topics.pop();
@@ -388,7 +390,7 @@ impl Lowerer<'_> {
                 rhs
             };
         }
-        let stmts = self.list(stmts);
+        let stmts = self.hir.list_finish(stmts);
         self.gen_block(stmts, value, span, MARK)
     }
 
