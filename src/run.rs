@@ -27,7 +27,7 @@ pub enum RunOutcome {
 
 /// A work limit as written after `--work-limit`: a number, with `k`, `M`
 /// or `G` after it for thousands, millions or billions.
-pub fn parse_work(text: &str) -> Result<u64, String> {
+pub fn parse_work(text: &str) -> Result<u64, NotWork> {
     const SUFFIXES: [(char, u64); 3] = [('k', 1_000), ('M', 1_000_000), ('G', 1_000_000_000)];
     let (digits, scale) = SUFFIXES
         .iter()
@@ -38,8 +38,29 @@ pub fn parse_work(text: &str) -> Result<u64, String> {
         .parse::<u64>()
         .ok()
         .and_then(|n| n.checked_mul(scale))
-        .ok_or_else(|| format!("`{text}` isn't an amount of work, such as `360M` or `2G`"))
+        .ok_or_else(|| NotWork {
+            text: text.to_owned(),
+        })
 }
+
+/// Text after `--work-limit` that isn't an amount of work.
+#[derive(Debug, PartialEq, Eq)]
+pub struct NotWork {
+    /// What was written.
+    pub text: String,
+}
+
+impl std::fmt::Display for NotWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` isn't an amount of work, such as `360M` or `2G`",
+            self.text
+        )
+    }
+}
+
+impl std::error::Error for NotWork {}
 
 /// Runs the component `path` belongs to, stopping it after `work_limit`
 /// if one is given. What `main` returns goes to `out`; what it prints

@@ -21,6 +21,7 @@ use super::cty::{CTy, Types};
 use super::layout::{Scalar, TAG};
 use super::ops::to_u32;
 use super::place::Regs;
+use super::unlowered::Built;
 use super::{Driver, Unlowered};
 
 /// How deep supertraits are followed.
@@ -87,7 +88,7 @@ impl Driver<'_> {
             return Ok(at);
         }
         let CTy::Dyn(traits) = object else {
-            return Err(Unlowered::Rvalue("a trait object of this kind"));
+            return Err(Unlowered::Rvalue(Built::TraitObjectKind));
         };
         let mut table = Vec::new();
         for member in slots(self.types, traits) {
@@ -127,13 +128,13 @@ impl BodyLowerer<'_, '_> {
     ) -> Result<(), Unlowered> {
         let source = operand_ty(self.types, &self.tys, operand);
         let CTy::Ref { inner: object, .. } = &source else {
-            return Err(Unlowered::Rvalue("an `as?` conversion"));
+            return Err(Unlowered::Rvalue(Built::CheckedCast));
         };
         if !matches!(**object, CTy::Dyn(_)) {
-            return Err(Unlowered::Rvalue("an `as?` conversion"));
+            return Err(Unlowered::Rvalue(Built::CheckedCast));
         }
         let Some(CTy::Ref { inner: target, .. }) = self.some_of(ty) else {
-            return Err(Unlowered::Rvalue("an `as?` conversion"));
+            return Err(Unlowered::Rvalue(Built::CheckedCast));
         };
         let vtable = self.driver.vtable(&target, object)?;
         let fat = self.operand(operand, &super::layout::FAT_REF)?;
@@ -158,7 +159,7 @@ impl BodyLowerer<'_, '_> {
                 },
                 CTy::Ref { inner: object, .. },
             ) if matches!(**object, CTy::Dyn(_)) => Ok((*concrete, (**object).clone())),
-            _ => Err(Unlowered::Rvalue("a trait object of this kind")),
+            _ => Err(Unlowered::Rvalue(Built::TraitObjectKind)),
         }
     }
 

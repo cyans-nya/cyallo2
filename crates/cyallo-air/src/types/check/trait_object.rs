@@ -17,6 +17,7 @@ use cyallo_lexer::Span;
 
 use super::{BoundCheck, Checker, Wanted};
 use crate::error::AirError;
+use crate::reasons::NotDyn;
 use crate::res::DefId;
 use crate::types::{Chosen, ChosenFor, DynCoercion, TyId, TyKind};
 
@@ -204,16 +205,15 @@ impl Checker<'_, '_, '_> {
     /// an associated `const`, which an object has no value for. A method
     /// that can't be in its vtable is left out, and calling it through
     /// the object is reported (`check_dyn_method`).
-    fn dyn_problem(&mut self, def: DefId) -> Option<String> {
+    fn dyn_problem(&mut self, def: DefId) -> Option<NotDyn> {
         let (members, _) = self.b.trait_parts(def);
         let hir = &self.b.program.file(def.file).hir;
         members
             .into_iter()
             .find_map(|item| match hir.item(item).kind {
-                ItemKind::Const { name, .. } => Some(format!(
-                    "its member `{}` is a `const`, which a trait object has no value for",
-                    self.b.program.name(name.name)
-                )),
+                ItemKind::Const { name, .. } => Some(NotDyn::ConstMember {
+                    name: self.b.program.name(name.name).to_owned(),
+                }),
                 _ => None,
             })
     }

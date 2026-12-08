@@ -24,6 +24,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use super::{Checker, Context};
 use crate::error::AirError;
 use crate::program::FileId;
+use crate::reasons::Impurity;
 use crate::res::{DefId, Local, Res};
 use crate::types::{Builder, Expansion, PointerKind, RoutineKind, TyId, TyKind};
 
@@ -165,12 +166,7 @@ impl Checker<'_, '_, '_> {
     /// Reports allocation on the collected heap in a pure context.
     pub(super) fn note_alloc(&mut self, expr: ExprId) {
         if let Some(context) = self.pure {
-            self.impure(
-                self.span(expr),
-                context,
-                "allocate on the collected heap: a new object's identity can be observed"
-                    .to_owned(),
-            );
+            self.impure(self.span(expr), context, Impurity::Allocates);
         }
     }
 
@@ -207,9 +203,8 @@ impl Checker<'_, '_, '_> {
                         crate::resolve::item_name(&self.b.program.file(d.file).hir, d.item)
                             .map(|(n, _)| self.b.program.name(n))
                     });
-                    let why = match name {
-                        Some(n) => format!("call the `proc` `{n}`"),
-                        None => "call a `proc` it wasn't given".to_owned(),
+                    let why = Impurity::CallsProc {
+                        name: name.map(|n| n.to_string()),
                     };
                     self.impure(span, context, why);
                 }
@@ -341,7 +336,10 @@ impl Checker<'_, '_, '_> {
             self.impure(
                 span,
                 context,
-                format!("use `{op}` on `{shown}`, whose `impl` is a `proc`"),
+                Impurity::ProcOperator {
+                    op: op.to_owned(),
+                    ty: shown,
+                },
             );
         }
     }
@@ -410,7 +408,7 @@ impl Checker<'_, '_, '_> {
             .map(|&(_, ty)| ty)
     }
 
-    fn impure(&mut self, span: Span, context: &'static str, why: String) {
+    fn impure(&mut self, span: Span, context: &'static str, why: Impurity) {
         self.b.errors.push(AirError::Impure {
             file: self.file,
             span,
@@ -431,13 +429,7 @@ impl Checker<'_, '_, '_> {
                     context,
                 } => {
                     if let Some(shown) = self.impure_path(ty, until) {
-                        self.impure(
-                            span,
-                            context,
-                            format!(
-                                "read or write through `{shown}`: another pointer may change it"
-                            ),
-                        );
+                        self.impure(span, context, Impurity::ThroughPointer { ty: shown });
                     }
                 }
                 Note::MutRef { span, ty, context } => {
@@ -453,11 +445,7 @@ impl Checker<'_, '_, '_> {
                     if !self.has_marker(t, super::Marker::Plain) && !self.is_maybe_plain(t) {
                         let shown = self.resolve(t);
                         let shown = self.b.table.display(self.b.program, shown);
-                        self.impure(
-                            span,
-                            context,
-                            format!("take `&mut` to `{shown}`, which isn't plain data"),
-                        );
+                        self.impure(span, context, Impurity::MutToNonPlain { ty: shown });
                     }
                 }
             }
@@ -625,10 +613,7 @@ impl Builder<'_> {
                         file: site.file,
                         span: site.span,
                         context: site.context,
-                        why: format!(
-                            "make this call, which runs the `proc` given as its argument {}",
-                            index + 1
-                        ),
+                        why: Impurity::RunsGivenProc { arg: index },
                     });
                 }
             }

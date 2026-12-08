@@ -19,6 +19,7 @@ use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
 use super::layout::{FAT_REF, Mem, Scalar, TAG, is_fat_ref};
 use super::ops::{const_bits, literal, to_u32};
+use super::unlowered::Built;
 use crate::encode::{Arg, Assembler, Label};
 use crate::op::Op;
 
@@ -419,7 +420,7 @@ impl<'a> BodyLowerer<'_, 'a> {
             Constant::Unit => Ok(()),
             Constant::Text { value, utf16 } => {
                 if dest.scalars != FAT_REF {
-                    return Err(Unlowered::Rvalue("a text literal not as a reference"));
+                    return Err(Unlowered::Rvalue(Built::TextByValue));
                 }
                 let (at, len) = self.driver.text(value, *utf16);
                 self.asm
@@ -431,15 +432,15 @@ impl<'a> BodyLowerer<'_, 'a> {
                 kind: LitKind::Int,
                 text,
             } if dest.scalar() == Some(Scalar::Int) => {
-                let value = super::int::parse(text).ok_or(Unlowered::Rvalue("a literal"))?;
+                let value = super::int::parse(text).ok_or(Unlowered::Rvalue(Built::Literal))?;
                 self.int_constant(dest.first, &value);
                 Ok(())
             }
             Constant::Lit { kind, text } => {
                 let Some(scalar) = dest.scalar() else {
-                    return Err(Unlowered::Rvalue("a literal of a compound type"));
+                    return Err(Unlowered::Rvalue(Built::CompoundLiteral));
                 };
-                let bits = literal(*kind, text, scalar).ok_or(Unlowered::Rvalue("a literal"))?;
+                let bits = literal(*kind, text, scalar).ok_or(Unlowered::Rvalue(Built::Literal))?;
                 self.asm.load(dest.first, bits);
                 Ok(())
             }
@@ -455,7 +456,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                     Err(Unlowered::Const)
                 }
             }
-            Constant::Routine(..) => Err(Unlowered::Rvalue("a routine value")),
+            Constant::Routine(..) => Err(Unlowered::Rvalue(Built::RoutineValue)),
             Constant::Param {
                 def,
                 index,
@@ -479,7 +480,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                     self.asm.load(dest.first, super::type_value::handle(ty));
                     Ok(())
                 }
-                _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
+                _ => Err(Unlowered::Rvalue(Built::ConstParamOfType)),
             },
             // A generic value, as `N` in `[N: usize]`, found from the
             // length of an array passed.
@@ -492,15 +493,15 @@ impl<'a> BodyLowerer<'_, 'a> {
                     self.asm.load(dest.first, value);
                     Ok(())
                 }
-                _ => Err(Unlowered::Rvalue("a value parameter")),
+                _ => Err(Unlowered::Rvalue(Built::ValueParam)),
             },
-            Constant::ConstArg(..) => Err(Unlowered::Rvalue("a `const` argument here")),
+            Constant::ConstArg(..) => Err(Unlowered::Rvalue(Built::ConstArgHere)),
             Constant::Type(ty) if self.types.checking && dest.scalar() == Some(Scalar::Word) => {
                 self.type_constant(dest.first, *ty)
             }
-            Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
-            Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
-            Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),
+            Constant::Type(_) => Err(Unlowered::Rvalue(Built::TypeValue)),
+            Constant::Variant { .. } => Err(Unlowered::Rvalue(Built::VariantConstructor)),
+            Constant::Error => Err(Unlowered::Rvalue(Built::ErrorExpr)),
         }
     }
 
@@ -512,7 +513,7 @@ impl<'a> BodyLowerer<'_, 'a> {
             Some(&cyallo_air::types::ParamSig::Const { ty, .. }) => {
                 Ok(self.types.concrete(ty, &self.subst))
             }
-            _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
+            _ => Err(Unlowered::Rvalue(Built::ConstParamOfType)),
         }
     }
 
@@ -779,7 +780,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                 }
                 self.fill(ptr, offset, ty, value)
             }
-            _ => Err(Unlowered::Rvalue("this kind of value of an array type")),
+            _ => Err(Unlowered::Rvalue(Built::ArrayValueKind)),
         }
     }
 
@@ -856,7 +857,7 @@ impl<'a> BodyLowerer<'_, 'a> {
             }
             Aggregate::Record { fields, rest, .. } => {
                 if *rest {
-                    return Err(Unlowered::Rvalue("a record with a bare `..`"));
+                    return Err(Unlowered::Rvalue(Built::BareRest));
                 }
                 for (name, operand) in fields.iter().zip(operands) {
                     let (at, t) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;

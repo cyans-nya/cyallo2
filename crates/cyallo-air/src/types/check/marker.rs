@@ -19,6 +19,7 @@ use super::traits::Head;
 use super::{Checker, Context};
 use crate::error::AirError;
 use crate::program::FileId;
+use crate::reasons::NotCopy;
 use crate::res::DefId;
 use crate::types::{
     Builder, ConstClass, Expansion, NominalKind, PointerKind, RoutineKind, TyId, TyKind,
@@ -566,24 +567,23 @@ impl Builder<'_> {
 
 impl Checker<'_, '_, '_> {
     /// Why `ty` can't be `Copy`, if it can't.
-    fn copy_problem(&mut self, ty: TyId) -> Option<String> {
+    fn copy_problem(&mut self, ty: TyId) -> Option<NotCopy> {
         if !self.has_marker(ty, Marker::Plain) {
-            return Some("it isn't plain data".to_owned());
+            return Some(NotCopy::NotPlain);
         }
         if let Some(&drop) = self.cx.lang.decls.get("Drop")
             && self.has_impl(ty, drop)
         {
-            return Some("it has a destructor (`Drop`)".to_owned());
+            return Some(NotCopy::HasDrop);
         }
         let fields = self.fields_of(ty).unwrap_or_default();
-        for field in fields {
+        for field in fields.iter() {
             if !self.has_marker(field.ty, Marker::Copy) {
                 let shown = self.resolve(field.ty);
-                return Some(format!(
-                    "its field `{}` is a `{}`, which isn't `Copy`",
-                    self.b.program.name(field.name),
-                    self.b.table.display(self.b.program, shown)
-                ));
+                return Some(NotCopy::Field {
+                    name: self.b.program.name(field.name).to_owned(),
+                    ty: self.b.table.display(self.b.program, shown),
+                });
             }
         }
         None

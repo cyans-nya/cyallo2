@@ -20,6 +20,7 @@ use cyallo_mir::mir::BodyOwner;
 use super::Unlowered;
 use super::cty::{CArg, CTy, ImplEntry, Subst, Types};
 use super::layout::is_run;
+use super::unlowered::{Built, CallKind};
 
 /// What a built-in rule computes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,7 +248,7 @@ impl Index {
     ) -> Result<(DefId, Subst), Unlowered> {
         let trait_def = self
             .trait_of(member)
-            .ok_or(Unlowered::Callee("a trait object's method"))?;
+            .ok_or(Unlowered::Callee(CallKind::TraitObjectMethod))?;
         let name = types.name(member);
         let Some((entry, mut found)) = self.select(types, trait_def, self_ty, &Subst::default())
         else {
@@ -261,7 +262,7 @@ impl Index {
         let callee = self.member_named(types, entry.def, &name).unwrap_or(member);
         match self.finish(types, callee, found)?.target {
             Target::Body { def, subst } => Ok((def, *subst)),
-            _ => Err(Unlowered::Callee("a native method through a trait object")),
+            _ => Err(Unlowered::Callee(CallKind::NativeMethodThroughDyn)),
         }
     }
 
@@ -300,7 +301,7 @@ impl Index {
         let positions = const_positions(types, def);
         for &(arg, index) in &positions {
             let value = consts.get(arg).cloned().flatten();
-            let value = value.ok_or(Unlowered::Rvalue("a `const` argument of this kind"))?;
+            let value = value.ok_or(Unlowered::Rvalue(Built::ConstArgKind))?;
             subst.consts.insert((def, index), value);
         }
         let passed: Vec<CTy> = args

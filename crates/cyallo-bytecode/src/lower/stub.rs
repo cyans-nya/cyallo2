@@ -16,6 +16,7 @@ use super::body::Failure;
 use super::cty::{CTy, Subst, Types};
 use super::instance::{param_ty, signature_params, signature_ret};
 use super::ops::to_u32;
+use super::unlowered::CallKind;
 use super::{Driver, Instance, IntrinsicStub, Unlowered};
 use crate::encode::{Arg, Assembler};
 use crate::module::{Function, StackMaps};
@@ -56,9 +57,7 @@ pub(super) fn lower_stub(
     let (returns, params) = match widths.split_first() {
         Some((&returns, params)) if !params.contains(&0) => (returns, params.iter().sum()),
         _ => {
-            return Err(fail(Unlowered::Callee(
-                "a native routine taking a value in memory",
-            )));
+            return Err(fail(Unlowered::Callee(CallKind::NativeTakingMemory)));
         }
     };
     let path = format!("{module}::{}", instance.name);

@@ -32,6 +32,7 @@ use super::cty::{CArg, CTy, Types};
 use super::layout::Scalar;
 use super::ops::to_u32;
 use super::place::Regs;
+use super::unlowered::Built;
 use crate::encode::Arg;
 use crate::op::Op;
 
@@ -164,7 +165,7 @@ impl BodyLowerer<'_, '_> {
         right: &Operand,
     ) -> Result<(), Unlowered> {
         if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-            return Err(Unlowered::Rvalue("this operator on a type"));
+            return Err(Unlowered::Rvalue(Built::TypeOperator));
         }
         let window = self.int_call(EQ, &[(left, Scalar::Word), (right, Scalar::Word)])?;
         if op == BinaryOp::Eq {

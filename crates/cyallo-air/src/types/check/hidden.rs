@@ -17,6 +17,7 @@ use rustc_hash::FxHashMap as HashMap;
 use super::Checker;
 use crate::error::AirError;
 use crate::program::{FileId, ModuleId};
+use crate::reasons::NoLiteral;
 use crate::res::DefId;
 use crate::types::{Builder, TyId, TyKind};
 
@@ -134,21 +135,14 @@ impl Checker<'_, '_, '_> {
         };
         let hidden = self.hidden_fields(&origin);
         let why = if !hidden.is_empty() {
-            let names: Vec<String> = hidden
-                .iter()
-                .map(|&n| format!("`{}`", self.b.program.name(n)))
-                .collect();
-            let (noun, verb) = if names.len() == 1 {
-                ("field", "is")
-            } else {
-                ("fields", "are")
-            };
-            format!(
-                "its {noun} {} {verb} hidden here, so only its own routines, `FromList` or `FromFields` build it",
-                names.join(", ")
-            )
+            NoLiteral::Hidden {
+                fields: hidden
+                    .iter()
+                    .map(|&n| self.b.program.name(n).to_owned())
+                    .collect(),
+            }
         } else if origin.grows && self.foreign(&origin) {
-            "it may gain fields (`_`), so other components don't build it with a literal".to_owned()
+            NoLiteral::MayGrow
         } else {
             return false;
         };

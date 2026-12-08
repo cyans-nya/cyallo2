@@ -18,6 +18,7 @@ use super::instance::{Resolved, const_positions, param_ty, signature_params};
 use super::layout::{Scalar, TAG};
 use super::ops::{binary_op, f64_to_int, literal, to_u32, unary_op, wrap_op};
 use super::place::{At, Dir, Home, Loc, Regs};
+use super::unlowered::{Built, CallKind};
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
 use crate::module::{AREA_ALIGN, Function, MirLocation, StackMap, StackMaps, Trace, TrapCode};
@@ -444,9 +445,9 @@ pub(super) fn resolve(
         Callee::Operator { trait_name, method } => driver
             .index
             .operator(driver.types, trait_name, method)
-            .ok_or(Unlowered::Callee("an operator's trait method"))?,
-        Callee::Value(_) => return Err(Unlowered::Callee("a routine value")),
-        Callee::Prop { .. } => return Err(Unlowered::Callee("a method of an object or view")),
+            .ok_or(Unlowered::Callee(CallKind::OperatorMethod))?,
+        Callee::Value(_) => return Err(Unlowered::Callee(CallKind::RoutineValue)),
+        Callee::Prop { .. } => return Err(Unlowered::Callee(CallKind::PropertyMethod)),
         // `Path::[..]` and `Path::{ .. }` call `FromList::from_list` and
         // `FromFields::from_fields`, chosen for the type built (S31).
         Callee::Init { list, .. } => {
@@ -458,9 +459,9 @@ pub(super) fn resolve(
             driver
                 .index
                 .operator(driver.types, name, method)
-                .ok_or(Unlowered::Callee("an initializer"))?
+                .ok_or(Unlowered::Callee(CallKind::Initializer))?
         }
-        Callee::Path(..) => return Err(Unlowered::Callee("a path not resolved yet")),
+        Callee::Path(..) => return Err(Unlowered::Callee(CallKind::UnresolvedPath)),
     };
     let mut consts = vec![None; operands.len()];
     for (arg, _) in const_positions(driver.types, def) {
@@ -706,7 +707,7 @@ impl BodyLowerer<'_, '_> {
                 }
                 Ok(())
             }
-            Rvalue::Repeat(..) => Err(Unlowered::Rvalue("an array")),
+            Rvalue::Repeat(..) => Err(Unlowered::Rvalue(Built::Array)),
             Rvalue::Len(place) => {
                 let ty = place_ty(self.types, &self.tys, place).0;
                 if let CTy::Slice(_) = ty {
@@ -719,12 +720,12 @@ impl BodyLowerer<'_, '_> {
                 Ok(())
             }
             Rvalue::Alloc(AllocKind::Rc, operand) => self.alloc_rc(dest, ty, operand),
-            Rvalue::Alloc(..) => Err(Unlowered::Rvalue("a `gc` value")),
+            Rvalue::Alloc(..) => Err(Unlowered::Rvalue(Built::Gc)),
             Rvalue::GetProp { .. } | Rvalue::DeleteProp { .. } => {
-                Err(Unlowered::Rvalue("a property of an object or view"))
+                Err(Unlowered::Rvalue(Built::Property))
             }
-            Rvalue::Closure { .. } => Err(Unlowered::Rvalue("a closure")),
-            Rvalue::Specialize(_) => Err(Unlowered::Rvalue("a specialization")),
+            Rvalue::Closure { .. } => Err(Unlowered::Rvalue(Built::Closure)),
+            Rvalue::Specialize(_) => Err(Unlowered::Rvalue(Built::Specialization)),
         }
     }
 
@@ -746,7 +747,7 @@ impl BodyLowerer<'_, '_> {
             }
             Aggregate::Record { fields, rest, .. } => {
                 if *rest {
-                    return Err(Unlowered::Rvalue("a record with a bare `..`"));
+                    return Err(Unlowered::Rvalue(Built::BareRest));
                 }
                 for (name, operand) in fields.iter().zip(operands) {
                     let (offset, t) = types.field(ty, *name).map_err(Unlowered::Type)?;
@@ -760,7 +761,7 @@ impl BodyLowerer<'_, '_> {
                     parts.push((offset, t, operand));
                 }
             }
-            Aggregate::Array => return Err(Unlowered::Rvalue("an array")),
+            Aggregate::Array => return Err(Unlowered::Rvalue(Built::Array)),
         }
         for (offset, t, operand) in parts {
             let scalars = types.layout(&t).map_err(Unlowered::Type)?;
@@ -792,7 +793,7 @@ impl BodyLowerer<'_, '_> {
                 }
             });
         let [scalar] = like.as_slice() else {
-            return Err(Unlowered::Rvalue("an operator on a compound value"));
+            return Err(Unlowered::Rvalue(Built::CompoundOperator));
         };
         let scalar = *scalar;
         if scalar == Scalar::Int {
@@ -815,7 +816,7 @@ impl BodyLowerer<'_, '_> {
         a: u32,
         b: u32,
     ) -> Result<(), Unlowered> {
-        let (op, swap) = binary_op(op, scalar).ok_or(Unlowered::Rvalue("this operator"))?;
+        let (op, swap) = binary_op(op, scalar).ok_or(Unlowered::Rvalue(Built::Operator))?;
         let (x, y) = if swap { (b, a) } else { (a, b) };
         self.asm
             .emit(op, &[Arg::Reg(dst), Arg::Reg(x), Arg::Reg(y)]);
@@ -829,8 +830,8 @@ impl BodyLowerer<'_, '_> {
         let a = self.operand(operand, &dest.scalars)?;
         let scalar = a
             .scalar()
-            .ok_or(Unlowered::Rvalue("an operator on a compound value"))?;
-        let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue("this operator"))?;
+            .ok_or(Unlowered::Rvalue(Built::CompoundOperator))?;
+        let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue(Built::Operator))?;
         self.asm
             .emit(op, &[Arg::Reg(dest.first), Arg::Reg(a.first)]);
         Ok(())
@@ -1004,7 +1005,7 @@ impl BodyLowerer<'_, '_> {
         let value = self.operand(discr, &like)?;
         let scalar = value
             .scalar()
-            .ok_or(Unlowered::Rvalue("a `match` on a compound value"))?;
+            .ok_or(Unlowered::Rvalue(Built::CompoundMatch))?;
         if scalar == Scalar::Bool {
             // One `br.if`: to where `true` goes, then on to where `false`
             // goes.

@@ -69,6 +69,7 @@ mod place;
 mod stub;
 mod trace;
 pub mod type_value;
+mod unlowered;
 mod vref;
 mod vtable;
 
@@ -76,6 +77,7 @@ use cyallo_air::types::{TyArg, TyKind};
 use cyallo_hir::hir::ItemKind;
 use std::collections::HashMap;
 use std::fmt;
+pub use unlowered::{Built, CallKind};
 
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::{AnalysisRef, DefId, native};
@@ -154,9 +156,9 @@ pub enum Unlowered {
     /// pointer or a reference to an unsized value other than a slice.
     Place,
     /// A kind of value MIR builds.
-    Rvalue(&'static str),
+    Rvalue(Built),
     /// A kind of call.
-    Callee(&'static str),
+    Callee(CallKind),
     /// A call of an instance that isn't lowered.
     Call(String),
     /// A routine with no body here, as a `#[cyallo::runtime]` one.
@@ -355,7 +357,7 @@ impl Driver<'_> {
         let def = self
             .types
             .int_def()
-            .ok_or(Unlowered::Rvalue("a helper without `core`"))?;
+            .ok_or(Unlowered::Rvalue(Built::HelperWithoutCore))?;
         let name = match &helper {
             Helper::Intrinsic(stub) => stub.path.to_owned(),
             Helper::Drop(ty) => format!("drop[{}]", self.types.show(ty)),

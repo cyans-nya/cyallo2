@@ -1,5 +1,6 @@
 //! Typed AIR diagnostics.
 
+use crate::reasons::{Impurity, NoLiteral, NotCopy, NotDyn};
 use std::fmt;
 
 use cyallo_lexer::{SourceError, Span};
@@ -346,7 +347,7 @@ pub enum AirError {
         /// The record.
         ty: String,
         /// Why.
-        why: String,
+        why: NoLiteral,
     },
     /// A record pattern without `..` where some fields are hidden or more
     /// may come (Q30.1, Q30.8).
@@ -445,7 +446,7 @@ pub enum AirError {
         /// `fn` or `const`.
         context: &'static str,
         /// What it does.
-        why: String,
+        why: Impurity,
     },
     /// A generic routine used with a type that doesn't meet a bound.
     BoundNotMet {
@@ -528,7 +529,7 @@ pub enum AirError {
         /// The trait.
         name: String,
         /// Why not.
-        why: String,
+        why: NotDyn,
     },
     /// An unsized value, as a slice, seen as a trait object.
     DynUnsized {
@@ -616,7 +617,7 @@ pub enum AirError {
         /// The type.
         ty: String,
         /// Why not.
-        why: String,
+        why: NotCopy,
     },
     /// A literal of a record that leaves out fields.
     MissingFields {

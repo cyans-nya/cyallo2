@@ -51,6 +51,7 @@ pub mod paths;
 pub mod prim;
 pub mod program;
 mod reach;
+pub mod reasons;
 pub mod res;
 pub mod resolve;
 pub mod scope;

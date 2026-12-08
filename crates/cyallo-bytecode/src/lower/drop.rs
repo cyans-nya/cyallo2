@@ -26,6 +26,7 @@ use super::layout::is_run;
 use super::ops::to_u32;
 use super::owned::{Owned, VEC_CAP, VEC_LEN, VEC_PTR};
 use super::place::{Dir, Loc, Regs};
+use super::unlowered::Built;
 use super::{Driver, Helper, Instance, Unlowered};
 use crate::encode::{Arg, Assembler};
 use crate::module::{Function, StackMaps, Trace};
@@ -96,7 +97,7 @@ impl BodyLowerer<'_, '_> {
         operand: &Operand,
     ) -> Result<(), Unlowered> {
         let CTy::Pointer { inner, .. } = ty else {
-            return Err(Unlowered::Rvalue("an `rc` value of this type"));
+            return Err(Unlowered::Rvalue(Built::RcOfType));
         };
         let types = self.types;
         let mem = types.mem(inner).map_err(Unlowered::Type)?;
@@ -331,7 +332,7 @@ impl<'a> Glue<'_, 'a> {
         match owned {
             Owned::Box(held) => {
                 if matches!(held, CTy::Dyn(_)) {
-                    return Err(Unlowered::Rvalue("a `Box` of a trait object"));
+                    return Err(Unlowered::Rvalue(Built::BoxedTraitObject));
                 }
                 self.load_word(T1, VEC_PTR);
                 // Text needs no drop; anything else may.

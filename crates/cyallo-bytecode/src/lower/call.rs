@@ -20,6 +20,7 @@ use super::layout::{FAT_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use super::stub::native_signature;
+use super::unlowered::{Built, CallKind};
 use crate::encode::Arg;
 use crate::op::Op;
 
@@ -98,7 +99,7 @@ impl BodyLowerer<'_, '_> {
         let slot = super::vtable::slots(types, traits)
             .iter()
             .position(|&m| m == member)
-            .ok_or(Unlowered::Callee("a method its trait object doesn't have"))?;
+            .ok_or(Unlowered::Callee(CallKind::MissingDynMethod))?;
         let mut passes = Vec::with_capacity(args.len() + 1);
         for ty in std::iter::once(dest_ty).chain(&arg_tys[1..]) {
             passes.push(match types.layout(ty) {
@@ -186,7 +187,7 @@ impl BodyLowerer<'_, '_> {
                         (self.types.mem(elem).map_err(Unlowered::Type)?.size, false)
                     }
                     CTy::Prim(Prim::Utf8) => (1, true),
-                    _ => return Err(Unlowered::Callee("`index` of something not a slice")),
+                    _ => return Err(Unlowered::Callee(CallKind::IndexOfNonSlice)),
                 };
                 let (start, end) = self.range_ends(&args[1], len)?;
                 self.asm.emit(
@@ -228,17 +229,17 @@ impl BodyLowerer<'_, '_> {
         let ty = operand_ty(types, &self.tys, range);
         let def = match ty {
             CTy::Apply(def, _) | CTy::Named(def) => def,
-            _ => return Err(Unlowered::Callee("`index` by something not a range")),
+            _ => return Err(Unlowered::Callee(CallKind::IndexByNonRange)),
         };
         let kind = self
             .driver
             .index
             .lang(def)
-            .ok_or(Unlowered::Callee("`index` by something not a range"))?;
+            .ok_or(Unlowered::Callee(CallKind::IndexByNonRange))?;
         let scalars = types.layout(&ty).map_err(Unlowered::Type)?;
         let regs = self.operand(range, &scalars)?;
         let field = |name: &str| -> Result<u32, Unlowered> {
-            let missing = Unlowered::Callee("a range without its fields");
+            let missing = Unlowered::Callee(CallKind::RangeWithoutFields);
             let symbol = types.program.intern(name).ok_or(missing.clone())?;
             let (at, _) = types.field(&ty, symbol).map_err(Unlowered::Type)?;
             Ok(regs.first + to_u32(at))
@@ -263,7 +264,7 @@ impl BodyLowerer<'_, '_> {
                 end
             }
             "RangeFrom" | "RangeFull" => len,
-            _ => return Err(Unlowered::Callee("`index` by something not a range")),
+            _ => return Err(Unlowered::Callee(CallKind::IndexByNonRange)),
         };
         Ok((start, end))
     }
@@ -389,9 +390,9 @@ impl BodyLowerer<'_, '_> {
                     let value = value.clone();
                     self.const_in_memory(reg, 0, ty, value.value())
                 }
-                _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
+                _ => Err(Unlowered::Rvalue(Built::ConstParamOfType)),
             },
-            Operand::Constant(_) => Err(Unlowered::Rvalue("a constant of an array type")),
+            Operand::Constant(_) => Err(Unlowered::Rvalue(Built::ArrayConstant)),
         }
     }
 
@@ -405,9 +406,9 @@ impl BodyLowerer<'_, '_> {
         dest: &Place,
     ) -> Result<(), Unlowered> {
         let CTy::Prim(p) = self_ty else {
-            return Err(Unlowered::Callee("a built-in rule on a compound value"));
+            return Err(Unlowered::Callee(CallKind::BuiltinRuleOnCompound));
         };
-        let scalar = Scalar::of(*p).ok_or(Unlowered::Callee("a built-in rule on this type"))?;
+        let scalar = Scalar::of(*p).ok_or(Unlowered::Callee(CallKind::BuiltinRuleOnType))?;
         let one = [scalar];
         let word = [Scalar::Word];
         let at = self.place(dest)?;
@@ -425,7 +426,7 @@ impl BodyLowerer<'_, '_> {
                 let (less, equal, greater) = self.ordering(ret)?;
                 // `equal + (b < a) - (a < b)`, with the variants in order.
                 if (less + 1, equal + 1) != (equal, greater) {
-                    return Err(Unlowered::Callee("`cmp` with `Ordering` in another order"));
+                    return Err(Unlowered::Callee(CallKind::CmpOrderingOrder));
                 }
                 let lt = self.scratch(1);
                 let gt = self.scratch(1);
@@ -453,7 +454,7 @@ impl BodyLowerer<'_, '_> {
             }
             Builtin::Unary(op) => {
                 let a = self.operand(&args[0], &one)?.first;
-                let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue("this operator"))?;
+                let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue(Built::Operator))?;
                 self.asm.emit(op, &[Arg::Reg(out.first), Arg::Reg(a)]);
             }
             Builtin::Forward if let Some(v) = self.vref_arg(&args[0]) => {
@@ -497,7 +498,7 @@ impl BodyLowerer<'_, '_> {
     /// The positions of `Ordering`'s `Less`, `Equal` and `Greater`.
     fn ordering(&self, ret: &CTy) -> Result<(u32, u32, u32), Unlowered> {
         let types = self.types;
-        let missing = Unlowered::Callee("`cmp` without an `Ordering`");
+        let missing = Unlowered::Callee(CallKind::CmpWithoutOrdering);
         let Some(CTy::Enum(variants)) = types.expand(ret) else {
             return Err(missing);
         };

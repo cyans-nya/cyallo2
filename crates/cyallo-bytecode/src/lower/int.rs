@@ -18,6 +18,7 @@ use super::body::BodyLowerer;
 use super::layout::Scalar;
 use super::ops::{strip_suffix, wrap_op};
 use super::place::Regs;
+use super::unlowered::Built;
 use super::{Helper, IntrinsicStub};
 use crate::encode::Arg;
 use crate::op::Op;
@@ -112,7 +113,7 @@ impl BodyLowerer<'_, '_> {
             B::Shl => binary("core::int::shl"),
             B::Shr => binary("core::int::shr"),
             B::Eq | B::Ne | B::Lt | B::Le | B::Gt | B::Ge => COMPARE,
-            B::And | B::Or => return Err(Unlowered::Rvalue("this operator on an `Int`")),
+            B::And | B::Or => return Err(Unlowered::Rvalue(Built::IntOperator)),
         };
         let window = self.int_call(helper, &[(left, Scalar::Int), (right, Scalar::Int)])?;
         if helper == COMPARE {
@@ -135,7 +136,7 @@ impl BodyLowerer<'_, '_> {
         let helper = match op {
             UnaryOp::Neg => unary("core::int::Int::neg"),
             UnaryOp::Not => unary("core::int::not"),
-            _ => return Err(Unlowered::Rvalue("this operator on an `Int`")),
+            _ => return Err(Unlowered::Rvalue(Built::IntOperator)),
         };
         let window = self.int_call(helper, &[(operand, Scalar::Int)])?;
         self.copy(dest.first, window, 1);

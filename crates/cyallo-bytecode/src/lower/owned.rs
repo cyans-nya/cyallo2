@@ -19,6 +19,7 @@ use super::layout::{FAT_REF, Scalar, TAG, is_run};
 use super::ops::to_u32;
 use super::place::{Dir, Slot, imm, transfer};
 use super::stub::native_signature;
+use super::unlowered::CallKind;
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
 use crate::module::{Function, StackMaps, Trace};
@@ -202,7 +203,7 @@ impl<'d, 'a> Native<'d, 'a> {
     fn param(&self, index: usize) -> Result<u32, Unlowered> {
         match self.sig.get(index + 1) {
             Some((_, Pass::Regs(r) | Pass::Addr(r))) => Ok(*r),
-            None => Err(Unlowered::Callee("a native method of this shape")),
+            None => Err(Unlowered::Callee(CallKind::NativeMethodShape)),
         }
     }
 
@@ -474,7 +475,7 @@ impl<'d, 'a> Native<'d, 'a> {
         let array = self.param(0)?;
         let len = match self.sig.get(1) {
             Some((CTy::Array { len: Some(n), .. }, _)) => *n,
-            _ => return Err(Unlowered::Callee("a native method of this shape")),
+            _ => return Err(Unlowered::Callee(CallKind::NativeMethodShape)),
         };
         let stride = u64::try_from(self.size(item)?).map_err(|_| Unlowered::TooLarge)?;
         let bytes = len.checked_mul(stride).ok_or(Unlowered::TooLarge)?;
