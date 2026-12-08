@@ -1,0 +1,297 @@
+//! Calls and method calls: the callee, its receiver and arguments.
+
+use super::{
+    Access, Aggregate, Builder, Callee, Chosen, Constant, DynCoercion, ExprId, ExprKind, List,
+    Operand, ParamSig, PathRef, PathValue, Place, Projection, Receiver, Res, Rvalue, SelfMode,
+    Span, Symbol, TerminatorKind, TyId, TyKind,
+};
+
+impl<'a> Builder<'a, '_> {
+    /// Calls `callee` with `args` into `dest`, and goes on after it.
+    pub(crate) fn call(&mut self, dest: Place, callee: Callee, args: Vec<Operand>, span: Span) {
+        self.call_chosen(dest, callee, args, Vec::new(), span);
+    }
+
+    /// The `impl`s AIR recorded as chosen at `expr` (B4.6).
+    /// The coercion to a trait object of the value of `expr`, unless it
+    /// is the one being built.
+    pub(crate) fn dyn_at(&self, expr: ExprId) -> Option<DynCoercion> {
+        if self.to_dyn == Some(expr) {
+            return None;
+        }
+        self.cx
+            .analysis
+            .types
+            .dyn_coercions
+            .get(&(self.cx.file, expr))
+            .cloned()
+    }
+
+    /// Writes the value of `expr`, seen as a trait object, to `dest`.
+    pub(super) fn dyn_into(&mut self, dest: Place, expr: ExprId, coercion: DynCoercion) {
+        let span = self.span(expr);
+        let ty = self.cx.ty(expr);
+        let source = self.temp(ty, span);
+        let outer = self.to_dyn.replace(expr);
+        self.into(Place::local(source), expr);
+        self.to_dyn = outer;
+        let value = Rvalue::ToDyn {
+            operand: Operand::Move(Place::local(source)),
+            ty: coercion.target,
+            chosen: coercion.chosen,
+        };
+        self.assign(dest, value, span);
+    }
+
+    pub(crate) fn chosen_at(&self, expr: ExprId) -> Vec<Chosen> {
+        self.cx
+            .analysis
+            .types
+            .chosen
+            .get(&(self.cx.file, expr))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A call whose generic callee's bounds were met by the `impl`s
+    /// `chosen`.
+    pub(crate) fn call_chosen(
+        &mut self,
+        dest: Place,
+        callee: Callee,
+        args: Vec<Operand>,
+        chosen: Vec<Chosen>,
+        span: Span,
+    ) {
+        let next = self.new_block();
+        self.terminate(
+            TerminatorKind::Call {
+                callee,
+                args,
+                dest,
+                target: Some(next),
+                chosen,
+            },
+            span,
+        );
+        self.enter(next);
+    }
+
+    /// An argument: a `&mut` place is reborrowed rather than moved, as
+    /// Rust does where a `&mut` is expected.
+    pub(super) fn argument(&mut self, arg: ExprId) -> Operand {
+        let ty = self.cx.ty(arg);
+        let is_place = matches!(
+            self.cx.hir.expr(arg).kind,
+            ExprKind::Path(_) | ExprKind::Generated(_) | ExprKind::Field { .. }
+        );
+        if !is_place || !matches!(self.cx.types.kind(ty), TyKind::Ref { mutable: true, .. }) {
+            return self.as_operand(arg);
+        }
+        let span = self.span(arg);
+        let value = match self.as_place(arg) {
+            Access::Place(place) => Rvalue::Ref {
+                mutable: true,
+                place: place.project(Projection::Deref),
+                two_phase: false,
+            },
+            Access::Prop { object, name } => Rvalue::GetProp {
+                object,
+                name,
+                feedback: self.feedback(),
+            },
+        };
+        let temp = self.temp(ty, span);
+        self.assign(Place::local(temp), value, span);
+        Operand::Move(Place::local(temp))
+    }
+
+    pub(super) fn arguments(&mut self, args: List<ExprId>) -> Vec<Operand> {
+        self.list(args)
+            .iter()
+            .map(|&a| {
+                // What checking evaluated isn't computed again.
+                let key = (self.cx.file, a);
+                if self.cx.analysis.types.const_args.contains_key(&key) {
+                    Operand::Constant(Constant::ConstArg(key.0, key.1))
+                } else {
+                    self.argument(a)
+                }
+            })
+            .collect()
+    }
+
+    pub(super) fn call_into(
+        &mut self,
+        dest: Place,
+        expr: ExprId,
+        callee: ExprId,
+        args: List<ExprId>,
+    ) {
+        let span = self.span(expr);
+        let target = match self.cx.hir.expr(callee).kind {
+            ExprKind::Instantiate { target, .. } => target,
+            _ => callee,
+        };
+        let node = *self.cx.hir.expr(target);
+        if let ExprKind::Path(path) = node.kind {
+            // A type-building call is a type.
+            if let Some(Res::Def(def)) = self
+                .cx
+                .analysis
+                .resolution
+                .exprs
+                .get(&(self.cx.file, target))
+                && self
+                    .cx
+                    .analysis
+                    .types
+                    .routines
+                    .get(def)
+                    .is_some_and(|s| s.builds_type)
+            {
+                let ty = self.denoted(expr, self.cx.ty(expr));
+                self.assign(
+                    dest,
+                    Rvalue::Use(Operand::Constant(Constant::Type(ty))),
+                    span,
+                );
+                return;
+            }
+            match self.path_value(target, path) {
+                PathValue::Variant {
+                    ty, index, name, ..
+                } => {
+                    let items = self.operands(args);
+                    let payload = if items.len() == 1 {
+                        items
+                    } else {
+                        let payload_ty = self.cx.types.payload(ty, index).unwrap_or(TyId::NONE);
+                        let temp = self.temp(payload_ty, span);
+                        self.assign(
+                            Place::local(temp),
+                            Rvalue::Aggregate(Aggregate::Tuple, items),
+                            span,
+                        );
+                        vec![self.read(Place::local(temp), payload_ty)]
+                    };
+                    self.assign(
+                        dest,
+                        Rvalue::Aggregate(Aggregate::Variant { ty, index, name }, payload),
+                        span,
+                    );
+                    return;
+                }
+                PathValue::Constant(Constant::Routine(def, mut chosen)) => {
+                    // What the call chose, for a trait's member (B4.6).
+                    chosen.extend(self.chosen_at(expr));
+                    let args = self.arguments(args);
+                    self.call_chosen(dest, Callee::Routine(def), args, chosen, span);
+                    return;
+                }
+                PathValue::Constant(Constant::Error) if self.is_written_path(path) => {
+                    // AIR chose the `impl` for `Self` at the call (B4.6).
+                    let chosen = self.chosen_at(expr);
+                    let args = self.arguments(args);
+                    self.call_chosen(dest, Callee::Path(self.cx.file, target), args, chosen, span);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        let callee = self.as_operand(target);
+        let args = self.arguments(args);
+        self.call(dest, Callee::Value(callee), args, span);
+    }
+
+    pub(super) fn is_written_path(&self, path: PathRef) -> bool {
+        match path {
+            PathRef::Written(p) => self.cx.hir.list(p.segments).len() > 1,
+            PathRef::Lang(_) => false,
+        }
+    }
+
+    pub(super) fn method_into(
+        &mut self,
+        dest: Place,
+        expr: ExprId,
+        receiver: ExprId,
+        method: Symbol,
+        args: List<ExprId>,
+    ) {
+        let span = self.span(expr);
+        let Some(resolved) = self
+            .cx
+            .analysis
+            .types
+            .resolved
+            .get(&(self.cx.file, expr))
+            .copied()
+        else {
+            // A method of an object or view, or one AIR couldn't find.
+            let object = self.argument(receiver);
+            let feedback = self.feedback();
+            let args = self.arguments(args);
+            self.call(
+                dest,
+                Callee::Prop {
+                    object,
+                    name: method,
+                    feedback,
+                },
+                args,
+                span,
+            );
+            return;
+        };
+        let mode = self
+            .cx
+            .analysis
+            .types
+            .routines
+            .get(&resolved.def)
+            .and_then(|s| s.params.first())
+            .and_then(|p| match p {
+                ParamSig::SelfShort(SelfMode::Value) => Some(Receiver::Value),
+                ParamSig::SelfShort(SelfMode::Ref) => Some(Receiver::Ref),
+                ParamSig::SelfShort(SelfMode::RefMut) => Some(Receiver::RefMut),
+                ParamSig::SelfTyped(ty) => Some(match self.cx.types.kind(*ty) {
+                    TyKind::Ref { mutable: true, .. } => Receiver::RefMut,
+                    TyKind::Ref { .. } => Receiver::Ref,
+                    _ => Receiver::Value,
+                }),
+                _ => None,
+            });
+        let mut operands = Vec::new();
+        if let Some(mode) = mode {
+            let mut place = self.as_place_value(receiver);
+            let mut ty = self.cx.ty(receiver);
+            for _ in 0..resolved.derefs {
+                place = place.project(Projection::Deref);
+                ty = self.cx.types.deref(ty).unwrap_or(TyId::NONE);
+            }
+            operands.push(match mode {
+                Receiver::Value => self.read(place, ty),
+                Receiver::Ref | Receiver::RefMut => {
+                    let mutable = mode == Receiver::RefMut;
+                    let temp = self.temp(TyId::NONE, span);
+                    // The automatic `&mut self` is two-phase (B2.6).
+                    let two_phase = mutable;
+                    self.assign(
+                        Place::local(temp),
+                        Rvalue::Ref {
+                            mutable,
+                            place,
+                            two_phase,
+                        },
+                        span,
+                    );
+                    Operand::Move(Place::local(temp))
+                }
+            });
+        }
+        operands.extend(self.arguments(args));
+        let chosen = self.chosen_at(expr);
+        self.call_chosen(dest, Callee::Routine(resolved.def), operands, chosen, span);
+    }
+}

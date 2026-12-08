@@ -1,0 +1,522 @@
+//! Checking expressions, blocks and statements.
+
+use super::{
+    AllocKind, Arc, CastKind, Checker, ExprId, ExprKind, LitKind, LoopTy, PatId, PatKind,
+    PointerKind, Prim, Region, Span, StmtKind, TyId, TyKind, VarKind, literal_text, suffix,
+};
+
+impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
+    /// The type of `expr`, with `expected` as a hint. The caller checks it
+    /// against what it needs.
+    pub(super) fn expr(&mut self, expr: ExprId, expected: Option<TyId>) -> TyId {
+        let ty = self.expr_kind(expr, expected);
+        self.exprs.push((expr, ty));
+        ty
+    }
+
+    /// Checks `expr` against `expected`, reporting a mismatch.
+    pub(super) fn expect(&mut self, expr: ExprId, expected: TyId) -> TyId {
+        let found = self.expr(expr, Some(expected));
+        let span = self.b.program.file(self.file).hir.expr(expr).span;
+        self.coercing = Some(expr);
+        self.coerce(found, expected, span);
+        found
+    }
+
+    /// A block's statements and tail; a labeled block is a target of
+    /// `break`.
+    pub(super) fn block_body(
+        &mut self,
+        expr: ExprId,
+        stmts: cyallo_hir::hir::List<cyallo_hir::StmtId>,
+        tail: Option<ExprId>,
+        label: Option<cyallo_hir::hir::Label>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        if label.is_some() {
+            let ty = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
+            self.loops.insert(
+                expr,
+                LoopTy {
+                    ty,
+                    left: false,
+                    generated: false,
+                },
+            );
+        }
+        let diverges = self.stmts(stmts);
+        let ty = match tail {
+            Some(tail) => self.expr(tail, expected),
+            None if diverges => self.prim(Prim::Never),
+            None => self.unit(),
+        };
+        if label.is_some() {
+            let loop_ty = self.loops[&expr].ty;
+            let span = self.span(expr);
+            self.coerce(ty, loop_ty, span);
+            return loop_ty;
+        }
+        ty
+    }
+
+    pub(super) fn span(&self, expr: ExprId) -> Span {
+        self.b.program.file(self.file).hir.expr(expr).span
+    }
+
+    pub(super) fn expr_kind(&mut self, expr: ExprId, expected: Option<TyId>) -> TyId {
+        let node = *self.b.program.file(self.file).hir.expr(expr);
+        match node.kind {
+            ExprKind::Error => self.intern(TyKind::Error),
+            ExprKind::Lit(kind) => self.literal(expr, kind, false, expected),
+            ExprKind::Path(path) => self.path(expr, path, expected),
+            ExprKind::Generated(local) => match self.generated.get(&local.number()) {
+                Some(&ty) => ty,
+                // A `$` in an expression checked on its own, as a `const`
+                // argument is: the value piped in, which its `let` isn't
+                // part of.
+                None => match self.b.program.file(self.file).hir.piped_value(local) {
+                    Some(piped) => self.expr(piped, expected),
+                    None => self.unknown(),
+                },
+            },
+            ExprKind::Underscore => self.fresh(VarKind::Any),
+            ExprKind::Paren(inner) => self.expr(inner, expected),
+            ExprKind::Tuple(items) => {
+                let items = self.list(items);
+                let hints = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
+                    Some(TyKind::Tuple(h)) if h.len() == items.len() => h,
+                    _ => Arc::from([]),
+                };
+                let tys = items
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &e)| self.expr(e, hints.get(i).copied()))
+                    .collect();
+                self.intern(TyKind::Tuple(tys))
+            }
+            ExprKind::Array(items) => {
+                let items = self.list(items);
+                let elem = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
+                    Some(TyKind::Array { elem, .. } | TyKind::Slice(elem)) => elem,
+                    _ => self.fresh(VarKind::Any),
+                };
+                for &item in items {
+                    self.expect(item, elem);
+                }
+                let len = crate::types::Written::Count(crate::program::to_index(items.len()));
+                self.intern(TyKind::Array { elem, len })
+            }
+            ExprKind::Repeat { value, count } => {
+                let elem = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
+                    Some(TyKind::Array { elem, .. }) => elem,
+                    _ => self.fresh(VarKind::Any),
+                };
+                self.expect(value, elem);
+                let usize = self.prim(Prim::Usize);
+                self.expect(count, usize);
+                self.intern(TyKind::Array {
+                    elem,
+                    len: crate::types::Written::Expr(self.file, count),
+                })
+            }
+            ExprKind::AnonLiteral { fields, rest } => {
+                self.literal_fields(expr, None, fields, rest, expected)
+            }
+            ExprKind::TypedLiteral { path, fields, rest } => {
+                let ty = self.literal_type(expr, path);
+                self.literal_fields(expr, ty, fields, rest, expected)
+            }
+            ExprKind::Unary { op, operand } => self.unary(expr, op, operand, expected),
+            ExprKind::Alloc { kind, value } => {
+                self.note_alloc(expr);
+                let hint = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
+                    Some(TyKind::Pointer { inner, .. }) => Some(inner),
+                    _ => None,
+                };
+                let inner = self.expr(value, hint);
+                let kind = match kind {
+                    AllocKind::Gc => PointerKind::Gc,
+                    AllocKind::Rc => PointerKind::Rc,
+                    AllocKind::FrozenGc => PointerKind::FrozenGc,
+                };
+                self.intern(TyKind::Pointer { kind, inner })
+            }
+            ExprKind::Binary { first, rest } => self.binary(first, rest, expected),
+            ExprKind::Assign { op, place, value } => {
+                self.writing_field = matches!(
+                    self.b.program.file(self.file).hir.expr(place).kind,
+                    ExprKind::Field { .. }
+                );
+                let target = self.expr(place, None);
+                self.check_frozen_write(place);
+                if op == cyallo_hir::hir::AssignOp::Assign {
+                    self.expect(value, target);
+                } else {
+                    let found = self.expr(value, Some(target));
+                    self.compound_assign(expr, op, target, found);
+                }
+                self.unit()
+            }
+            ExprKind::Cast { kind, value, ty } => {
+                let target = self.b.ty(self.file, ty);
+                let from = self.expr(value, None);
+                match kind {
+                    CastKind::As => {
+                        self.cast(expr, from, target);
+                        target
+                    }
+                    // `v as? T` gives an `Option(T)`.
+                    CastKind::Checked => {
+                        self.downcast(expr, from, target);
+                        self.option_of(target)
+                    }
+                }
+            }
+            ExprKind::Call { callee, args } => self.call(expr, callee, args, expected),
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let recv = self.expr(receiver, None);
+                let args = self.list(args);
+                self.method_call(expr, receiver, recv, method.name, args, expected)
+            }
+            ExprKind::Closure(closure) => self.closure(closure, expected),
+            ExprKind::ListInit {
+                target,
+                elements,
+                count,
+            } => self.list_init(expr, target, elements, count, expected),
+            ExprKind::ObjectInit {
+                target,
+                fields,
+                rest,
+            } => self.fields_init(expr, target, fields, rest, expected),
+            ExprKind::Delete(place) => self.delete(expr, place),
+            ExprKind::Instantiate { .. } | ExprKind::Specialize { .. } => self.unknown(),
+            ExprKind::Field { base, name } => {
+                // Taken first, so a field read in `base` isn't a write.
+                let writing = std::mem::take(&mut self.writing_field);
+                let base_ty = self.expr(base, None);
+                self.note_through(expr, base_ty, None);
+                self.field(expr, base_ty, name.name, writing)
+            }
+            ExprKind::TupleIndex { base, index, .. } => {
+                let base_ty = self.expr(base, None);
+                let base_ty = self.deref_all(base_ty);
+                match self.kind(base_ty) {
+                    TyKind::Tuple(items) => match items.get(index as usize) {
+                        Some(&ty) => ty,
+                        None => self.no_field(expr, base_ty, &index.to_string()),
+                    },
+                    TyKind::Var(_) | TyKind::Unknown | TyKind::Error => self.unknown(),
+                    _ => self.no_field(expr, base_ty, &index.to_string()),
+                }
+            }
+            ExprKind::Index { base, index } => {
+                let base_ty = self.expr(base, None);
+                let base_ty = self.fix_text(base_ty);
+                let base_ty = self.deref_all(base_ty);
+                match self.kind(base_ty) {
+                    TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
+                        let index_ty = self.expr(index, None);
+                        let shallow = self.shallow(index_ty);
+                        if matches!(self.kind(shallow), TyKind::Named(_) | TyKind::Apply { .. }) {
+                            // By a range: through `Index`, as the slice an
+                            // array is seen as.
+                            let slice = self.intern(TyKind::Slice(elem));
+                            self.want_operator(expr, "Index", slice, Some(index_ty));
+                            match self.operator_output("Index", slice, Some(index_ty)) {
+                                Some(out) => out,
+                                None => {
+                                    let shown = self.b.table.display(self.b.program, slice);
+                                    self.bad_operand_text(expr, "[]", &shown)
+                                }
+                            }
+                        } else {
+                            let usize = self.prim(Prim::Usize);
+                            let span = self.span(index);
+                            self.coerce(index_ty, usize, span);
+                            elem
+                        }
+                    }
+                    TyKind::Var(_) | TyKind::Unknown | TyKind::Error => {
+                        self.expr(index, None);
+                        self.unknown()
+                    }
+                    _ => {
+                        let index_ty = self.expr(index, None);
+                        self.want_operator(expr, "Index", base_ty, Some(index_ty));
+                        match self.operator_output("Index", base_ty, Some(index_ty)) {
+                            Some(out) => {
+                                let span = self.span(expr);
+                                self.note_operator(span, "[]", base_ty);
+                                out
+                            }
+                            None => {
+                                let resolved = self.resolve(base_ty);
+                                let ty = self.b.table.display(self.b.program, resolved);
+                                self.bad_operand_text(expr, "[]", &ty)
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::If { arms, otherwise } => {
+                let arms = self.b.program.file(self.file).hir.list(arms);
+                let result = match (otherwise, expected) {
+                    (None, _) => self.unit(),
+                    (Some(_), Some(e)) => e,
+                    (Some(_), None) => self.fresh(VarKind::Any),
+                };
+                for arm in arms {
+                    self.condition(arm.cond);
+                    self.expect(arm.then, result);
+                }
+                if let Some(otherwise) = otherwise {
+                    self.expect(otherwise, result);
+                }
+                result
+            }
+            ExprKind::Let { pat, scrutinee } => {
+                let ty = self.expr(scrutinee, None);
+                self.pattern(pat, ty);
+                self.prim(Prim::Bool)
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let scrutinee_ty = self.expr(scrutinee, None);
+                let arms = self.b.program.file(self.file).hir.list(arms);
+                let shapes: Vec<(PatId, bool)> =
+                    arms.iter().map(|a| (a.pat, a.guard.is_some())).collect();
+                self.check_match_grows(expr, scrutinee_ty, &shapes);
+                let result = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
+                for arm in arms {
+                    self.pattern(arm.pat, scrutinee_ty);
+                    if let Some(guard) = arm.guard {
+                        self.condition(guard);
+                    }
+                    self.expect(arm.body, result);
+                }
+                if arms.is_empty() {
+                    return self.prim(Prim::Never);
+                }
+                result
+            }
+            ExprKind::Block {
+                stmts,
+                tail,
+                label,
+                safety,
+            } => {
+                let is_unsafe = safety == cyallo_hir::hir::Safety::Unsafe;
+                // The parser reports one in a `fn` or `const` (Q17.7).
+                if is_unsafe {
+                    self.unsafe_depth += 1;
+                }
+                let ty = self.block_body(expr, stmts, tail, label, expected);
+                if is_unsafe {
+                    self.unsafe_depth -= 1;
+                }
+                ty
+            }
+            ExprKind::Loop { body, .. } => {
+                let generated = node.desugaring.is_some();
+                let ty = match (generated, expected) {
+                    (true, _) => self.unit(),
+                    (false, Some(e)) => e,
+                    (false, None) => self.fresh(VarKind::Any),
+                };
+                self.loops.insert(
+                    expr,
+                    LoopTy {
+                        ty,
+                        left: false,
+                        generated,
+                    },
+                );
+                let unit = self.unit();
+                self.expect(body, unit);
+                if generated || self.loops[&expr].left {
+                    ty
+                } else {
+                    self.prim(Prim::Never)
+                }
+            }
+            ExprKind::Break { value, .. } => {
+                let target = self.cx.jumps.targets.get(&(self.file, expr)).copied();
+                match target.and_then(|t| self.loops.get(&t).copied().map(|l| (t, l))) {
+                    Some((target, l)) => {
+                        self.loops.insert(target, LoopTy { left: true, ..l });
+                        match value {
+                            Some(value) if l.generated => {
+                                self.expr(value, None);
+                            }
+                            Some(value) => {
+                                self.expect(value, l.ty);
+                            }
+                            None => {
+                                let unit = self.unit();
+                                let span = self.span(expr);
+                                self.coerce(unit, l.ty, span);
+                            }
+                        }
+                    }
+                    None => {
+                        if let Some(value) = value {
+                            self.expr(value, None);
+                        }
+                    }
+                }
+                self.prim(Prim::Never)
+            }
+            ExprKind::Continue { .. } => self.prim(Prim::Never),
+            ExprKind::Return(value) => {
+                let ret = self.ret;
+                match value {
+                    Some(value) => {
+                        self.expect(value, ret);
+                    }
+                    None => {
+                        let unit = self.unit();
+                        let span = self.span(expr);
+                        self.coerce(unit, ret, span);
+                    }
+                }
+                self.prim(Prim::Never)
+            }
+            ExprKind::Type(t) => {
+                let ty = self.b.ty(self.file, t);
+                let prim = self.type_or_constraint(ty);
+                self.prim(prim)
+            }
+        }
+    }
+
+    /// The expressions of `list`, for the program's lifetime, so they can
+    /// be walked while the checker changes.
+    pub(super) fn list(&self, list: cyallo_hir::hir::List<ExprId>) -> &'b [ExprId] {
+        self.b.program.file(self.file).hir.list(list)
+    }
+
+    /// An `if` condition or a guard: `bool`, or a `let` chain.
+    pub(super) fn condition(&mut self, cond: ExprId) {
+        let bool_ = self.prim(Prim::Bool);
+        self.expect(cond, bool_);
+    }
+
+    /// The statements of a block. True if one of them always diverges.
+    pub(super) fn stmts(&mut self, stmts: cyallo_hir::hir::List<cyallo_hir::StmtId>) -> bool {
+        let ids = self.b.program.file(self.file).hir.list(stmts);
+        let mut diverges = false;
+        for &id in ids {
+            let stmt = *self.b.program.file(self.file).hir.stmt(id);
+            match stmt.kind {
+                StmtKind::Let {
+                    pat,
+                    ty,
+                    init,
+                    otherwise,
+                } => {
+                    let annotated = ty.map(|t| self.b.ty(self.file, t));
+                    let ty = match (annotated, init) {
+                        (Some(t), Some(init)) => {
+                            self.expect(init, t);
+                            t
+                        }
+                        (Some(t), None) => t,
+                        (None, Some(init)) => self.expr(init, None),
+                        (None, None) => self.fresh(VarKind::Any),
+                    };
+                    self.pattern(pat, ty);
+                    // `let g = f;` with `f` given: `g` is given too.
+                    if let Some(init) = init {
+                        self.alias_given(pat, init);
+                    }
+                    // Like Zig's `var`, a mutable variable needs a type; an
+                    // immutable one is a constant, and its literal may stay
+                    // a literal (Q26.3).
+                    let node = *self.b.program.file(self.file).hir.pat(pat);
+                    if annotated.is_none()
+                        && matches!(
+                            node.kind,
+                            PatKind::Binding {
+                                mode: cyallo_hir::hir::BindingMode::ValueMut,
+                                ..
+                            }
+                        )
+                    {
+                        self.lets.push((pat, node.span));
+                    }
+                    if let Some(otherwise) = otherwise {
+                        let never = self.prim(Prim::Never);
+                        self.expect(otherwise, never);
+                    }
+                }
+                StmtKind::Expr { expr, semi } => {
+                    let ty = self.expr(expr, None);
+                    let ty = self.shallow(ty);
+                    if self.kind(ty) == TyKind::Prim(Prim::Never) {
+                        diverges = true;
+                    }
+                    // A block-like expression without `;` must give `()`.
+                    if !semi && !matches!(self.kind(ty), TyKind::Prim(Prim::Never)) {
+                        let unit = self.unit();
+                        let span = self.span(expr);
+                        self.coerce(ty, unit, span);
+                    }
+                }
+                StmtKind::Item(_) | StmtKind::Empty | StmtKind::Error => {}
+            }
+        }
+        diverges
+    }
+
+    /// A literal's type. `negative` is set for the operand of a `-`.
+    pub(super) fn literal(
+        &mut self,
+        expr: ExprId,
+        kind: LitKind,
+        negative: bool,
+        expected: Option<TyId>,
+    ) -> TyId {
+        match kind {
+            LitKind::Bool(_) => self.prim(Prim::Bool),
+            LitKind::Char => self.prim(Prim::Char),
+            LitKind::Byte => self.prim(Prim::U8),
+            LitKind::ByteStr => {
+                let u8_ = self.prim(Prim::U8);
+                let slice = self.intern(TyKind::Slice(u8_));
+                self.intern(TyKind::Ref {
+                    region: Region::Elided,
+                    mutable: false,
+                    inner: slice,
+                })
+            }
+            LitKind::Str => {
+                let var = self.fresh(VarKind::Str);
+                if let Some(e) = expected {
+                    let e = self.shallow(e);
+                    if self.is_text_ref(e) {
+                        self.unify(var, e);
+                    }
+                }
+                var
+            }
+            LitKind::Int | LitKind::Float => {
+                let span = self.span(expr);
+                let program = self.b.program;
+                let ty = match suffix(literal_text(program, self.file, span)) {
+                    Some(name) => self.prim(name),
+                    None if kind == LitKind::Int => self.fresh(VarKind::Int),
+                    None => self.fresh(VarKind::Float),
+                };
+                if kind == LitKind::Int {
+                    self.literals.push((span, ty, negative));
+                }
+                ty
+            }
+        }
+    }
+}

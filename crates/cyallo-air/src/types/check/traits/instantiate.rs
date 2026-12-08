@@ -1,0 +1,261 @@
+//! Instantiating a generic item's signature, and projecting associated types.
+
+use super::{
+    Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, MAX_BOUND_DEPTH,
+    SegmentName, Symbol, TyId, TyKind, TypeId, TypeKind, VarKind,
+};
+
+impl Checker<'_, '_, '_> {
+    /// Runs `f`, undoing every variable it bound if it gives false.
+    pub(in crate::types::check) fn probe(&mut self, f: impl FnOnce(&mut Self) -> bool) -> bool {
+        let len = self.vars.len();
+        let mark = self.trail.len();
+        self.probing += 1;
+        let ok = f(self);
+        self.probing -= 1;
+        if !ok {
+            // A variable is bound only once, so unbinding undoes it.
+            for slot in self.trail.drain(mark..) {
+                if slot < len {
+                    self.vars[slot].bound = None;
+                }
+            }
+            self.vars.truncate(len);
+        } else if self.probing == 0 {
+            self.trail.clear();
+        }
+        ok
+    }
+
+    /// Fresh variables for the generic parameters of `def` (an `impl` or a
+    /// routine), added to `inst`.
+    pub(super) fn fresh_generics(&mut self, def: DefId, inst: &mut Inst) {
+        let count = match self.b.program.file(def.file).hir.item(def.item).kind {
+            ItemKind::Impl { generics, .. } => {
+                self.b.program.file(def.file).hir.list(generics).len()
+            }
+            ItemKind::Routine(r) => self.b.program.file(def.file).hir.list(r.generics).len(),
+            _ => 0,
+        };
+        for i in 0..count {
+            let var = self.fresh(VarKind::Any);
+            inst.params.insert((def, crate::program::to_index(i)), var);
+        }
+    }
+
+    /// `ty` with `inst` put in: `Self`, generic parameters, a trait-building
+    /// `fn`'s parameters, and `Self::Item` and the like.
+    pub(in crate::types::check) fn inst(&mut self, ty: TyId, inst: &Inst) -> TyId {
+        self.inst_depth(ty, inst, 0)
+    }
+
+    pub(super) fn inst_depth(&mut self, ty: TyId, inst: &Inst, depth: u32) -> TyId {
+        if depth > crate::types::MAX_NESTING {
+            return ty;
+        }
+        match self.kind(ty) {
+            TyKind::SelfTy => return inst.self_ty.unwrap_or(ty),
+            TyKind::Param { def, index } => {
+                if let Some(&t) = inst.params.get(&(def, index)) {
+                    return t;
+                }
+            }
+            TyKind::ConstParam { def, index } => {
+                if let Some(&t) = inst.const_params.get(&(def, index)) {
+                    return t;
+                }
+            }
+            TyKind::Deferred(file, written) => {
+                return match self.projection(file, written, inst) {
+                    Some(t) => t,
+                    None => self.fresh(VarKind::Any),
+                };
+            }
+            // A lifetime of the `impl` or routine means nothing at the use;
+            // regions are not checked yet.
+            TyKind::Ref {
+                region: crate::types::Region::Named(_),
+                mutable,
+                inner,
+            } => {
+                let inner = self.inst_depth(inner, inst, depth + 1);
+                return self.intern(TyKind::Ref {
+                    region: crate::types::Region::Elided,
+                    mutable,
+                    inner,
+                });
+            }
+            _ => {}
+        }
+        self.map(ty, &mut |c, t| Some(c.inst_depth(t, inst, depth + 1)))
+    }
+
+    /// `Self::Item` or `I::Item`, written at `ty` in `file`: the associated
+    /// `const` of the type the path starts with.
+    pub(super) fn projection(&mut self, file: FileId, ty: TypeId, inst: &Inst) -> Option<TyId> {
+        let hir = &self.b.program.file(file).hir;
+        let TypeKind::Path { path, .. } = hir.ty(ty).kind else {
+            return None;
+        };
+        let segments = hir.list(path.segments);
+        let [first, .., last] = segments else {
+            return None;
+        };
+        let SegmentName::Ident(name) = last.name else {
+            return None;
+        };
+        let base = match first.name {
+            SegmentName::SelfType => inst.self_ty?,
+            SegmentName::Ident(param) => {
+                // A generic parameter of the `impl` or routine, by name.
+                let found = inst
+                    .params
+                    .iter()
+                    .find(|((def, index), _)| self.generic_name(*def, *index) == Some(param))
+                    .map(|(_, &t)| t);
+                found?
+            }
+            _ => return None,
+        };
+        // `Self::Item` inside an `impl`: its own `const`.
+        if matches!(first.name, SegmentName::SelfType)
+            && let Some(index) = inst.impl_index
+            && let Some(t) = self.impl_const(index, name, inst)
+        {
+            return Some(t);
+        }
+        self.project(base, name, inst.trait_def)
+    }
+
+    pub(super) fn generic_name(&self, def: DefId, index: u32) -> Option<Symbol> {
+        let hir = &self.b.program.file(def.file).hir;
+        let generics = match hir.item(def.item).kind {
+            ItemKind::Impl { generics, .. } => generics,
+            ItemKind::Routine(r) => r.generics,
+            _ => return None,
+        };
+        match hir.list(generics).get(index as usize)?.kind {
+            cyallo_hir::hir::GenericParamKind::Type { name, .. } => Some(name.name),
+            cyallo_hir::hir::GenericParamKind::Lifetime { .. } => None,
+        }
+    }
+
+    /// The associated `const` `name` of `base`'s type: from an `impl` for
+    /// it that has one, or from a bound such as `Iterator[Item = T]`.
+    pub(in crate::types::check) fn project(
+        &mut self,
+        base: TyId,
+        name: Symbol,
+        trait_def: Option<DefId>,
+    ) -> Option<TyId> {
+        // `Item = I::Item` in a blanket `impl` would look for itself.
+        if self.projecting >= MAX_BOUND_DEPTH {
+            return None;
+        }
+        self.projecting += 1;
+        let found = self.project_inner(base, name, trait_def);
+        self.projecting -= 1;
+        found
+    }
+
+    pub(super) fn project_inner(
+        &mut self,
+        base: TyId,
+        name: Symbol,
+        trait_def: Option<DefId>,
+    ) -> Option<TyId> {
+        let base = self.shallow(base);
+        // A type not known yet would match any `impl`, a blanket one first,
+        // and fix the answer too early: `IntoIterator::into_iter(x)`'s
+        // `Self::IntoIter` before `x`'s type is in.
+        if matches!(self.kind(base), TyKind::Var(_)) {
+            return None;
+        }
+        if let TyKind::Param { def, index } = self.kind(base) {
+            for bound in self.bounds_of(def, index) {
+                if let TyKind::Constrained { constraints, .. } = self.kind(bound)
+                    && let Some(&(_, t)) = constraints.iter().find(|(n, _)| *n == name)
+                {
+                    return Some(t);
+                }
+            }
+            return None;
+        }
+        for index in self.candidates(base) {
+            let entry = self.b.impls.all[index].clone();
+            if trait_def.is_some_and(|t| entry.trait_def != Some(t)) {
+                continue;
+            }
+            if !self.has_const(&entry, name) {
+                continue;
+            }
+            let mut inst = Inst {
+                impl_index: Some(index),
+                ..Inst::default()
+            };
+            let matched = self.probe(|c| c.match_impl(&entry, base, &mut inst, 0));
+            if matched {
+                inst.self_ty = Some(base);
+                return self.impl_const(index, name, &inst);
+            }
+        }
+        None
+    }
+
+    pub(super) fn has_const(&self, entry: &ImplEntry, name: Symbol) -> bool {
+        let hir = &self.b.program.file(entry.def.file).hir;
+        entry
+            .members
+            .iter()
+            .any(|&m| matches!(hir.item(m).kind, ItemKind::Const { name: n, .. } if n.name == name))
+    }
+
+    /// The value of the associated `const` `name` in the `impl` at
+    /// `index`, with `inst` put in.
+    pub(super) fn impl_const(&mut self, index: usize, name: Symbol, inst: &Inst) -> Option<TyId> {
+        let entry = self.b.impls.all[index].clone();
+        let file = entry.def.file;
+        let value = entry.members.iter().find_map(|&m| {
+            match self.b.program.file(file).hir.item(m).kind {
+                ItemKind::Const {
+                    name: n,
+                    value: Some(v),
+                    ..
+                } if n.name == name => Some(v),
+                _ => None,
+            }
+        })?;
+        let mut inst = inst.clone();
+        inst.impl_index = Some(index);
+        match self.b.expr_type(file, value) {
+            Some(ty) => Some(self.inst(ty, &inst)),
+            None => self.path_projection(file, value, &inst),
+        }
+    }
+
+    /// A value such as `I::Item`, written as an expression.
+    pub(super) fn path_projection(
+        &mut self,
+        file: FileId,
+        value: ExprId,
+        inst: &Inst,
+    ) -> Option<TyId> {
+        let hir = &self.b.program.file(file).hir;
+        let ExprKind::Path(cyallo_hir::hir::PathRef::Written(path)) = hir.expr(value).kind else {
+            return None;
+        };
+        let segments = hir.list(path.segments);
+        let [first, .., last] = segments else {
+            return None;
+        };
+        let (SegmentName::Ident(param), SegmentName::Ident(name)) = (first.name, last.name) else {
+            return None;
+        };
+        let base = inst
+            .params
+            .iter()
+            .find(|((def, index), _)| self.generic_name(*def, *index) == Some(param))
+            .map(|(_, &t)| t)?;
+        self.project(base, name, None)
+    }
+}

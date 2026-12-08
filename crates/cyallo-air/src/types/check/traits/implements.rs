@@ -1,0 +1,331 @@
+//! Whether a type implements a trait: candidate `impl`s, bounds and built-in
+//! rules.
+
+use super::{
+    Checker, DefId, ImplEntry, Inst, ItemKind, MAX_BOUND_DEPTH, Prim, PrimClass, TyId, TyKind, head,
+};
+
+impl Checker<'_, '_, '_> {
+    /// The `impl`s that might be for `ty`: those with its head, then the
+    /// blanket ones.
+    pub(super) fn candidates(&mut self, ty: TyId) -> Vec<usize> {
+        let kind = self.kind(ty);
+        let mut out = match head(&kind) {
+            Some(h) => self.b.impls.by_head.get(&h).cloned().unwrap_or_default(),
+            None => Vec::new(),
+        };
+        out.extend(self.b.impls.blanket.iter().copied());
+        out
+    }
+
+    /// Unifies `entry`'s self type with `ty`, with fresh variables for its
+    /// generic parameters in `inst`, and checks their bounds.
+    pub(super) fn match_impl(
+        &mut self,
+        entry: &ImplEntry,
+        ty: TyId,
+        inst: &mut Inst,
+        depth: u32,
+    ) -> bool {
+        self.fresh_generics(entry.def, inst);
+        let self_ty = self.inst(entry.self_ty, inst);
+        if !self.unify(self_ty, ty) {
+            return false;
+        }
+        self.bounds_hold(entry.def, inst, depth)
+    }
+
+    /// The `impl`s that met the bounds of the generic parameters of the
+    /// `impl` `def`, matched with `inst`.
+    pub(in crate::types::check) fn chosen_for(
+        &mut self,
+        def: DefId,
+        inst: &Inst,
+        depth: u32,
+    ) -> Vec<crate::types::Chosen> {
+        let mut out = Vec::new();
+        if depth >= MAX_BOUND_DEPTH {
+            return out;
+        }
+        let hir = &self.b.program.file(def.file).hir;
+        let ItemKind::Impl { generics, .. } = hir.item(def.item).kind else {
+            return out;
+        };
+        let params = hir.list(generics);
+        for (i, p) in params.iter().enumerate() {
+            let cyallo_hir::hir::GenericParamKind::Type {
+                bound: Some(bound), ..
+            } = p.kind
+            else {
+                continue;
+            };
+            let index = crate::program::to_index(i);
+            let Some(&var) = inst.params.get(&(def, index)) else {
+                continue;
+            };
+            let bound = self.b.ty(def.file, bound);
+            let mut wanted = self.bound_traits(bound);
+            for t in wanted.clone() {
+                wanted.extend(self.supertraits(t));
+            }
+            for trait_ty in wanted {
+                if let Some(Some((impl_def, nested))) = self.implementing(var, trait_ty, depth + 1)
+                {
+                    out.push(crate::types::Chosen {
+                        of: crate::types::ChosenFor::Param(index),
+                        impl_def,
+                        nested,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// The supertraits of the trait `trait_ty` names, and theirs, as
+    /// written.
+    pub(in crate::types::check) fn supertraits(&mut self, trait_ty: TyId) -> Vec<TyId> {
+        let mut out: Vec<TyId> = Vec::new();
+        let mut work = vec![trait_ty];
+        while let Some(t) = work.pop() {
+            if out.len() > MAX_BOUND_DEPTH as usize {
+                break;
+            }
+            let Some(def) = self.trait_def_of(t) else {
+                continue;
+            };
+            let (_, supers) = self.b.trait_parts(def);
+            for s in supers {
+                for s in self.bound_traits(s) {
+                    if !out.contains(&s) {
+                        out.push(s);
+                        work.push(s);
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// True if every generic parameter of `def` meets its trait bounds.
+    pub(super) fn bounds_hold(&mut self, def: DefId, inst: &Inst, depth: u32) -> bool {
+        if depth >= MAX_BOUND_DEPTH {
+            return true;
+        }
+        let hir = &self.b.program.file(def.file).hir;
+        let generics = match hir.item(def.item).kind {
+            ItemKind::Impl { generics, .. } => generics,
+            _ => return true,
+        };
+        let params = hir.list(generics);
+        for (i, p) in params.iter().enumerate() {
+            let cyallo_hir::hir::GenericParamKind::Type {
+                bound: Some(bound), ..
+            } = p.kind
+            else {
+                continue;
+            };
+            let Some(&var) = inst.params.get(&(def, crate::program::to_index(i))) else {
+                continue;
+            };
+            let bound = self.b.ty(def.file, bound);
+            for trait_ty in self.bound_traits(bound) {
+                let t = self.shallow(var);
+                // A variable not yet known meets any bound for now.
+                if matches!(self.kind(t), TyKind::Var(_)) {
+                    continue;
+                }
+                if !self.implements(t, trait_ty, depth + 1) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    /// The traits a bound names: `A + B`, or one, with any constraints
+    /// dropped.
+    pub(in crate::types::check) fn bound_traits(&mut self, bound: TyId) -> Vec<TyId> {
+        match self.kind(bound) {
+            TyKind::Bounds(list) => list
+                .iter()
+                .cloned()
+                .flat_map(|b| self.bound_traits(b))
+                .collect(),
+            TyKind::Constrained { base, .. } => vec![base],
+            // `?Sized` lifts a requirement; it adds none.
+            TyKind::Prim(Prim::Type) | TyKind::Maybe(_) => Vec::new(),
+            _ => vec![bound],
+        }
+    }
+
+    /// The trait's item a trait type names.
+    pub(in crate::types::check) fn trait_def_of(&mut self, trait_ty: TyId) -> Option<DefId> {
+        match self.kind(trait_ty) {
+            TyKind::Named(d) | TyKind::Apply { def: d, .. } => Some(d),
+            TyKind::Constrained { base, .. } => self.trait_def_of(base),
+            _ => None,
+        }
+    }
+
+    /// True if `ty` implements the trait `trait_ty`: by an `impl`, by a
+    /// bound of a generic parameter, or by the built-in rules for primitive
+    /// types.
+    pub(in crate::types::check) fn implements(
+        &mut self,
+        ty: TyId,
+        trait_ty: TyId,
+        depth: u32,
+    ) -> bool {
+        self.implementing(ty, trait_ty, depth).is_some()
+    }
+
+    /// How `ty` implements the trait `trait_ty`: `Some(Some(impl))` by an
+    /// `impl` item, with the `impl`s that met its own bounds, `Some(None)`
+    /// otherwise (a bound, a built-in rule, a type not known), and `None`
+    /// if it doesn't.
+    pub(in crate::types::check) fn implementing(
+        &mut self,
+        ty: TyId,
+        trait_ty: TyId,
+        depth: u32,
+    ) -> Option<Option<(DefId, Vec<crate::types::Chosen>)>> {
+        let Some(trait_def) = self.trait_def_of(trait_ty) else {
+            return Some(None);
+        };
+        if let Some(m) = self.marker_of(trait_def) {
+            return self.has_marker(ty, m).then_some(None);
+        }
+        let ty = self.shallow(ty);
+        match self.kind(ty) {
+            // A primitive has the built-in rules, and the `impl`s written
+            // for it, as `impl Num for f64`.
+            TyKind::Prim(p) if self.builtin(trait_def, p) => return Some(None),
+            TyKind::Param { def, index } => {
+                return self
+                    .bounds_of(def, index)
+                    .into_iter()
+                    .any(|b| self.trait_includes(b, trait_def, 0))
+                    .then_some(None);
+            }
+            TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return Some(None),
+            _ => {}
+        }
+        for index in self.candidates(ty) {
+            let entry = self.b.impls.all[index].clone();
+            if entry.trait_def != Some(trait_def) {
+                continue;
+            }
+            let mut inst = Inst::default();
+            let found = self.probe(|c| {
+                if !c.match_impl(&entry, ty, &mut inst, depth) {
+                    return false;
+                }
+                match entry.trait_ty {
+                    Some(written) => {
+                        let mine = c.inst(written, &inst);
+                        c.unify(mine, trait_ty)
+                    }
+                    None => true,
+                }
+            });
+            if found {
+                let nested = self.chosen_for(entry.def, &inst, depth);
+                return Some(Some((entry.def, nested)));
+            }
+        }
+        None
+    }
+
+    /// True if the bound `bound` is the trait `want`, or requires it.
+    pub(in crate::types::check) fn trait_includes(
+        &mut self,
+        bound: TyId,
+        want: DefId,
+        depth: u32,
+    ) -> bool {
+        if depth > MAX_BOUND_DEPTH {
+            return false;
+        }
+        for t in self.bound_traits(bound) {
+            let Some(def) = self.trait_def_of(t) else {
+                continue;
+            };
+            if def == want {
+                return true;
+            }
+            let (_, supers) = self.b.trait_parts(def);
+            if supers
+                .into_iter()
+                .any(|s| self.trait_includes(s, want, depth + 1))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The bounds of the generic parameter `index` of `def`.
+    pub(in crate::types::check) fn bounds_of(&mut self, def: DefId, index: u32) -> Vec<TyId> {
+        let hir = &self.b.program.file(def.file).hir;
+        let generics = match hir.item(def.item).kind {
+            ItemKind::Impl { generics, .. } => generics,
+            ItemKind::Routine(r) => r.generics,
+            _ => return Vec::new(),
+        };
+        match hir.list(generics).get(index as usize).map(|g| g.kind) {
+            Some(cyallo_hir::hir::GenericParamKind::Type {
+                bound: Some(bound), ..
+            }) => {
+                let bound = self.b.ty(def.file, bound);
+                vec![bound]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The bound of the type-building routine `def`'s `const` parameter
+    /// `index`: `Num` in `const T: Num`.
+    pub(in crate::types::check) fn const_bound_of(
+        &mut self,
+        def: DefId,
+        index: u32,
+    ) -> Option<TyId> {
+        let hir = &self.b.program.file(def.file).hir;
+        let ItemKind::Routine(r) = hir.item(def.item).kind else {
+            return None;
+        };
+        match hir.list(r.params).get(index as usize).map(|p| p.kind) {
+            Some(cyallo_hir::hir::ParamKind::Const { ty, .. }) => Some(self.b.ty(def.file, ty)),
+            _ => None,
+        }
+    }
+
+    /// The traits a primitive type implements by built-in rules (Q23.7).
+    pub(super) fn builtin(&mut self, trait_def: DefId, prim: Prim) -> bool {
+        let Some(name) = self
+            .cx
+            .lang
+            .decls
+            .iter()
+            .find(|(_, d)| **d == trait_def)
+            .map(|(n, _)| *n)
+        else {
+            return false;
+        };
+        let int = prim.is_int();
+        let float = prim.is_float();
+        let scalar = matches!(prim.class(), PrimClass::Bool | PrimClass::Char);
+        match name {
+            "PartialEq" | "PartialOrd" => int || float || scalar,
+            "Eq" | "Ord" => int || scalar,
+            "Step" => int,
+            "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "AddAssign" | "SubAssign"
+            | "MulAssign" | "DivAssign" | "RemAssign" => int || float,
+            "BitAnd" | "BitOr" | "BitXor" | "Not" | "BitAndAssign" | "BitOrAssign"
+            | "BitXorAssign" => int || prim == Prim::Bool,
+            "Shl" | "Shr" | "ShlAssign" | "ShrAssign" => int,
+            _ => false,
+        }
+    }
+}

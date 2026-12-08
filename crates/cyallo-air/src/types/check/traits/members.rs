@@ -1,0 +1,545 @@
+//! Finding a trait member for a call, and settling which `impl` answers it.
+
+use super::{
+    Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, MAX_BOUND_DEPTH, ParamSig,
+    Symbol, TraitCall, TyArg, TyId, TyKind, VarKind,
+};
+
+impl Checker<'_, '_, '_> {
+    /// The method or associated routine `name` for a value of type `ty`:
+    /// its own first, then from traits it implements, then from a generic
+    /// parameter's bounds.
+    pub(in crate::types::check) fn lookup(&mut self, ty: TyId, name: Symbol) -> Option<Found> {
+        let ty = self.shallow(ty);
+        match self.kind(ty) {
+            TyKind::Param { def, index } => {
+                let bounds = self.bounds_of(def, index);
+                return self.lookup_in_bounds(&bounds, ty, name);
+            }
+            TyKind::SelfTy => {
+                // Inside a trait's default method: the trait's members.
+                let trait_def = self.trait_def?;
+                let bound = self.intern(TyKind::Named(trait_def));
+                return self.lookup_in_bounds(&[bound], ty, name);
+            }
+            TyKind::Dyn(bounds) => return self.lookup_in_bounds(&bounds, ty, name),
+            TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return None,
+            _ => {}
+        }
+        let candidates = self.candidates(ty);
+        // Inherent `impl`s first (Q35.5); then those of traits in scope,
+        // where two traits giving the name is ambiguous.
+        let scope = self.scope.clone();
+        let traits = self.traits_giving(ty, name, &candidates, scope.as_deref());
+        if traits.len() > 1 {
+            self.ambiguous = traits;
+        }
+        for pass in [true, false] {
+            for &index in &candidates {
+                let entry = self.b.impls.all[index].clone();
+                if entry.trait_def.is_none() != pass {
+                    continue;
+                }
+                if let (Some(t), Some(scope)) = (entry.trait_def, scope.as_deref())
+                    && !scope.contains(&t)
+                {
+                    continue;
+                }
+                let member = self.member_named(&entry, name);
+                // A trait `impl` may leave the method to the trait's default.
+                let default = match (member, entry.trait_def) {
+                    (None, Some(t)) => self.trait_member(t, name),
+                    _ => None,
+                };
+                if member.is_none() && default.is_none() {
+                    continue;
+                }
+                let mut inst = Inst {
+                    impl_index: Some(index),
+                    trait_def: entry.trait_def,
+                    ..Inst::default()
+                };
+                if !self.probe(|c| c.match_impl(&entry, ty, &mut inst, 0)) {
+                    continue;
+                }
+                inst.self_ty = Some(ty);
+                if let Some(written) = entry.trait_ty
+                    && let Some(t) = entry.trait_def
+                {
+                    self.bind_trait_args(written, t, &mut inst);
+                }
+                let def = match member {
+                    Some(item) => DefId {
+                        file: entry.def.file,
+                        item,
+                    },
+                    None => default?,
+                };
+                return Some(Found { def, inst });
+            }
+        }
+        // A primitive's built-in traits give no routines here.
+        None
+    }
+
+    /// The traits in `scope` (all, if `None`) whose `impl` for `ty` gives
+    /// `name`, when no inherent `impl` does. Nothing stays bound.
+    pub(super) fn traits_giving(
+        &mut self,
+        ty: TyId,
+        name: Symbol,
+        candidates: &[usize],
+        scope: Option<&[DefId]>,
+    ) -> Vec<DefId> {
+        let mut found: Vec<DefId> = Vec::new();
+        let mut inherent = false;
+        for &index in candidates {
+            let entry = self.b.impls.all[index].clone();
+            let gives = self.member_named(&entry, name).is_some()
+                || entry
+                    .trait_def
+                    .is_some_and(|t| self.trait_member(t, name).is_some());
+            if !gives {
+                continue;
+            }
+            if let (Some(t), Some(scope)) = (entry.trait_def, scope)
+                && !scope.contains(&t)
+            {
+                continue;
+            }
+            let mut matched = false;
+            self.probe(|c| {
+                let mut inst = Inst::default();
+                matched = c.match_impl(&entry, ty, &mut inst, 0);
+                false
+            });
+            if !matched {
+                continue;
+            }
+            match entry.trait_def {
+                None => inherent = true,
+                Some(t) if !found.contains(&t) => found.push(t),
+                Some(_) => {}
+            }
+        }
+        if inherent { Vec::new() } else { found }
+    }
+
+    /// For a trait built by a `fn`, `From(T)` in `impl From(T) for ..`:
+    /// binds the `fn`'s parameters to the arguments written, for the
+    /// trait's own members.
+    pub(super) fn bind_trait_args(&mut self, written: TyId, trait_def: DefId, inst: &mut Inst) {
+        let written = self.inst(written, inst);
+        if let TyKind::Apply { args, .. } = self.kind(written) {
+            for (i, arg) in args.iter().enumerate() {
+                if let TyArg::Ty(t) = *arg {
+                    inst.const_params
+                        .insert((trait_def, crate::program::to_index(i)), t);
+                }
+            }
+        }
+    }
+
+    /// A member of a generic parameter's bound, or of a `dyn` type's
+    /// traits, with `Self` the type at hand.
+    pub(super) fn lookup_in_bounds(
+        &mut self,
+        bounds: &[TyId],
+        ty: TyId,
+        name: Symbol,
+    ) -> Option<Found> {
+        for &bound in bounds {
+            for t in self.bound_traits(bound) {
+                let Some(trait_def) = self.trait_def_of(t) else {
+                    continue;
+                };
+                if let Some(found) = self.member_in_trait(trait_def, t, ty, name, 0) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    pub(super) fn member_in_trait(
+        &mut self,
+        trait_def: DefId,
+        trait_ty: TyId,
+        ty: TyId,
+        name: Symbol,
+        depth: u32,
+    ) -> Option<Found> {
+        if depth > MAX_BOUND_DEPTH {
+            return None;
+        }
+        if let Some(def) = self.trait_member(trait_def, name) {
+            let mut inst = Inst {
+                self_ty: Some(ty),
+                trait_def: Some(trait_def),
+                ..Inst::default()
+            };
+            self.bind_trait_args(trait_ty, trait_def, &mut inst);
+            return Some(Found { def, inst });
+        }
+        let (_, supers) = self.b.trait_parts(trait_def);
+        for s in supers {
+            for t in self.bound_traits(s) {
+                let Some(d) = self.trait_def_of(t) else {
+                    continue;
+                };
+                if let Some(found) = self.member_in_trait(d, t, ty, name, depth + 1) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// The routine member `name` of the trait `def`.
+    pub(in crate::types::check) fn trait_member(
+        &mut self,
+        def: DefId,
+        name: Symbol,
+    ) -> Option<DefId> {
+        let (members, _) = self.b.trait_parts(def);
+        let hir = &self.b.program.file(def.file).hir;
+        members
+            .into_iter()
+            .find(|&m| matches!(hir.item(m).kind, ItemKind::Routine(r) if r.name.name == name))
+            .map(|item| DefId {
+                file: def.file,
+                item,
+            })
+    }
+
+    pub(super) fn member_named(&self, entry: &ImplEntry, name: Symbol) -> Option<ItemId> {
+        let hir = &self.b.program.file(entry.def.file).hir;
+        entry
+            .members
+            .iter()
+            .copied()
+            .find(|&m| matches!(hir.item(m).kind, ItemKind::Routine(r) if r.name.name == name))
+    }
+
+    /// The parameter types, the receiver's (if the routine takes `self`),
+    /// and the return type of the routine `found` names, with its
+    /// substitution and fresh variables for its own generic parameters.
+    /// `found`'s receiver, parameters and result. Used at `at`, the `impl`
+    /// it was found in and the bounds of its own generic parameters are
+    /// checked and recorded there once inference is done (B4.6).
+    pub(in crate::types::check) fn found_signature(
+        &mut self,
+        found: &Found,
+        at: Option<ExprId>,
+    ) -> Option<(Option<TyId>, Vec<TyId>, TyId)> {
+        let sig = self.b.table.routines.get(&found.def)?.clone();
+        let mut inst = found.inst.clone();
+        self.fresh_generics(found.def, &mut inst);
+        if let Some(at) = at {
+            self.want_found(at, found, &inst, &sig);
+        }
+        let self_ty = inst.self_ty;
+        let mut receiver = None;
+        let mut params = Vec::new();
+        for p in &sig.params {
+            match p {
+                ParamSig::SelfShort(mode) => {
+                    let s = self_ty.unwrap_or_else(|| self.intern(TyKind::Unknown));
+                    receiver = Some(match mode {
+                        cyallo_hir::hir::SelfMode::Value => s,
+                        mode => self.intern(TyKind::Ref {
+                            region: crate::types::Region::Elided,
+                            mutable: *mode == cyallo_hir::hir::SelfMode::RefMut,
+                            inner: s,
+                        }),
+                    });
+                }
+                ParamSig::SelfTyped(t) => receiver = Some(self.inst(*t, &inst)),
+                ParamSig::Value(t) => params.push(self.inst(*t, &inst)),
+                ParamSig::Const { ty, .. } => params.push(self.inst(*ty, &inst)),
+                ParamSig::Lifetime(_) => {}
+            }
+        }
+        let ret = self.inst(sig.ret, &inst);
+        Some((receiver, params, ret))
+    }
+
+    /// What a member found by lookup and used at `at` wants: the `impl` it
+    /// was found in, and its own generic parameters' bounds.
+    pub(super) fn want_found(
+        &mut self,
+        at: ExprId,
+        found: &Found,
+        inst: &Inst,
+        sig: &crate::types::RoutineSig,
+    ) {
+        if let Some(index) = found.inst.impl_index {
+            self.bound_checks.push(crate::types::check::BoundCheck {
+                expr: at,
+                of: crate::types::ChosenFor::SelfType,
+                ty: inst.self_ty.unwrap_or(TyId::NONE),
+                wanted: crate::types::check::Wanted::Known {
+                    index,
+                    inst: inst.clone(),
+                },
+            });
+        }
+        for (i, g) in sig.generics.iter().enumerate() {
+            let &crate::types::GenericSig::Type {
+                is_type: true,
+                bound,
+                name,
+            } = g
+            else {
+                continue;
+            };
+            let index = crate::program::to_index(i);
+            let Some(&var) = inst.params.get(&(found.def, index)) else {
+                continue;
+            };
+            let bound = bound.map(|b| self.inst(b, inst));
+            self.bound_checks.push(crate::types::check::BoundCheck {
+                expr: at,
+                of: crate::types::ChosenFor::Param(index),
+                ty: var,
+                wanted: crate::types::check::Wanted::Bound { bound, param: name },
+            });
+        }
+    }
+
+    /// A call of a trait member, as `Try::branch(x)`: `Self` and the trait's
+    /// parameters come from the arguments, then the `impl` found refines the
+    /// result. The arguments are checked in this small frame, since `?`
+    /// nests through here once per level.
+    pub(in crate::types::check) fn trait_member_call(
+        &mut self,
+        expr: ExprId,
+        trait_def: DefId,
+        member: DefId,
+        args: &[ExprId],
+        expected: Option<TyId>,
+    ) -> TyId {
+        let Some(call) = self.trait_call_start(trait_def, member) else {
+            return self.unknown();
+        };
+        self.want_self_impl(expr, trait_def, &call);
+        if let Some(e) = expected {
+            self.coerces(call.ret, e);
+        }
+        if call.params.len() != args.len() {
+            self.b.errors.push(crate::error::AirError::ArgumentCount {
+                file: self.file,
+                span: self.span(expr),
+                expected: crate::program::to_index(call.params.len()),
+                found: crate::program::to_index(args.len()),
+            });
+        }
+        let mut typed = Vec::with_capacity(args.len());
+        for (i, &arg) in args.iter().enumerate() {
+            match call.params.get(i) {
+                Some(&p) => {
+                    // The receiver may be a value where `&self` is taken.
+                    let found = self.expr(arg, Some(p));
+                    let span = self.span(arg);
+                    self.coercing = Some(arg);
+                    self.coerce(found, p, span);
+                    typed.push((arg, found, p));
+                }
+                None => {
+                    self.expr(arg, None);
+                }
+            }
+        }
+        if self.pure.is_some() {
+            let kind = self
+                .b
+                .table
+                .routines
+                .get(&member)
+                .map_or(crate::types::RoutineKind::Fn, |s| s.kind);
+            self.note_call(expr, None, kind, Some(member), &typed);
+        }
+        let ret = call.ret;
+        self.trait_call_finish(trait_def, member, &call);
+        ret
+    }
+
+    /// B4.6: the `impl` chosen for `Self` at `expr`, once it is known.
+    /// Kept out of [`Self::trait_member_call`], which recurses.
+    #[inline(never)]
+    pub(super) fn want_self_impl(&mut self, expr: ExprId, trait_def: DefId, call: &TraitCall) {
+        self.bound_checks.push(crate::types::check::BoundCheck {
+            expr,
+            of: crate::types::ChosenFor::SelfType,
+            ty: call.self_var,
+            wanted: crate::types::check::Wanted::Impl {
+                trait_def,
+                asked: call.inst.clone(),
+            },
+        });
+    }
+
+    /// The member's signature with `Self` and the trait's parameters as
+    /// fresh variables.
+    #[inline(never)]
+    pub(super) fn trait_call_start(
+        &mut self,
+        trait_def: DefId,
+        member: DefId,
+    ) -> Option<Box<TraitCall>> {
+        let self_var = self.fresh(VarKind::Any);
+        let mut inst = Inst {
+            self_ty: Some(self_var),
+            trait_def: Some(trait_def),
+            ..Inst::default()
+        };
+        // A trait built by a `fn`: its parameters are not known yet.
+        if let ItemKind::Routine(r) = self
+            .b
+            .program
+            .file(trait_def.file)
+            .hir
+            .item(trait_def.item)
+            .kind
+        {
+            let n = self.b.program.file(trait_def.file).hir.list(r.params).len();
+            for i in 0..n {
+                let v = self.fresh(VarKind::Any);
+                inst.const_params
+                    .insert((trait_def, crate::program::to_index(i)), v);
+            }
+        }
+        let found = Found { def: member, inst };
+        let (receiver, params, ret) = self.found_signature(&found, None)?;
+        let params = receiver.into_iter().chain(params).collect();
+        Some(Box::new(TraitCall {
+            self_var,
+            inst: found.inst,
+            params,
+            ret,
+        }))
+    }
+
+    /// Now `Self` is known: the `impl`'s own signature, where it has the
+    /// member, says more (its associated `const`s are concrete). For a
+    /// `Self` and trait arguments with no variable left, as `?` mostly
+    /// makes, the answer is kept for every body.
+    #[inline(never)]
+    pub(super) fn trait_call_finish(&mut self, trait_def: DefId, member: DefId, call: &TraitCall) {
+        let s = self.shallow(call.self_var);
+        let key = match (self.settled(s), self.trait_as_asked(trait_def, &call.inst)) {
+            (Some(s), Some(asked)) => self.settled(asked).map(|asked| (member, s, asked)),
+            _ => None,
+        };
+        if let Some(key) = key
+            && let Some(&cached) = self.b.trait_calls.get(&key)
+        {
+            if let Some(ret) = cached {
+                self.unify(call.ret, ret);
+            }
+            return;
+        }
+        let found = self.impl_ret(trait_def, member, s, &call.inst);
+        if let Some(ret) = found {
+            self.unify(call.ret, ret);
+        }
+        if let Some(key) = key {
+            match found {
+                None => {
+                    self.b.trait_calls.insert(key, None);
+                }
+                Some(ret) => {
+                    if let Some(ret) = self.settled(ret) {
+                        self.b.trait_calls.insert(key, Some(ret));
+                    }
+                }
+            }
+        }
+    }
+
+    /// What the `impl` of `trait_def` for `s` says `member` gives.
+    pub(super) fn impl_ret(
+        &mut self,
+        trait_def: DefId,
+        member: DefId,
+        s: TyId,
+        asked: &Inst,
+    ) -> Option<TyId> {
+        let ItemKind::Routine(r) = self.b.program.file(member.file).hir.item(member.item).kind
+        else {
+            return None;
+        };
+        let name = r.name.name;
+        let (index, mut inst) = self.impl_for(s, trait_def, asked)?;
+        let entry = self.b.impls.all[index].clone();
+        inst.trait_def = Some(trait_def);
+        let def = match self.member_named(&entry, name) {
+            Some(item) => DefId {
+                file: entry.def.file,
+                item,
+            },
+            None => member,
+        };
+        let (_, _, ret) = self.found_signature(&Found { def, inst }, None)?;
+        Some(ret)
+    }
+
+    /// `ty` with its bound variables put in, if no unbound one is left.
+    pub(super) fn settled(&mut self, ty: TyId) -> Option<TyId> {
+        let mut unbound = false;
+        let out = self.settle(ty, &mut unbound, 0);
+        (!unbound).then_some(out)
+    }
+
+    pub(super) fn settle(&mut self, ty: TyId, unbound: &mut bool, depth: u32) -> TyId {
+        if !self.b.table.has_var(ty) {
+            return ty;
+        }
+        if depth > crate::types::MAX_NESTING {
+            *unbound = true;
+            return ty;
+        }
+        if let TyKind::Var(id) = self.kind(ty) {
+            return match self.var(id).and_then(|i| self.vars[i].bound) {
+                Some(bound) => self.settle(bound, unbound, depth + 1),
+                None => {
+                    *unbound = true;
+                    ty
+                }
+            };
+        }
+        self.map(ty, &mut |c, t| Some(c.settle(t, unbound, depth + 1)))
+    }
+
+    /// The trait as this call asks for it: `FromResidual(R)` with `R` the
+    /// call's variable.
+    pub(super) fn trait_as_asked(&mut self, trait_def: DefId, inst: &Inst) -> Option<TyId> {
+        match self
+            .b
+            .program
+            .file(trait_def.file)
+            .hir
+            .item(trait_def.item)
+            .kind
+        {
+            ItemKind::Routine(r) => {
+                let n = self.b.program.file(trait_def.file).hir.list(r.params).len();
+                let args = (0..n)
+                    .map(|i| {
+                        let v = inst
+                            .const_params
+                            .get(&(trait_def, crate::program::to_index(i)))
+                            .copied()
+                            .unwrap_or_else(|| self.intern(TyKind::Unknown));
+                        TyArg::Ty(v)
+                    })
+                    .collect();
+                Some(self.intern(TyKind::Apply {
+                    def: trait_def,
+                    args,
+                }))
+            }
+            _ => Some(self.intern(TyKind::Named(trait_def))),
+        }
+    }
+}
