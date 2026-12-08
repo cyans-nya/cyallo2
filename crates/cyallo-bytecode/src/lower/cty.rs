@@ -289,12 +289,18 @@ impl<'a> Types<'a> {
         out
     }
 
-    /// A count written in a type, as a number.
     /// The value a value argument written in a type stands for here: what
-    /// checking recorded, or the instance's own parameter.
+    /// checking recorded, the instance's own parameter, or what checking
+    /// evaluated an expression over a type-building `fn`'s parameters to
+    /// for the arguments this instance has (Q44.10).
     fn written_value(&self, written: Written, subst: &Subst) -> Option<ConstValue> {
-        if let Some(value) = self.analysis.types.values.get(&written) {
+        let table = self.analysis.types;
+        if let Some(value) = table.values.get(&written) {
             return Some(value.clone());
+        }
+        if let (Written::Expr(file, expr), Some(&def)) = (written, table.reads_params.get(&written))
+        {
+            return self.applied_value(file, expr, def, subst);
         }
         let res = match written {
             Written::Expr(file, expr) => self.analysis.resolution.exprs.get(&(file, expr)),
@@ -302,6 +308,8 @@ impl<'a> Types<'a> {
             Written::Count(n) => {
                 return Some(ConstValue::usize(n.into()));
             }
+            // Recorded in `values` if checking could evaluate it.
+            Written::Applied(_) => return None,
         };
         match res.copied()? {
             Res::Local(Local::ConstParam { def, index }) => match subst.consts.get(&(def, index)) {
@@ -316,37 +324,48 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// A count written in a type, as a number.
     fn written(&self, written: Written, subst: &Subst) -> Option<u64> {
         // What checking evaluated: a literal, a `const`, or arithmetic on
         // them.
         if let Some(&n) = self.analysis.types.counts.get(&written) {
             return Some(n);
         }
-        match written {
-            Written::Count(n) => Some(u64::from(n)),
-            Written::Expr(file, expr) => {
-                let node = self.hir(file).expr(expr);
-                if let ExprKind::Lit(cyallo_hir::hir::LitKind::Int) = node.kind {
-                    let bytes = self.program.file(file).source.bytes();
-                    let text = bytes.get(node.span.start as usize..node.span.end as usize)?;
-                    return super::ops::int_literal(std::str::from_utf8(text).ok()?)
-                        .and_then(|v| u64::try_from(v).ok());
-                }
-                match self.analysis.resolution.exprs.get(&(file, expr)) {
-                    Some(&Res::Local(Local::ConstParam { def, index })) => {
-                        match subst.consts.get(&(def, index)) {
-                            Some(CArg::Const(v)) => v.number(),
-                            _ => None,
-                        }
-                    }
-                    Some(&Res::Local(Local::GenericParam { def, index })) => {
-                        subst.values.get(&(def, index)).copied()
-                    }
-                    _ => None,
-                }
-            }
-            Written::Path(..) => None,
+        if let Written::Expr(file, expr) = written
+            && let ExprKind::Lit(cyallo_hir::hir::LitKind::Int) = self.hir(file).expr(expr).kind
+        {
+            let span = self.hir(file).expr(expr).span;
+            let bytes = self.program.file(file).source.bytes();
+            let text = bytes.get(span.start as usize..span.end as usize)?;
+            return super::ops::int_literal(std::str::from_utf8(text).ok()?)
+                .and_then(|v| u64::try_from(v).ok());
         }
+        self.written_value(written, subst)?.number()
+    }
+
+    /// What checking evaluated the expression `expr`, written in the
+    /// type-building `fn` `def`'s body over its parameters, to for a call
+    /// with the arguments `subst` gives them (Q44.10).
+    fn applied_value(
+        &self,
+        file: FileId,
+        expr: ExprId,
+        def: DefId,
+        subst: &Subst,
+    ) -> Option<ConstValue> {
+        let table = self.analysis.types;
+        let (id, _) = table.all_applied().find(|(_, applied)| {
+            applied.file == file
+                && applied.expr == expr
+                && applied.def == def
+                && (0u32..).zip(applied.args.iter()).all(|(i, arg)| {
+                    subst
+                        .consts
+                        .get(&(def, i))
+                        .is_some_and(|given| self.arg_is(arg, given))
+                })
+        })?;
+        table.values.get(&Written::Applied(id)).cloned()
     }
 
     /// `Self::Item` or `T::Item`, written at `ty` in `file`.
@@ -881,17 +900,22 @@ impl Types<'_> {
         let TyKind::Apply { args: written, .. } = table.kind(ty) else {
             return false;
         };
-        written.len() == args.len()
-            && written.iter().zip(args).all(|(w, a)| match (w, a) {
-                (TyArg::Value(w), CArg::Const(v)) => match table.values.get(w) {
-                    Some(known) => known == v,
-                    None => self.written_value(*w, &Subst::default()).as_ref() == Some(v),
-                },
-                (TyArg::Ty(t), CArg::Ty(c)) => self.concrete(*t, &Subst::default()) == *c,
-                // A lifetime, or an argument the body doesn't use.
-                (_, CArg::Region) => true,
-                _ => false,
-            })
+        written.len() == args.len() && written.iter().zip(args).all(|(w, a)| self.arg_is(w, a))
+    }
+
+    /// True if the argument `written` checking made is `arg`.
+    fn arg_is(&self, written: &TyArg, arg: &CArg) -> bool {
+        match (written, arg) {
+            (TyArg::Value(w), CArg::Const(v)) => match self.analysis.types.values.get(w) {
+                Some(known) => known == v,
+                None => self.written_value(*w, &Subst::default()).as_ref() == Some(v),
+            },
+            (TyArg::Ty(t), CArg::Ty(c)) => self.concrete(*t, &Subst::default()) == *c,
+            (TyArg::Ty(t), CArg::Type(c)) => t == c,
+            // A lifetime, or an argument the body doesn't use.
+            (_, CArg::Region) => true,
+            _ => false,
+        }
     }
 }
 

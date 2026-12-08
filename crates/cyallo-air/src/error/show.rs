@@ -91,6 +91,7 @@ impl AirError {
             | Self::LiteralTooLarge { file, span, .. }
             | Self::ConstTooLarge { file, span, .. }
             | Self::ConstArgumentUnknown { file, span }
+            | Self::ParamInType { file, span, .. }
             | Self::UnfixedLiteral { file, span }
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
@@ -385,6 +386,11 @@ impl fmt::Display for AirError {
                 "`{name}` can't be deleted: `{ty}` guarantees it, so it always exists"
             ),
             Self::MissingFields { names, .. } => write!(f, "missing fields: {names}"),
+            Self::ParamInType { routine, .. } => write!(
+                f,
+                "a type needs this value while checking, but it depends on a parameter of \
+                 `{routine}`, which is known only for each call"
+            ),
             Self::ConstArgumentUnknown { .. } => f.write_str(
                 "this argument must be known while checking: it can use literals, `const`s, \
                  `const` parameters and what `fn`s compute from them, but no value only a run has",

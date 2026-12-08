@@ -7,7 +7,10 @@ use super::{
     Prim, Region, Res, RoutineSig, ShapeKind, Slot, Span, Symbol, TyArg, TyId, TyKind, TypeArgUse,
     TypeId, TypeKind, Wanted, Written, generics_of, span_text, to_index,
 };
+use crate::program::Program;
 use crate::reasons::Hider;
+use crate::resolve::Resolution;
+use rustc_hash::FxHashMap as HashMap;
 
 impl<'a> Builder<'a> {
     pub(super) fn ty(&mut self, file: FileId, ty: TypeId) -> TyId {
@@ -62,6 +65,7 @@ impl<'a> Builder<'a> {
             TypeKind::Array { elem, len } => {
                 let len = Written::Expr(file, len);
                 self.slots.insert(len, Slot::Length);
+                self.note_reads(len);
                 TyKind::Array {
                     elem: self.ty(file, elem),
                     len,
@@ -241,6 +245,37 @@ impl<'a> Builder<'a> {
         None
     }
 
+    /// Notes in [`super::TypeTable::reads_params`] the routine whose
+    /// parameters `written`, a value written in a type, computes from, if
+    /// it does: `N as usize` in `[N as usize]u8` does, while `N` alone is
+    /// the parameter itself, which expanding a call puts the argument in
+    /// for (Q44.10).
+    fn note_reads(&mut self, written: Written) {
+        let Written::Expr(file, expr) = written else {
+            return;
+        };
+        if matches!(
+            self.resolution.exprs.get(&(file, expr)),
+            Some(Res::Local(
+                Local::ConstParam { .. } | Local::GenericParam { .. }
+            ))
+        ) {
+            return;
+        }
+        let span = self.hir(file).expr(expr).span;
+        let Some(uses) = self.param_uses.get(&file) else {
+            return;
+        };
+        let from = uses.partition_point(|(at, _)| at.start < span.start);
+        let inside = uses[from..]
+            .iter()
+            .take_while(|(at, _)| at.start < span.end)
+            .find(|(at, _)| at.end <= span.end);
+        if let Some(&(_, def)) = inside {
+            self.table.reads_params.insert(written, def);
+        }
+    }
+
     /// The arguments of a call of the type-building routine `def`,
     /// checked against its parameters.
     pub(super) fn args(
@@ -288,6 +323,7 @@ impl<'a> Builder<'a> {
                 // A value where something else is wanted is reported below.
                 if want == Some(Wanted::Value) {
                     self.slots.insert(written, Slot::Arg(def, index));
+                    self.note_reads(written);
                 }
                 (
                     Wanted::Value,
@@ -635,6 +671,7 @@ impl<'a> Builder<'a> {
                         let written = Written::Expr(file, arg);
                         if wanted.get(i) == Some(&Wanted::Value) {
                             self.slots.insert(written, Slot::Arg(def, to_index(i)));
+                            self.note_reads(written);
                         }
                         TyArg::Value(written)
                     })
@@ -727,4 +764,33 @@ impl<'a> Builder<'a> {
             .intern(&text)
             .unwrap_or_else(|| self.program.intern("'_").unwrap_or(Symbol(0)))
     }
+}
+
+/// Each use of a routine's parameter in an expression or a type, by file,
+/// in source order.
+pub(super) fn param_uses(
+    program: &Program,
+    resolution: &Resolution,
+) -> HashMap<FileId, Vec<(Span, DefId)>> {
+    let mut uses: HashMap<FileId, Vec<(Span, DefId)>> = HashMap::default();
+    let param = |res: &Res| match *res {
+        Res::Local(Local::ConstParam { def, .. } | Local::GenericParam { def, .. }) => Some(def),
+        _ => None,
+    };
+    for (&(file, expr), res) in &resolution.exprs {
+        if let Some(def) = param(res) {
+            let span = program.file(file).hir.expr(expr).span;
+            uses.entry(file).or_default().push((span, def));
+        }
+    }
+    for (&(file, ty), res) in &resolution.types {
+        if let Some(def) = param(res) {
+            let span = program.file(file).hir.ty(ty).span;
+            uses.entry(file).or_default().push((span, def));
+        }
+    }
+    for list in uses.values_mut() {
+        list.sort_by_key(|&(span, _)| (span.start, span.end));
+    }
+    uses
 }

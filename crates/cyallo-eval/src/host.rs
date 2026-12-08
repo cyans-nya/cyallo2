@@ -106,12 +106,17 @@ impl<'a> Host<'a> {
     }
 
     /// True if `written` names a `const` parameter, whose value a type
-    /// has only per instance.
+    /// has only per instance, or computes from one (Q44.10).
     fn names_param(&self, written: Written) -> bool {
+        if self.types.reads_params.contains_key(&written) {
+            return true;
+        }
         let res = match written {
             Written::Expr(file, expr) => self.resolution.exprs.get(&(file, expr)),
             Written::Path(file, ty) => self.resolution.types.get(&(file, ty)),
             Written::Count(_) => None,
+            // Open while its arguments are: then it has no value.
+            Written::Applied(_) => return !self.types.values.contains_key(&written),
         };
         matches!(res, Some(Res::Local(Local::ConstParam { .. })))
     }

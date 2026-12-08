@@ -290,6 +290,16 @@ impl Show<'_> {
                 out.push_str(&n.to_string());
                 return;
             }
+            // What it evaluated to for its call, or as written.
+            Written::Applied(id) => {
+                if let Some(n) = self.table.counts.get(&written) {
+                    out.push_str(&n.to_string());
+                    return;
+                }
+                let applied = self.table.applied(id);
+                let span = self.program.file(applied.file).hir.expr(applied.expr).span;
+                (applied.file, span)
+            }
         };
         out.push_str(&span_text(self.program, file, span));
     }

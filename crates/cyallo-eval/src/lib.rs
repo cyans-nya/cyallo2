@@ -100,7 +100,13 @@ impl Evaluate for Evaluator {
             layouts: &layouts,
             checking: true,
         };
-        let ty = types.concrete(start.ty, &Subst::default());
+        // Its type may name the parameters the run had filled.
+        let no_subst = Subst::default();
+        let subst = match &start.root {
+            Root::Instance { subst, .. } | Root::Body { subst, .. } => subst,
+            Root::Item(_) => &no_subst,
+        };
+        let ty = types.concrete(start.ty, subst);
         if let (CTy::Prim(Prim::Type | Prim::Constraint), &[word]) = (&ty, registers.as_slice()) {
             let given_up = GivenUp::from_bits(given_up_bits(word));
             return match decode(word) {
@@ -120,6 +126,20 @@ impl Evaluate for Evaluator {
     }
 }
 
+/// `args` in the parameters of `def`.
+fn arg_subst(def: DefId, args: &[Arg]) -> Subst {
+    let mut subst = Subst::default();
+    for (i, arg) in (0u32..).zip(args) {
+        let arg = match arg {
+            Arg::Type(ty) => CArg::Type(*ty),
+            Arg::Value(value) => CArg::Const(ConstValue::new(value.clone())),
+            Arg::Region => CArg::Region,
+        };
+        subst.consts.insert((def, i), arg);
+    }
+    subst
+}
+
 impl Evaluator {
     /// Builds what `request` runs, and finds where its run starts.
     fn start(&mut self, request: Request<'_>) -> Result<Start, Evaluated> {
@@ -133,7 +153,12 @@ impl Evaluator {
                     ty,
                 })
             }
-            Target::Expr { file, expr, owner } => {
+            Target::Expr {
+                file,
+                expr,
+                owner,
+                args,
+            } => {
                 let ty = types.expr_type(file, expr).ok_or(Evaluated::Cannot)?;
                 let body = match self.anon.get(&(file, expr)) {
                     Some(&body) => body,
@@ -155,21 +180,17 @@ impl Evaluator {
                     }
                 };
                 Ok(Start {
-                    root: Root::Body { owner, body },
+                    root: Root::Body {
+                        owner,
+                        body,
+                        subst: arg_subst(owner, args),
+                    },
                     ty,
                 })
             }
             Target::TypeFn { def, args } => {
                 self.build(request, &[def])?;
-                let mut subst = Subst::default();
-                for (i, arg) in (0u32..).zip(args) {
-                    let arg = match arg {
-                        Arg::Type(ty) => CArg::Type(*ty),
-                        Arg::Value(value) => CArg::Const(ConstValue::new(value.clone())),
-                        Arg::Region => CArg::Region,
-                    };
-                    subst.consts.insert((def, i), arg);
-                }
+                let subst = arg_subst(def, args);
                 let ty = types.routines.get(&def).ok_or(Evaluated::Cannot)?.ret;
                 Ok(Start {
                     root: Root::Instance { def, subst },

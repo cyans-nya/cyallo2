@@ -31,7 +31,9 @@ use cyallo_lexer::{Span, Symbol};
 use rustc_hash::FxHashMap as HashMap;
 use std::sync::Arc;
 
-use super::{Builder, FieldTy, GivenUp, NominalKind, Region, TyArg, TyId, TyKind, Written};
+use super::{
+    Applied, Builder, FieldTy, GivenUp, NominalKind, Region, TyArg, TyId, TyKind, Written,
+};
 use crate::error::AirError;
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
@@ -440,11 +442,7 @@ impl Builder<'_> {
                 args: args
                     .iter()
                     .cloned()
-                    .map(|arg| match arg {
-                        TyArg::Ty(t) => TyArg::Ty(self.subst(subst, t)),
-                        TyArg::Value(w) => self.subst_arg_value(subst, w),
-                        TyArg::Region(r) => TyArg::Region(subst.region(r)),
-                    })
+                    .map(|arg| self.subst_arg(subst, arg))
                     .collect(),
             },
             TyKind::Constrained { base, constraints } => TyKind::Constrained {
@@ -499,19 +497,61 @@ impl Builder<'_> {
         items.iter().map(|&t| self.subst(subst, t)).collect()
     }
 
-    /// An array length: a value parameter of the call becomes its argument.
-    fn subst_value(&self, subst: &Subst, len: Written) -> Written {
-        match subst.value_param(self, len) {
-            Some(TyArg::Value(arg)) => *arg,
+    /// One argument of a call inside the body.
+    fn subst_arg(&mut self, subst: &Subst, arg: TyArg) -> TyArg {
+        match arg {
+            TyArg::Ty(t) => TyArg::Ty(self.subst(subst, t)),
+            TyArg::Value(w) => self.subst_arg_value(subst, w),
+            TyArg::Region(r) => TyArg::Region(subst.region(r)),
+        }
+    }
+
+    /// An array length: as [`Builder::subst_arg_value`].
+    fn subst_value(&mut self, subst: &Subst, len: Written) -> Written {
+        match self.subst_arg_value(subst, len) {
+            TyArg::Value(arg) => arg,
             _ => len,
         }
     }
 
-    /// A value argument of a call inside the body, as `N` in `Buf(N)`.
-    fn subst_arg_value(&self, subst: &Subst, written: Written) -> TyArg {
-        match subst.value_param(self, written) {
-            Some(arg) => arg.clone(),
-            None => TyArg::Value(written),
+    /// A value written in the body, an array's length or a call's argument:
+    /// a value parameter of the call becomes its argument, as `N` in
+    /// `Buf(N)`, and an expression that computes from the parameters, as
+    /// `N as usize`, becomes that expression for the call's arguments,
+    /// which checking evaluates (Q44.10).
+    fn subst_arg_value(&mut self, subst: &Subst, written: Written) -> TyArg {
+        if let Some(arg) = subst.value_param(self, written) {
+            return arg.clone();
+        }
+        match written {
+            Written::Expr(file, expr)
+                if subst.full && self.table.reads_params.get(&written) == Some(&subst.def) =>
+            {
+                let applied = Applied {
+                    file,
+                    expr,
+                    def: subst.def,
+                    args: subst.args.clone(),
+                };
+                TyArg::Value(Written::Applied(self.table.intern_applied(applied)))
+            }
+            // Made by an earlier expansion, with arguments that may name
+            // this call's parameters.
+            Written::Applied(id) => {
+                let applied = self.table.applied(id).clone();
+                let args: Arc<[TyArg]> = applied
+                    .args
+                    .iter()
+                    .cloned()
+                    .map(|arg| self.subst_arg(subst, arg))
+                    .collect();
+                if args == applied.args {
+                    return TyArg::Value(written);
+                }
+                let id = self.table.intern_applied(Applied { args, ..applied });
+                TyArg::Value(Written::Applied(id))
+            }
+            _ => TyArg::Value(written),
         }
     }
 }
@@ -519,7 +559,10 @@ impl Builder<'_> {
 /// The call being expanded: its `fn`, arguments, and lifetime parameters.
 pub(super) struct Subst {
     def: DefId,
-    args: Vec<TyArg>,
+    args: Arc<[TyArg]>,
+    /// True if there is an argument for each parameter: a call, rather
+    /// than the body expanded with its parameters as they are.
+    full: bool,
     /// Each lifetime parameter's name, and its position.
     lifetimes: Vec<(Symbol, usize)>,
 }
@@ -527,8 +570,10 @@ pub(super) struct Subst {
 impl Subst {
     pub(super) fn new(builder: &mut Builder<'_>, def: DefId, args: &[TyArg]) -> Self {
         let mut lifetimes = Vec::new();
+        let mut full = false;
         if let ItemKind::Routine(routine) = builder.hir(def.file).item(def.item).kind {
             let params = builder.hir(def.file).list(routine.params);
+            full = !args.is_empty() && args.len() == params.len();
             for (i, param) in params.iter().enumerate() {
                 if let ParamKind::Lifetime(l) = param.kind {
                     lifetimes.push((builder.region_name(def.file, l.span), i));
@@ -537,7 +582,8 @@ impl Subst {
         }
         Self {
             def,
-            args: args.to_vec(),
+            args: args.into(),
+            full,
             lifetimes,
         }
     }
@@ -559,7 +605,7 @@ impl Subst {
         let res = match written {
             Written::Expr(file, expr) => builder.resolution.exprs.get(&(file, expr)),
             Written::Path(file, ty) => builder.resolution.types.get(&(file, ty)),
-            Written::Count(_) => None,
+            Written::Count(_) | Written::Applied(_) => None,
         };
         match res {
             Some(&Res::Local(Local::ConstParam { def, index })) if def == self.def => {

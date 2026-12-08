@@ -1810,6 +1810,45 @@ fn a_value_written_in_a_type_is_checked_as_its_place_says() {
     );
 }
 
+/// A value a type-building `fn` computes from its parameters in a type,
+/// as `N as usize`, is evaluated for each call's arguments (Q44.10), so
+/// `Wide(2)` holds a `[2]u8`, and its body expanded with the parameters as
+/// they are reports nothing. A value that depends on a parameter of any
+/// other routine is known only for each call, so a type can't need it.
+#[test]
+fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
+    let (program, analysis) = check(
+        "fn Wide(const N: i8) -> type { record { arr: [N as usize]u8 } }
+         fn Inner(const M: usize) -> type { record { a: [M + 1]u8 } }
+         fn Middle(const N: usize) -> type { Inner(N * 2) }
+         fn Twice(const N: usize) -> type { [N * 2]u8 }
+         fn h(const N: usize) -> Twice(N) { [1; 4] }
+         fn g(const N: usize) -> [N + 1]u8 { [7; 4] }
+         fn f[N: usize](a: [N + 1]u8) {}
+         proc main() {
+             let w: Wide(2) = .{ arr: [7; 2] };
+             let m: Middle(2) = .{ a: [3; 5] };
+             let t: Twice(3) = [5; 6];
+             let wrong: Wide(2) = .{ arr: [7; 3] };
+         }",
+    );
+    let needs = |routine| {
+        format!(
+            "a type needs this value while checking, but it depends on a parameter of \
+             `{routine}`, which is known only for each call"
+        )
+    };
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`N`: {}", needs("h")),
+            format!("`N + 1`: {}", needs("g")),
+            format!("`N + 1`: {}", needs("f")),
+            "`[7; 3]`: expected `[2]u8`, found `[3]u8`".to_owned(),
+        ]
+    );
+}
+
 /// A call of a type-building `fn` is the type its body makes from the
 /// arguments it uses, as in Zig: one the body never uses isn't part of the
 /// type (Q46.1).

@@ -35,6 +35,7 @@ pub mod comptime;
 mod eval;
 mod fields;
 mod show;
+mod values;
 mod written;
 
 pub use comptime::{ConstValue, MAX_CALL_DEPTH, Value};
@@ -97,6 +98,29 @@ pub enum Written {
     Path(FileId, TypeId),
     /// A count known when checking: an array literal's number of elements.
     Count(u32),
+    /// An expression written in a type-building `fn`'s body that computes
+    /// from its parameters, as `N as usize` in `[N as usize]u8`, for one
+    /// call's arguments (Q44.10): what expanding the call makes of it,
+    /// evaluated for those arguments.
+    Applied(AppliedId),
+}
+
+/// An [`Applied`] in the table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AppliedId(u32);
+
+/// An expression written in a type-building `fn`'s body that computes
+/// from its parameters, with one call's arguments for them.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Applied {
+    /// The file the expression is in.
+    pub file: FileId,
+    /// The expression.
+    pub expr: ExprId,
+    /// The type-building `fn`.
+    pub def: DefId,
+    /// The call's arguments, one per parameter.
+    pub args: Arc<[TyArg]>,
 }
 
 /// The computed markers a record, object, view or enum gives up in its
@@ -452,6 +476,14 @@ pub struct TypeTable {
     /// makes from those, so two calls that differ only in another argument
     /// are one type, as in Zig ("Type identity", Q46.1).
     pub uses: HashMap<DefId, u64>,
+    /// Each value written in a type that computes from parameters of the
+    /// routine that holds it, as `N as usize` in `[N as usize]u8`, with
+    /// that routine; a parameter alone is not one (Q44.10).
+    pub reads_params: HashMap<Written, DefId>,
+    /// Each expression of [`TypeTable::reads_params`] in a type-building
+    /// `fn`, with the arguments of a call that expanded it.
+    applied: Vec<Applied>,
+    applied_ids: HashMap<Applied, AppliedId>,
     /// The type of each expression in a checked body (stage 3): for each
     /// file, by expression index; [`TyId::NONE`] where none was checked.
     expr_types: Vec<Vec<TyId>>,
@@ -688,6 +720,27 @@ impl TypeTable {
         }
     }
 
+    /// The expression and arguments `id` stands for.
+    pub fn applied(&self, id: AppliedId) -> &Applied {
+        &self.applied[id.0 as usize]
+    }
+
+    /// Every [`Applied`] in the table, with its id.
+    pub fn all_applied(&self) -> impl Iterator<Item = (AppliedId, &Applied)> {
+        (0u32..).zip(&self.applied).map(|(i, a)| (AppliedId(i), a))
+    }
+
+    /// The id of `applied`, added if it is new.
+    pub(crate) fn intern_applied(&mut self, applied: Applied) -> AppliedId {
+        if let Some(&id) = self.applied_ids.get(&applied) {
+            return id;
+        }
+        let id = AppliedId(to_index(self.applied.len()));
+        self.applied.push(applied.clone());
+        self.applied_ids.insert(applied, id);
+        id
+    }
+
     /// `ty`, or the type it names if it is a call that makes no new type:
     /// `MyVec(10)` is `[10]u8` when `MyVec`'s body is `{ [N]u8 }`. Only a
     /// record or enum a call builds is a type of its own, so a call is
@@ -796,6 +849,7 @@ pub fn build<'a>(
         written_values: HashMap::default(),
         unexplained: HashSet::default(),
         const_args: Vec::new(),
+        param_uses: written::param_uses(program, resolution),
         slots: HashMap::default(),
         anon_checked: HashMap::default(),
         eval_reported: HashSet::default(),
@@ -959,6 +1013,10 @@ struct Builder<'a> {
     /// evaluate after: the argument, the routine it is written in, and the
     /// parameter's type.
     const_args: Vec<(FileId, ExprId, DefId, TyId)>,
+    /// Each use of a routine's parameter in an expression, by file, in
+    /// source order: what tells which values written in types compute
+    /// from parameters (Q44.10).
+    param_uses: HashMap<FileId, Vec<(Span, DefId)>>,
     /// Every value written in a type, with what it fills: what it is
     /// checked against before anything reads its value (Q44.8).
     slots: HashMap<Written, Slot>,

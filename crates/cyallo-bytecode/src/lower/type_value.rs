@@ -199,13 +199,17 @@ fn uses_params(types: Types<'_>, ty: TyId, def: DefId, depth: u32) -> bool {
     here || cyallo_air::types::children(kind).any(|t| uses_params(types, t, def, depth + 1))
 }
 
-/// True if `written` names a value parameter of `def`.
+/// True if `written` names a value parameter of `def`, or computes from
+/// one, as `N as usize` does: either is filled in for each call (Q44.10).
 fn names_param(types: Types<'_>, written: Written, def: DefId) -> bool {
+    if types.analysis.types.reads_params.get(&written) == Some(&def) {
+        return true;
+    }
     let resolution = types.analysis.resolution;
     let res = match written {
         Written::Expr(file, expr) => resolution.exprs.get(&(file, expr)),
         Written::Path(file, ty) => resolution.types.get(&(file, ty)),
-        Written::Count(_) => None,
+        Written::Count(_) | Written::Applied(_) => None,
     };
     matches!(res, Some(&Res::Local(Local::ConstParam { def: d, .. })) if d == def)
 }

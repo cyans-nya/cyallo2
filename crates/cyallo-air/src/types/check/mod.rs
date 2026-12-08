@@ -268,8 +268,10 @@ impl Builder<'_> {
             match written {
                 Written::Expr(_, expr) => checker.anon(expr, expected),
                 Written::Path(_, ty) => checker.anon_path(ty, expected),
-                // A count is known, and of the type it is counted as.
-                Written::Count(_) => {}
+                // A count is known, and of the type it is counted as; an
+                // expression applied to a call's arguments is checked as
+                // written.
+                Written::Count(_) | Written::Applied(_) => {}
             }
         }
         let ok = !self.errors[reported..].iter().any(|e| !e.is_warning());

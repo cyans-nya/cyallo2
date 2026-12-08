@@ -625,6 +625,36 @@ fn a_const_argument_gives_a_record_its_array_length() {
     );
 }
 
+/// A value a type-building `fn` computes from its parameters in a type is
+/// evaluated for each call (Q44.10): written out, through another call,
+/// and in a body that runs.
+#[test]
+fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
+    assert_eq!(
+        printed(
+            "fn Wide(const N: i8) -> type { record { arr: [N as usize]u8 } }
+            fn Twice(const N: usize) -> type { [N * 2]u8 }
+            fn Inner(const M: usize) -> type { record { cells: [M + 1]u8 } }
+            fn Outer(const N: i8) -> type { Inner(N as usize) }
+            fn Run(const N: usize) -> type {
+                let unused = 1;
+                record { cells: [N + 3]u8 }
+            }
+            proc main() {
+                let b: Wide(2) = .{ arr: [7; 2] };
+                debug::print(&b.arr[1]);
+                let t: Twice(3) = [5; 6];
+                debug::print(&t[5]);
+                let o: Outer(2) = .{ cells: [8; 3] };
+                debug::print(&o.cells[2]);
+                let r: Run(1) = .{ cells: [9; 4] };
+                debug::print(&r.cells[3]);
+            }"
+        ),
+        "7589"
+    );
+}
+
 #[test]
 fn a_generic_routine_sees_through_a_call_that_names_a_type() {
     let source = "fn Id(const T: type) -> type { T }

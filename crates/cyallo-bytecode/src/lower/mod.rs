@@ -129,6 +129,10 @@ pub enum Root {
         owner: DefId,
         /// Its index in the MIR.
         body: usize,
+        /// What fills the parameters of `owner` it reads: a call's
+        /// arguments, for an expression in a type-building `fn`'s body
+        /// (Q44.10).
+        subst: Subst,
     },
 }
 
@@ -383,8 +387,8 @@ impl Driver<'_> {
 
     /// The function of the MIR body `body`, written in `owner`, found or
     /// added.
-    fn request_body(&mut self, owner: DefId, body: usize) -> Option<u32> {
-        let mut key = key(owner, &Subst::default());
+    fn request_body(&mut self, owner: DefId, body: usize, subst: Subst) -> Option<u32> {
+        let mut key = key(owner, &subst);
         key.5 = Some(body);
         if self.bad.contains_key(&key) {
             return None;
@@ -397,7 +401,7 @@ impl Driver<'_> {
         self.keys.insert(key.clone(), index);
         self.instances.push(Instance {
             def: owner,
-            subst: Subst::default(),
+            subst,
             body: Some(body),
             helper: None,
             name,
@@ -656,7 +660,9 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Low
             .map(|root| match root {
                 Root::Item(def) => driver.request(*def, Subst::default()).ok(),
                 Root::Instance { def, subst } => driver.request(*def, subst.clone()).ok(),
-                Root::Body { owner, body } => driver.request_body(*owner, *body),
+                Root::Body { owner, body, subst } => {
+                    driver.request_body(*owner, *body, subst.clone())
+                }
             })
             .collect();
         let mut functions = Vec::new();

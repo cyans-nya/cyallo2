@@ -658,6 +658,18 @@ pub enum AirError {
         /// The argument.
         span: Span,
     },
+    /// A value a type needs while checking that depends on a parameter of
+    /// a routine that isn't a type-building `fn`, known only for each call
+    /// (Q44.10): `N + 1` in `fn g(const N: usize) -> [N + 1]u8`, or `N` in
+    /// `fn h(const N: usize) -> MyVec(N)` when `MyVec` computes from it.
+    ParamInType {
+        /// The file.
+        file: FileId,
+        /// The value.
+        span: Span,
+        /// The routine whose parameter it depends on.
+        routine: String,
+    },
     /// An untyped integer `const` used where its value doesn't fit.
     ConstTooLarge {
         /// The file.
