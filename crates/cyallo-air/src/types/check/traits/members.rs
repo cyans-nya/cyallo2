@@ -245,7 +245,7 @@ impl Checker<'_, '_, '_> {
         for p in &sig.params {
             match p {
                 ParamSig::SelfShort(mode) => {
-                    let s = self_ty.unwrap_or_else(|| self.intern(TyKind::Unknown));
+                    let s = self_ty.unwrap_or_else(|| self.fresh(VarKind::Any));
                     receiver = Some(match mode {
                         cyallo_hir::hir::SelfMode::Value => s,
                         mode => self.intern(TyKind::Ref {
@@ -321,7 +321,8 @@ impl Checker<'_, '_, '_> {
         expected: Option<TyId>,
     ) -> TyId {
         let Some(call) = self.trait_call_start(trait_def, member) else {
-            return self.unknown();
+            // A member with no signature: its item reported why.
+            return self.reported();
         };
         self.want_self_impl(expr, trait_def, &call);
         if let Some(e) = expected {

@@ -553,11 +553,6 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
-    fn unknown(&mut self) -> TyId {
-        self.incomplete = true;
-        self.intern(TyKind::Unknown)
-    }
-
     fn fresh(&mut self, kind: VarKind) -> TyId {
         let id = self.base + crate::program::to_index(self.vars.len());
         self.vars.push(Var { kind, bound: None });

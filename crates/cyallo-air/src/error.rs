@@ -704,6 +704,26 @@ pub enum AirError {
         /// The operation.
         span: Span,
     },
+    /// `f::[..]` with another number of arguments than `f`'s brackets
+    /// take.
+    GenericArgumentCount {
+        /// The file.
+        file: FileId,
+        /// The instantiation.
+        span: Span,
+        /// How many its brackets take.
+        expected: u32,
+        /// How many were given.
+        found: u32,
+    },
+    /// A path in value position that names no value: a module or a
+    /// component.
+    NotAValue {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+    },
     /// A path naming a variant its enum doesn't have.
     NoVariant {
         /// The file.

@@ -96,6 +96,8 @@ impl AirError {
             | Self::BadCast { file, span, .. }
             | Self::TypeNeeded { file, span }
             | Self::NoVariant { file, span, .. }
+            | Self::NotAValue { file, span }
+            | Self::GenericArgumentCount { file, span, .. }
             | Self::UnknownMarker { file, span }
             | Self::WithoutNamedType { file, span, .. }
             | Self::NativeOutsideBuiltin { file, span }
@@ -395,6 +397,15 @@ impl fmt::Display for AirError {
                 "the type of this must be known here; write it, as in `let x: T = ..`",
             ),
             Self::NoVariant { ty, name, .. } => write!(f, "`{ty}` has no variant `{name}`"),
+            Self::NotAValue { .. } => f.write_str("this names a module, not a value"),
+            Self::GenericArgumentCount {
+                expected, found, ..
+            } => write!(
+                f,
+                "this routine's brackets take {expected} {}, but {found} {} given",
+                if *expected == 1 { "argument" } else { "arguments" },
+                if *found == 1 { "was" } else { "were" }
+            ),
             Self::TypeFnNotType { .. } => {
                 f.write_str("a type-building `fn` must end with a type")
             }

@@ -8,6 +8,7 @@ use cyallo_hir::ExprId;
 use cyallo_hir::hir::{ExprKind, FieldInit, ItemKind, List, LiteralRest, ShapeKind};
 
 use super::Checker;
+use super::known::Known;
 use crate::error::AirError;
 use crate::prim::Prim;
 use crate::res::Res;
@@ -53,7 +54,7 @@ impl Checker<'_, '_, '_> {
             let array = self.intern(TyKind::Array { elem, len });
             self.inits.push((expr, array));
         }
-        ty.unwrap_or_else(|| self.unknown())
+        ty.unwrap_or_else(|| self.reported())
     }
 
     /// `target::{ fields }`: the braces are a literal of the type's
@@ -73,12 +74,13 @@ impl Checker<'_, '_, '_> {
         };
         // Checked as a literal of `Fields`; without it, as one of nothing.
         self.literal_fields(expr, record, fields, rest, None);
-        ty.unwrap_or_else(|| self.unknown())
+        ty.unwrap_or_else(|| self.reported())
     }
 
     /// The type before `::`: a type, a call that builds one, or a
     /// type-building `fn` whose arguments are inferred, as `Vec` in
-    /// `Vec::[1, 2]` (Q27.3).
+    /// `Vec::[1, 2]` (Q27.3). `None` if it is none of them, which is
+    /// reported here, or by resolution for a name it couldn't find.
     fn init_target(&mut self, target: ExprId, expected: Option<TyId>) -> Option<TyId> {
         let found = self.b.expr_type(self.file, target);
         let ty = match found {
@@ -94,13 +96,19 @@ impl Checker<'_, '_, '_> {
                 {
                     self.inferred_call(def, expected)
                 }
-                _ => None,
+                // Reported by resolution.
+                None => None,
+                Some(_) => {
+                    self.b.errors.push(AirError::NotAType {
+                        file: self.file,
+                        span: self.span(target),
+                    });
+                    None
+                }
             },
         };
-        let shown = ty.unwrap_or_else(|| self.unknown());
         let type_ty = self.prim(Prim::Type);
         self.exprs.push((target, type_ty));
-        let _ = shown;
         ty
     }
 
@@ -182,7 +190,7 @@ impl Checker<'_, '_, '_> {
         let ExprKind::Field { base, name } = node.kind else {
             // The parser reported it.
             self.expr(place, None);
-            return self.unknown();
+            return self.reported();
         };
         let base_ty = self.expr(base, None);
         let removed = self.deleted_field(expr, base_ty, name.name);
@@ -192,7 +200,8 @@ impl Checker<'_, '_, '_> {
             self.cx.lang.decls.get("Result"),
             self.cx.lang.decls.get("Fixed"),
         ) else {
-            return self.unknown();
+            // A missing lang item is reported where lang items are read.
+            return self.reported();
         };
         let fixed = self.intern(TyKind::Named(fixed));
         self.intern(TyKind::Apply {
@@ -233,7 +242,23 @@ impl Checker<'_, '_, '_> {
             }
         }
         let Some((kind, fields, open)) = self.shape_of(ty) else {
-            return self.unknown();
+            return match self.known(ty) {
+                Known::Is(_) => {
+                    let text = self.b.program.name(name);
+                    self.no_field(expr, ty, &text)
+                }
+                // Deleting needs the type: it says whether the field may go.
+                Known::Unbound(_) => {
+                    let span = self.span(expr);
+                    self.b.errors.push(AirError::TypeNeeded {
+                        file: self.file,
+                        span,
+                    });
+                    self.reported()
+                }
+                Known::Pending => self.pending(),
+                Known::Reported => self.reported(),
+            };
         };
         let field = fields.iter().find(|f| f.name == name).cloned();
         let fixed = match (kind, &field) {
@@ -244,8 +269,8 @@ impl Checker<'_, '_, '_> {
             // A view's field without `?` is guaranteed.
             (ShapeKind::Dynamic, Some(f)) => !f.optional,
             // A property added at runtime, of a type not known.
-            (ShapeKind::Object, None) => return self.unknown(),
-            (ShapeKind::Dynamic, None) if open => return self.unknown(),
+            (ShapeKind::Object, None) => return self.pending(),
+            (ShapeKind::Dynamic, None) if open => return self.pending(),
             (_, None) => {
                 let text = self.b.program.name(name);
                 return self.no_field(expr, ty, &text);
@@ -253,7 +278,8 @@ impl Checker<'_, '_, '_> {
         };
         let field = match field {
             Some(f) => f.ty,
-            None => self.unknown(),
+            // Every case without the field returned above.
+            None => self.reported(),
         };
         if fixed {
             let resolved = self.resolve(ty);

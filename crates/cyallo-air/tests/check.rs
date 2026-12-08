@@ -1500,3 +1500,31 @@ fn a_question_about_an_unbound_type_waits_for_it() {
         ]
     );
 }
+
+#[test]
+fn what_names_no_value_or_no_type_is_reported() {
+    let (program, analysis) = check(
+        "mod m { pub fn f() {} }
+         fn id[T](x: T) -> T { x }
+         proc main() {
+             let a: bool = N;
+             let b = m;
+             let c: bool = id::[i32](1);
+             let d = id::[i32, u8](1);
+             let e: i32 = id::[i32](1);
+             let f = 1;
+             delete f.g;
+         }
+         const N = 1;",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`N`: expected `bool`, found `{integer}`",
+            "`m`: this names a module, not a value",
+            "`id::[i32](1)`: expected `bool`, found `i32`",
+            "`id::[i32, u8]`: this routine's brackets take 1 argument, but 2 were given",
+            "`delete f.g`: `{integer}` has no field `g`",
+        ]
+    );
+}

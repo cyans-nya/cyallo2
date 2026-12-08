@@ -80,7 +80,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 // part of.
                 None => match self.b.program.file(self.file).hir.piped_value(local) {
                     Some(piped) => self.expr(piped, expected),
-                    None => self.unknown(),
+                    // A `$` outside a pipe is reported by the parser.
+                    None => self.reported(),
                 },
             },
             ExprKind::Underscore => self.fresh(VarKind::Any),
@@ -219,7 +220,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 rest,
             } => self.fields_init(expr, target, fields, rest, expected),
             ExprKind::Delete(place) => self.delete(expr, place),
-            ExprKind::Instantiate { .. } | ExprKind::Specialize { .. } => self.unknown(),
+            ExprKind::Instantiate { target, args } => self.instantiation(expr, target, args),
+            // `base.[args]`: its signature is open (Q21).
+            ExprKind::Specialize { base, .. } => {
+                self.expr(base, None);
+                self.pending()
+            }
             ExprKind::Field { base, name } => {
                 let writing = self.targets.contains(&Target::Place(expr));
                 let base_ty = self.expr(base, None);

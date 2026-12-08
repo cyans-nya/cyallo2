@@ -114,9 +114,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     && p1.iter().zip(p2.iter()).all(|(p, q)| self.unify(*p, *q))
                     && self.unify(*r1, *r2)
             }
-            // Types only evaluation or stage 3b can tell apart.
-            (TyKind::Deferred(..) | TyKind::Const(_) | TyKind::Inline(..), _)
-            | (_, TyKind::Deferred(..) | TyKind::Const(_) | TyKind::Inline(..)) => true,
+            // Types only evaluation or stage 3b can tell apart. An inline
+            // trait or world is interned by where it is written, so it
+            // equals only itself, which the first check found.
+            (TyKind::Deferred(..) | TyKind::Const(_), _)
+            | (_, TyKind::Deferred(..) | TyKind::Const(_)) => true,
             _ => false,
         }
     }

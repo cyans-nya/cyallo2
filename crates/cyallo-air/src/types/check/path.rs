@@ -1,10 +1,12 @@
 //! Paths in expressions: what a name refers to, and the type it has there.
 
+use super::known::Known;
 use super::{
-    Arc, BoundCheck, Checker, ConstClass, DefId, ExprId, HashMap, ItemKind, LangTarget, LitTy,
-    Local, ParamSig, PathRef, Prim, Region, Res, RoutineKind, SelfMode, Span, TyArg, TyId, TyKind,
-    Value, VarKind, Wanted,
+    AirError, Arc, BoundCheck, Checker, ConstClass, DefId, ExprId, HashMap, ItemKind, LangTarget,
+    LitTy, Local, ParamSig, PathRef, Prim, Region, Res, RoutineKind, SelfMode, Span, TyArg, TyId,
+    TyKind, Value, VarKind, Wanted,
 };
+use cyallo_hir::hir::ConstArg;
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// A path in expression position.
@@ -12,7 +14,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if let PathRef::Lang(item) = path {
             return match self.cx.lang.get(item) {
                 Some(LangTarget::Variant { def, index }) => self.variant(def, index, expected),
-                _ => self.unknown(),
+                Some(LangTarget::Item(def)) => self.def_value(Some(expr), def),
+                // Desugaring names a trait member only as a callee, which
+                // `call` checks; a missing lang item is reported where lang
+                // items are read.
+                Some(LangTarget::Member { .. }) | None => self.reported(),
             };
         }
         let Some(&res) = self.b.resolution.exprs.get(&(self.file, expr)) else {
@@ -37,7 +43,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Res::Local(Local::Binding { file, pat }) if file == self.file => {
                 match self.locals.get(&pat) {
                     Some(&ty) => ty,
-                    None => self.unknown(),
+                    // A binding is typed before any use resolution allows;
+                    // one it couldn't place was reported there.
+                    None => self.reported(),
                 }
             }
             Res::Local(Local::ConstParam { def, index }) if def == self.def => {
@@ -49,7 +57,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             *ty
                         }
                     }
-                    _ => self.unknown(),
+                    // Resolution names a `const` parameter only for one.
+                    _ => self.reported(),
                 }
             }
             Res::Local(Local::GenericParam { def, index }) => {
@@ -64,7 +73,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         .and_then(|s| s.generics.get(index as usize))
                     {
                         Some(crate::types::GenericSig::Type { bound: Some(b), .. }) => *b,
-                        _ => self.unknown(),
+                        // A value parameter always has its type written.
+                        _ => self.reported(),
                     }
                 }
             }
@@ -72,14 +82,30 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Res::Primitive(_) | Res::SelfType => self.prim(Prim::Type),
             Res::Def(def) => self.def_value(at, def),
             Res::Variant { def, index } => self.variant(def, index, expected),
-            _ => self.unknown(),
+            Res::Module(_) | Res::Component(_) => {
+                if let Some(at) = at {
+                    let span = self.span(at);
+                    self.b.errors.push(AirError::NotAValue {
+                        file: self.file,
+                        span,
+                    });
+                }
+                self.reported()
+            }
+            // Through a type, as `T::Item`: checked as an associated item
+            // by `path`; anywhere else, not known while checking.
+            Res::Deferred { .. } => self.pending(),
+            // Another routine's local or `const` parameter, or a lang item
+            // resolution kept: resolution reported the name.
+            Res::Local(_) | Res::Lang(_) => self.reported(),
         }
     }
 
     /// The type of `self` in a method.
     pub(super) fn self_value(&mut self) -> TyId {
         let Some(self_ty) = self.self_ty else {
-            return self.unknown();
+            // `self` outside a method is reported by resolution.
+            return self.reported();
         };
         let sig = self.b.table.routines.get(&self.def).cloned();
         match sig.and_then(|s| s.params.first().cloned()) {
@@ -90,7 +116,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 inner: self_ty,
             }),
             Some(ParamSig::SelfTyped(ty)) => self.self_in(ty),
-            _ => self.unknown(),
+            // A routine without a `self` parameter: reported by resolution.
+            _ => self.reported(),
         }
     }
 
@@ -121,12 +148,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.b.program.file(def.file).hir.item(def.item).kind {
             ItemKind::Routine(_) => {
                 let Some(sig) = self.b.table.routines.get(&def).cloned() else {
-                    return self.unknown();
+                    // Every routine has a signature from stage 1.
+                    return self.reported();
                 };
                 if sig.builds_type {
                     return sig.ret;
                 }
-                let (params, ret) = self.instantiate(at, def, &sig);
+                let (params, ret) = self.instantiate(at, def, &sig, &[]);
                 self.intern(TyKind::Routine {
                     kind: sig.kind,
                     params: params.into(),
@@ -136,7 +164,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ItemKind::Const { ty, .. } => match self.b.const_class(def) {
                 ConstClass::Value => match ty {
                     Some(t) => self.b.ty(def.file, t),
-                    None => match self.b.table.const_types.get(&def).copied() {
+                    None => match self.const_type(def) {
                         // A literal nothing fixed stays a literal at each
                         // use (Q26.3): `const N = 1;` fits any integer type.
                         Some(t) => match self.kind(t) {
@@ -151,7 +179,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             TyKind::Literal(LitTy::Float) => self.fresh(VarKind::Float),
                             _ => t,
                         },
-                        None => self.unknown(),
+                        // A `const` whose value needs itself: reported at
+                        // the `const`.
+                        None => self.reported(),
                     },
                 },
                 ConstClass::Nominal(_) => {
@@ -165,8 +195,29 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 ConstClass::Computed => self.prim(Prim::Type),
             },
-            _ => self.unknown(),
+            // Resolution gives `Res::Def` in value position only for a
+            // routine or a `const`; anything else names no value.
+            _ => {
+                if let Some(at) = at {
+                    let span = self.span(at);
+                    self.b.errors.push(AirError::NotAValue {
+                        file: self.file,
+                        span,
+                    });
+                }
+                self.reported()
+            }
         }
+    }
+
+    /// The type of the `const` `def` with no type written: what checking
+    /// its value found, checking it now if it comes later (Q44.2).
+    fn const_type(&mut self, def: DefId) -> Option<TyId> {
+        if let Some(&ty) = self.b.table.const_types.get(&def) {
+            return Some(ty);
+        }
+        self.b.check_item(def);
+        self.b.table.const_types.get(&def).copied()
     }
 
     /// `constraint` if the type value `ty` is a bound: a trait, a sum of
@@ -206,6 +257,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         at: Option<ExprId>,
         def: DefId,
         sig: &crate::types::RoutineSig,
+        explicit: &[ConstArg],
     ) -> (Vec<TyId>, TyId) {
         let mut fresh: HashMap<u32, TyId> = HashMap::default();
         for (i, g) in sig.generics.iter().enumerate() {
@@ -214,6 +266,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 fresh.insert(crate::program::to_index(i), var);
             }
         }
+        self.explicit_args(sig, explicit, &fresh, def);
         for (i, g) in sig.generics.iter().enumerate() {
             if let crate::types::GenericSig::Type {
                 is_type: true,
@@ -257,6 +310,131 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         (params, ret)
     }
 
+    /// `f::[args]`: an explicit argument for each of `f`'s bracket
+    /// parameters, in order. A type argument fixes its parameter's
+    /// variable in `fresh`; a value argument is checked against its
+    /// parameter's type.
+    fn explicit_args(
+        &mut self,
+        sig: &crate::types::RoutineSig,
+        explicit: &[ConstArg],
+        fresh: &HashMap<u32, TyId>,
+        def: DefId,
+    ) {
+        use crate::error::ArgKind;
+        use crate::types::GenericSig;
+        for (i, (g, &arg)) in sig.generics.iter().zip(explicit).enumerate() {
+            let index = crate::program::to_index(i);
+            let hir = &self.b.program.file(self.file).hir;
+            let span = match arg {
+                ConstArg::Type(t) => hir.ty(t).span,
+                ConstArg::Expr(e) => hir.expr(e).span,
+                ConstArg::Lifetime(l) => l.span,
+            };
+            let wrong = match (g, arg) {
+                (GenericSig::Type { is_type: true, .. }, ConstArg::Type(t)) => {
+                    let ty = self.b.ty(self.file, t);
+                    if let Some(&var) = fresh.get(&index) {
+                        self.coerce(ty, var, span);
+                    }
+                    None
+                }
+                (GenericSig::Type { is_type: true, .. }, ConstArg::Expr(e)) => {
+                    match self.b.expr_type(self.file, e) {
+                        Some(ty) => {
+                            if let Some(&var) = fresh.get(&index) {
+                                self.coerce(ty, var, span);
+                            }
+                            None
+                        }
+                        None => Some(ArgKind::Type),
+                    }
+                }
+                (
+                    GenericSig::Type {
+                        is_type: false,
+                        bound: Some(bound),
+                        ..
+                    },
+                    ConstArg::Expr(e),
+                ) => {
+                    let ty = self.generic_in(*bound, def, fresh, 0);
+                    self.expect(e, ty);
+                    None
+                }
+                (GenericSig::Type { is_type: false, .. }, _) => Some(ArgKind::Value),
+                (GenericSig::Type { is_type: true, .. }, ConstArg::Lifetime(_)) => {
+                    Some(ArgKind::Type)
+                }
+                (GenericSig::Lifetime { .. }, ConstArg::Lifetime(_)) => None,
+                (GenericSig::Lifetime { .. }, _) => Some(ArgKind::Lifetime),
+            };
+            if let Some(expected) = wrong {
+                self.b.errors.push(AirError::TypeArgumentKind {
+                    file: self.file,
+                    span,
+                    expected,
+                });
+            }
+        }
+    }
+
+    /// `target::[args]`, the callee of a call: a generic routine with its
+    /// bracket arguments written out.
+    pub(super) fn instantiation(
+        &mut self,
+        expr: ExprId,
+        target: ExprId,
+        args: cyallo_hir::hir::List<ConstArg>,
+    ) -> TyId {
+        let explicit = self.b.program.file(self.file).hir.list(args);
+        let def = match self.b.resolution.exprs.get(&(self.file, target)) {
+            Some(&Res::Def(def)) => def,
+            // Reported by resolution.
+            None => return self.reported(),
+            // `Point::new::[T]`: through a type, not checked yet.
+            Some(_) => {
+                let ty = self.expr(target, None);
+                self.incomplete = true;
+                return ty;
+            }
+        };
+        let sig = match self.b.program.file(def.file).hir.item(def.item).kind {
+            ItemKind::Routine(_) => self.b.table.routines.get(&def).cloned(),
+            _ => None,
+        };
+        let Some(sig) = sig.filter(|s| !s.builds_type) else {
+            let ty = self.expr(target, None);
+            if !matches!(self.known(ty), Known::Reported) {
+                let span = self.span(expr);
+                self.b.errors.push(AirError::GenericArgumentCount {
+                    file: self.file,
+                    span,
+                    expected: 0,
+                    found: crate::program::to_index(explicit.len()),
+                });
+            }
+            return self.reported();
+        };
+        if explicit.len() != sig.generics.len() {
+            let span = self.span(expr);
+            self.b.errors.push(AirError::GenericArgumentCount {
+                file: self.file,
+                span,
+                expected: crate::program::to_index(sig.generics.len()),
+                found: crate::program::to_index(explicit.len()),
+            });
+        }
+        let (params, ret) = self.instantiate(Some(target), def, &sig, explicit);
+        let ty = self.intern(TyKind::Routine {
+            kind: sig.kind,
+            params: params.into(),
+            ret,
+        });
+        self.exprs.push((target, ty));
+        ty
+    }
+
     pub(super) fn generic_in(
         &mut self,
         ty: TyId,
@@ -281,7 +459,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// payload to the enum.
     pub(super) fn variant(&mut self, def: DefId, index: u32, expected: Option<TyId>) -> TyId {
         let Some(enum_ty) = self.enum_type(def, expected) else {
-            return self.unknown();
+            // Resolution finds variants only in enums.
+            return self.reported();
         };
         match self
             .variants_of(enum_ty)
@@ -293,7 +472,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 params: Arc::from([payload]),
                 ret: enum_ty,
             }),
-            None => self.unknown(),
+            // A variant resolution found is in its enum.
+            None => self.reported(),
         }
     }
 
