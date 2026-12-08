@@ -1,0 +1,249 @@
+//! Constraints from closures, their captures, and calls.
+
+use super::{
+    BodyId, Builder, Callee, Capture, CaptureCx, Chosen, ChosenFor, HashMap, Key, LocalName, Lt,
+    Mode, Operand, Place, RTy, SELF, Slot, Symbol, TyId, Unify, Universal, Var, Variance, by_value,
+    chosen, peel_refs, sig,
+};
+
+impl Builder<'_, '_, '_> {
+    /// In a closure's body, the capture `name`: laid out as its type,
+    /// each region a universal region of its own, which knows what the
+    /// layout implies (B4.8). A capture whose type isn't known is one
+    /// region.
+    pub(super) fn capture(&mut self, name: Symbol) -> RTy {
+        if let Some(rty) = self.captures.get(&name) {
+            return rty.clone();
+        }
+        let captured = self.closures.captured(self.id, name);
+        let mut cx = CaptureCx { name };
+        let rty = match captured {
+            Some(c) if c.ty != TyId::NONE => {
+                let inner = self.layouts.layout(&mut self.g, c.ty, &mut cx);
+                match c.by_ref {
+                    Some(mutable) => RTy::Ref {
+                        region: Lt::Var(self.g.universal(Universal::Captures(name))),
+                        mutable,
+                        inner: Box::new(inner),
+                    },
+                    None => inner,
+                }
+            }
+            _ => RTy::Opaque(self.g.universal(Universal::Captures(name))),
+        };
+        let vars = rty.vars();
+        for (index, &var) in vars.iter().enumerate() {
+            self.slots.entry(var).or_insert(Slot {
+                name,
+                index,
+                of: vars.len(),
+            });
+        }
+        let mut implied = Vec::new();
+        self.layouts.implied(&mut self.g, &rty, &mut implied);
+        self.known.extend(implied);
+        self.captures.insert(name, rty.clone());
+        rty
+    }
+
+    /// A closure value: what it captures outlives its capture bound.
+    /// Inside, each region of a capture is a universal region of its own
+    /// (B4.8); what its body needs one to outlive another is proven here,
+    /// between the regions at the same places in the captures' layouts
+    /// here, or all of them if those aren't laid out alike.
+    pub(super) fn closure(&mut self, d: &RTy, body: BodyId, captures: &[Capture]) {
+        let mut held: HashMap<Symbol, Vec<Var>> = HashMap::new();
+        for c in captures {
+            let src = self.operand(&c.operand);
+            let name = match c.name {
+                LocalName::Ident(sym) => Some(sym),
+                LocalName::SelfValue => self.program.intern(SELF),
+                LocalName::Generated(_) => None,
+            };
+            if let Some(name) = name {
+                held.entry(name).or_default().extend(src.vars());
+            }
+            match d {
+                RTy::Routine(r) => {
+                    if let Lt::Var(bound) = r.capture {
+                        for v in src.vars() {
+                            self.g.outlives(v, bound);
+                        }
+                    }
+                }
+                other => self.g.relate(&src, other, Variance::Co),
+            }
+        }
+        let at = |slot: &Slot| -> Vec<Var> {
+            let vars = held.get(&slot.name).map_or(&[][..], Vec::as_slice);
+            if vars.len() == slot.of {
+                vec![vars[slot.index]]
+            } else {
+                vars.to_vec()
+            }
+        };
+        for need in self.closures.needs(body) {
+            let subs = at(&need.shorter);
+            for sup in at(&need.longer) {
+                for &sub in &subs {
+                    self.g.outlives(sup, sub);
+                }
+            }
+        }
+    }
+
+    /// B4.4: a call relates its arguments and result through the
+    /// callee's signature, and proves the callee's facts.
+    pub(super) fn call(
+        &mut self,
+        callee: &Callee,
+        args: &[Operand],
+        dest: &Place,
+        chosen: &[Chosen],
+    ) {
+        // B4.6: a trait's member, by path (`Trait::member(x)`) or by lang
+        // item (`for`), whose `impl` was chosen for `Self`: that `impl`'s
+        // member of the same name is what is called, where it has one.
+        let name = match callee {
+            Callee::Path(file, expr) => sig::path_name(&self.layouts, (*file, *expr)),
+            Callee::Routine(def) => sig::trait_member_name(&self.layouts, *def),
+            _ => None,
+        };
+        if let Some(name) = name
+            && let Some(member) = chosen.iter().find_map(|c| {
+                (c.of == ChosenFor::SelfType)
+                    .then(|| sig::impl_member(&self.layouts, c.impl_def, name))
+                    .flatten()
+            })
+        {
+            return self.call(&Callee::Routine(member), args, dest, chosen);
+        }
+        let args: Vec<RTy> = args.iter().map(|a| self.operand(a)).collect();
+        let d = self.place(dest);
+        match callee {
+            Callee::Routine(def) => {
+                let Some(inst) = sig::instantiate(
+                    &mut self.layouts,
+                    &mut self.g,
+                    *def,
+                    Mode::Call,
+                    Some(args.len()),
+                ) else {
+                    return self.worst(&args, &d);
+                };
+                let mut unify = Unify::default();
+                for (arg, param) in args.iter().zip(&inst.params) {
+                    unify.unify(&mut self.g, arg, param, Variance::Co);
+                }
+                unify.unify(&mut self.g, &d, &inst.ret, Variance::Contra);
+                // What only a later stage can tell (`T::Item`) holds
+                // regions of the types the call is given.
+                let mut env: Vec<Var> = inst.names.values().copied().collect();
+                env.extend(unify.bindings.values().flat_map(RTy::vars));
+                let deferred = std::mem::take(&mut unify.deferred);
+                self.g.equate_all(&deferred, &env);
+                // B0: every fact the callee knows is proven here, its
+                // `impl`'s header's among them (B4.6).
+                let fill = |k: Option<crate::borrows::rty::Key>| {
+                    k.and_then(|k| unify.bindings.get(&k).cloned())
+                        .unwrap_or(RTy::None)
+                };
+                let mut facts = inst.written.clone();
+                for rty in inst.params.iter().chain([&inst.ret]).chain(&inst.self_rty) {
+                    let filled = rty.fill(&fill);
+                    self.layouts.implied(&mut self.g, &filled, &mut facts);
+                }
+                for (sup, sub) in facts {
+                    self.g.outlives(sup, sub);
+                }
+                // B4.6: each `impl` chosen here, against what it was
+                // chosen for: a type parameter, or `Self`.
+                let self_rty = inst.self_rty.as_ref().map(|r| r.fill(&fill));
+                for c in chosen {
+                    let key = chosen::key(*def, c.of);
+                    let given = unify.bindings.get(&key).or(match key {
+                        Key::SelfTy => self_rty.as_ref(),
+                        _ => None,
+                    });
+                    if let Some(given) = given {
+                        self.chosen_impl(c, given);
+                    }
+                }
+            }
+            Callee::Value(op) => match self.operand(op) {
+                RTy::Routine(r) if r.params.len() == args.len() => {
+                    let inst = self.g.instantiate(&r, false);
+                    for (arg, param) in args.iter().zip(&inst.params) {
+                        self.g.relate(arg, param, Variance::Co);
+                    }
+                    self.g.relate(&inst.ret, &d, Variance::Co);
+                    // The result may hold what the routine captured.
+                    if let Lt::Var(c) = inst.capture {
+                        for v in inst.ret.vars() {
+                            self.g.outlives(c, v);
+                        }
+                    }
+                }
+                other => {
+                    let mut all = args.clone();
+                    all.push(other);
+                    self.worst(&all, &d);
+                }
+            },
+            Callee::Prop { object, .. } => {
+                let mut all = args.clone();
+                all.push(self.operand(object));
+                self.worst(&all, &d);
+            }
+            Callee::Operator { trait_name, .. } => {
+                self.worst(&args, &d);
+                // B4.6: an operator's `impl` is chosen for its receiver's
+                // type, taken by value or behind a reference.
+                // As for an argument, the value may be seen at a subtype.
+                if let Some(receiver) = args.first() {
+                    let receiver = if by_value(trait_name) {
+                        receiver.clone()
+                    } else {
+                        peel_refs(receiver)
+                    };
+                    let given = self.g.fresh_copy(&receiver);
+                    self.g.relate(&receiver, &given, Variance::Co);
+                    for c in chosen {
+                        self.chosen_impl(c, &given);
+                    }
+                }
+            }
+            _ => self.worst(&args, &d),
+        }
+    }
+
+    /// A call whose callee's signature isn't known, at its worst: the
+    /// result may hold anything any argument holds, and a `&mut` argument
+    /// may come to hold, and give, anything any other one holds.
+    pub(super) fn worst(&mut self, args: &[RTy], dest: &RTy) {
+        let dest_vars = dest.vars();
+        for arg in args {
+            for v in arg.vars() {
+                for &d in &dest_vars {
+                    self.g.outlives(v, d);
+                }
+            }
+        }
+        for (i, store) in args.iter().enumerate() {
+            let RTy::Ref {
+                mutable: true,
+                inner,
+                ..
+            } = store
+            else {
+                continue;
+            };
+            let targets = inner.vars();
+            for (j, other) in args.iter().enumerate() {
+                if i != j {
+                    self.g.equate_all(&other.vars(), &targets);
+                }
+            }
+        }
+    }
+}
