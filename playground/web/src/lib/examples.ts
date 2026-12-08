@@ -3,6 +3,7 @@
 // every example except `recovery.ya` parses and lowers without a problem.
 
 import type { OutputTab, PipelineStage } from "./output";
+import buildingTypes from "./examples/building-types.ya?raw";
 import closures from "./examples/closures.ya?raw";
 import desugar from "./examples/desugar.ya?raw";
 import fibonacci from "./examples/fibonacci.ya?raw";
@@ -10,6 +11,7 @@ import fizzbuzz from "./examples/fizzbuzz.ya?raw";
 import generics from "./examples/generics.ya?raw";
 import memory from "./examples/memory.ya?raw";
 import patterns from "./examples/patterns.ya?raw";
+import pipes from "./examples/pipes.ya?raw";
 import primes from "./examples/primes.ya?raw";
 import recovery from "./examples/recovery.ya?raw";
 import shapes from "./examples/shapes.ya?raw";
@@ -68,6 +70,13 @@ export const EXAMPLES: Example[] = [
     source: shapes,
   },
   {
+    title: "Pipes",
+    blurb: "|> chains with $",
+    group: "runnable",
+    tab: "run",
+    source: pipes,
+  },
+  {
     title: "Tour",
     blurb: "Records, enums, fn and proc",
     group: "language",
@@ -84,6 +93,14 @@ export const EXAMPLES: Example[] = [
     source: generics,
   },
   {
+    title: "Building types",
+    blurb: "Record arguments, without, |>",
+    group: "language",
+    tab: "pipeline",
+    stage: "air",
+    source: buildingTypes,
+  },
+  {
     title: "Components and worlds",
     blurb: "#![world(..)], world { .. }",
     group: "language",
@@ -93,7 +110,7 @@ export const EXAMPLES: Example[] = [
   },
   {
     title: "Desugaring",
-    blurb: "for, while, ranges and ? in HIR",
+    blurb: "for, while, ranges, ? and |> in HIR",
     group: "language",
     tab: "pipeline",
     stage: "hir",

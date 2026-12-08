@@ -1,0 +1,58 @@
+// The chain operator `|>`: each step names the value it gets as `$`,
+// so code reads in the order it runs and no temporary needs a name.
+
+/// One step of xorshift64, a small random number generator. Each line
+/// uses the value before it twice: a pipe, not a nest of calls.
+fn next(x: u64) -> u64 {
+    x |> $ ^ ($ << 13)
+      |> $ ^ ($ >> 7)
+      |> $ ^ ($ << 17)
+}
+
+/// A die roll from 1 to 6, from a random number's high bits, the
+/// better ones in xorshift.
+fn die(x: u64) -> u64 {
+    x |> $ >> 32 |> $ % 6 + 1
+}
+
+/// The next number of a Collatz sequence.
+fn collatz(n: u64) -> u64 {
+    n |> if $ % 2 == 0 { $ / 2 } else { 3 * $ + 1 }
+}
+
+/// The sum of a number's decimal digits.
+fn digit_sum(n: u64) -> u64 {
+    let mut rest = n;
+    let mut sum: u64 = 0;
+    while rest > 0 {
+        sum += rest % 10;
+        rest /= 10;
+    }
+    sum
+}
+
+proc main() {
+    debug::print("Dice: ");
+    let mut seed: u64 = 2463534242;
+    for _ in 0..10 {
+        seed = next(seed);
+        // Without `$`, the right side is called with the value.
+        debug::print(&(seed |> die));
+        debug::print(" ");
+    }
+    debug::println("");
+
+    debug::print("Collatz from 27 takes ");
+    let mut n: u64 = 27;
+    let mut steps: u64 = 0;
+    while n != 1 {
+        n = n |> collatz;
+        steps += 1;
+    }
+    debug::print(&steps);
+    debug::println(" steps");
+
+    // The digital root: digit sums until one digit is left.
+    debug::print("Digital root of 987654321: ");
+    debug::println(&(987654321 |> digit_sum |> digit_sum));
+}

@@ -561,7 +561,7 @@ mod tests {
     /// without a problem, except `recovery.ya`, which is broken on purpose.
     #[test]
     fn examples_parse_cleanly() {
-        let examples: [(&str, &str); 12] = [
+        let examples: [(&str, &str); 14] = [
             (
                 "primes",
                 include_str!("../../web/src/lib/examples/primes.ya"),
@@ -581,6 +581,11 @@ mod tests {
             (
                 "shapes",
                 include_str!("../../web/src/lib/examples/shapes.ya"),
+            ),
+            ("pipes", include_str!("../../web/src/lib/examples/pipes.ya")),
+            (
+                "building-types",
+                include_str!("../../web/src/lib/examples/building-types.ya"),
             ),
             ("tour", include_str!("../../web/src/lib/examples/tour.ya")),
             (

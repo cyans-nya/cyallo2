@@ -1,0 +1,38 @@
+// A type-building `fn` runs while checking, as in Zig, and its arguments
+// may be any value known then: here a record of options, named at the
+// use. The pipe `|>` passes the type down a chain of choices; open the
+// AIR tab to see what each `Handle(..)` expands to.
+
+use core::marker::{without, Plain, Send, Sync};
+
+const Options = record { shared: bool, local: bool };
+
+/// A handle to a `T`: one that is `shared` stops being plain data, and
+/// one that is `local` stays on its task.
+fn Handle(const T: type, const options: Options) -> type {
+    record { value: T, id: u64 }
+        |> if options.shared { without($, Plain) } else { $ }
+        |> if options.local { without($, Send) |> without($, Sync) } else { $ }
+}
+
+fn needs_plain[T: Plain](x: &T) {}
+fn needs_send[T: Send](x: &T) {}
+
+proc main() {
+    let plain: Handle(i32, .{ shared: false, local: false }) = .{ value: 1, id: 1 };
+    let shared: Handle(i32, .{ shared: true, local: false }) = .{ value: 2, id: 2 };
+    // The type's name may be written too.
+    let local: Handle(i32, Options { shared: false, local: true }) = .{ value: 3, id: 3 };
+    needs_plain(&plain);
+    needs_send(&plain);
+    needs_send(&shared);
+    needs_plain(&local);
+
+    // Equal options are the same type, however they are written.
+    let again: Handle(i32, Options { shared: true, local: false }) = shared;
+
+    // Uncomment one to see it rejected:
+    // needs_plain(&shared);  // a shared handle isn't plain data
+    // needs_send(&local);    // a local handle can't go to another task
+    // let mixed: Handle(i32, .{ shared: false, local: false }) = again;
+}

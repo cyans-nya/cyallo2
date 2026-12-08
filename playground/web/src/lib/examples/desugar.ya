@@ -1,5 +1,6 @@
 // Open the HIR tab and switch on the markers: `for`, `while`,
-// `while let`, range literals and `?` are desugared. `if let` is not.
+// `while let`, range literals, `?` and `|>` are desugared. `if let` is
+// not.
 
 proc sum_lines(path: string) -> Result(u64, Error) {
     let text = std::fs::read_to_string(path)?;
@@ -21,5 +22,11 @@ proc sum_lines(path: string) -> Result(u64, Error) {
     if let Some(first) = text.lines().next() && first.len() > 0 {
         total += 1;
     }
-    Ok(total)
+
+    // Each stage binds the value before it, which `$` names.
+    let doubled = total |> $ * 2 |> $ + 1;
+    // A stage without `$` is called with the value.
+    let trimmed = text |> str::trim;
+    if trimmed.is_empty() { return Ok(0); }
+    Ok(doubled)
 }
