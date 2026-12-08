@@ -75,6 +75,9 @@ impl<'a> Builder<'a, '_> {
         if let Some(coercion) = self.dyn_at(expr) {
             return self.dyn_into(dest, expr, coercion);
         }
+        if let Some(record) = self.record_at(expr) {
+            return self.record_into(dest, expr, record);
+        }
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
@@ -367,6 +370,11 @@ impl<'a> Builder<'a, '_> {
         if let Some(coercion) = self.dyn_at(expr) {
             let temp = self.temp(coercion.target, self.span(expr));
             self.dyn_into(Place::local(temp), expr, coercion);
+            return Operand::Move(Place::local(temp));
+        }
+        if let Some(record) = self.record_at(expr) {
+            let temp = self.temp(record, self.span(expr));
+            self.record_into(Place::local(temp), expr, record);
             return Operand::Move(Place::local(temp));
         }
         let node = *self.cx.hir.expr(expr);

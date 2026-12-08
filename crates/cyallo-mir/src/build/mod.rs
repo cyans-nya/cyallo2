@@ -272,6 +272,9 @@ pub(crate) struct Builder<'a, 'm> {
     /// The expression whose value is being built before it is seen as a
     /// trait object.
     to_dyn: Option<ExprId>,
+    /// The expression whose anonymous record is being built, before it
+    /// becomes the record type AIR recorded for it.
+    to_record: Option<ExprId>,
 }
 
 impl<'a, 'm> Builder<'a, 'm> {
@@ -310,6 +313,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             discards: HashSet::new(),
             give: None,
             to_dyn: None,
+            to_record: None,
         };
         b.current = b.new_block();
         b.return_block = b.new_block();

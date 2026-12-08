@@ -165,13 +165,28 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Assign { op, place, value } => {
                 let mark = self.targets.len();
                 self.gather_targets(place, op == cyallo_hir::hir::AssignOp::Assign);
-                let target = self.expr(place, None);
-                self.check_targets(mark);
-                if op == cyallo_hir::hir::AssignOp::Assign {
-                    self.expect(value, target);
+                // A record literal taken apart is of the value's type, as
+                // a pattern is: written alone, `.{ .. }` would be an
+                // anonymous record, which no record converts to.
+                if self.targets[mark..]
+                    .iter()
+                    .any(|t| matches!(t, super::assign::Target::Record(_)))
+                {
+                    let found = self.expr(value, None);
+                    let target = self.expr(place, Some(found));
+                    self.check_targets(mark);
+                    let span = self.span(value);
+                    self.coercing = Some(value);
+                    self.coerce(found, target, span);
                 } else {
-                    let found = self.expr(value, Some(target));
-                    self.compound_assign(expr, op, target, found);
+                    let target = self.expr(place, None);
+                    self.check_targets(mark);
+                    if op == cyallo_hir::hir::AssignOp::Assign {
+                        self.expect(value, target);
+                    } else {
+                        let found = self.expr(value, Some(target));
+                        self.compound_assign(expr, op, target, found);
+                    }
                 }
                 self.unit()
             }

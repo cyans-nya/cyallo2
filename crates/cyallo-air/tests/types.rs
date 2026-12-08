@@ -332,9 +332,9 @@ fn what_a_type_building_fn_ends_with_is_checked() {
 }
 
 /// A type built by a call is identified by its `fn` and arguments: the
-/// struct or enum a body creates is a new type for each `fn`, even when
+/// record or enum a body creates is a new type for each `fn`, even when
 /// two bodies look alike. A body that gives an existing type, or another
-/// `fn`'s, creates nothing: the call is an alias.
+/// `fn`'s, creates nothing: the call is that type.
 #[test]
 fn a_type_is_its_fn_and_arguments() {
     use cyallo_air::types::{Expansion, ParamSig};
@@ -373,9 +373,9 @@ fn a_type_is_its_fn_and_arguments() {
         Some(&Expansion::Alias(a)),
         "Wrap(i32) is A(i32)"
     );
-    // Their bodies describe the same structure, which is not their identity.
+    // Their bodies are written alike, which is not their identity.
     let body = |ty| match types.expansion(ty) {
-        Some(Expansion::Nominal { body, .. }) => *body,
+        Some(Expansion::Nominal { body, .. }) => types.display(&program, *body),
         other => panic!("not a named type: {other:?}"),
     };
     assert_eq!(body(a), body(b));

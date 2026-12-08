@@ -198,17 +198,24 @@ impl Show<'_> {
             }
             TyKind::Shape {
                 kind,
+                site,
                 fields,
                 open,
                 given_up,
             } => {
-                out.push_str(match kind {
-                    ShapeKind::Record => "record",
-                    ShapeKind::Object => "object",
-                    ShapeKind::Dynamic => "dynamic",
-                });
-                given_up_header(out, *given_up);
-                out.push_str(" {");
+                // An anonymous record, as the literal that made it.
+                let anonymous = *kind == ShapeKind::Record && site.is_none();
+                if anonymous {
+                    out.push_str(".{");
+                } else {
+                    out.push_str(match kind {
+                        ShapeKind::Record => "record",
+                        ShapeKind::Object => "object",
+                        ShapeKind::Dynamic => "dynamic",
+                    });
+                    given_up_header(out, *given_up);
+                    out.push_str(" {");
+                }
                 for (i, field) in fields.iter().enumerate() {
                     out.push_str(if i == 0 { " " } else { ", " });
                     out.push_str(&self.program.name(field.name));
@@ -221,9 +228,9 @@ impl Show<'_> {
                 if *open {
                     out.push_str(if fields.is_empty() { " .." } else { ", .." });
                 }
-                out.push_str(" }");
+                out.push_str(if anonymous && fields.is_empty() { "}" } else { " }" });
             }
-            TyKind::Enum(variants, given_up) => {
+            TyKind::Enum(variants, given_up, _) => {
                 out.push_str("enum");
                 given_up_header(out, *given_up);
                 out.push_str(" {");

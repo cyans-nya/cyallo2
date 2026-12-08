@@ -77,19 +77,25 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         .enumerate()
                         .all(|(i, (p, q))| self.same_type_arg(def, i, p, q))
             }
+            // A record is the expression that wrote it, its fields filled
+            // in; an anonymous record, an object and a view are their
+            // fields.
             (
                 TyKind::Shape {
                     kind: k1,
+                    site: s1,
                     fields: x,
                     ..
                 },
                 TyKind::Shape {
                     kind: k2,
+                    site: s2,
                     fields: y,
                     ..
                 },
             ) => {
                 k1 == k2
+                    && s1 == s2
                     && x.len() == y.len()
                     && x.iter()
                         .zip(y.iter())
@@ -339,6 +345,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             if let Some((source, object)) = self.pending_dyn.take() {
                 self.want_dyn(coercing, source, (expected, object), span);
             }
+            if let (Some(expr), Some(record)) = (coercing, self.pending_record.take()) {
+                self.records.push((expr, record));
+            }
             // A view's warnings.
             self.report_view_notes(span);
             return;
@@ -369,6 +378,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn coerces(&mut self, found: TyId, expected: TyId) -> bool {
         self.view_notes.clear();
         self.pending_dyn = None;
+        self.pending_record = None;
         let f = self.shallow(found);
         let e = self.shallow(expected);
         let (kf, ke) = (self.kind(f), self.kind(e));
@@ -378,7 +388,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         {
             return ok;
         }
-        // A named record as a structural one, or the other way round.
+        // An anonymous record as a record type with the same fields.
         if let Some(ok) = self.record_conversion(f, e) {
             return ok;
         }

@@ -186,7 +186,7 @@ impl fmt::Display for AirError {
                 "this item is `priv`: it is visible only in its module and the modules inside it",
             ),
             Self::InlineFieldVisibility { .. } => f.write_str(
-                "a record written inline belongs to no module, so its fields take no `priv`; name the record with a `const` to hide a field",
+                "a record written inline has no routines of its own to build it, so its fields take no `priv`; name the record with a `const` to hide a field",
             ),
             Self::NotAType { .. } => f.write_str("this names no type"),
             Self::ShadowedPrimitive { hider, .. } => write!(
@@ -251,7 +251,7 @@ impl fmt::Display for AirError {
             ),
             Self::HiddenConversion { field, ty, .. } => write!(
                 f,
-                "`{ty}` and a structural record convert only where every field is visible, and `{field}` is hidden here"
+                "an anonymous record becomes a `{ty}` only where every field is visible, and `{field}` is hidden here"
             ),
             Self::Unassignable {
                 why: Unassignable::NotAPlace,
@@ -469,7 +469,7 @@ impl fmt::Display for AirError {
                 "not a computed marker: a type's header can give up `!Plain`, `!Owned`, `!Send` or `!Sync`",
             ),
             Self::InlineNonExhaustive { .. } => f.write_str(
-                "a record written inline is structural, so it can't be marked `_` to grow later; name the record with a `const`",
+                "no other component can name a record written inline, so it can't be marked `_` to grow later; name the record with a `const`",
             ),
             Self::CapitalBinding { .. } => f.write_str(
                 "no `const` of this name is in scope, so this is a new binding, which matches anything; a binding is named in lower case",

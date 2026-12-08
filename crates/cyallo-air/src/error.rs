@@ -138,8 +138,8 @@ pub enum AirError {
         /// The name.
         span: Span,
     },
-    /// `priv` on a field of a record written inline, which is structural and
-    /// belongs to no module (S18).
+    /// `priv` on a field of a record written inline, which has no routines
+    /// of its own to build it (S18).
     InlineFieldVisibility {
         /// The file.
         file: FileId,
@@ -398,8 +398,8 @@ pub enum AirError {
         /// What was being evaluated.
         span: Span,
     },
-    /// A conversion between a named and a structural record where a field
-    /// of the named one is hidden (Q30.3).
+    /// An anonymous record as a named one where a field of the named one
+    /// is hidden (Q30.3).
     HiddenConversion {
         /// The file.
         file: FileId,
@@ -881,8 +881,8 @@ pub enum AirError {
         /// The type given.
         ty: String,
     },
-    /// `_` on a record written inline, which is structural, so it can't
-    /// grow without becoming another type (Q30.8).
+    /// `_` on a record written inline, which no other component can name
+    /// (Q30.8).
     InlineNonExhaustive {
         /// The file.
         file: FileId,

@@ -76,7 +76,7 @@ impl<'a> Types<'a> {
     /// The variants of an enum type, with its arguments in.
     pub fn variants(&self, ty: TyId) -> Option<&'a [(Symbol, Option<TyId>)]> {
         match self.kind(self.body(ty)?) {
-            TyKind::Enum(variants, _) => Some(variants),
+            TyKind::Enum(variants, ..) => Some(variants),
             _ => None,
         }
     }

@@ -320,16 +320,20 @@ impl Builder<'_> {
         let kind = match self.table.kind(ty).clone() {
             TyKind::Shape {
                 kind,
+                site,
                 fields,
                 open,
                 given_up: had,
             } => TyKind::Shape {
                 kind,
+                site,
                 fields,
                 open,
                 given_up: had.union(given_up),
             },
-            TyKind::Enum(variants, had) => TyKind::Enum(variants, had.union(given_up)),
+            TyKind::Enum(variants, had, site) => {
+                TyKind::Enum(variants, had.union(given_up), site)
+            }
             TyKind::Error => return None,
             _ => {
                 let error = AirError::WithoutNamedType {
@@ -406,11 +410,13 @@ impl Builder<'_> {
             },
             TyKind::Shape {
                 kind,
+                site,
                 fields,
                 open,
                 given_up,
             } => TyKind::Shape {
                 kind,
+                site,
                 given_up,
                 fields: fields
                     .iter()
@@ -421,13 +427,14 @@ impl Builder<'_> {
                     .collect(),
                 open,
             },
-            TyKind::Enum(variants, given_up) => TyKind::Enum(
+            TyKind::Enum(variants, given_up, site) => TyKind::Enum(
                 variants
                     .iter()
                     .cloned()
                     .map(|(name, payload)| (name, payload.map(|p| self.subst(subst, p))))
                     .collect(),
                 given_up,
+                site,
             ),
             TyKind::Dyn(bounds) => TyKind::Dyn(self.subst_all(subst, &bounds)),
             TyKind::Bounds(bounds) => TyKind::Bounds(self.subst_all(subst, &bounds)),
@@ -543,7 +550,7 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
             constraints = list;
         }
         TyKind::Shape { fields: list, .. } => fields = list,
-        TyKind::Enum(list, _) => variants = list,
+        TyKind::Enum(list, ..) => variants = list,
         TyKind::Routine { params, ret, .. } => {
             ids = params;
             one = Some(*ret);

@@ -98,7 +98,7 @@ fn locals_get_their_types_by_inference() {
     assert_eq!(ty("c"), "u16");
     assert_eq!(ty("wide"), "u64");
     assert_eq!(ty("text"), "&utf16");
-    assert_eq!(ty("anon"), "record { a: u8, b: bool }");
+    assert_eq!(ty("anon"), ".{ a: u8, b: bool }");
     assert_eq!(ty("looped"), "u8");
     assert_eq!(ty("neg"), "i32");
     assert_eq!(ty("range"), "Range(i32)");
@@ -836,8 +836,9 @@ fn frozen_objects_operator_procs_and_record_conversions() {
          }
          fn to_struct(p: P) -> record { x: i32 } { p }
          fn from_struct(r: record { x: i32 }) -> P { r }
-         fn wrong(r: record { x: i64 }) -> P { r }
-         fn text(u: Utf8) -> record { bytes: Vec(u8) } { u }",
+         fn from_anonymous(x: i32) -> P { let a = .{ x }; a }
+         fn wrong(x: i64) -> P { let a = .{ x }; a }
+         fn text(bytes: Vec(u8)) -> Utf8 { let a = .{ bytes }; a }",
     );
     assert_eq!(
         errors(&program, &analysis),
@@ -848,8 +849,10 @@ fn frozen_objects_operator_procs_and_record_conversions() {
             "`f.n`: this writes into a `frozen gc Shared` object, whose fields never change once it is made",
             "`f.inner.x`: this writes into a `frozen gc Shared` object, whose fields never change once it is made",
             "`f.n`: this writes into a `frozen gc Shared` object, whose fields never change once it is made",
-            "`r`: expected `P`, found `record { x: i64 }`",
-            "`u`: `Utf8` and a structural record convert only where every field is visible, and `bytes` is hidden here",
+            "`p`: expected `record { x: i32 }`, found `P`",
+            "`r`: expected `P`, found `record { x: i32 }`",
+            "`a`: expected `P`, found `.{ x: i64 }`",
+            "`a`: an anonymous record becomes a `Utf8` only where every field is visible, and `bytes` is hidden here",
         ]
     );
 }
@@ -1323,7 +1326,7 @@ fn a_variant_literal_has_the_enum_type() {
              let named = Sized::Of{ w: 2 };
              let built = Maybe::Just{ v: 3u8 };
              let around = Some{ x: 4u8 };
-             let base: Size = .{ w: 5 };
+             let base = .{ w: 5 };
              let from = Shape::Rect{ ..base };
              let u = Shape::unit();
          }",
@@ -1333,7 +1336,7 @@ fn a_variant_literal_has_the_enum_type() {
     assert_eq!(ty("s"), "Shape");
     assert_eq!(ty("named"), "Sized");
     assert_eq!(ty("built"), "Maybe(u8)");
-    assert_eq!(ty("around"), "Option(record { x: u8 })");
+    assert_eq!(ty("around"), "Option(.{ x: u8 })");
     assert_eq!(ty("from"), "Shape");
 }
 
@@ -1380,14 +1383,14 @@ fn an_anonymous_literal_only_builds_a_record() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "`.{ g: true }`: expected `T`, found `record { g: bool }`",
-            "`.{ a: true }`: expected `i64`, found `record { a: bool }`",
-            "`.{ x: 1.0 }`: expected `&Point`, found `record { x: {float} }`",
-            "`.{ x: 2.0 }`: expected `gc Point`, found `record { x: {float} }`",
-            "`gc .{ b: true }`: expected `gc i64`, found `gc record { b: bool }`",
-            "`.{ c: true }`: expected `Option(i64)`, found `record { c: bool }`",
-            "`.{}`: expected `(i64, i64)`, found `record { }`",
-            "`.{ d: true }`: expected `{integer}`, found `record { d: bool }`",
+            "`.{ g: true }`: expected `T`, found `.{ g: bool }`",
+            "`.{ a: true }`: expected `i64`, found `.{ a: bool }`",
+            "`.{ x: 1.0 }`: expected `&Point`, found `.{ x: {float} }`",
+            "`.{ x: 2.0 }`: expected `gc Point`, found `.{ x: {float} }`",
+            "`gc .{ b: true }`: expected `gc i64`, found `gc .{ b: bool }`",
+            "`.{ c: true }`: expected `Option(i64)`, found `.{ c: bool }`",
+            "`.{}`: expected `(i64, i64)`, found `.{}`",
+            "`.{ d: true }`: expected `{integer}`, found `.{ d: bool }`",
         ]
     );
 }
@@ -1706,5 +1709,61 @@ fn specializing_checks_a_generic_routine_and_reports_the_rest() {
             "`f.[i32]`: `fn(i32) -> i32` can't be specialized with `.[..]`: only a generic routine, named by its path, can",
             "`P::new.[i64](2)`: expected `bool`, found `i64`",
         ]
+    );
+}
+
+/// Each `record { .. }` and `enum { .. }` expression is a type of its own,
+/// inline ones too, so two with the same fields or variants never convert
+/// ("Type identity" in the design note). A `.{ .. }` nothing gave a type is
+/// anonymous, and becomes whichever record type with the same fields it is
+/// used as.
+#[test]
+fn each_record_or_enum_expression_is_its_own_type() {
+    let (program, analysis) = check(
+        "const Point = record { x: f64 };
+         const Dir = enum { Up, Down };
+         fn sum(p: record { x: f64 }) -> f64 { p.x }
+         fn same(p: record { x: f64 }) -> record { x: f64 } { p }
+         fn dir(d: enum { Up, Down }) -> Dir { d }
+         proc main() {
+             let a = .{ x: 1.0 };
+             let p: Point = a;
+             let s = sum(a);
+             let t = sum(.{ x: 2.0 });
+             let u = sum(p);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`p`: expected `record { x: f64 }`, found `record { x: f64 }`",
+            "`d`: expected `Dir`, found `enum { Up, Down }`",
+            "`p`: expected `record { x: f64 }`, found `Point`",
+        ]
+    );
+    let ty = |name| local(&program, &analysis, name);
+    assert_eq!(ty("a"), ".{ x: f64 }");
+    assert_eq!(ty("s"), "f64");
+}
+
+/// A type-building call that gives an existing type is that type: only a
+/// record or enum it writes is a type of its own.
+#[test]
+fn a_call_that_gives_an_existing_type_is_that_type() {
+    let (program, analysis) = check(
+        "fn MyVec(const N: i32) -> type { [N]u8 }
+         fn Pair(const T: type) -> type { (T, T) }
+         proc main() {
+             let a: MyVec(10) = [0; 10];
+             let b: [10]u8 = a;
+             let c: MyVec(10) = b;
+             let p: Pair(u8) = (1, 2);
+             let q: (u8, u8) = p;
+             let wrong: MyVec(11) = a;
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        ["`a`: expected `MyVec(11)`, found `MyVec(10)`"]
     );
 }

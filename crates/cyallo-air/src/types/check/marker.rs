@@ -144,7 +144,7 @@ impl Checker<'_, '_, '_> {
             // A marker its header gives up (Q34.4). `Sized` and `Copy`
             // can't be: the first follows from the fields, the second is
             // opted into.
-            TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up)
+            TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up, _)
                 if given_up.contains(m.name()) =>
             {
                 false
@@ -154,7 +154,7 @@ impl Checker<'_, '_, '_> {
                 // An object may gain properties, so it lives behind `gc`.
                 ShapeKind::Object | ShapeKind::Dynamic => m == M::Owned,
             },
-            TyKind::Enum(variants, _) => variants
+            TyKind::Enum(variants, ..) => variants
                 .iter()
                 .cloned()
                 .filter_map(|(_, p)| p)

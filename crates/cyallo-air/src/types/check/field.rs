@@ -134,6 +134,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn undeclared_read(&mut self) -> TyId {
         let view = self.intern(TyKind::Shape {
             kind: ShapeKind::Dynamic,
+            site: None,
             fields: Arc::from([]),
             open: true,
             given_up: GivenUp::NONE,
@@ -350,7 +351,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// The fields of a literal, checked against the type's: `ty` is the
     /// typed literal's type, or none for `.{ .. }`, which takes the expected
-    /// type, or is a structural record of its fields.
+    /// type, or is an anonymous record of its fields.
     pub(super) fn literal_fields(
         &mut self,
         expr: ExprId,
@@ -456,6 +457,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         self.intern(TyKind::Shape {
             kind: ShapeKind::Record,
+            // Anonymous: it may become a record type later.
+            site: None,
             fields: tys.into(),
             open: false,
             given_up: crate::types::GivenUp::NONE,

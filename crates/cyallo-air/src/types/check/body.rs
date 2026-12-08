@@ -123,6 +123,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             let ty = self.resolve(ty);
             self.b.table.init_args.insert((self.file, expr), ty);
         }
+        for (expr, ty) in std::mem::take(&mut self.records) {
+            let ty = self.resolve(ty);
+            self.b.table.record_conversions.insert((self.file, expr), ty);
+        }
         for (pat, ty) in self.locals.clone() {
             let ty = self.resolve(ty);
             self.b.table.local_types.insert((self.file, pat), ty);

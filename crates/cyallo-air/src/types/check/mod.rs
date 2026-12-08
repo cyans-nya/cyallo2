@@ -345,6 +345,9 @@ struct Checker<'c, 'b, 'a> {
     /// What each initializer passes its trait's routine: the array of a
     /// `::[..]`, by the initializer.
     inits: Vec<(ExprId, TyId)>,
+    /// Each expression whose anonymous record became a record type, and
+    /// that type.
+    records: Vec<(ExprId, TyId)>,
     /// The calls a pure context made.
     pending_sites: Vec<purity::Site>,
     /// True if the operator `impl` last found is a `proc` (Q35.4).
@@ -360,6 +363,8 @@ struct Checker<'c, 'b, 'a> {
     /// A coercion to a trait object the last `coerces` allowed: the type
     /// behind the reference, and the `dyn` type.
     pending_dyn: Option<(TyId, TyId)>,
+    /// The record type an anonymous record became in the last `coerces`.
+    pending_record: Option<TyId>,
 }
 
 /// A generic parameter's bound to check at a use of its routine.
@@ -417,6 +422,7 @@ pub(in crate::types) struct Buffers {
     purity_notes: Vec<purity::Note>,
     arg_types: Vec<TyId>,
     inits: Vec<(ExprId, TyId)>,
+    records: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
     obligations: Vec<obligation::Obligation>,
@@ -442,6 +448,7 @@ impl Buffers {
         self.purity_notes.clear();
         self.arg_types.clear();
         self.inits.clear();
+        self.records.clear();
         self.pending_sites.clear();
         self.targets.clear();
         self.obligations.clear();
@@ -468,6 +475,7 @@ impl Drop for Checker<'_, '_, '_> {
             purity_notes: std::mem::take(&mut self.purity_notes),
             arg_types: std::mem::take(&mut self.arg_types),
             inits: std::mem::take(&mut self.inits),
+            records: std::mem::take(&mut self.records),
             pending_sites: std::mem::take(&mut self.pending_sites),
             targets: std::mem::take(&mut self.targets),
             obligations: std::mem::take(&mut self.obligations),
@@ -519,12 +527,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             purity_notes: buffers.purity_notes,
             arg_types: buffers.arg_types,
             inits: buffers.inits,
+            records: buffers.records,
             unsafe_depth: 0,
             proc_operator: false,
             marker_low: usize::MAX,
             pending_sites: buffers.pending_sites,
             coercing: None,
             pending_dyn: None,
+            pending_record: None,
         }
     }
 
@@ -703,11 +713,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             },
             TyKind::Shape {
                 kind,
+                site,
                 fields,
                 open,
                 given_up,
             } => TyKind::Shape {
                 kind,
+                site,
                 given_up,
                 fields: fields
                     .iter()
@@ -718,12 +730,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     .collect(),
                 open,
             },
-            TyKind::Enum(variants, given_up) => TyKind::Enum(
+            TyKind::Enum(variants, given_up, site) => TyKind::Enum(
                 variants
                     .iter()
                     .map(|&(n, p)| (n, p.map(|p| go(self, p))))
                     .collect(),
                 given_up,
+                site,
             ),
             TyKind::Routine { kind, params, ret } => TyKind::Routine {
                 kind,

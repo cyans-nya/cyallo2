@@ -27,6 +27,49 @@ impl<'a> Builder<'a, '_> {
             .cloned()
     }
 
+    /// The record type the anonymous record `expr` gives becomes, unless
+    /// it is the one being built.
+    pub(crate) fn record_at(&self, expr: ExprId) -> Option<TyId> {
+        if self.to_record == Some(expr) {
+            return None;
+        }
+        self.cx
+            .analysis
+            .types
+            .record_conversions
+            .get(&(self.cx.file, expr))
+            .copied()
+    }
+
+    /// Writes the anonymous record `expr` gives to `dest` as the record
+    /// type `record`, field by field by name: the two may list their
+    /// fields in another order.
+    pub(super) fn record_into(&mut self, dest: Place, expr: ExprId, record: TyId) {
+        let span = self.span(expr);
+        let source = self.temp(self.cx.ty(expr), span);
+        let outer = self.to_record.replace(expr);
+        self.into(Place::local(source), expr);
+        self.to_record = outer;
+        let types = self.cx.types;
+        let fields = types.fields(record).unwrap_or_default();
+        let mut names = Vec::with_capacity(fields.len());
+        let mut operands = Vec::with_capacity(fields.len());
+        for field in fields {
+            let place = Place::local(source).project(Projection::Field(field.name));
+            names.push(field.name);
+            operands.push(self.read(place, field.ty));
+        }
+        let value = Rvalue::Aggregate(
+            Aggregate::Record {
+                ty: record,
+                fields: names,
+                rest: false,
+            },
+            operands,
+        );
+        self.assign(dest, value, span);
+    }
+
     /// Writes the value of `expr`, seen as a trait object, to `dest`.
     pub(super) fn dyn_into(&mut self, dest: Place, expr: ExprId, coercion: DynCoercion) {
         let span = self.span(expr);

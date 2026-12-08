@@ -48,9 +48,10 @@ pub enum CTy {
     Array { elem: Arc<CTy>, len: Option<u64> },
     /// `[]T`.
     Slice(Arc<CTy>),
-    /// A structural record, object or view.
+    /// A record, object or view written in place, by its fields: two
+    /// records with the same fields have the same layout.
     Shape(ShapeKind, Arc<[(Symbol, CTy)]>),
-    /// A structural enum, as a type-building call's body gives it.
+    /// An enum written in place, by its variants.
     Enum(Arc<[(Symbol, Option<CTy>)]>),
     /// A routine value's type.
     Routine {
@@ -253,7 +254,7 @@ impl<'a> Types<'a> {
             TyKind::Shape { kind, fields, .. } => {
                 CTy::Shape(*kind, fields.iter().map(|f| (f.name, go(f.ty))).collect())
             }
-            TyKind::Enum(variants, _) => CTy::Enum(
+            TyKind::Enum(variants, ..) => CTy::Enum(
                 variants
                     .iter()
                     .map(|(name, payload)| (*name, payload.map(go)))
@@ -623,6 +624,26 @@ impl<'a> Types<'a> {
                 self.bind_len(*len, *n, subst) && sub(*elem, a, subst)
             }
             (TyKind::Named(d), CTy::Named(a)) => d == a,
+            // A record or enum written in place, as a parameter's type.
+            (TyKind::Shape { kind, fields, .. }, CTy::Shape(k, actuals)) => {
+                kind == k
+                    && fields.len() == actuals.len()
+                    && fields
+                        .iter()
+                        .zip(actuals.iter())
+                        .all(|(f, (name, a))| f.name == *name && sub(f.ty, a, subst))
+            }
+            (TyKind::Enum(variants, ..), CTy::Enum(actuals)) => {
+                variants.len() == actuals.len()
+                    && variants.iter().zip(actuals.iter()).all(|((n, p), (m, a))| {
+                        n == m
+                            && match (p, a) {
+                                (Some(p), Some(a)) => sub(*p, a, subst),
+                                (None, None) => true,
+                                _ => false,
+                            }
+                    })
+            }
             (TyKind::Apply { def, args }, CTy::Apply(a_def, a_args)) => {
                 def == a_def
                     && args.len() == a_args.len()

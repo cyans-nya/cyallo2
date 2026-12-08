@@ -1,6 +1,6 @@
 //! Field visibility: a field takes its record's visibility, and only
 //! `priv` narrows it (S18). A record written inline, such as the type of a
-//! parameter, is structural and belongs to no module, so its fields take
+//! parameter, has no routines of its own to build it, so its fields take
 //! no marker at all.
 //!
 //! What a hidden field forbids needs the type of an expression, so type
@@ -16,7 +16,7 @@ use crate::program::{FileId, Program, to_index};
 
 /// Reports `priv` on a field of a record that no item names, and `_` on
 /// such a record: only a named record can grow without breaking other
-/// components (Q30.8), since a structural one is its fields.
+/// components (Q30.8), since no other component can name an inline one.
 pub fn check(program: &Program, errors: &mut impl Extend<AirError>) {
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(to_index(index));

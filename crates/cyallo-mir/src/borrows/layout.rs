@@ -297,7 +297,7 @@ impl<'a> Layouts<'a> {
             (Projection::Field(name), TyKind::Shape { fields, .. }) => {
                 fields.iter().find(|f| f.name == *name)?.ty
             }
-            (Projection::Downcast { index, .. }, TyKind::Enum(variants, _)) => {
+            (Projection::Downcast { index, .. }, TyKind::Enum(variants, ..)) => {
                 variants.get(*index as usize)?.1?
             }
             _ => return None,
@@ -435,7 +435,7 @@ impl<'a> Layouts<'a> {
                     self.uses(def, lifetimes, f.ty, fv, out);
                 }
             }
-            TyKind::Enum(variants, _) => {
+            TyKind::Enum(variants, ..) => {
                 for &(_, payload) in variants.iter() {
                     if let Some(p) = payload {
                         self.uses(def, lifetimes, p, v, out);
@@ -488,7 +488,7 @@ impl<'a> Layouts<'a> {
                     let types = self.types;
                     let inner: Vec<TyId> = match types.kind(body) {
                         TyKind::Shape { fields, .. } => fields.iter().map(|f| f.ty).collect(),
-                        TyKind::Enum(variants, _) => variants.iter().filter_map(|v| v.1).collect(),
+                        TyKind::Enum(variants, ..) => variants.iter().filter_map(|v| v.1).collect(),
                         _ => Vec::new(),
                     };
                     for ty in inner {

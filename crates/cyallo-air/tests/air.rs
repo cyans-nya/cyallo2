@@ -1215,8 +1215,8 @@ fn only_named_records_hide_fields() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "main.ya `priv x: f64`: a record written inline belongs to no module, so its fields take no `priv`; name the record with a `const` to hide a field",
-            "main.ya `record { x: i32, _ }`: a record written inline is structural, so it can't be marked `_` to grow later; name the record with a `const`",
+            "main.ya `priv x: f64`: a record written inline has no routines of its own to build it, so its fields take no `priv`; name the record with a `const` to hide a field",
+            "main.ya `record { x: i32, _ }`: no other component can name a record written inline, so it can't be marked `_` to grow later; name the record with a `const`",
         ]
     );
 }

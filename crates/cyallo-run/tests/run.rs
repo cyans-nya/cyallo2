@@ -619,3 +619,16 @@ fn a_generic_routine_sees_through_a_call_that_names_a_type() {
                   }";
     assert_eq!(returned(source), value("42"));
 }
+
+#[test]
+fn an_anonymous_record_becomes_a_record_type_by_field_name() {
+    let source = "const P = record { x: i32, y: i64 };
+                  fn sum(p: record { x: i32, y: i64 }) -> i64 { p.x as i64 * 10 + p.y }
+                  proc main() -> i64 {
+                      let a = .{ y: 2, x: 1 };
+                      let p: P = a;
+                      let b = .{ y: 4, x: 3 };
+                      (p.x as i64) * 1000 + p.y * 100 + sum(b) + sum(.{ x: 0, y: 5 }) * 10000
+                  }";
+    assert_eq!(returned(source), value("51234"));
+}

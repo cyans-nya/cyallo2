@@ -97,6 +97,9 @@ impl<'a> Builder<'a> {
                 let fields = self.hir(file).list(fields);
                 TyKind::Shape {
                     kind,
+                    // A record written here is a type of its own; an
+                    // object or view is its fields.
+                    site: (kind == ShapeKind::Record).then_some((file, id)),
                     given_up,
                     fields: fields
                         .iter()
@@ -120,6 +123,7 @@ impl<'a> Builder<'a> {
                         .map(|v| (v.name.name, v.payload.map(|p| self.ty(file, p))))
                         .collect(),
                     given_up,
+                    Some((file, id)),
                 )
             }
             TypeKind::Trait { supertraits, .. } => {

@@ -181,7 +181,7 @@ fn given_up_header(out: &mut String, given_up: GivenUp) {
     }
 }
 
-/// One field of a structural record type.
+/// One field of a record, object or view type.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FieldTy {
     /// The name.
@@ -268,10 +268,15 @@ pub enum TyKind {
         /// Each associated `const` and its value.
         constraints: Arc<[(Symbol, TyId)]>,
     },
-    /// A record, object or view written inline: structural.
+    /// A record, object or view written in place. A record is the type
+    /// of the expression that wrote it, [`Site`]; an anonymous record (the
+    /// type of a `.{ .. }` nothing gave a type), an object and a view are
+    /// their fields.
     Shape {
         /// Which kind.
         kind: ShapeKind,
+        /// Where a record is written, which makes it a type of its own.
+        site: Site,
         /// Its fields, in order.
         fields: Arc<[FieldTy]>,
         /// `..` at the end of a `dynamic` view.
@@ -279,8 +284,9 @@ pub enum TyKind {
         /// The markers its header gives up: `record: !Plain { .. }`.
         given_up: GivenUp,
     },
-    /// An enum written inline, and the markers its header gives up.
-    Enum(Arc<[Variant]>, GivenUp),
+    /// An enum written in place, the markers its header gives up, and
+    /// where it is written, which makes it a type of its own.
+    Enum(Arc<[Variant]>, GivenUp, Site),
     /// A trait or world written inline rather than as a `const`'s value.
     Inline(FileId, TypeId),
     /// `dyn A + B`.
@@ -306,6 +312,14 @@ pub enum TyKind {
         ret: TyId,
     },
 }
+
+/// Where a `record { .. }` or `enum { .. }` expression is written. Each
+/// one is a type of its own, wherever it is written, inline ones too
+/// ("Type identity" in the design note); `None` is an anonymous record,
+/// the type of a `.{ .. }` literal nothing gave a type, which may later
+/// become a record type with the same fields, and any object or view,
+/// which are their fields.
+pub type Site = Option<(FileId, TypeId)>;
 
 /// The type of a numeric literal nothing fixed (Q26.3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -476,6 +490,10 @@ pub struct TypeTable {
     /// Each expression whose value is seen as a trait object: a reference
     /// coerced to `&dyn Trait` (`docs/borrow_check.md`, B4.6).
     pub dyn_coercions: HashMap<(FileId, ExprId), DynCoercion>,
+    /// Each expression whose value is an anonymous record that becomes a
+    /// record type, by the type it becomes: MIR builds that record from
+    /// its fields by name, since the two may list them in another order.
+    pub record_conversions: HashMap<(FileId, ExprId), TyId>,
     /// The array each `Path::[..]` passes `FromList::from_list`, by the
     /// initializer: `[N]Item`, its items' type the `impl`'s `Item`.
     pub init_args: HashMap<(FileId, ExprId), TyId>,

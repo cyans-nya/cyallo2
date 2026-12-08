@@ -33,8 +33,8 @@ pub(super) enum ViewNote {
     /// can't (Q45.6): a view may be cast back with `as?`, where no
     /// lifetime can be checked.
     Borrows { source: TyId },
-    /// A conversion between a named record and a structural one, where a
-    /// field of the named one is hidden (Q30.3).
+    /// An anonymous record as a named one, where a field of the named
+    /// one is hidden (Q30.3).
     Hidden { field: Symbol, named: TyId },
 }
 
@@ -46,57 +46,63 @@ impl ViewNote {
 }
 
 impl Checker<'_, '_, '_> {
-    /// A named record as a structural one with the same fields, or the
-    /// other way round ("Type identity" in the design note, Q26.4): `None`
-    /// if the two aren't one named and one structural record; otherwise
-    /// whether it converts. Every field must be visible here (Q30.3).
+    /// An anonymous record, the type of a `.{ .. }` nothing gave a type,
+    /// as a record type with the same fields ("Type identity" in the design
+    /// note): `None` if `found` isn't an anonymous record or `expected` is
+    /// one too; otherwise whether it converts. Every field must be visible
+    /// here (Q30.3). Two record types never convert, whether named or
+    /// written inline.
     pub(super) fn record_conversion(&mut self, found: TyId, expected: TyId) -> Option<bool> {
         let f = self.shallow(found);
         let e = self.shallow(expected);
-        let structural = |c: &Self, t: TyId| {
+        let anonymous = |c: &Self, t: TyId| {
             matches!(
                 c.b.table.kind(t),
                 TyKind::Shape {
                     kind: ShapeKind::Record,
+                    site: None,
                     ..
                 }
             )
         };
-        let named = |c: &Self, t: TyId| {
-            matches!(c.b.table.kind(t), TyKind::Named(_) | TyKind::Apply { .. })
-        };
-        let (nominal, other) = if named(self, f) && structural(self, e) {
-            (f, e)
-        } else if structural(self, f) && named(self, e) {
-            (e, f)
-        } else {
+        if !anonymous(self, f) || anonymous(self, e) {
+            return None;
+        }
+        let (ShapeKind::Record, want, _) = self.shape_of(e)? else {
             return None;
         };
-        let (ShapeKind::Record, mine, _) = self.shape_of(nominal)? else {
-            return None;
-        };
-        let (_, theirs, _) = self.shape_of(other)?;
-        if mine.len() != theirs.len() {
+        let (_, have, _) = self.shape_of(f)?;
+        if want.len() != have.len() {
             return Some(false);
         }
-        for field in mine.iter() {
-            let Some(match_) = theirs.iter().find(|t| t.name == field.name) else {
+        for field in want.iter() {
+            let Some(found_field) = have.iter().find(|t| t.name == field.name) else {
                 return Some(false);
             };
-            if !self.probe(|c| c.unify(field.ty, match_.ty)) {
+            if !self.probe(|c| c.unify(field.ty, found_field.ty)) {
                 return Some(false);
             }
         }
-        let origin = self.origin(nominal)?;
-        for field in mine.iter() {
-            if self.hidden(&origin, field.name) {
-                self.view_notes = vec![ViewNote::Hidden {
-                    field: field.name,
-                    named: nominal,
-                }];
-                return Some(false);
+        // Only a named record hides a field.
+        if let Some(origin) = self.origin(e) {
+            for field in want.iter() {
+                if self.hidden(&origin, field.name) {
+                    self.view_notes = vec![ViewNote::Hidden {
+                        field: field.name,
+                        named: e,
+                    }];
+                    return Some(false);
+                }
             }
         }
+        // The literal's fields take the record's types, as a literal
+        // written there would: `.{ x: 1 }` as a `record { x: i32 }`.
+        for field in want.iter() {
+            if let Some(found_field) = have.iter().find(|t| t.name == field.name) {
+                self.unify(field.ty, found_field.ty);
+            }
+        }
+        self.pending_record = Some(e);
         Some(true)
     }
 

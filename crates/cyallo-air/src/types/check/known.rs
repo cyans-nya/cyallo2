@@ -139,7 +139,7 @@ impl Checker<'_, '_, '_> {
     pub(super) fn variants(&mut self, ty: TyId) -> Lookup<Arc<[Variant]>> {
         match self.body(ty) {
             Lookup::Found(body) => match self.kind(body) {
-                TyKind::Enum(variants, _) => Lookup::Found(variants),
+                TyKind::Enum(variants, ..) => Lookup::Found(variants),
                 _ => Lookup::Missing,
             },
             Lookup::Missing => Lookup::Missing,
