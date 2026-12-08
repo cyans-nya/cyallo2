@@ -14,7 +14,7 @@ use cyallo_mir::mir::{Callee, Constant, Operand, Place};
 
 use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
-use super::cty::{CTy, Subst};
+use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
 use super::layout::{FAT_REF, Scalar, TAG};
 use super::ops::{to_u32, unary_op};
@@ -380,6 +380,17 @@ impl BodyLowerer<'_, '_> {
                 let value = self.types.analysis.types.const_values.get(def);
                 self.const_in_memory(reg, 0, ty, value.ok_or(Unlowered::Unevaluated(*def))?)
             }
+            Operand::Constant(Constant::Param {
+                def,
+                index,
+                generic: false,
+            }) => match self.subst.consts.get(&(*def, *index)) {
+                Some(CArg::Const(value)) => {
+                    let value = value.clone();
+                    self.const_in_memory(reg, 0, ty, value.value())
+                }
+                _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
+            },
             Operand::Constant(_) => Err(Unlowered::Rvalue("a constant of an array type")),
         }
     }

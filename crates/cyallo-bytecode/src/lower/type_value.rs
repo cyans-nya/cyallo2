@@ -125,7 +125,9 @@ impl BodyLowerer<'_, '_> {
         for i in 0..count {
             words.push(match self.subst.consts.get(&(def, to_u32(i))) {
                 Some(CArg::Type(t)) => handle(*t),
-                Some(CArg::Value(v)) => *v,
+                // Equal values share an address, so the words of two types
+                // built from them are equal exactly when the values are.
+                Some(CArg::Const(v)) => self.driver.intern(v.encode(), 1),
                 Some(CArg::Ty(_) | CArg::Region) | None => 0,
             });
         }

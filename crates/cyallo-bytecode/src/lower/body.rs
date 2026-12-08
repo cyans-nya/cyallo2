@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
-use cyallo_air::types::ParamSig;
+use cyallo_air::types::ConstValue;
 use cyallo_hir::hir::{AllocKind, BinaryOp, CastKind, PointerKind, UnaryOp};
 use cyallo_lexer::Span;
 use cyallo_mir::mir::{
@@ -16,7 +16,7 @@ use super::cty::{CArg, CTy, Subst, Types};
 use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
 use super::layout::{Scalar, TAG};
-use super::ops::{binary_op, const_bits, f64_to_int, literal, to_u32, unary_op, wrap_op};
+use super::ops::{binary_op, f64_to_int, literal, to_u32, unary_op, wrap_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
@@ -360,7 +360,7 @@ fn rvalue_ty(types: Types<'_>, subst: &Subst, tys: &[CTy], rvalue: &Rvalue) -> O
                     index,
                     generic: false,
                 }) => match subst.consts.get(&(*def, *index)) {
-                    Some(&CArg::Value(v)) => v,
+                    Some(CArg::Const(v)) => v.number()?,
                     _ => return None,
                 },
                 _ => return None,
@@ -463,41 +463,28 @@ pub(super) fn resolve(
         Callee::Path(..) => return Err(Unlowered::Callee("a path not resolved yet")),
     };
     let mut consts = vec![None; operands.len()];
-    for (arg, index) in const_positions(driver.types, def) {
+    for (arg, _) in const_positions(driver.types, def) {
         if let (Some(slot), Some(operand)) = (consts.get_mut(arg), operands.get(arg)) {
-            *slot = const_argument(driver.types, subst, def, index, operand);
+            *slot = const_argument(driver.types, subst, operand);
         }
     }
     driver.index.resolve(driver.types, def, args, dest, &consts)
 }
 
-/// The bits `operand` gives the `const` parameter `index` of `def`: what
-/// checking evaluated it to, or the caller's own parameter.
-fn const_argument(
-    types: Types<'_>,
-    subst: &Subst,
-    def: DefId,
-    index: u32,
-    operand: &Operand,
-) -> Option<u64> {
+/// The value `operand` gives a `const` parameter: what checking
+/// evaluated it to, or the caller's own parameter, whatever its type.
+fn const_argument(types: Types<'_>, subst: &Subst, operand: &Operand) -> Option<CArg> {
     match operand {
         Operand::Constant(Constant::ConstArg(file, expr)) => {
             let value = types.analysis.types.const_args.get(&(*file, *expr))?;
-            let param = types.analysis.types.routines.get(&def)?;
-            let &ParamSig::Const { ty, .. } = param.params.get(index as usize)? else {
-                return None;
-            };
-            let CTy::Prim(p) = types.concrete(ty, subst) else {
-                return None;
-            };
-            const_bits(value, Scalar::of(p)?)
+            Some(CArg::Const(ConstValue::new(value.clone())))
         }
         Operand::Constant(Constant::Param {
             def,
             index,
             generic: false,
         }) => match subst.consts.get(&(*def, *index)) {
-            Some(&CArg::Value(v)) => Some(v),
+            Some(arg @ CArg::Const(_)) => Some(arg.clone()),
             _ => None,
         },
         _ => None,

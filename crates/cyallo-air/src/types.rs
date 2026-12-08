@@ -34,7 +34,7 @@ pub mod comptime;
 mod eval;
 mod fields;
 
-pub use comptime::{MAX_CALL_DEPTH, Value};
+pub use comptime::{ConstValue, MAX_CALL_DEPTH, Value};
 pub use eval::children;
 use eval::children as eval_children;
 pub use eval::{Expansion, FUEL, MAX_NESTING};
@@ -420,7 +420,12 @@ pub struct TypeTable {
     /// Each routine's signature.
     pub routines: HashMap<DefId, RoutineSig>,
     /// What each call of a type-building `fn` expands to (stage 2).
+    /// Written only through [`TypeTable::record_expansion`], which keeps
+    /// `instances` in step.
     pub expansions: HashMap<TyId, Expansion>,
+    /// For each type-building `fn`, the calls of it in `expansions`: where
+    /// a later stage finds an instance by its arguments.
+    pub instances: HashMap<DefId, Vec<TyId>>,
     /// The type of each expression in a checked body (stage 3): for each
     /// file, by expression index; [`TyId::NONE`] where none was checked.
     expr_types: Vec<Vec<TyId>>,
@@ -444,8 +449,11 @@ pub struct TypeTable {
     /// The target of every reference type in the table is here.
     pub sized: HashMap<TyId, bool>,
     /// Each array length and value argument written in a type that can be
-    /// known while checking, for the lowering.
+    /// known while checking and is a number that fits, for the lowering.
     pub counts: HashMap<Written, u64>,
+    /// Each array length and value argument written in a type that can be
+    /// known while checking, whatever its type, for the lowering.
+    pub values: HashMap<Written, ConstValue>,
     /// What each `const` that is a value evaluated to, for the lowering.
     /// One the evaluator can't run yet has no entry.
     pub const_values: HashMap<DefId, Value>,
@@ -516,6 +524,16 @@ pub struct Resolved {
 }
 
 impl TypeTable {
+    /// Records what the call `ty` expands to, and indexes it under its
+    /// `fn` the first time.
+    pub(crate) fn record_expansion(&mut self, ty: TyId, expansion: Expansion) {
+        if self.expansions.insert(ty, expansion).is_none()
+            && let TyKind::Apply { def, .. } = *self.kind(ty)
+        {
+            self.instances.entry(def).or_default().push(ty);
+        }
+    }
+
     /// The id of `kind` if it is in the table, without adding it: for a
     /// later stage, such as MIR, to name a type checking already made.
     pub fn find(&self, kind: &TyKind) -> Option<TyId> {
@@ -1024,6 +1042,7 @@ pub fn build<'a>(
         trait_calls: HashMap::default(),
         const_values: HashMap::default(),
         written_values: HashMap::default(),
+        unexplained: HashSet::default(),
         const_args: Vec::new(),
         anon_checked: HashMap::default(),
         eval_reported: HashSet::default(),
@@ -1085,7 +1104,7 @@ pub fn build<'a>(
     builder.check_type_args(&cx);
     // Last, so every type checking made is in the table.
     builder.record_const_args();
-    builder.record_counts();
+    builder.record_values();
     let table = builder.table;
     // The sweep runs backwards; report in source order.
     found.sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));
@@ -1164,6 +1183,8 @@ struct Builder<'a> {
     const_values: HashMap<DefId, Option<Value>>,
     /// Values written as types' arguments and arrays' lengths, where known.
     written_values: HashMap<Written, Option<Value>>,
+    /// Those not known with no error saying why, to report.
+    unexplained: HashSet<Written>,
     /// The arguments of `const` parameters found while checking, to
     /// evaluate after: the argument, the routine it is written in, and the
     /// parameter's type.
@@ -1537,6 +1558,8 @@ impl<'a> Builder<'a> {
                 !self.const_param_is_type(def, index)
             }
             Some(Res::Local(Local::Binding { .. })) => true,
+            // An enum's variant, as `Mode::Fast` in `T(Mode::Fast)`.
+            Some(Res::Variant { .. }) => true,
             _ => false,
         }
     }

@@ -730,6 +730,15 @@ pub enum AirError {
         /// What was being evaluated.
         span: Span,
     },
+    /// A type-building `fn` that couldn't be run while checking for the
+    /// arguments a type gives it, with nothing else to say why: never
+    /// left as a type quietly not built.
+    TypeFnNotRun {
+        /// The file.
+        file: FileId,
+        /// The `fn`'s name.
+        span: Span,
+    },
     /// A `const` whose value, evaluated while checking, needs itself
     /// (Q44.2).
     ConstCycle {
@@ -960,6 +969,7 @@ impl AirError {
             | Self::EvalPanic { file, span, .. }
             | Self::EvalFuel { file, span }
             | Self::EvalTooDeep { file, span }
+            | Self::TypeFnNotRun { file, span }
             | Self::TypeMismatch { file, span, .. }
             | Self::ArgumentCount { file, span, .. }
             | Self::NotCallable { file, span, .. }
@@ -1276,8 +1286,8 @@ impl fmt::Display for AirError {
             ),
             Self::MissingFields { names, .. } => write!(f, "missing fields: {names}"),
             Self::ConstArgumentUnknown { .. } => f.write_str(
-                "a `const` parameter's argument must be known while checking: \
-                 a literal, a `const`, arithmetic on them, or a `const` parameter on its own",
+                "this argument must be known while checking: it can use literals, `const`s, \
+                 `const` parameters and what `fn`s compute from them, but no value only a run has",
             ),
             Self::ConstTooLarge { value, ty, .. } => {
                 write!(f, "this constant's value, {value}, doesn't fit in `{ty}`")
@@ -1306,6 +1316,10 @@ impl fmt::Display for AirError {
                 f,
                 "evaluating this while checking took more than {} calls and loop iterations",
                 crate::types::FUEL
+            ),
+            Self::TypeFnNotRun { .. } => f.write_str(
+                "this type-building `fn` can't be run while checking for the arguments a type \
+                 gives it",
             ),
             Self::EvalTooDeep { .. } => write!(
                 f,

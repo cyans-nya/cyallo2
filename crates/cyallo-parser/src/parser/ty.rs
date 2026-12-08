@@ -349,23 +349,115 @@ impl Parser<'_> {
         ty
     }
 
-    /// One argument of a type-building call.
+    /// One argument of a type-building call: a type, or any value.
     ///
-    /// Decided (Q24, parser 6): as for Rust's const generic arguments, an argument is
-    /// read as a type unless it starts with a literal, `-` or `{`, which can
-    /// only start a value. So `Buf(16)` and `Buf({ N + 1 })` are values,
-    /// while `Buf(N)` is a path type that a later stage may resolve to a
+    /// Decided (Q24, parser 6; revised): an argument is whatever it parses
+    /// as. One that starts with a token only a value starts with, as a
+    /// literal, `-`, `!`, `{`, `.{` or `$`, is a value: `Buf(16)`,
+    /// `H(.{ on: true })`. Anything else is read as a type, and a plain path
+    /// that something other than the argument's end follows goes on as a
+    /// value: `Buf(N + 1)`, `H(Options { on: true })`. A path alone, as
+    /// `Buf(N)`, stays a path type that a later stage may resolve to a
     /// constant.
     pub(crate) fn const_arg(&mut self) -> ConstArg {
         if let Some(lifetime) = self.lifetime() {
             return ConstArg::Lifetime(lifetime);
         }
         let kind = self.kind();
-        if lit_kind(kind).is_some() || matches!(kind, TokenKind::Minus | TokenKind::LBrace) {
-            ConstArg::Expr(self.expr())
-        } else {
-            ConstArg::Type(self.ty())
+        if lit_kind(kind).is_some()
+            || matches!(
+                kind,
+                TokenKind::Minus
+                    | TokenKind::Bang
+                    | TokenKind::LBrace
+                    | TokenKind::DotBrace
+                    | TokenKind::Dollar
+            )
+            || self.value_ahead()
+        {
+            return ConstArg::Expr(self.expr());
         }
+        let start = self.start();
+        let ty = self.ty();
+        if matches!(
+            self.kind(),
+            TokenKind::Comma | TokenKind::RParen | TokenKind::RBracket | TokenKind::Eof
+        ) {
+            return ConstArg::Type(ty);
+        }
+        match self.ast.ty(ty).kind {
+            TypeKind::Path {
+                path,
+                args: None,
+                constraints,
+            } if constraints.is_empty() => ConstArg::Expr(self.value_after_path(path, start)),
+            _ => ConstArg::Type(ty),
+        }
+    }
+
+    /// True if the argument ahead, which starts like a type, is a value:
+    /// a tuple holding one, as `(1, true)`, or an array that ends the
+    /// argument, as `[1, 2]`, since an array type has its element type
+    /// after the `]`. What braces hold, as a record type's fields, or
+    /// brackets, as an array type's length, doesn't count.
+    fn value_ahead(&self) -> bool {
+        let tuple = self.at(TokenKind::LParen);
+        let mut depth = 0usize;
+        let mut braces = 0usize;
+        for i in 0.. {
+            let kind = self.nth(i);
+            match kind {
+                TokenKind::Eof => return false,
+                TokenKind::LBrace | TokenKind::DotBrace => braces += 1,
+                TokenKind::RBrace => braces = braces.saturating_sub(1),
+                _ if braces > 0 => {}
+                TokenKind::LParen | TokenKind::LBracket => depth += 1,
+                TokenKind::RParen | TokenKind::RBracket if depth == 0 => return false,
+                TokenKind::RParen | TokenKind::RBracket => {
+                    depth -= 1;
+                    let ends = matches!(
+                        self.nth(i + 1),
+                        TokenKind::Comma | TokenKind::RParen | TokenKind::RBracket
+                    );
+                    if depth == 0 && kind == TokenKind::RBracket && ends && i > 0 {
+                        return true;
+                    }
+                }
+                TokenKind::Comma if depth == 0 => return false,
+                _ if (depth == 0 || (tuple && depth == 1))
+                    && (lit_kind(kind).is_some() || is_value_operator(kind)) =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// The value an argument is when the path `path`, read as a type,
+    /// goes on as an expression: a typed literal `path { .. }`, or `path`
+    /// and what follows it, as `N + 1` or `N.max`.
+    fn value_after_path(&mut self, path: crate::ast::Path, start: u32) -> crate::ast::ExprId {
+        let head = if self.at(TokenKind::LBrace) {
+            let open = self.bump().span;
+            let (fields, rest) = self.literal_fields(Delimiter::Brace, open);
+            let span = self.span_from(start);
+            self.ast.alloc_expr(
+                crate::ast::ExprKind::TypedLiteral { path, fields, rest },
+                span,
+            )
+        } else {
+            self.ast
+                .alloc_expr(crate::ast::ExprKind::Path(path), path.span)
+        };
+        let expr = self.postfix(head, start);
+        self.infix_loop(
+            expr,
+            start,
+            super::prec::Prec::Lowest,
+            super::Restrictions::NONE,
+        )
     }
 
     /// `[args]`, at the `[`: the `const` arguments of `::[..]` (S4) or
@@ -820,4 +912,28 @@ impl Parser<'_> {
         let ret = self.eat(TokenKind::Arrow).then(|| self.ty());
         TypeKind::Routine { kind, params, ret }
     }
+}
+
+/// An operator only a value has, never a type: in a type, `+` joins
+/// bounds, `&` and `*` make references and pointers, and `<` starts the
+/// arguments the parser reports as misplaced.
+fn is_value_operator(kind: TokenKind) -> bool {
+    matches!(
+        kind,
+        TokenKind::Minus
+            | TokenKind::Slash
+            | TokenKind::Percent
+            | TokenKind::Caret
+            | TokenKind::EqEq
+            | TokenKind::Ne
+            | TokenKind::Le
+            | TokenKind::Ge
+            | TokenKind::OrOr
+            | TokenKind::AndAnd
+            | TokenKind::DotDot
+            | TokenKind::DotDotEq
+            | TokenKind::PipeGt
+            | TokenKind::Dollar
+            | TokenKind::DotBrace
+    )
 }

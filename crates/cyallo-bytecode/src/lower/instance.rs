@@ -293,15 +293,15 @@ impl Index {
         def: DefId,
         args: &[CTy],
         dest: &CTy,
-        consts: &[Option<u64>],
+        consts: &[Option<CArg>],
     ) -> Result<Resolved, Unlowered> {
         let mut subst = Subst::default();
         // A `const` argument fills its parameter, and is not passed.
         let positions = const_positions(types, def);
         for &(arg, index) in &positions {
-            let value = consts.get(arg).copied().flatten();
+            let value = consts.get(arg).cloned().flatten();
             let value = value.ok_or(Unlowered::Rvalue("a `const` argument of this kind"))?;
-            subst.consts.insert((def, index), CArg::Value(value));
+            subst.consts.insert((def, index), value);
         }
         let passed: Vec<CTy> = args
             .iter()

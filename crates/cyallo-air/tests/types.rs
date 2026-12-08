@@ -491,3 +491,55 @@ fn a_reference_in_a_field_names_its_lifetime() {
         ]
     );
 }
+
+#[test]
+fn const_values_compare_and_hash_by_representation() {
+    use cyallo_air::types::{ConstValue, Value};
+    use std::hash::{BuildHasher, RandomState};
+    let int = |n: i64| Value::Int {
+        value: n.into(),
+        ty: None,
+    };
+    let record = |a: bool, n: i64| Value::Record(vec![Value::Bool(a), int(n)]);
+    let values = [
+        Value::Unit,
+        Value::Bool(true),
+        Value::Bool(false),
+        int(1),
+        int(-1),
+        Value::Float(0.0),
+        Value::Float(-0.0),
+        Value::Float(f64::NAN),
+        Value::Char('x'),
+        Value::Tuple(vec![int(1), Value::Bool(true)]),
+        Value::Array(vec![int(1), int(2)]),
+        Value::Array(vec![int(2), int(1)]),
+        record(true, 1),
+        record(true, 2),
+        Value::Variant {
+            index: 0,
+            payload: Box::new(Value::Unit),
+        },
+        Value::Variant {
+            index: 1,
+            payload: Box::new(Value::Unit),
+        },
+    ];
+    let hasher = RandomState::new();
+    for (i, a) in values.iter().enumerate() {
+        for (j, b) in values.iter().enumerate() {
+            let (x, y) = (ConstValue::new(a.clone()), ConstValue::new(b.clone()));
+            assert_eq!(x == y, i == j, "{x} against {y}");
+            assert_eq!(x.encode() == y.encode(), i == j, "{x} against {y}");
+            if i == j {
+                assert_eq!(hasher.hash_one(&x), hasher.hash_one(&y), "{x}");
+            }
+        }
+    }
+    // An integer is its number, whatever literal type it had.
+    let typed = Value::Int {
+        value: 1.into(),
+        ty: Some(cyallo_air::prim::Prim::U8),
+    };
+    assert_eq!(ConstValue::new(typed), ConstValue::new(int(1)));
+}

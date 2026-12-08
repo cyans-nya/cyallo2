@@ -17,6 +17,7 @@ use cyallo_hir::hir::{ExprKind, ItemKind, LitKind};
 use cyallo_lexer::Span;
 use dashu_int::IBig;
 use rustc_hash::FxHashSet as HashSet;
+use std::sync::Arc;
 
 use super::check::value_fits;
 use super::{Builder, ConstClass, FUEL, GivenUp, ParamSig, TyArg, TyId, TyKind, Written};
@@ -79,6 +80,236 @@ pub enum Value {
         /// What it holds.
         payload: Box<Value>,
     },
+}
+
+/// A value as a type's argument: [`Value`] compared and hashed by its
+/// representation, as Zig memoizes `comptime` arguments. Any value known
+/// while checking can be one, whatever its type. Floats compare by their
+/// bits, so `T(nan)` is itself and `T(0.0)` isn't `T(-0.0)`; an integer
+/// by its number alone, since the parameter's type fixes its type.
+///
+/// Shared, so a type's arguments, keys and substitutions that carry one
+/// copy it for a count, however large the value.
+#[derive(Clone, Debug)]
+pub struct ConstValue(Arc<Value>);
+
+impl PartialEq for ConstValue {
+    fn eq(&self, other: &Self) -> bool {
+        same_value(&self.0, &other.0)
+    }
+}
+
+impl Eq for ConstValue {}
+
+impl std::hash::Hash for ConstValue {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        hash_value(&self.0, state);
+    }
+}
+
+impl ConstValue {
+    pub fn new(value: Value) -> Self {
+        Self(Arc::new(value))
+    }
+
+    pub fn value(&self) -> &Value {
+        &self.0
+    }
+
+    /// The value as a whole number that fits a `u64`, as an array length
+    /// or a `usize` parameter is.
+    pub fn number(&self) -> Option<u64> {
+        match self.value() {
+            Value::Int { value, .. } => u64::try_from(value).ok(),
+            _ => None,
+        }
+    }
+
+    /// Bytes that are the same exactly when two values are, as
+    /// [`ConstValue`]'s `Eq` says: what a built type's description keeps
+    /// for a value parameter, interned so equal values share an address.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        encode_value(&self.0, &mut out);
+        out
+    }
+
+    /// The `usize` `n`: an array's length, or a count.
+    pub fn usize(n: u64) -> Self {
+        Self::new(Value::Int {
+            value: n.into(),
+            ty: Some(Prim::Usize),
+        })
+    }
+}
+
+/// The first byte of each kind of value in [`ConstValue::encode`].
+#[repr(u8)]
+enum Tag {
+    Unit,
+    Bool,
+    Int,
+    Float,
+    Char,
+    Type,
+    Tuple,
+    Array,
+    Record,
+    Variant,
+}
+
+/// Appends `value`'s encoding: a tag, then what [`same_value`] compares.
+fn encode_value(value: &Value, out: &mut impl Extend<u8>) {
+    match value {
+        Value::Unit => out.extend([Tag::Unit as u8]),
+        Value::Bool(b) => out.extend([Tag::Bool as u8, u8::from(*b)]),
+        Value::Int { value, .. } => {
+            out.extend([Tag::Int as u8, u8::from(*value < IBig::ZERO)]);
+            match i128::try_from(value) {
+                Ok(n) => encode_magnitude(&n.unsigned_abs().to_le_bytes(), out),
+                // Past `i128`, and cold: the magnitude needs a copy.
+                Err(_) => encode_magnitude(&value.clone().into_parts().1.to_le_bytes(), out),
+            }
+        }
+        Value::Float(f) => {
+            out.extend([Tag::Float as u8]);
+            out.extend(f.to_bits().to_le_bytes());
+        }
+        Value::Char(c) => {
+            out.extend([Tag::Char as u8]);
+            out.extend(u32::from(*c).to_le_bytes());
+        }
+        Value::Type(t) => {
+            out.extend([Tag::Type as u8]);
+            out.extend(t.0.to_le_bytes());
+        }
+        Value::Tuple(items) => encode_items(Tag::Tuple, items, out),
+        Value::Array(items) => encode_items(Tag::Array, items, out),
+        Value::Record(items) => encode_items(Tag::Record, items, out),
+        Value::Variant { index, payload } => {
+            out.extend([Tag::Variant as u8]);
+            out.extend(index.to_le_bytes());
+            encode_value(payload, out);
+        }
+    }
+}
+
+/// A magnitude's little-endian bytes without high zeros, after their count.
+fn encode_magnitude(bytes: &[u8], out: &mut impl Extend<u8>) {
+    let len = bytes.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    out.extend((len as u64).to_le_bytes());
+    out.extend(bytes[..len].iter().copied());
+}
+
+/// A list of values after its tag and count.
+fn encode_items(tag: Tag, items: &[Value], out: &mut impl Extend<u8>) {
+    out.extend([tag as u8]);
+    out.extend((items.len() as u64).to_le_bytes());
+    for item in items {
+        encode_value(item, out);
+    }
+}
+
+impl std::fmt::Display for ConstValue {
+    /// The value as source would write it, as in a type's name:
+    /// `Handle(i32, .{ true, false })`. A record's fields go in order.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        show_value(&self.0, f)
+    }
+}
+
+fn show_value(value: &Value, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    let list = |f: &mut std::fmt::Formatter<'_>, open: &str, close: &str, xs: &[Value]| {
+        f.write_str(open)?;
+        for (i, x) in xs.iter().enumerate() {
+            if i > 0 {
+                f.write_str(", ")?;
+            }
+            show_value(x, f)?;
+        }
+        f.write_str(close)
+    };
+    match value {
+        Value::Unit => f.write_str("()"),
+        Value::Bool(b) => write!(f, "{b}"),
+        Value::Int { value, .. } => write!(f, "{value}"),
+        Value::Float(x) => write!(f, "{x:?}"),
+        Value::Char(c) => write!(f, "{c:?}"),
+        Value::Type(t) => write!(f, "<type {}>", t.0),
+        Value::Tuple(xs) => list(f, "(", ")", xs),
+        Value::Array(xs) => list(f, "[", "]", xs),
+        Value::Record(xs) if xs.is_empty() => f.write_str(".{}"),
+        Value::Record(xs) => list(f, ".{ ", " }", xs),
+        Value::Variant { index, payload } => {
+            write!(f, "<variant {index}>")?;
+            if !matches!(**payload, Value::Unit) {
+                f.write_str("(")?;
+                show_value(payload, f)?;
+                f.write_str(")")?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Whether `a` and `b` have the same representation. Each variant is
+/// matched by name, so a new one must say how it compares.
+fn same_value(a: &Value, b: &Value) -> bool {
+    match a {
+        Value::Unit => matches!(b, Value::Unit),
+        Value::Bool(x) => matches!(b, Value::Bool(y) if x == y),
+        Value::Int { value: x, .. } => matches!(b, Value::Int { value: y, .. } if x == y),
+        Value::Float(x) => matches!(b, Value::Float(y) if x.to_bits() == y.to_bits()),
+        Value::Char(x) => matches!(b, Value::Char(y) if x == y),
+        Value::Type(x) => matches!(b, Value::Type(y) if x == y),
+        Value::Tuple(xs) => matches!(b, Value::Tuple(ys) if same_values(xs, ys)),
+        Value::Array(xs) => matches!(b, Value::Array(ys) if same_values(xs, ys)),
+        Value::Record(xs) => matches!(b, Value::Record(ys) if same_values(xs, ys)),
+        Value::Variant { index, payload } => matches!(
+            b,
+            Value::Variant { index: j, payload: q } if index == j && same_value(payload, q)
+        ),
+    }
+}
+
+fn same_values(xs: &[Value], ys: &[Value]) -> bool {
+    xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| same_value(x, y))
+}
+
+/// Hashes `value` consistently with [`same_value`].
+fn hash_value<H: std::hash::Hasher>(value: &Value, state: &mut H) {
+    use std::hash::Hash;
+    std::mem::discriminant(value).hash(state);
+    match value {
+        Value::Unit => {}
+        Value::Bool(b) => b.hash(state),
+        Value::Int { value, .. } => value.hash(state),
+        Value::Float(f) => f.to_bits().hash(state),
+        Value::Char(c) => c.hash(state),
+        Value::Type(t) => t.hash(state),
+        Value::Tuple(items) | Value::Array(items) | Value::Record(items) => {
+            items.len().hash(state);
+            for item in items {
+                hash_value(item, state);
+            }
+        }
+        Value::Variant { index, payload } => {
+            index.hash(state);
+            hash_value(payload, state);
+        }
+    }
+}
+
+/// What a value argument written in a type is, as checking compares two.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ArgValue {
+    /// Its value, known while checking.
+    Known(ConstValue),
+    /// A `const` or generic value parameter of the code it is written in,
+    /// as `N` in `Buf(N)`: each instance has its own value.
+    Param(DefId, u32),
+    /// Not known; reported where it is written.
+    Unknown,
 }
 
 /// What checking asks an [`Evaluate`] to run.
@@ -328,38 +559,52 @@ impl Builder<'_> {
         value
     }
 
-    /// An array length as a number, when it can be known while checking.
-    pub(super) fn count(&mut self, len: Written) -> Option<u64> {
+    /// Records in the table the value each array length and value argument
+    /// of its types stands for, so that no later stage evaluates its own;
+    /// one that is a parameter of the code it is in has none, since each
+    /// instance has its own. Last, every value argument or length not known
+    /// with nothing reported why is reported where it is written: none is
+    /// left unknown in silence.
+    pub(super) fn record_values(&mut self) {
         let usize_ty = self.table.intern(TyKind::Prim(Prim::Usize));
-        match self.written_value(len, usize_ty)? {
-            Value::Int { value, .. } => u64::try_from(&value).ok(),
-            _ => None,
-        }
-    }
-
-    /// Records in the table the number each array length and value argument
-    /// of its types stands for, so that no later stage evaluates its own.
-    /// One that depends on a generic parameter has no number here.
-    pub(super) fn record_counts(&mut self) {
-        let written: Vec<Written> = self
-            .table
-            .ids()
-            .flat_map(|ty| match self.table.kind(ty) {
-                TyKind::Array { len, .. } => vec![*len],
-                TyKind::Apply { args, .. } => args
-                    .iter()
-                    .filter_map(|arg| match arg {
-                        TyArg::Value(w) => Some(*w),
-                        _ => None,
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            })
-            .collect();
-        for w in written {
-            if let Some(n) = self.count(w) {
-                self.table.counts.insert(w, n);
+        let ids: Vec<TyId> = self.table.ids().collect();
+        let mut written: Vec<(Written, TyId)> = Vec::new();
+        for ty in ids {
+            match self.table.kind(ty).clone() {
+                TyKind::Array { len, .. } => written.push((len, usize_ty)),
+                TyKind::Apply { def, args } => {
+                    for (i, arg) in args.iter().enumerate() {
+                        if let TyArg::Value(w) = arg {
+                            written.push((*w, self.arg_ty(def, i)));
+                        }
+                    }
+                }
+                _ => {}
             }
+        }
+        for (w, ty) in written {
+            if let ArgValue::Known(value) = self.arg_value(w, ty) {
+                if let Value::Int { value: n, .. } = value.value()
+                    && let Ok(n) = u64::try_from(n)
+                {
+                    self.table.counts.insert(w, n);
+                }
+                self.table.values.insert(w, value);
+            }
+        }
+        let mut unexplained: Vec<Written> = self.unexplained.drain().collect();
+        unexplained.sort_by_key(|w| match *w {
+            Written::Expr(file, expr) => (file.0, self.hir(file).expr(expr).span.start),
+            Written::Path(file, ty) => (file.0, self.hir(file).ty(ty).span.start),
+            Written::Count(_) => (u32::MAX, 0),
+        });
+        for w in unexplained {
+            let (file, span) = match w {
+                Written::Expr(file, expr) => (file, self.hir(file).expr(expr).span),
+                Written::Path(file, ty) => (file, self.hir(file).ty(ty).span),
+                Written::Count(_) => continue,
+            };
+            self.report_once(AirError::ConstArgumentUnknown { file, span });
         }
     }
 
@@ -415,6 +660,8 @@ impl Builder<'_> {
         if let Some(known) = self.written_values.get(&written) {
             return known.clone();
         }
+        let reported = self.errors.len();
+        let can_run = self.evaluator.is_some();
         let value = match written {
             Written::Count(n) => Some(Value::Int {
                 value: IBig::from(n),
@@ -423,11 +670,86 @@ impl Builder<'_> {
             Written::Expr(file, expr) => self.expr_value(file, expr, None, expected),
             Written::Path(file, ty) => match self.resolution.types.get(&(file, ty)).copied() {
                 Some(Res::Def(def)) => self.const_value(def),
+                // A variant named alone holds nothing.
+                Some(Res::Variant { index, .. }) => Some(Value::Variant {
+                    index,
+                    payload: Box::new(Value::Unit),
+                }),
                 _ => None,
             },
         };
         self.written_values.insert(written, value.clone());
+        // Unknown with nothing said why: reported at the end, so no value
+        // argument is ever left unknown in silence. Without an evaluator
+        // only literals are known, which is no problem to report.
+        if can_run && value.is_none() && self.errors.len() == reported {
+            self.unexplained.insert(written);
+        }
         value
+    }
+
+    /// What the value argument or array length `written` is, as a value of
+    /// type `expected`: its value, or a parameter of the code it is in.
+    pub(super) fn arg_value(&mut self, written: Written, expected: TyId) -> ArgValue {
+        if let Some((def, index)) = self.written_param(written) {
+            return ArgValue::Param(def, index);
+        }
+        match self.written_value(written, expected) {
+            Some(value) => ArgValue::Known(ConstValue::new(value)),
+            None => ArgValue::Unknown,
+        }
+    }
+
+    /// The `const` or generic value parameter `written` names, if it is
+    /// one alone.
+    fn written_param(&self, written: Written) -> Option<(DefId, u32)> {
+        let res = match written {
+            Written::Expr(file, expr) => match self.hir(file).expr(expr).kind {
+                ExprKind::Path(_) => self.resolution.exprs.get(&(file, expr)),
+                _ => None,
+            },
+            Written::Path(file, ty) => self.resolution.types.get(&(file, ty)),
+            Written::Count(_) => None,
+        };
+        match res.copied()? {
+            Res::Local(Local::ConstParam { def, index } | Local::GenericParam { def, index }) => {
+                Some((def, index))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether two value arguments of type `expected` are the same, as
+    /// two types built from them are: by value, or the same parameter.
+    /// One not known is reported where it is written, so it counts as the
+    /// same rather than adding a second error. OPEN: a value against a
+    /// parameter counts as the same until generic value parameters are
+    /// inferred, as array lengths do.
+    pub(super) fn same_arg(&mut self, a: Written, b: Written, expected: TyId) -> bool {
+        if a == b {
+            return true;
+        }
+        match (self.arg_value(a, expected), self.arg_value(b, expected)) {
+            (ArgValue::Known(x), ArgValue::Known(y)) => x == y,
+            (ArgValue::Param(d, i), ArgValue::Param(e, j)) => (d, i) == (e, j),
+            (ArgValue::Unknown, _) | (_, ArgValue::Unknown) => true,
+            (ArgValue::Known(_), ArgValue::Param(..))
+            | (ArgValue::Param(..), ArgValue::Known(_)) => true,
+        }
+    }
+
+    /// The type the `index`-th argument of the type-building `fn` `def`
+    /// is a value of; unknown if it takes a type there, or isn't known.
+    pub(super) fn arg_ty(&mut self, def: DefId, index: usize) -> TyId {
+        match self
+            .table
+            .routines
+            .get(&def)
+            .and_then(|sig| sig.params.get(index))
+        {
+            Some(&ParamSig::Const { ty, .. }) => ty,
+            _ => self.table.intern(TyKind::Unknown),
+        }
     }
 
     /// The value of the expression `expr`, written in a type in `owner`
@@ -544,7 +866,18 @@ impl Builder<'_> {
             return Outcome::None;
         }
         let at = (def.file, self.routine_name_span(def));
-        self.run(Target::TypeFn { def, args: &values }, at)
+        let reported = self.errors.len();
+        // Without an evaluator nothing runs, and that is no problem to
+        // report; nor is the run of a body with its parameters as they are,
+        // which `expand_all` makes to check it, and which has no arguments.
+        let can_run =
+            self.evaluator.is_some() && params.as_ref().is_some_and(|p| p.len() == args.len());
+        let outcome = self.run(Target::TypeFn { def, args: &values }, at);
+        if can_run && matches!(outcome, Outcome::None) && self.errors.len() == reported {
+            let (file, span) = at;
+            self.report_once(AirError::TypeFnNotRun { file, span });
+        }
+        outcome
     }
 
     /// Every `const` that is a value, evaluated once its body is checked:

@@ -22,6 +22,7 @@
 //! reported, so nothing here complains about what 3b will accept.
 
 use crate::types::Value;
+use crate::types::comptime::ArgValue;
 use cyallo_hir::hir::{
     AllocKind, BinaryOp, BindingName, CastKind, ExprKind, FieldName, ItemKind, LitKind, ParamKind,
     PatKind, PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
@@ -600,7 +601,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return None;
         };
         let expansion = self.b.expand(def, &args);
-        self.b.table.expansions.insert(ty, expansion.clone());
+        self.b.table.record_expansion(ty, expansion.clone());
         Some(expansion)
     }
 
@@ -783,12 +784,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 k1 == k2 && self.unify(*x, *y)
             }
             (TyKind::Apply { def: d1, args: x }, TyKind::Apply { def: d2, args: y }) => {
+                let def = *d1;
                 d1 == d2
                     && x.len() == y.len()
-                    && x.clone().iter().zip(y.clone()).all(|(p, q)| match (p, q) {
-                        (TyArg::Ty(p), TyArg::Ty(q)) => self.unify(*p, q),
-                        _ => true,
-                    })
+                    && x.iter()
+                        .zip(y)
+                        .enumerate()
+                        .all(|(i, (p, q))| self.same_type_arg(def, i, p, q))
             }
             (
                 TyKind::Shape {
@@ -856,12 +858,45 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// False only when two array lengths are both known and differ.
     fn same_length(&mut self, n: crate::types::Written, m: crate::types::Written) -> bool {
-        if n == m {
-            return true;
-        }
-        match (self.b.count(n), self.b.count(m)) {
-            (Some(a), Some(b)) => a == b,
-            _ => true,
+        let usize_ty = self.prim(Prim::Usize);
+        self.b.same_arg(n, m, usize_ty)
+    }
+
+    /// Unifies the `index`-th arguments of two calls of the type-building
+    /// `fn` `def`. A value is compared by what it is, never by where it
+    /// is written; a type is a value too, so a value argument that is a
+    /// type meets a type argument. Each pair is matched by name, so a new
+    /// kind of argument must say how it compares.
+    fn same_type_arg(&mut self, def: DefId, index: usize, p: &TyArg, q: &TyArg) -> bool {
+        match (p, q) {
+            (TyArg::Ty(p), TyArg::Ty(q)) => self.unify(*p, *q),
+            (TyArg::Value(p), TyArg::Value(q)) => {
+                let ty = self.b.arg_ty(def, index);
+                self.b.same_arg(*p, *q, ty)
+            }
+            (TyArg::Ty(t), TyArg::Value(w)) | (TyArg::Value(w), TyArg::Ty(t)) => {
+                let ty = self.b.arg_ty(def, index);
+                match self.b.arg_value(*w, ty) {
+                    ArgValue::Known(value) => match *value.value() {
+                        Value::Type(u) => self.unify(*t, u),
+                        _ => false,
+                    },
+                    ArgValue::Param(..) => false,
+                    ArgValue::Unknown => true,
+                }
+            }
+            (TyArg::Region(_), TyArg::Region(_)) => true,
+            // An inferred call's placeholder, as in `Pair(_, _)` from a
+            // literal, which fills each parameter with a variable, a
+            // lifetime's too.
+            (TyArg::Ty(t), TyArg::Region(_)) | (TyArg::Region(_), TyArg::Ty(t)) => {
+                let t = self.shallow(*t);
+                matches!(
+                    self.kind(t),
+                    TyKind::Var(_) | TyKind::Unknown | TyKind::Error
+                )
+            }
+            (TyArg::Value(_), TyArg::Region(_)) | (TyArg::Region(_), TyArg::Value(_)) => false,
         }
     }
 

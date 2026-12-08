@@ -461,9 +461,17 @@ impl<'a> BodyLowerer<'_, 'a> {
                 index,
                 generic: false,
             } => match (self.subst.consts.get(&(*def, *index)), dest.scalar()) {
-                (Some(&CArg::Value(bits)), Some(_)) => {
-                    self.asm.load(dest.first, bits);
-                    Ok(())
+                // Any value, laid out as a `const` item's is.
+                (Some(CArg::Const(value)), _) => {
+                    let value = value.clone();
+                    let ty = self.const_param_ty(*def, *index)?;
+                    let mut next = 0;
+                    self.const_registers(value.value(), &ty, dest, &mut next)?;
+                    if next == dest.scalars.len() {
+                        Ok(())
+                    } else {
+                        Err(Unlowered::Const)
+                    }
                 }
                 // A type-building `fn`'s type parameter, run while
                 // checking (Q44.8).
@@ -493,6 +501,18 @@ impl<'a> BodyLowerer<'_, 'a> {
             Constant::Type(_) => Err(Unlowered::Rvalue("a type value")),
             Constant::Variant { .. } => Err(Unlowered::Rvalue("a variant's constructor")),
             Constant::Error => Err(Unlowered::Rvalue("an expression with an error")),
+        }
+    }
+
+    /// The type of the `index`-th parameter of `def`, a `const` one, in the
+    /// instance being lowered.
+    pub(super) fn const_param_ty(&self, def: DefId, index: u32) -> Result<CTy, Unlowered> {
+        let sig = self.types.analysis.types.routines.get(&def);
+        match sig.and_then(|sig| sig.params.get(index as usize)) {
+            Some(&cyallo_air::types::ParamSig::Const { ty, .. }) => {
+                Ok(self.types.concrete(ty, &self.subst))
+            }
+            _ => Err(Unlowered::Rvalue("a `const` parameter of this type")),
         }
     }
 

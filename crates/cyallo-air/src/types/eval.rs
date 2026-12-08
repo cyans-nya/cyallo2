@@ -97,7 +97,7 @@ impl Builder<'_> {
             }
             if self.nesting(ty, &mut depth) > MAX_NESTING {
                 self.errors.push(AirError::TypeTooDeep { file, span });
-                self.table.expansions.insert(ty, Expansion::Stuck);
+                self.table.record_expansion(ty, Expansion::Stuck);
                 continue;
             }
             if fuel == 0 {
@@ -114,7 +114,7 @@ impl Builder<'_> {
                 Expansion::Alias(to) => Some(to),
                 Expansion::Native | Expansion::Stuck => None,
             };
-            self.table.expansions.insert(ty, expansion);
+            self.table.record_expansion(ty, expansion);
             // The calls inside, which have the same origin to report at.
             if let Some(inside) = inside {
                 self.calls_in(

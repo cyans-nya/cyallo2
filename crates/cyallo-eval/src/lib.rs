@@ -23,7 +23,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use cyallo_air::prim::Prim;
 use cyallo_air::types::comptime::{Arg, Evaluate, Evaluated, Request, Target};
-use cyallo_air::types::{GivenUp, TyId, Value};
+use cyallo_air::types::{ConstValue, GivenUp, TyId, Value};
 use cyallo_air::{Analysis, DefId, FileId, Program, ThreadError};
 use cyallo_bytecode::lower::type_value::{TypeWord, decode, given_up as given_up_bits};
 use cyallo_bytecode::lower::{CArg, CTy, Lowered, Root, Subst, Types, Unlowered, lower_roots};
@@ -158,7 +158,7 @@ impl Evaluator {
                 for (i, arg) in (0u32..).zip(args) {
                     let arg = match arg {
                         Arg::Type(ty) => CArg::Type(*ty),
-                        Arg::Value(value) => CArg::Value(bits(value).ok_or(Evaluated::Cannot)?),
+                        Arg::Value(value) => CArg::Const(ConstValue::new(value.clone())),
                         Arg::Region => CArg::Region,
                     };
                     subst.consts.insert((def, i), arg);
@@ -306,17 +306,4 @@ impl Evaluator {
         };
         Some((body.file, span))
     }
-}
-
-/// The register a value parameter is given `value` in.
-fn bits(value: &Value) -> Option<u64> {
-    Some(match value {
-        Value::Bool(b) => u64::from(*b),
-        Value::Char(c) => u64::from(u32::from(*c)),
-        Value::Int { value, .. } => {
-            let low = value & dashu_int::IBig::from(u64::MAX);
-            u64::try_from(&low).ok()?
-        }
-        _ => return None,
-    })
 }

@@ -485,7 +485,7 @@ impl Driver<'_> {
         let values: Vec<String> = instance::const_positions(self.types, def)
             .into_iter()
             .filter_map(|(_, i)| match subst.consts.get(&(def, i)) {
-                Some(CArg::Value(v)) => Some(v.to_string()),
+                Some(CArg::Const(v)) => Some(v.to_string()),
                 _ => None,
             })
             .collect();

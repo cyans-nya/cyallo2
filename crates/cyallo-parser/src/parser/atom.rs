@@ -494,7 +494,7 @@ impl Parser<'_> {
 
     /// The fields of a literal and its closer, after `{` or `.{`:
     /// `a: 1, b, ..base`.
-    fn literal_fields(
+    pub(crate) fn literal_fields(
         &mut self,
         delimiter: Delimiter,
         open: cyallo_lexer::Span,

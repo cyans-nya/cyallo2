@@ -22,6 +22,34 @@ fn paths_and_type_building_calls() {
 }
 
 #[test]
+fn any_value_is_a_type_argument() {
+    check_all(
+        ty,
+        &[
+            ("Buf(N + 1)", "(app Buf (+ N 1))"),
+            ("Buf(N * 2, M)", "(app Buf (* N 2) M)"),
+            ("H(i32, .{ on: true })", "(app H i32 (.{} (on true)))"),
+            (
+                "H(i32, Opts { on: true })",
+                "(app H i32 (lit Opts (on true)))",
+            ),
+            ("H(!on)", "(app H (! on))"),
+            ("H(N.len)", "(app H (. N len))"),
+            ("H(a::B)", "(app H a::B)"),
+            ("H(List(i32))", "(app H (app List i32))"),
+            ("H((1, true))", "(app H (tuple 1 true))"),
+            ("H((i32, bool))", "(app H (tuple i32 bool))"),
+            ("H([1, 2])", "(app H (array 1 2))"),
+            ("H([4]u8)", "(app H (array u8 4))"),
+            (
+                "H(record { x: [4]u8 })",
+                "(app H (record (x (array u8 4))))",
+            ),
+        ],
+    );
+}
+
+#[test]
 fn tuples_arrays_and_slices() {
     check_all(
         ty,

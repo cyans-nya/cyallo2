@@ -493,3 +493,18 @@ fn a_piped_value_known_while_checking_is_a_const_argument() {
     assert_eq!(returned(&main("N |> $ / 2 |> sieve($)")), value("168"));
     assert_eq!(returned(&main("N |> sieve")), value("303"));
 }
+
+#[test]
+fn a_record_is_a_const_argument() {
+    let source = "use core::marker::{without, Plain};
+                  const Opts = record { on: bool, n: i64 };
+                  fn pick(const o: Opts) -> i64 { if o.on { o.n } else { 0 } }
+                  fn Handle(const T: type, const o: Opts) -> type {
+                      record { value: T, id: i64 } |> if o.on { without($, Plain) } else { $ }
+                  }
+                  proc main() -> i64 {
+                      let h: Handle(i64, .{ on: true, n: 3 }) = .{ value: 10, id: 2 };
+                      pick(.{ on: true, n: 7 }) + pick(Opts { on: false, n: 9 }) + h.value * h.id
+                  }";
+    assert_eq!(returned(source), value("27"));
+}

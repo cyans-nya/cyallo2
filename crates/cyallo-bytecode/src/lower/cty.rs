@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use cyallo_air::prim::Prim;
-use cyallo_air::types::{LitTy, TyArg, TyId, TyKind, Written};
+use cyallo_air::types::{ConstValue, Expansion, LitTy, TyArg, TyId, TyKind, Written};
 use cyallo_air::{AnalysisRef, DefId, Program};
 use cyallo_hir::hir::{
     ExprKind, ItemKind, PointerKind, RoutineKind, SegmentName, ShapeKind, TypeKind,
@@ -70,8 +70,10 @@ pub enum CArg {
     /// A type AIR has, as a type-building `fn` run while checking is given
     /// it (Q44.8): its value is a handle.
     Type(TyId),
-    /// A number, as `16` in `Buf(16)`.
-    Value(u64),
+    /// A value, as `16` in `Buf(16)` or `.{ on: true }` in
+    /// `H(.{ on: true })`: any value known while checking, compared by
+    /// its representation.
+    Const(ConstValue),
     /// A lifetime, which lowering ignores.
     Region,
 }
@@ -200,17 +202,20 @@ impl<'a> Types<'a> {
             },
             TyKind::Named(def) => CTy::Named(*def),
             TyKind::Apply { def, args } => {
-                let args = args
+                // A value not known here leaves the type unknown, which
+                // no layout takes: never an argument dropped in silence.
+                let args: Option<Vec<CArg>> = args
                     .iter()
                     .map(|a| match a {
-                        TyArg::Ty(t) => CArg::Ty(go(*t)),
-                        TyArg::Value(w) => {
-                            self.written(*w, subst).map_or(CArg::Region, CArg::Value)
-                        }
-                        TyArg::Region(_) => CArg::Region,
+                        TyArg::Ty(t) => Some(CArg::Ty(go(*t))),
+                        TyArg::Value(w) => self.written_value(*w, subst).map(CArg::Const),
+                        TyArg::Region(_) => Some(CArg::Region),
                     })
                     .collect();
-                CTy::Apply(*def, args)
+                match args {
+                    Some(args) => CTy::Apply(*def, args),
+                    None => CTy::Unknown,
+                }
             }
             TyKind::Const(def) => match self.analysis.types.computed.get(def) {
                 Some(&t) => go(t),
@@ -268,6 +273,32 @@ impl<'a> Types<'a> {
     }
 
     /// A count written in a type, as a number.
+    /// The value a value argument written in a type stands for here: what
+    /// checking recorded, or the instance's own parameter.
+    fn written_value(&self, written: Written, subst: &Subst) -> Option<ConstValue> {
+        if let Some(value) = self.analysis.types.values.get(&written) {
+            return Some(value.clone());
+        }
+        let res = match written {
+            Written::Expr(file, expr) => self.analysis.resolution.exprs.get(&(file, expr)),
+            Written::Path(file, ty) => self.analysis.resolution.types.get(&(file, ty)),
+            Written::Count(n) => {
+                return Some(ConstValue::usize(n.into()));
+            }
+        };
+        match res.copied()? {
+            Res::Local(Local::ConstParam { def, index }) => match subst.consts.get(&(def, index)) {
+                Some(CArg::Const(v)) => Some(v.clone()),
+                _ => None,
+            },
+            Res::Local(Local::GenericParam { def, index }) => {
+                let n = *subst.values.get(&(def, index))?;
+                Some(ConstValue::usize(n))
+            }
+            _ => None,
+        }
+    }
+
     fn written(&self, written: Written, subst: &Subst) -> Option<u64> {
         // What checking evaluated: a literal, a `const`, or arithmetic on
         // them.
@@ -287,7 +318,7 @@ impl<'a> Types<'a> {
                 match self.analysis.resolution.exprs.get(&(file, expr)) {
                     Some(&Res::Local(Local::ConstParam { def, index })) => {
                         match subst.consts.get(&(def, index)) {
-                            Some(CArg::Value(v)) => Some(*v),
+                            Some(CArg::Const(v)) => v.number(),
                             _ => None,
                         }
                     }
@@ -489,10 +520,11 @@ impl<'a> Types<'a> {
         match self.analysis.resolution.exprs.get(&(file, expr)) {
             Some(&Res::Local(Local::ConstParam { def, index })) => {
                 match subst.consts.get(&(def, index)) {
-                    Some(CArg::Value(known)) => *known == n,
+                    Some(CArg::Const(known)) => known.number() == Some(n),
                     Some(_) => false,
                     None => {
-                        subst.consts.insert((def, index), CArg::Value(n));
+                        let value = ConstValue::usize(n);
+                        subst.consts.insert((def, index), CArg::Const(value));
                         true
                     }
                 }
@@ -627,7 +659,7 @@ impl<'a> Types<'a> {
                     .iter()
                     .filter_map(|a| match a {
                         CArg::Ty(t) => Some(show(t)),
-                        CArg::Value(v) => Some(v.to_string()),
+                        CArg::Const(v) => Some(v.to_string()),
                         CArg::Type(t) => Some(show(&self.concrete(*t, &Subst::default()))),
                         CArg::Region => None,
                     })
@@ -702,7 +734,9 @@ impl<'a> Types<'a> {
                     _ => {
                         let other = self.denoted(def.file, tail, &subst);
                         if other == CTy::Unknown {
-                            None
+                            // A body that runs: what checking built, for
+                            // the instance with these arguments.
+                            self.checked_expansion(*def, args)
                         } else {
                             self.expand(&other)
                         }
@@ -711,6 +745,44 @@ impl<'a> Types<'a> {
             }
             _ => None,
         }
+    }
+}
+
+impl Types<'_> {
+    /// What checking expanded `def(args)` to, for a type-building `fn`
+    /// whose body runs (Q44.8): the instance among those it expanded whose
+    /// arguments are `args`, as values, its structure made concrete.
+    fn checked_expansion(&self, def: DefId, args: &[CArg]) -> Option<CTy> {
+        let table = self.analysis.types;
+        let ty = *table
+            .instances
+            .get(&def)?
+            .iter()
+            .find(|&&ty| self.has_args(ty, args))?;
+        let inside = match table.expansions.get(&ty)? {
+            Expansion::Nominal { body, .. } => *body,
+            Expansion::Alias(to) => *to,
+            Expansion::Native | Expansion::Stuck => return None,
+        };
+        self.expand(&self.concrete(inside, &Subst::default()))
+    }
+
+    /// True if the call `ty` that checking made has `args` as its arguments.
+    fn has_args(&self, ty: TyId, args: &[CArg]) -> bool {
+        let table = self.analysis.types;
+        let TyKind::Apply { args: written, .. } = table.kind(ty) else {
+            return false;
+        };
+        written.len() == args.len()
+            && written.iter().zip(args).all(|(w, a)| match (w, a) {
+                (TyArg::Value(w), CArg::Const(v)) => match table.values.get(w) {
+                    Some(known) => known == v,
+                    None => self.written_value(*w, &Subst::default()).as_ref() == Some(v),
+                },
+                (TyArg::Ty(t), CArg::Ty(c)) => self.concrete(*t, &Subst::default()) == *c,
+                (TyArg::Region(_), CArg::Region) => true,
+                _ => false,
+            })
     }
 }
 

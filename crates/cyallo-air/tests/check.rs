@@ -1086,8 +1086,154 @@ fn a_piped_value_unknown_while_checking_is_no_const_argument() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "`$`: a `const` parameter's argument must be known while checking: \
-          a literal, a `const`, arithmetic on them, or a `const` parameter on its own"
+            "`$`: this argument must be known while checking: it can use literals, `const`s, \
+             `const` parameters and what `fn`s compute from them, but no value only a run has"
+        ]
+    );
+}
+
+/// Each kind of value a type's argument can be, as (name, the parameter's
+/// type, declarations it needs, a value, the same value written another
+/// way, and a different value).
+const ARGUMENT_KINDS: [(&str, &str, &str, &str, &str, &str); 13] = [
+    ("bool", "bool", "", "true", "!false", "false"),
+    ("char", "char", "", "'x'", "'x'", "'y'"),
+    ("u8", "u8", "", "7", "3 + 4", "8"),
+    ("i64", "i64", "", "-5", "0 - 5", "5"),
+    ("f64", "f64", "", "1.5", "3.0 / 2.0", "2.5"),
+    // Floats compare by their bits.
+    ("signed zero", "f64", "", "0.0", "0.0 * 1.0", "-0.0"),
+    (
+        "tuple",
+        "(i32, bool)",
+        "",
+        "(1, true)",
+        "(0 + 1, !false)",
+        "(1, false)",
+    ),
+    ("array", "[2]i32", "", "[1, 2]", "[1, 1 + 1]", "[2, 1]"),
+    (
+        "record",
+        "Opts",
+        "const Opts = record { a: bool, n: i32 };",
+        ".{ a: true, n: 1 }",
+        "Opts { a: true, n: 0 + 1 }",
+        ".{ a: true, n: 2 }",
+    ),
+    (
+        "nested record",
+        "Outer",
+        "const Inner = record { n: i32 }; const Outer = record { i: Inner, b: bool };",
+        ".{ i: .{ n: 1 }, b: true }",
+        ".{ i: Inner { n: 1 }, b: true }",
+        ".{ i: .{ n: 2 }, b: true }",
+    ),
+    (
+        "enum",
+        "Mode",
+        "const Mode = enum { Fast, Slow };",
+        "Mode::Fast",
+        "{ Mode::Fast }",
+        "Mode::Slow",
+    ),
+    ("type", "type", "", "i32", "i32", "bool"),
+    // A body that runs builds the type: the same rule.
+    (
+        "computed",
+        "Opts",
+        "const Opts = record { a: bool, n: i32 };",
+        ".{ a: true, n: 1 }",
+        ".{ a: !false, n: 1 }",
+        ".{ a: false, n: 1 }",
+    ),
+];
+
+#[test]
+fn type_arguments_are_the_same_exactly_when_their_values_are() {
+    for (name, ty, decls, value, same, other) in ARGUMENT_KINDS {
+        let body = if name == "computed" {
+            "record { x: i32 } |> $"
+        } else {
+            "record { x: i32 }"
+        };
+        let (program, analysis) = check(&format!(
+            "{decls}
+             fn T(const v: {ty}) -> type {{ {body} }}
+             const A: {ty} = {value};
+             fn take(t: T({value})) {{}}
+             proc main() {{
+                 let same: T({same}) = .{{ x: 1 }};
+                 take(same);
+                 let named: T(A) = .{{ x: 1 }};
+                 take(named);
+                 let other: T({other}) = .{{ x: 1 }};
+                 take(other);
+             }}"
+        ));
+        assert_eq!(
+            errors(&program, &analysis),
+            [format!(
+                "`other`: expected `T({value})`, found `T({other})`"
+            )],
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_type_argument_not_known_while_checking_is_reported() {
+    let (program, analysis) = check(
+        "fn T(const v: u8) -> type { record { x: i32 } }
+         fn R(const v: &[]i32) -> type { record { x: i32 } }
+         fn U(const v: f64) -> type { record { x: i32 } }
+         fn take(t: U(0.0 / 0.0)) {}
+         proc main(n: u8) {
+             let a: T(n) = .{ x: 1 };
+             let b: R(&[1, 2]) = .{ x: 1 };
+             // A NaN made the same way is the same type.
+             let c: U(0.0 / 0.0) = .{ x: 1 };
+             take(c);
+         }",
+    );
+    let unknown = "this argument must be known while checking: it can use literals, `const`s, \
+                   `const` parameters and what `fn`s compute from them, but no value only a run has";
+    assert_eq!(
+        errors(&program, &analysis),
+        [format!("`n`: {unknown}"), format!("`&[1, 2]`: {unknown}")]
+    );
+}
+
+#[test]
+fn a_record_argument_builds_a_type() {
+    let (program, analysis) = check(
+        "use core::marker::{without, Plain, Send, Sync};
+         const Options = record { shared: bool, local: bool };
+         fn Handle(const T: type, const options: Options) -> type {
+             record { value: T, id: u64 }
+                 |> if options.shared { without($, Plain) } else { $ }
+                 |> if options.local { without($, Send) |> without($, Sync) } else { $ }
+         }
+         fn needs_plain[T: Plain](x: &T) {}
+         fn needs_send[T: Send](x: &T) {}
+         proc main() {
+             let a: Handle(i32, .{ shared: false, local: false }) = .{ value: 1, id: 1 };
+             let b: Handle(i32, .{ shared: true, local: false }) = .{ value: 2, id: 2 };
+             let c: Handle(i32, Options { shared: false, local: true }) = .{ value: 3, id: 3 };
+             needs_plain(&a);
+             needs_send(&a);
+             needs_send(&b);
+             needs_plain(&c);
+             needs_plain(&b);
+             needs_send(&c);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`needs_plain`: `Handle(i32, .{ shared: true, local: false })` doesn't implement \
+             `Plain`, which `T` requires here",
+            "`needs_send`: `Handle(i32, Options { shared: false, local: true })` doesn't \
+             implement `Send`, which `T` requires here",
         ]
     );
 }
