@@ -87,7 +87,7 @@ max::[i64](1, 2);              // T given explicitly
 let n = text.parse::[u32]();   // on a method
 ```
 
-**`e.[..]` is dynamic specialization** (S28): it calls the `Specialize` trait, as `e[..]` calls the indexing trait. It is the runtime counterpart of `::[..]`. Its details are open ([Q21](./open_questions.md#q21-specialize)).
+**`e.[..]` is specialization** (S28). On a generic routine named by its path it is `::[..]` without the call: `id.[i32]` is a `fn(i32) -> i32`. On anything else it will call the `Specialize` trait, as `e[..]` calls the indexing trait; what that trait receives is open ([Q21](./open_questions.md#q21-specialize)).
 
 ## Initializers
 
