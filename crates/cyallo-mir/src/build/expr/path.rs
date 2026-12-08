@@ -216,26 +216,13 @@ impl<'a> Builder<'a, '_> {
             };
             let operand = match field.value {
                 Some(value) => self.as_operand(value),
-                None => {
-                    let res = self
-                        .cx
-                        .analysis
-                        .resolution
-                        .shorthands
-                        .get(&(self.cx.file, expr, i as u32))
-                        .copied();
-                    let place = match res {
-                        Some(Res::Local(Local::Binding { pat, .. })) => self.binding_place(pat),
-                        _ => None,
-                    };
-                    match place {
-                        Some(place) => {
-                            let ty = self.place_ty(&place);
-                            self.read(place, ty)
-                        }
-                        None => Operand::Constant(Constant::Error),
+                None => match self.shorthand_place(expr, i as u32) {
+                    Some(place) => {
+                        let ty = self.place_ty(&place);
+                        self.read(place, ty)
                     }
-                }
+                    None => Operand::Constant(Constant::Error),
+                },
             };
             names.push(name);
             operands.push(operand);
@@ -266,6 +253,15 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// A literal field's name, as a symbol.
+    /// The variable the shorthand field at `index` of `literal` names.
+    pub(super) fn shorthand_place(&mut self, literal: ExprId, index: u32) -> Option<Place> {
+        let key = (self.cx.file, literal, index);
+        match self.cx.analysis.resolution.shorthands.get(&key).copied() {
+            Some(Res::Local(Local::Binding { pat, .. })) => self.binding_place(pat),
+            _ => None,
+        }
+    }
+
     pub(super) fn field_name(&self, name: FieldName) -> Option<Symbol> {
         match name {
             FieldName::Ident(ident) => Some(ident.name),

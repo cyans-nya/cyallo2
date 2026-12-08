@@ -1,5 +1,6 @@
 //! Checking expressions, blocks and statements.
 
+use super::assign::Target;
 use super::{
     AllocKind, Arc, CastKind, Checker, ExprId, ExprKind, LitKind, LoopTy, PatId, PatKind,
     PointerKind, Prim, Region, Span, StmtKind, TyId, TyKind, VarKind, literal_text, suffix,
@@ -195,7 +196,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Delete(place) => self.delete(expr, place),
             ExprKind::Instantiate { .. } | ExprKind::Specialize { .. } => self.unknown(),
             ExprKind::Field { base, name } => {
-                let writing = self.targets.contains(&expr);
+                let writing = self.targets.contains(&Target::Place(expr));
                 let base_ty = self.expr(base, None);
                 self.note_through(expr, base_ty, None);
                 self.field(expr, base_ty, name.name, writing)

@@ -114,6 +114,11 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// `usize`, which AIR has made wherever MIR indexes by itself.
+    pub fn usize_ty(&self) -> TyId {
+        self.table.prim_id(Prim::Usize).unwrap_or(TyId::NONE)
+    }
+
     /// The element of an array or slice type.
     pub fn elem(&self, ty: TyId) -> Option<TyId> {
         match self.kind(ty) {

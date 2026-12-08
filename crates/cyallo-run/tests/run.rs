@@ -521,3 +521,20 @@ fn assignment_destructures_nested_tuples() {
                   }";
     assert_eq!(returned(source), value("318"));
 }
+
+#[test]
+fn assignment_destructures_arrays_and_records() {
+    let source = "const P = record { x: i64, y: i64, z: i64 };
+                  proc main() -> i64 {
+                      let mut a = 1;
+                      let mut b = 2;
+                      [a, b] = [b, a];
+                      let mut v = [0, 0];
+                      let mut y = 0;
+                      P { x: v[1], y, .. } = P { x: 3, y: 4, z: 5 };
+                      let mut z = 0;
+                      .{ x: _, y: _, z } = P { x: 0, y: 0, z: 6 };
+                      a * 10000 + b * 1000 + v[1] * 100 + y * 10 + z
+                  }";
+    assert_eq!(returned(source), value("21346"));
+}

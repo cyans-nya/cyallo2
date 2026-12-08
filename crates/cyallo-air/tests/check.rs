@@ -1281,3 +1281,27 @@ fn only_a_place_is_assigned_to() {
         ]
     );
 }
+
+#[test]
+fn a_destructuring_target_is_a_record_of_places() {
+    let (program, analysis) = check(
+        "const R = record { x: i64 };
+         const E = enum { V: record { x: i64 }, W };
+         proc lost(r: R) {
+             let mut x: i64 = 0;
+             R { x: x + 1 } = r;
+             R { x, ..r } = r;
+             E::V { x } = E::V { x: 1 };
+         }",
+    );
+    let not_a_place = "this can't be assigned to: only a variable, a field, an element or \
+                       `*pointer` can";
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`x + 1`: {not_a_place}"),
+            format!("`R {{ x, ..r }}`: {not_a_place}"),
+            format!("`E::V {{ x }}`: {not_a_place}"),
+        ]
+    );
+}

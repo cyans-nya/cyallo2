@@ -624,7 +624,11 @@ impl<'a> Builder<'a, '_> {
     fn destructures(&self, target: ExprId) -> bool {
         match self.cx.hir.expr(target).kind {
             ExprKind::Paren(inner) => self.destructures(inner),
-            ExprKind::Underscore | ExprKind::Tuple(_) => true,
+            ExprKind::Underscore
+            | ExprKind::Tuple(_)
+            | ExprKind::Array(_)
+            | ExprKind::AnonLiteral { .. }
+            | ExprKind::TypedLiteral { .. } => true,
             _ => false,
         }
     }
@@ -641,12 +645,62 @@ impl<'a> Builder<'a, '_> {
                     self.destructure(item, part, span);
                 }
             }
+            ExprKind::Array(items) => {
+                for (i, &item) in self.list(items).iter().enumerate() {
+                    let part = from.project(Projection::Index(self.element(i, span)));
+                    self.destructure(item, part, span);
+                }
+            }
+            ExprKind::AnonLiteral { fields, .. } | ExprKind::TypedLiteral { fields, .. } => {
+                self.destructure_fields(target, fields, &from, span);
+            }
             _ => {
                 let ty = self.place_ty(&from);
                 let operand = self.read(from, ty);
                 self.store(target, operand, span);
             }
         }
+    }
+
+    /// [`Self::destructure`] for the record literal `literal`.
+    fn destructure_fields(
+        &mut self,
+        literal: ExprId,
+        fields: List<FieldInit>,
+        from: &Place,
+        span: Span,
+    ) {
+        for (i, field) in self.cx.hir.list(fields).iter().enumerate() {
+            let Some(name) = self.field_name(field.name) else {
+                continue;
+            };
+            let part = from.project(Projection::Field(name));
+            let Some(value) = field.value else {
+                // The shorthand `x`: the variable of that name.
+                if let Some(place) = self.shorthand_place(literal, i as u32) {
+                    let ty = self.place_ty(&part);
+                    let operand = self.read(part, ty);
+                    self.overwrite(place, ty, operand, span);
+                }
+                continue;
+            };
+            self.destructure(value, part, span);
+        }
+    }
+
+    /// A local holding the index of an array's `i`th element.
+    fn element(&mut self, i: usize, span: Span) -> LocalId {
+        let local = self.temp(self.cx.types.usize_ty(), span);
+        let index = Constant::Lit {
+            kind: LitKind::Int,
+            text: i.to_string().into(),
+        };
+        self.assign(
+            Place::local(local),
+            Rvalue::Use(Operand::Constant(index)),
+            span,
+        );
+        local
     }
 
     /// The variable or argument `operand` reads whole, if it does.
@@ -693,6 +747,22 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
+    /// Sets `place`, of type `ty`, to `value`, dropping what was there.
+    fn overwrite(&mut self, place: Place, ty: TyId, value: Operand, span: Span) {
+        if !self.cx.types.is_copy(ty) {
+            let next = self.new_block();
+            self.terminate(
+                TerminatorKind::Drop {
+                    place: place.clone(),
+                    target: next,
+                },
+                span,
+            );
+            self.enter(next);
+        }
+        self.assign(place, Rvalue::Use(value), span);
+    }
+
     /// Stores `value` into the place `expr` names, dropping what was there.
     fn store(&mut self, expr: ExprId, value: Operand, span: Span) {
         match self.target_of(expr, true) {
@@ -703,18 +773,7 @@ impl<'a> Builder<'a, '_> {
                 } else {
                     ty
                 };
-                if !self.cx.types.is_copy(ty) {
-                    let next = self.new_block();
-                    self.terminate(
-                        TerminatorKind::Drop {
-                            place: place.clone(),
-                            target: next,
-                        },
-                        span,
-                    );
-                    self.enter(next);
-                }
-                self.assign(place, Rvalue::Use(value), span);
+                self.overwrite(place, ty, value, span);
             }
             Access::Prop { object, name } => {
                 let feedback = self.feedback();

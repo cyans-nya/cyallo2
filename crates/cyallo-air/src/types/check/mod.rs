@@ -321,7 +321,7 @@ struct Checker<'c, 'b, 'a> {
     ambiguous: Vec<DefId>,
     /// What the assignments being typed write to, innermost last: a
     /// field among them is written, not read.
-    targets: Vec<ExprId>,
+    targets: Vec<assign::Target>,
     /// The bounds of generic routines used, to check once inference is
     /// done.
     bound_checks: Vec<BoundCheck>,
@@ -413,7 +413,7 @@ pub(in crate::types) struct Buffers {
     arg_types: Vec<TyId>,
     inits: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
-    targets: Vec<ExprId>,
+    targets: Vec<assign::Target>,
 }
 
 impl Buffers {

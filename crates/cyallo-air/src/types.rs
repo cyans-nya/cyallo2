@@ -579,6 +579,11 @@ impl TypeTable {
         *kind == TyKind::SelfTy || eval_children(kind).any(|t| self.mentions_self(t, depth + 1))
     }
 
+    /// The id of the built-in type `prim`, if the program has made it.
+    pub fn prim_id(&self, prim: Prim) -> Option<TyId> {
+        self.ids.get(&TyKind::Prim(prim)).copied()
+    }
+
     /// What `ty` is.
     pub fn kind(&self, ty: TyId) -> &TyKind {
         if ty.0 & VAR_FLAG != 0 {
