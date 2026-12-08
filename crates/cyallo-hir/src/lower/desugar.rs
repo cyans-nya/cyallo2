@@ -364,6 +364,7 @@ impl Lowerer<'_> {
         for stage in stages {
             // let <_n> = value;
             let local = self.gen_local();
+            self.hir.record_piped(local, value);
             let pat = self.gen_binding(local, span, MARK);
             stmts.push(self.gen_stmt(
                 StmtKind::Let {

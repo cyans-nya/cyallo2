@@ -1308,7 +1308,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Path(path) => self.path(expr, path, expected),
             ExprKind::Generated(local) => match self.generated.get(&local.number()) {
                 Some(&ty) => ty,
-                None => self.unknown(),
+                // A `$` in an expression checked on its own, as a `const`
+                // argument is: the value piped in, which its `let` isn't
+                // part of.
+                None => match self.b.program.file(self.file).hir.piped_value(local) {
+                    Some(piped) => self.expr(piped, expected),
+                    None => self.unknown(),
+                },
             },
             ExprKind::Underscore => self.fresh(VarKind::Any),
             ExprKind::Paren(inner) => self.expr(inner, expected),

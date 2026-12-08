@@ -281,6 +281,9 @@ pub struct Hir {
     generic_params: Vec<GenericParam>,
     lifetimes: Vec<Lifetime>,
     world_entries: Vec<WorldEntry>,
+    /// The value each `|>` binding holds: its binding and the expression
+    /// piped in, in the order of the bindings' numbers.
+    piped: Vec<(GenLocal, ExprId)>,
     /// The lists being built, while lowering. See [`Hir::list_mark`].
     scratch: Scratch,
 }
@@ -376,6 +379,28 @@ impl Hir {
     /// Every statement, in the order they were added.
     pub fn stmts(&self) -> &[Stmt] {
         &self.stmts
+    }
+
+    /// The expression piped into the `|>` binding `local`, which a `$`
+    /// reads; `None` if `local` isn't one. Checking evaluates a `$` given
+    /// to a `const` parameter as this expression.
+    pub fn piped_value(&self, local: GenLocal) -> Option<ExprId> {
+        let i = self
+            .piped
+            .binary_search_by_key(&local.number(), |(l, _)| l.number())
+            .ok()?;
+        Some(self.piped[i].1)
+    }
+
+    /// Records that the `|>` binding `local` holds `value`. Bindings are
+    /// recorded in the order they are numbered.
+    pub(crate) fn record_piped(&mut self, local: GenLocal, value: ExprId) {
+        debug_assert!(
+            self.piped
+                .last()
+                .is_none_or(|(l, _)| l.number() < local.number())
+        );
+        self.piped.push((local, value));
     }
 
     /// Every type, in the order they were added.

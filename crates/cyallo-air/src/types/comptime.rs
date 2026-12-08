@@ -457,6 +457,11 @@ impl Builder<'_> {
                 // path naming anything else has no value.
                 _ => return None,
             },
+            // A `$` is the value piped in.
+            ExprKind::Generated(local) => {
+                let piped = self.hir(file).piped_value(local)?;
+                return self.expr_value(file, piped, owner, expected);
+            }
             _ => {}
         }
         let owner = owner.or_else(|| self.owner_of(file, node.span))?;

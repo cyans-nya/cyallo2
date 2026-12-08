@@ -1076,3 +1076,18 @@ fn pipes_build_types() {
         ]
     );
 }
+
+#[test]
+fn a_piped_value_unknown_while_checking_is_no_const_argument() {
+    let (program, analysis) = check(
+        "fn take(const N: usize) -> usize { N }
+         proc main(n: usize) -> usize { n |> take($) }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`$`: a `const` parameter's argument must be known while checking: \
+          a literal, a `const`, arithmetic on them, or a `const` parameter on its own"
+        ]
+    );
+}

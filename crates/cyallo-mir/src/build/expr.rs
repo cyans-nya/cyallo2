@@ -479,10 +479,16 @@ impl<'a> Builder<'a, '_> {
             ExprKind::Generated(local) => match self.generated.get(&local.number()) {
                 Some(&local) => Access::Place(Place::local(local)),
                 // A `$` read in a closure inside the `|>` stage: a capture.
+                // In an expression built on its own, as a `const` argument
+                // is, whose `let` isn't part of it: the value piped in.
                 None => {
-                    match self.capture(LocalName::Generated(local.number()), self.cx.ty(expr)) {
+                    let ty = self.cx.ty(expr);
+                    match self.capture(LocalName::Generated(local.number()), ty) {
                         Some(place) => Access::Place(place),
-                        None => Access::Place(self.error_place(span)),
+                        None => match self.cx.hir.piped_value(local) {
+                            Some(piped) => Access::Place(self.as_place_value(piped)),
+                            None => Access::Place(self.error_place(span)),
+                        },
                     }
                 }
             },

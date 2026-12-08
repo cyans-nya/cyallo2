@@ -472,3 +472,24 @@ fn pipes_pass_a_value_along() {
                 proc main() -> i64 { 5 |> double |> ($ |> $ + 1) * $ }";
     assert_eq!(returned(bare), value("110"));
 }
+
+#[test]
+fn a_piped_value_known_while_checking_is_a_const_argument() {
+    let sieve = "fn sieve(const N: usize) -> usize {
+                     let mut composite: [N]bool = [false; N];
+                     let mut count: usize = 0;
+                     for n in 2..N {
+                         if !composite[n] {
+                             count += 1;
+                             let mut m = n * n;
+                             while m < N { composite[m] = true; m += n; }
+                         }
+                     }
+                     count
+                 }";
+    let main =
+        |body: &str| format!("{sieve}\nproc main() -> usize {{ const N: usize = 2000; {body} }}");
+    assert_eq!(returned(&main("N |> sieve($)")), value("303"));
+    assert_eq!(returned(&main("N |> $ / 2 |> sieve($)")), value("168"));
+    assert_eq!(returned(&main("N |> sieve")), value("303"));
+}
