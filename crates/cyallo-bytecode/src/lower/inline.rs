@@ -18,17 +18,20 @@
 
 use cyallo_air::DefId;
 use cyallo_mir::inline::THRESHOLD;
-use cyallo_mir::mir::{Operand, Place, TerminatorKind};
+use std::collections::HashSet;
+
+use cyallo_mir::mir::{Body, Operand, Place, TerminatorKind};
 
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::body::{local_types, operand_ty, place_ty, resolve};
 use super::call::Pass;
-use super::cty::Subst;
-use super::frame::plan_frame;
+use super::cty::{CTy, Subst};
+use super::frame::{Frame, plan_frame};
 use super::instance::Target;
 use super::instance::const_positions;
 use super::place::{Home, Loc, Regs};
+use super::vref::Vref;
 use crate::encode::Label;
 use crate::module::Trace;
 
@@ -136,7 +139,15 @@ impl<'a> BodyLowerer<'_, 'a> {
         for trace in &frame.traces.registers {
             self.inline_traces.push(shifted(trace, first));
         }
-        let result = self.inline_body(index, def, subst, tys, homes, &passes, &frame, &args, dest);
+        let callee = Inlined {
+            index,
+            subst,
+            tys,
+            homes,
+            passes: &passes,
+            frame: &frame,
+        };
+        let result = self.inline_body(callee, &args, dest);
         match result {
             Ok(()) => {
                 self.inline_cost += cost;
@@ -155,20 +166,20 @@ impl<'a> BodyLowerer<'_, 'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn inline_body(
         &mut self,
-        index: usize,
-        def: DefId,
-        subst: &Subst,
-        tys: Vec<super::cty::CTy>,
-        homes: Vec<Home>,
-        passes: &[Pass],
-        frame: &super::frame::Frame,
+        inlined: Inlined<'_>,
         args: &[&Operand],
         dest: &Place,
     ) -> Result<(), Unlowered> {
-        let _ = def;
+        let Inlined {
+            index,
+            subst,
+            tys,
+            homes,
+            passes,
+            frame,
+        } = inlined;
         let mir = self.driver.mir;
         let callee = &mir.bodies[index];
         let first = match homes[0] {
@@ -204,18 +215,20 @@ impl<'a> BodyLowerer<'_, 'a> {
         // The callee's own context while its blocks are lowered.
         let labels: Vec<Label> = callee.block_ids().map(|_| self.asm.label()).collect();
         let exit = self.asm.label();
-        let outer = (
-            std::mem::replace(&mut self.body, callee),
-            std::mem::replace(&mut self.subst, subst.clone()),
-            std::mem::replace(&mut self.tys, tys),
-            std::mem::replace(&mut self.homes, homes),
-            std::mem::replace(&mut self.labels, labels),
-            std::mem::replace(&mut self.back_edges, super::body::back_edges(callee)),
-            self.inline_exit.replace(exit),
-            self.base.take(),
-            std::mem::replace(&mut self.vrefs, bound),
-            std::mem::replace(&mut self.defs, callee_defs),
-        );
+        let mut scope = Scope {
+            body: callee,
+            subst: subst.clone(),
+            tys,
+            homes,
+            labels,
+            back_edges: super::body::back_edges(callee),
+            inline_exit: Some(exit),
+            base: None,
+            vrefs: bound,
+            defs: callee_defs,
+        };
+        // In: the callee's; `scope` holds the caller's until it comes back.
+        self.swap_scope(&mut scope);
         self.inline_depth += 1;
         self.resolve_vrefs();
         let mut lowered = Ok(());
@@ -226,16 +239,7 @@ impl<'a> BodyLowerer<'_, 'a> {
             }
         }
         self.inline_depth -= 1;
-        self.body = outer.0;
-        self.subst = outer.1;
-        self.tys = outer.2;
-        self.homes = outer.3;
-        self.labels = outer.4;
-        self.back_edges = outer.5;
-        self.inline_exit = outer.6;
-        self.base = outer.7;
-        self.vrefs = outer.8;
-        self.defs = outer.9;
+        self.swap_scope(&mut scope);
         lowered?;
         self.asm.bind(exit);
 
@@ -286,5 +290,48 @@ fn shifted(trace: &Trace, by: u32) -> Trace {
             stride: *stride,
             items: items.clone(),
         },
+    }
+}
+
+/// A callee to inline: its body, the types and homes its locals take in
+/// the caller, and how its arguments and result pass.
+struct Inlined<'c> {
+    index: usize,
+    subst: &'c Subst,
+    tys: Vec<CTy>,
+    homes: Vec<Home>,
+    passes: &'c [Pass],
+    frame: &'c Frame,
+}
+
+/// What lowering a body works in, which an inlined callee's blocks take
+/// over while they are lowered.
+struct Scope<'a> {
+    body: &'a Body,
+    subst: Subst,
+    tys: Vec<CTy>,
+    homes: Vec<Home>,
+    labels: Vec<Label>,
+    back_edges: HashSet<(u32, u32)>,
+    inline_exit: Option<Label>,
+    base: Option<u32>,
+    vrefs: Vec<Option<Vref>>,
+    defs: Vec<u32>,
+}
+
+impl<'a> BodyLowerer<'_, 'a> {
+    /// Trades the scope being lowered for `scope`.
+    fn swap_scope(&mut self, scope: &mut Scope<'a>) {
+        use std::mem::swap;
+        swap(&mut self.body, &mut scope.body);
+        swap(&mut self.subst, &mut scope.subst);
+        swap(&mut self.tys, &mut scope.tys);
+        swap(&mut self.homes, &mut scope.homes);
+        swap(&mut self.labels, &mut scope.labels);
+        swap(&mut self.back_edges, &mut scope.back_edges);
+        swap(&mut self.inline_exit, &mut scope.inline_exit);
+        swap(&mut self.base, &mut scope.base);
+        swap(&mut self.vrefs, &mut scope.vrefs);
+        swap(&mut self.defs, &mut scope.defs);
     }
 }
