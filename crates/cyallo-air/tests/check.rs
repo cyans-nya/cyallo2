@@ -1444,6 +1444,7 @@ fn a_pattern_must_fit_a_known_type() {
             "`.{ c }`: expected `u8`, found `a record`",
             "`Point { x }`: expected `u8`, found `Point`",
             "`(d, e)`: expected `Point`, found `a tuple of 2`",
+            "`Point { zz }`: this pattern leaves out `x`; list every field, or end it with `..`",
             "`zz`: `Point` has no field `zz`",
             "`E::Nope`: `E` has no variant `Nope`",
             "`E::B(f, g, h)`: expected `(i32, i32)`, found `a tuple of 3`",
@@ -1567,4 +1568,130 @@ fn only_what_is_open_has_properties_it_doesnt_list() {
     assert_eq!(ty("read"), "Option(&dynamic { .. })");
     assert_eq!(ty("y"), "Option(&dynamic { .. })");
     assert_eq!(ty("gone"), "Result(Option(_), Fixed)");
+}
+
+#[test]
+fn a_path_through_a_type_in_a_pattern_is_looked_up() {
+    let (program, analysis) = check(
+        "mod m { pub const E = enum { A, B }; }
+         const P = record { x: i32 };
+         impl P { const ZERO: i32 = 0; }
+         const V = enum { A: i32, B };
+         proc main() {
+             let b = true;
+             match b { i64::MAX => {}, _ => {} }
+             let n: i32 = 1;
+             match n { P::ZERO => {}, _ => {} }
+             let z = P::ZERO;
+             match m::E::A { m::E::Nope => {}, _ => {} }
+             match V::B { V::A => {}, V::B => {} }
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`i64::MAX`: `i64` has no variant, routine or `const` named `MAX`",
+            "`P::ZERO`: a `const` reached through its type can't be used as a value or a pattern yet",
+            "`P::ZERO`: a `const` reached through its type can't be used as a value or a pattern yet",
+            "`m::E::Nope`: `E` has no variant `Nope`",
+            "`V::A`: this variant holds a value, which the pattern must match: add `(..)` after its name",
+        ]
+    );
+}
+
+#[test]
+fn a_struct_pattern_without_rest_names_every_field() {
+    let (program, analysis) = check(
+        "const P = record { x: i32, y: i32 };
+         const E = enum { V: record { a: i32, b: i32 }, W };
+         proc main() {
+             let p = P{ x: 1, y: 2 };
+             let P { x } = p;
+             let .{ y } = p;
+             let P { x: q, .. } = p;
+             let P { x: r, y: s } = p;
+             match E::W { E::V { a } => {}, _ => {} }
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`P { x }`: this pattern leaves out `y`; list every field, or end it with `..`",
+            "`.{ y }`: this pattern leaves out `x`; list every field, or end it with `..`",
+            "`E::V { a }`: this pattern leaves out `b`; list every field, or end it with `..`",
+        ]
+    );
+}
+
+#[test]
+fn a_type_nothing_infers_is_reported_and_text_fixes_one() {
+    let (program, analysis) = check(
+        "use core::ops::Add;
+         fn make[T: Add(T)]() -> T { make() }
+         fn show[T: ?Sized](v: &T) {}
+         fn take[T](v: &T) {}
+         proc main() {
+             let x = make();
+             let y = x.foo;
+             let z: i32 = make();
+             show(\"text\");
+             take(1);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`x.foo`: the type of this must be known here; write it, as in `let x: T = ..`",
+            "`1`: expected `&_`, found `{integer}`",
+        ]
+    );
+}
+
+#[test]
+fn brackets_after_a_method_or_a_path_through_a_type_are_checked() {
+    let (program, analysis) = check(
+        "const P = record { x: i32 };
+         impl P { fn new[T](v: T) -> T { v } fn get[T](&self, v: T) -> T { v } }
+         proc main() {
+             let a: bool = P::new::[i32](1);
+             let b = P::new::[i32, u8](1);
+             let p = P{ x: 1 };
+             let c: bool = p.get::[i32](1);
+             let d = p.get::[i32, u8](1);
+             let e: i32 = P::new::[i32](1);
+             let f: i32 = p.get::[i32](1);
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`P::new::[i32](1)`: expected `bool`, found `i32`",
+            "`P::new`: this routine's brackets take 1 argument, but 2 were given",
+            "`p.get::[i32](1)`: expected `bool`, found `i32`",
+            "`p.get::[i32, u8](1)`: this routine's brackets take 1 argument, but 2 were given",
+        ]
+    );
+}
+
+#[test]
+fn specializing_what_is_no_generic_routine_is_reported() {
+    // What `f.[i32]` gives a generic routine is open (Q21); a value that
+    // can't be specialized at all is reported.
+    let (program, analysis) = check(
+        "fn id[T](x: T) -> T { x }
+         proc main() {
+             let n: u8 = 1;
+             let a = n.[i32];
+             let f: fn(i32) -> i32 = id;
+             let b = f.[i32];
+             let c = f.[1];
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`n.[i32]`: `u8` can't be specialized with `.[..]`: only a generic routine or a type that implements `Specialize` can",
+            "`1`: expected a type here",
+        ]
+    );
 }

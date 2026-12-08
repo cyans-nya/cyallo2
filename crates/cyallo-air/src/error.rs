@@ -735,6 +735,53 @@ pub enum AirError {
         /// The name.
         name: String,
     },
+    /// `T::NAME` where `T` has no variant, routine or `const` `NAME`.
+    NoAssociated {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+        /// The type.
+        ty: String,
+        /// The name.
+        name: String,
+    },
+    /// A `const` of an `impl`, reached through its type as `P::ZERO`, used
+    /// as a value or a pattern, which isn't built yet.
+    AssociatedConstValue {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+    },
+    /// `e.[..]` on a value that isn't a generic routine, with no
+    /// `Specialize` trait to implement.
+    NotSpecializable {
+        /// The file.
+        file: FileId,
+        /// The expression.
+        span: Span,
+        /// The value's type.
+        ty: String,
+    },
+    /// A variant holding a value, matched by its path alone, as `Some`.
+    VariantNeedsPayload {
+        /// The file.
+        file: FileId,
+        /// The pattern.
+        span: Span,
+        /// How to match the value: `(..)` or `{ .. }`.
+        written: &'static str,
+    },
+    /// A struct pattern without `..` that leaves out fields.
+    PatternMissingFields {
+        /// The file.
+        file: FileId,
+        /// The pattern.
+        span: Span,
+        /// The fields left out, as `` `a`, `b` ``.
+        names: String,
+    },
     /// An `as` cast between types it doesn't convert.
     BadCast {
         /// The file.

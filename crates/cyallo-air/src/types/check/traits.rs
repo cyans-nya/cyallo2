@@ -362,6 +362,21 @@ impl Checker<'_, '_, '_> {
         let SegmentName::Ident(name) = last.name else {
             return None;
         };
+        // A named type, at the end of a path of any length (`m::E::A`).
+        if let Some(Res::Deferred { base: Some(def) }) = res {
+            let base = match self.b.program.file(def.file).hir.item(def.item).kind {
+                ItemKind::Const { .. } => self.intern(TyKind::Named(def)),
+                ItemKind::Routine(r) => {
+                    let n = self.b.program.file(def.file).hir.list(r.params).len();
+                    let args = (0..n)
+                        .map(|_| TyArg::Ty(self.fresh(VarKind::Any)))
+                        .collect();
+                    self.intern(TyKind::Apply { def, args })
+                }
+                _ => return None,
+            };
+            return Some((base, name));
+        }
         if rest.len() != 1 {
             return None;
         }
@@ -371,42 +386,24 @@ impl Checker<'_, '_, '_> {
                 if let Some(&p) = self.b.primitives.get(&sym) {
                     self.prim(p)
                 } else {
-                    // A named type, or a generic parameter of this routine.
-                    match res {
-                        Some(Res::Deferred { base: Some(def) }) => {
-                            match self.b.program.file(def.file).hir.item(def.item).kind {
-                                ItemKind::Const { .. } => self.intern(TyKind::Named(def)),
-                                ItemKind::Routine(r) => {
-                                    let n = self.b.program.file(def.file).hir.list(r.params).len();
-                                    let args = (0..n)
-                                        .map(|_| TyArg::Ty(self.fresh(VarKind::Any)))
-                                        .collect();
-                                    self.intern(TyKind::Apply { def, args })
-                                }
-                                _ => return None,
-                            }
-                        }
-                        _ => {
-                            let def = self.def;
-                            let generics =
-                                match self.b.program.file(def.file).hir.item(def.item).kind {
-                                    ItemKind::Routine(r) => r.generics,
-                                    _ => return None,
-                                };
-                            let index = self
-                                .b
-                                .program
-                                .file(def.file)
-                                .hir
-                                .list(generics)
-                                .iter()
-                                .position(|g| matches!(g.kind, cyallo_hir::hir::GenericParamKind::Type { name, .. } if name.name == sym))?;
-                            self.intern(TyKind::Param {
-                                def,
-                                index: crate::program::to_index(index),
-                            })
-                        }
-                    }
+                    // A generic parameter of this routine.
+                    let def = self.def;
+                    let generics = match self.b.program.file(def.file).hir.item(def.item).kind {
+                        ItemKind::Routine(r) => r.generics,
+                        _ => return None,
+                    };
+                    let index = self
+                        .b
+                        .program
+                        .file(def.file)
+                        .hir
+                        .list(generics)
+                        .iter()
+                        .position(|g| matches!(g.kind, cyallo_hir::hir::GenericParamKind::Type { name, .. } if name.name == sym))?;
+                    self.intern(TyKind::Param {
+                        def,
+                        index: crate::program::to_index(index),
+                    })
                 }
             }
             _ => return None,

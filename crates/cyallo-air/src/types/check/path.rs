@@ -132,6 +132,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// A pattern that names a value, such as a `const`, matched against `ty`.
     pub(super) fn value_pattern(&mut self, span: Span, res: Res, ty: TyId) {
+        // A pattern looks through references, as the other patterns do.
+        let ty = self.deref_pattern(ty);
         let found = self.res(None, res, Some(ty));
         // Only an untyped `const` is still a variable here; a typed one has
         // its type already, and `coerce` reports a mismatch.
@@ -314,7 +316,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// parameters, in order. A type argument fixes its parameter's
     /// variable in `fresh`; a value argument is checked against its
     /// parameter's type.
-    fn explicit_args(
+    pub(super) fn explicit_args(
         &mut self,
         sig: &crate::types::RoutineSig,
         explicit: &[ConstArg],
@@ -392,11 +394,24 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Some(&Res::Def(def)) => def,
             // Reported by resolution.
             None => return self.reported(),
-            // `Point::new::[T]`: through a type, not checked yet.
+            // `Point::new::[T]`: a routine found through its type.
+            Some(Res::Primitive(_) | Res::SelfType | Res::Deferred { .. }) => {
+                let ty = self.associated_with(target, None, explicit);
+                self.exprs.push((target, ty));
+                return ty;
+            }
             Some(_) => {
                 let ty = self.expr(target, None);
-                self.incomplete = true;
-                return ty;
+                if !matches!(self.known(ty), Known::Reported) {
+                    let span = self.span(expr);
+                    self.b.errors.push(AirError::GenericArgumentCount {
+                        file: self.file,
+                        span,
+                        expected: 0,
+                        found: crate::program::to_index(explicit.len()),
+                    });
+                }
+                return self.reported();
             }
         };
         let sig = match self.b.program.file(def.file).hir.item(def.item).kind {

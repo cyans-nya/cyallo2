@@ -182,7 +182,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 // A `const` named by a longer path, as `limits::MAX`.
                 Some(&res @ Res::Def(_)) => self.value_pattern(node.span, res, ty),
                 _ => match self.pattern_path(pat, path, ty, node.span) {
-                    PatPath::Variant(_) | PatPath::Pending | PatPath::Reported => {}
+                    PatPath::Variant(None) | PatPath::Pending | PatPath::Reported => {}
+                    PatPath::Variant(Some(payload)) => {
+                        let written = match self.fields(payload) {
+                            Lookup::Found(_) => "`{ .. }`",
+                            _ => "`(..)`",
+                        };
+                        self.b.errors.push(AirError::VariantNeedsPayload {
+                            file: self.file,
+                            span: node.span,
+                            written,
+                        });
+                    }
                     PatPath::Type(t) => self.pattern_mismatch(node.span, t, "a type"),
                 },
             },
@@ -286,7 +297,24 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Lookup::Found(declared) => {
                 let named: Vec<(Symbol, Span)> =
                     fields.iter().map(|f| (f.name.name, f.name.span)).collect();
+                let before = self.b.errors.len();
                 self.check_struct_pattern(pat, t, &named, rest);
+                // Without `..`, every field is named, unless one is hidden,
+                // which was just reported.
+                if !rest && self.b.errors.len() == before {
+                    let missing: Vec<String> = declared
+                        .iter()
+                        .filter(|d| !d.optional && !named.iter().any(|&(n, _)| n == d.name))
+                        .map(|d| format!("`{}`", self.b.program.name(d.name)))
+                        .collect();
+                    if !missing.is_empty() {
+                        self.b.errors.push(AirError::PatternMissingFields {
+                            file: self.file,
+                            span,
+                            names: missing.join(", "),
+                        });
+                    }
+                }
                 for (i, f) in fields.iter().enumerate() {
                     let field_ty = match declared.iter().find(|d| d.name == f.name.name) {
                         Some(d) => d.ty,
@@ -421,26 +449,26 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             },
             PathRef::Written(written) => {
                 let res = self.b.resolution.pats.get(&(self.file, pat)).copied();
+                let through_type = self
+                    .b
+                    .program
+                    .file(self.file)
+                    .hir
+                    .list(written.segments)
+                    .len()
+                    > 1;
                 match res {
                     Some(Res::Variant { def, index }) => (def, index),
-                    Some(Res::Deferred { .. }) => {
+                    // `E::A`, `i64::MAX` or `Self::None`: a name looked up
+                    // on the type.
+                    Some(Res::Deferred { .. }) | Some(Res::Primitive(_) | Res::SelfType)
+                        if through_type || matches!(res, Some(Res::Deferred { .. })) =>
+                    {
                         let Some((base, name)) = self.path_base_in(written, res) else {
+                            // Resolution reported a path it couldn't follow.
                             return PatPath::Reported;
                         };
-                        return match self.variant_named(span, base, name) {
-                            Some(Some((_, payload))) => {
-                                let target = self.deref_pattern(ty);
-                                self.coerce(base, target, span);
-                                PatPath::Variant(payload)
-                            }
-                            Some(None) => PatPath::Reported,
-                            // An associated `const` as a pattern, as
-                            // `i64::MAX`, isn't checked yet.
-                            None => {
-                                self.incomplete = true;
-                                PatPath::Pending
-                            }
-                        };
+                        return self.associated_pattern(span, base, name, ty);
                     }
                     // Reported by resolution.
                     None => return PatPath::Reported,
@@ -460,6 +488,28 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Some((_, payload)) => PatPath::Variant(payload),
             None => PatPath::Reported,
         }
+    }
+
+    /// `base::name` in a pattern, matched against `ty`: a variant of
+    /// `base`, looked up on the type.
+    fn associated_pattern(&mut self, span: Span, base: TyId, name: Symbol, ty: TyId) -> PatPath {
+        match self.variants(base) {
+            Lookup::Found(variants) => {
+                if let Some(&(_, payload)) = variants.iter().find(|(n, _)| *n == name) {
+                    let target = self.deref_pattern(ty);
+                    self.coerce(base, target, span);
+                    return PatPath::Variant(payload);
+                }
+            }
+            Lookup::Missing => {}
+            Lookup::Unbound(_) | Lookup::Pending => {
+                self.incomplete = true;
+                return PatPath::Pending;
+            }
+            Lookup::Reported => return PatPath::Reported,
+        }
+        self.missing_associated(span, base, name, true);
+        PatPath::Reported
     }
 
     /// The type a pattern's path names, as `Point` in `Point { x, y }`.

@@ -4,6 +4,9 @@ use super::{
     Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, MAX_BOUND_DEPTH,
     ParamSig, Symbol, TraitCall, TyArg, TyId, TyKind, VarKind,
 };
+use crate::AirError;
+use crate::types::Span;
+use cyallo_hir::hir::ConstArg;
 
 impl Checker<'_, '_, '_> {
     /// The method or associated routine `name` for a value of type `ty`:
@@ -222,22 +225,102 @@ impl Checker<'_, '_, '_> {
             .find(|&m| matches!(hir.item(m).kind, ItemKind::Routine(r) if r.name.name == name))
     }
 
+    /// True if an `impl` for `ty` has a `const` named `name`, whether or not
+    /// it matches `ty` exactly: only to say what a missing name is.
+    pub(in crate::types::check) fn has_const_member(&mut self, ty: TyId, name: Symbol) -> bool {
+        let candidates = self.candidates(ty);
+        candidates.iter().any(|index| {
+            let entry = &self.b.impls.all[index];
+            let hir = &self.b.program.file(entry.def.file).hir;
+            entry.members.iter().any(
+                |&m| matches!(hir.item(m).kind, ItemKind::Const { name: n, .. } if n.name == name),
+            )
+        })
+    }
+
+    /// Reports `base::name` at `span`, which names no variant or routine of
+    /// `base`: a `const` of its `impl`s can't be a value yet, an enum lacks
+    /// the variant, and anything else lacks the name. `pattern` says no
+    /// routine could have been meant.
+    pub(in crate::types::check) fn missing_associated(
+        &mut self,
+        span: Span,
+        base: TyId,
+        name: Symbol,
+        pattern: bool,
+    ) {
+        let shown = self.resolve(base);
+        let ty = self.b.table.display(self.b.program, shown);
+        let text = self.b.program.name(name);
+        let error = if self.has_const_member(base, name) {
+            AirError::AssociatedConstValue {
+                file: self.file,
+                span,
+            }
+        } else if self.variants_of(base).is_some() {
+            AirError::NoVariant {
+                file: self.file,
+                span,
+                ty,
+                name: text,
+            }
+        } else if pattern {
+            AirError::NoAssociated {
+                file: self.file,
+                span,
+                ty,
+                name: text,
+            }
+        } else {
+            AirError::NoMethod {
+                file: self.file,
+                span,
+                ty,
+                name: text,
+            }
+        };
+        self.b.errors.push(error);
+    }
+
     /// The parameter types, the receiver's (if the routine takes `self`),
     /// and the return type of the routine `found` names, with its
     /// substitution and fresh variables for its own generic parameters.
     /// `found`'s receiver, parameters and result. Used at `at`, the `impl`
     /// it was found in and the bounds of its own generic parameters are
     /// checked and recorded there once inference is done (B4.6).
+    /// `explicit` are the arguments written in its brackets, as `i32` in
+    /// `p.parse::[i32]()`, checked against its generic parameters.
     pub(in crate::types::check) fn found_signature(
         &mut self,
         found: &Found,
         at: Option<ExprId>,
+        explicit: &[ConstArg],
     ) -> Option<(Option<TyId>, Vec<TyId>, TyId)> {
         let sig = self.b.table.routines.get(&found.def)?.clone();
         let mut inst = found.inst.clone();
         self.fresh_generics(found.def, &mut inst);
         if let Some(at) = at {
             self.want_found(at, found, &inst, &sig);
+        }
+        if !explicit.is_empty() {
+            if explicit.len() != sig.generics.len()
+                && let Some(at) = at
+            {
+                let span = self.span(at);
+                self.b.errors.push(AirError::GenericArgumentCount {
+                    file: self.file,
+                    span,
+                    expected: crate::program::to_index(sig.generics.len()),
+                    found: crate::program::to_index(explicit.len()),
+                });
+            }
+            let fresh = (0..sig.generics.len())
+                .filter_map(|i| {
+                    let i = crate::program::to_index(i);
+                    inst.params.get(&(found.def, i)).map(|&var| (i, var))
+                })
+                .collect();
+            self.explicit_args(&sig, explicit, &fresh, found.def);
         }
         let self_ty = inst.self_ty;
         let mut receiver = None;
@@ -412,7 +495,7 @@ impl Checker<'_, '_, '_> {
             }
         }
         let found = Found { def: member, inst };
-        let (receiver, params, ret) = self.found_signature(&found, None)?;
+        let (receiver, params, ret) = self.found_signature(&found, None, &[])?;
         let params = receiver.into_iter().chain(params).collect();
         Some(Box::new(TraitCall {
             self_var,
@@ -482,7 +565,7 @@ impl Checker<'_, '_, '_> {
             },
             None => member,
         };
-        let (_, _, ret) = self.found_signature(&Found { def, inst }, None)?;
+        let (_, _, ret) = self.found_signature(&Found { def, inst }, None, &[])?;
         Some(ret)
     }
 

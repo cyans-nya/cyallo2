@@ -279,7 +279,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 derefs,
             },
         );
-        let Some((self_param, params, ret)) = self.found_signature(&found, Some(expr)) else {
+        let hir = &self.b.program.file(self.file).hir;
+        let explicit = match hir.expr(expr).kind {
+            cyallo_hir::hir::ExprKind::MethodCall {
+                generics: Some(generics),
+                ..
+            } => hir.list(generics),
+            _ => &[],
+        };
+        let Some((self_param, params, ret)) = self.found_signature(&found, Some(expr), explicit)
+        else {
             // A method with no signature is reported where it is declared.
             for i in 0..args.len() {
                 self.arg(args, i, None);
@@ -329,7 +338,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// Reports each bound of a generic routine used here that the type
     /// inferred for it doesn't meet. A type not inferred meets any.
-    pub(super) fn check_bounds(&mut self) {
+    /// `needed` are the variables already reported as needing their type.
+    pub(super) fn check_bounds(&mut self, mut needed: Vec<TyId>) {
         for check in std::mem::take(&mut self.bound_checks) {
             let (bound, param) = match check.wanted {
                 Wanted::Bound { bound, param } => (bound, param),
@@ -354,10 +364,24 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             };
             let ty = self.shallow(check.ty);
-            if matches!(
-                self.kind(ty),
-                TyKind::Var(_) | TyKind::Unknown | TyKind::Error
-            ) {
+            match self.known(ty) {
+                Known::Is(_) => {}
+                // Nothing fixed the parameter, so its bounds can't be
+                // checked: its type must be written. Once per variable.
+                Known::Unbound(var) => {
+                    if !needed.contains(&var) {
+                        needed.push(var);
+                        self.b.errors.push(AirError::TypeNeeded {
+                            file: self.file,
+                            span: self.span(check.expr),
+                        });
+                    }
+                    continue;
+                }
+                Known::Pending | Known::Reported => continue,
+            }
+            // A literal's variable is checked where its type is fixed.
+            if matches!(self.kind(ty), TyKind::Var(_)) {
                 continue;
             }
             let bound = bound.map(|b| self.resolve(b));
@@ -658,6 +682,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `Point::new` or `Self::None`: an associated routine as a value, with
     /// its receiver as the first parameter, or a variant.
     pub(super) fn associated(&mut self, expr: ExprId, expected: Option<TyId>) -> TyId {
+        self.associated_with(expr, expected, &[])
+    }
+
+    /// [`Self::associated`], with the arguments written in brackets after
+    /// it, as `i32` in `Point::new::[i32]`.
+    pub(super) fn associated_with(
+        &mut self,
+        expr: ExprId,
+        expected: Option<TyId>,
+        explicit: &[cyallo_hir::hir::ConstArg],
+    ) -> TyId {
         let Some((base, name)) = self.path_base(expr) else {
             // Resolution found the path and its base; only a path through
             // something that isn't a type is left, which it reported.
@@ -675,7 +710,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     derefs: 0,
                 },
             );
-            let Some((receiver, params, ret)) = self.found_signature(&found, Some(expr)) else {
+            let Some((receiver, params, ret)) = self.found_signature(&found, Some(expr), explicit)
+            else {
                 // A member with no signature is reported where it is
                 // declared.
                 return self.reported();
@@ -693,6 +729,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if let Some(variants) = self.variants_of(base)
             && let Some((_, payload)) = variants.iter().find(|(n, _)| *n == name).copied()
         {
+            if !explicit.is_empty() {
+                let span = self.span(expr);
+                self.b.errors.push(AirError::GenericArgumentCount {
+                    file: self.file,
+                    span,
+                    expected: 0,
+                    found: crate::program::to_index(explicit.len()),
+                });
+            }
             let base = self.shallow(base);
             return match payload {
                 None => base,
@@ -704,7 +749,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             };
         }
         let _ = expected;
-        self.no_method(expr, base, name)
+        match self.known(base) {
+            Known::Is(_) => {
+                let span = self.span(expr);
+                self.missing_associated(span, base, name, false);
+                self.reported()
+            }
+            Known::Unbound(_) | Known::Pending => self.pending(),
+            Known::Reported => self.reported(),
+        }
     }
 }
 

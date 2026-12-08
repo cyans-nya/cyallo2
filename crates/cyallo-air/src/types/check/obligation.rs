@@ -68,6 +68,8 @@ pub(super) enum Wait {
         name: Symbol,
         args: Box<[(ExprId, TyId)]>,
     },
+    /// `base.[..]`.
+    Specialize { expr: ExprId, base: TyId },
     /// `value as to`.
     Cast { expr: ExprId, from: TyId, to: TyId },
     /// `left op right` through the operator's trait.
@@ -111,7 +113,8 @@ impl Checker<'_, '_, '_> {
 
     /// Asks the waiting questions again until none can be answered, then
     /// reports those still waiting. Called first when a body is finished.
-    pub(super) fn settle_waiting(&mut self) {
+    /// Gives the variables reported, so each is reported once.
+    pub(super) fn settle_waiting(&mut self) -> Vec<TyId> {
         let mut waiting = std::mem::take(&mut self.obligations);
         loop {
             let mut progress = false;
@@ -143,16 +146,23 @@ impl Checker<'_, '_, '_> {
                 break;
             }
         }
+        let mut reported = Vec::new();
         for o in waiting {
             if let Wait::Literal { .. } = o.what {
                 // Answered by being its own record.
                 continue;
             }
+            let var = self.shallow(o.waits);
+            if reported.contains(&var) {
+                continue;
+            }
+            reported.push(var);
             self.b.errors.push(AirError::TypeNeeded {
                 file: self.file,
                 span: o.span,
             });
         }
+        reported
     }
 
     /// Asks `o` again, now that its variable is bound.
@@ -186,6 +196,7 @@ impl Checker<'_, '_, '_> {
                 name,
                 args,
             } => self.method_typed(expr, receiver, recv, name, &args, Some(o.result)),
+            Wait::Specialize { expr, base } => self.specialize_on(expr, base),
             Wait::Cast { expr, from, to } => {
                 self.cast(expr, from, to);
                 return;

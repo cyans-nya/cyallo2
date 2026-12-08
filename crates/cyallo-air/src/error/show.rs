@@ -96,6 +96,11 @@ impl AirError {
             | Self::BadCast { file, span, .. }
             | Self::TypeNeeded { file, span }
             | Self::NoVariant { file, span, .. }
+            | Self::NoAssociated { file, span, .. }
+            | Self::AssociatedConstValue { file, span }
+            | Self::VariantNeedsPayload { file, span, .. }
+            | Self::NotSpecializable { file, span, .. }
+            | Self::PatternMissingFields { file, span, .. }
             | Self::NotAValue { file, span }
             | Self::GenericArgumentCount { file, span, .. }
             | Self::UnknownMarker { file, span }
@@ -397,6 +402,24 @@ impl fmt::Display for AirError {
                 "the type of this must be known here; write it, as in `let x: T = ..`",
             ),
             Self::NoVariant { ty, name, .. } => write!(f, "`{ty}` has no variant `{name}`"),
+            Self::NoAssociated { ty, name, .. } => {
+                write!(f, "`{ty}` has no variant, routine or `const` named `{name}`")
+            }
+            Self::AssociatedConstValue { .. } => f.write_str(
+                "a `const` reached through its type can't be used as a value or a pattern yet",
+            ),
+            Self::NotSpecializable { ty, .. } => write!(
+                f,
+                "`{ty}` can't be specialized with `.[..]`: only a generic routine or a type that implements `Specialize` can"
+            ),
+            Self::VariantNeedsPayload { written, .. } => write!(
+                f,
+                "this variant holds a value, which the pattern must match: add {written} after its name"
+            ),
+            Self::PatternMissingFields { names, .. } => write!(
+                f,
+                "this pattern leaves out {names}; list every field, or end it with `..`"
+            ),
             Self::NotAValue { .. } => f.write_str("this names a module, not a value"),
             Self::GenericArgumentCount {
                 expected, found, ..

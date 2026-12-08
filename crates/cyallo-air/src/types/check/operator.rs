@@ -368,6 +368,55 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// `Option(T)`, through the lang item.
+    /// `e.[..]` on `ty`. What it gives a generic routine, and how a
+    /// `Specialize` `impl` takes the types, are open (Q21), so those stay
+    /// pending; any other known type is reported.
+    pub(super) fn specialize_on(&mut self, expr: ExprId, ty: TyId) -> TyId {
+        match self.known(ty) {
+            Known::Is(t) => match self.kind(t) {
+                TyKind::Routine { .. } => self.pending(),
+                _ if self.cx.lang.decls.contains_key("Specialize") => self.pending(),
+                _ => {
+                    let shown = self.resolve(t);
+                    self.b.errors.push(AirError::NotSpecializable {
+                        file: self.file,
+                        span: self.span(expr),
+                        ty: self.b.table.display(self.b.program, shown),
+                    });
+                    self.reported()
+                }
+            },
+            Known::Unbound(var) => {
+                let span = self.span(expr);
+                self.wait(span, var, Wait::Specialize { expr, base: ty })
+            }
+            Known::Pending => self.pending(),
+            Known::Reported => self.reported(),
+        }
+    }
+
+    /// The types in `e.[..]`, which takes types only (Q21.1).
+    pub(super) fn specialize_args(
+        &mut self,
+        args: cyallo_hir::hir::List<cyallo_hir::hir::ConstArg>,
+    ) {
+        use cyallo_hir::hir::ConstArg;
+        let hir = &self.b.program.file(self.file).hir;
+        for &arg in hir.list(args) {
+            let span = match arg {
+                ConstArg::Type(_) => continue,
+                ConstArg::Expr(e) if self.b.expr_type(self.file, e).is_some() => continue,
+                ConstArg::Expr(e) => hir.expr(e).span,
+                ConstArg::Lifetime(l) => l.span,
+            };
+            self.b.errors.push(AirError::TypeArgumentKind {
+                file: self.file,
+                span,
+                expected: crate::error::ArgKind::Type,
+            });
+        }
+    }
+
     pub(super) fn option_of(&mut self, inner: TyId) -> TyId {
         match self.cx.lang.decls.get("Option") {
             Some(&def) => self.intern(TyKind::Apply {

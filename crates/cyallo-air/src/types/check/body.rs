@@ -104,8 +104,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// tell: a literal that doesn't fit, and a `let` whose type nothing
     /// fixed.
     pub(super) fn finish(&mut self) {
-        self.settle_waiting();
-        self.check_bounds();
+        let needed = self.settle_waiting();
+        self.check_bounds(needed);
         self.finish_purity();
         for (expr, ty) in std::mem::take(&mut self.exprs) {
             let ty = self.resolve(ty);

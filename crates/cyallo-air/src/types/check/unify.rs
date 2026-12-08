@@ -130,7 +130,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             VarKind::Any => !self.occurs(id, to),
             VarKind::Int => self.is_numeric(to),
             VarKind::Float => self.is_float(to),
-            VarKind::Str => self.is_text_ref(to),
+            // A text literal is `&utf8` unless something says `&utf16`, so
+            // as `&T` it makes `T` `utf8`.
+            VarKind::Str => self.is_text_ref(to) || self.text_behind_var(to),
         };
         if fits {
             self.set_bound(i, to);
@@ -242,6 +244,37 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
+    /// True if `ty`, through the variables bound so far, holds an error or
+    /// a type not known while checking. Unlike [`Self::has_error`] on a
+    /// resolved type, an unbound variable isn't one.
+    pub(super) fn holds_problem(&mut self, ty: TyId) -> bool {
+        let ty = self.shallow(ty);
+        match self.kind(ty) {
+            TyKind::Error | TyKind::Unknown => true,
+            TyKind::Var(_) | TyKind::Prim(_) | TyKind::Named(_) => false,
+            kind => crate::types::eval_children(&kind)
+                .into_iter()
+                .any(|t| self.holds_problem(t)),
+        }
+    }
+
+    /// Binds each unbound variable in `ty` to the error type.
+    fn poison_vars(&mut self, ty: TyId) {
+        let ty = self.shallow(ty);
+        match self.kind(ty) {
+            TyKind::Var(x) => {
+                let error = self.intern(TyKind::Error);
+                self.bind_error(x, error);
+            }
+            TyKind::Prim(_) | TyKind::Named(_) | TyKind::Error | TyKind::Unknown => {}
+            kind => {
+                for t in crate::types::eval_children(&kind) {
+                    self.poison_vars(t);
+                }
+            }
+        }
+    }
+
     pub(super) fn occurs(&mut self, id: u32, ty: TyId) -> bool {
         let ty = self.shallow(ty);
         match self.kind(ty) {
@@ -258,6 +291,30 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     pub(super) fn is_float(&mut self, ty: TyId) -> bool {
         matches!(*self.b.table.kind(ty), TyKind::Prim(p) if p.is_float())
+    }
+
+    /// For `&T` with `T` an unbound variable: binds `T` to `utf8`.
+    fn text_behind_var(&mut self, ty: TyId) -> bool {
+        let TyKind::Ref {
+            mutable: false,
+            inner,
+            ..
+        } = self.kind(ty)
+        else {
+            return false;
+        };
+        let inner = self.shallow(inner);
+        match self.kind(inner) {
+            TyKind::Var(v)
+                if self
+                    .var(v)
+                    .is_some_and(|i| self.vars[i].kind == VarKind::Any) =>
+            {
+                let utf8 = self.prim(Prim::Utf8);
+                self.bind(v, utf8)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn is_text_ref(&mut self, ty: TyId) -> bool {
@@ -289,11 +346,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if self.report_view_notes(span) {
             return;
         }
-        let expected = self.resolve(expected);
-        let found = self.resolve(found);
-        if self.has_error(expected) || self.has_error(found) {
+        // A variable still unbound is no error: only what was reported or
+        // isn't known while checking keeps the mismatch quiet.
+        if self.holds_problem(expected) || self.holds_problem(found) {
             return;
         }
+        let (written_expected, written_found) = (expected, found);
+        let expected = self.resolve(expected);
+        let found = self.resolve(found);
+        // The variables in a mismatch take the error, so nothing that
+        // waited on them is reported again.
+        self.poison_vars(written_expected);
+        self.poison_vars(written_found);
         self.b.errors.push(AirError::TypeMismatch {
             file: self.file,
             span,
