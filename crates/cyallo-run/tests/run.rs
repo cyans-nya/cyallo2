@@ -586,3 +586,36 @@ fn a_returned_reference_is_written_through() {
                   }";
     assert_eq!(returned(source), value("456"));
 }
+
+#[test]
+fn a_call_that_gives_an_existing_type_is_that_type() {
+    assert_eq!(
+        printed(
+            "fn MyVec(const N: i32) -> type { [N]u8 }
+            fn Pair() -> type { (u8, u8) }
+            fn Byte() -> type { u8 }
+            proc main() {
+                let a: MyVec(10) = [0; 10];
+                debug::print(&a[0]);
+                let p: Pair() = (1, 2);
+                debug::print(&p.1);
+                let b: Byte() = 3;
+                debug::print(&b);
+            }"
+        ),
+        "023"
+    );
+}
+
+#[test]
+fn a_generic_routine_sees_through_a_call_that_names_a_type() {
+    let source = "fn Id(const T: type) -> type { T }
+                  fn Bytes(const N: usize) -> type { [N]u8 }
+                  fn first[T](xs: &Bytes(4), x: Id(T)) -> Id(T) { x }
+                  proc main() -> i64 {
+                      let xs: Bytes(4) = [1, 2, 3, 4];
+                      let n: Id(i64) = 40;
+                      first(&xs, n) + xs[3] as i64 - 2
+                  }";
+    assert_eq!(returned(source), value("42"));
+}

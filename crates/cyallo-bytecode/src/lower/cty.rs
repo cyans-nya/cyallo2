@@ -214,6 +214,10 @@ impl<'a> Types<'a> {
             },
             TyKind::Named(def) => CTy::Named(*def),
             TyKind::Apply { def, args } => {
+                // A call that makes no new type is the type it names.
+                if let Some(Expansion::Alias(to)) = self.analysis.types.expansion(ty) {
+                    return go(*to);
+                }
                 // A value not known here leaves the type unknown, which
                 // no layout takes: never an argument dropped in silence.
                 let args: Option<Vec<CArg>> = args
@@ -225,7 +229,7 @@ impl<'a> Types<'a> {
                     })
                     .collect();
                 match args {
-                    Some(args) => CTy::Apply(*def, args.into()),
+                    Some(args) => self.call(*def, args.into(), depth),
                     None => CTy::Unknown,
                 }
             }
@@ -431,17 +435,24 @@ impl<'a> Types<'a> {
     /// The type an expression written as a type denotes, as `T` or
     /// `Option(T)` in `const Item = ..`.
     pub fn denoted(&self, file: FileId, expr: ExprId, subst: &Subst) -> CTy {
+        self.denoted_at(file, expr, subst, 0)
+    }
+
+    fn denoted_at(&self, file: FileId, expr: ExprId, subst: &Subst, depth: u32) -> CTy {
+        if depth > MAX_DEPTH {
+            return CTy::Unknown;
+        }
         let hir = self.hir(file);
         match hir.expr(expr).kind {
             ExprKind::Type(t) => match self.analysis.types.of(file, t) {
-                Some(ty) => self.concrete(ty, subst),
+                Some(ty) => self.concrete_at(ty, subst, depth + 1),
                 None => CTy::Unknown,
             },
-            ExprKind::Paren(inner) => self.denoted(file, inner, subst),
+            ExprKind::Paren(inner) => self.denoted_at(file, inner, subst, depth + 1),
             ExprKind::Tuple(items) => CTy::Tuple(
                 hir.list(items)
                     .iter()
-                    .map(|&e| self.denoted(file, e, subst))
+                    .map(|&e| self.denoted_at(file, e, subst, depth + 1))
                     .collect(),
             ),
             ExprKind::Path(_) => match self.analysis.resolution.exprs.get(&(file, expr)) {
@@ -470,9 +481,9 @@ impl<'a> Types<'a> {
                 let args = hir
                     .list(args)
                     .iter()
-                    .map(|&a| CArg::Ty(self.denoted(file, a, subst)))
+                    .map(|&a| CArg::Ty(self.denoted_at(file, a, subst, depth + 1)))
                     .collect();
-                CTy::Apply(def, args)
+                self.call(def, args, depth + 1)
             }
             _ => CTy::Unknown,
         }
@@ -559,6 +570,8 @@ impl<'a> Types<'a> {
             return true;
         }
         let sub = |p: TyId, a: &CTy, s: &mut Subst| self.bind_at(p, a, s, depth + 1);
+        // A call that makes no new type matches as the type it names.
+        let pat = self.analysis.types.named(pat);
         match (self.kind(pat), actual) {
             (TyKind::Param { def, index }, _) => match subst.params.get(&(*def, *index)) {
                 Some(known) => known == actual,
@@ -720,66 +733,102 @@ impl<'a> Types<'a> {
                 let body = self.analysis.types.of(def.file, t)?;
                 Some(self.concrete(body, &Subst::default()))
             }
-            CTy::Apply(def, args) => {
-                let hir = self.hir(def.file);
-                let ItemKind::Routine(r) = hir.item(def.item).kind else {
-                    return None;
-                };
-                let body = r.body?;
-                let ExprKind::Block {
-                    tail: Some(tail), ..
-                } = hir.expr(body).kind
-                else {
-                    return None;
-                };
-                let mut subst = Subst::default();
-                for (i, arg) in args.iter().enumerate() {
-                    subst.consts.insert((*def, to_u32(i)), arg.clone());
-                }
-                match hir.expr(tail).kind {
-                    ExprKind::Type(t) => {
-                        let body = self.analysis.types.of(def.file, t)?;
-                        let expanded = self.concrete(body, &subst);
-                        match expanded {
-                            CTy::Shape(..) | CTy::Enum(_) => Some(expanded),
-                            // An alias call, as `Id(i32)`: what it names.
-                            other => self.expand(&other),
-                        }
-                    }
-                    _ => {
-                        let other = self.denoted(def.file, tail, &subst);
-                        if other == CTy::Unknown {
-                            // A body that runs: what checking built, for
-                            // the instance with these arguments.
-                            self.checked_expansion(*def, args)
-                        } else {
-                            self.expand(&other)
-                        }
-                    }
-                }
-            }
+            CTy::Apply(def, args) => match self.call_body(*def, args, 0)? {
+                CallBody::Builds { body, subst } => Some(self.concrete(body, &subst)),
+                CallBody::Names(_) => None,
+            },
             _ => None,
         }
     }
 }
 
+/// What a call of a type-building `fn` gives, for some arguments.
+enum CallBody {
+    /// A record or enum the call builds, a type of its own: its structure,
+    /// made concrete with `subst` only when asked for, since a recursive
+    /// type's fields hold calls of it again.
+    Builds { body: TyId, subst: Subst },
+    /// A type that already exists, which the call is.
+    Names(CTy),
+}
+
 impl Types<'_> {
+    /// The call `def(args)`: the type it names, or the type it builds.
+    fn call(&self, def: DefId, args: Arc<[CArg]>, depth: u32) -> CTy {
+        match self.call_body(def, &args, depth) {
+            Some(CallBody::Names(ty)) => ty,
+            _ => CTy::Apply(def, args),
+        }
+    }
+
+    /// What `def(args)` gives: `None` for a `#[cyallo::runtime]` type,
+    /// one that couldn't be told, or a trait or world.
+    fn call_body(&self, def: DefId, args: &[CArg], depth: u32) -> Option<CallBody> {
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let hir = self.hir(def.file);
+        let ItemKind::Routine(r) = hir.item(def.item).kind else {
+            return None;
+        };
+        let ExprKind::Block {
+            stmts,
+            tail: Some(tail),
+            ..
+        } = hir.expr(r.body?).kind
+        else {
+            return None;
+        };
+        let mut subst = Subst::default();
+        for (i, arg) in args.iter().enumerate() {
+            subst.consts.insert((def, to_u32(i)), arg.clone());
+        }
+        if hir.list(stmts).is_empty() {
+            match hir.expr(tail).kind {
+                ExprKind::Type(t) => {
+                    let body = self.analysis.types.of(def.file, t)?;
+                    return match self.kind(body) {
+                        TyKind::Shape { .. } | TyKind::Enum(..) => {
+                            Some(CallBody::Builds { body, subst })
+                        }
+                        TyKind::Inline(..) => None,
+                        _ => Some(CallBody::Names(self.concrete_at(body, &subst, depth + 1))),
+                    };
+                }
+                ExprKind::Path(_) | ExprKind::Call { .. } | ExprKind::Tuple(_) => {
+                    let ty = self.denoted_at(def.file, tail, &subst, depth + 1);
+                    if ty != CTy::Unknown {
+                        return Some(CallBody::Names(ty));
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A body that runs: what checking made, for the instance with
+        // these arguments.
+        match self.checked(def, args)? {
+            Expansion::Nominal { body, .. } => Some(CallBody::Builds {
+                body: *body,
+                subst: Subst::default(),
+            }),
+            Expansion::Alias(to) => Some(CallBody::Names(
+                self.concrete_at(*to, &Subst::default(), depth + 1),
+            )),
+            Expansion::Native | Expansion::Stuck => None,
+        }
+    }
+
     /// What checking expanded `def(args)` to, for a type-building `fn`
     /// whose body runs (Q44.8): the instance among those it expanded whose
-    /// arguments are `args`, as values, its structure made concrete.
-    fn checked_expansion(&self, def: DefId, args: &[CArg]) -> Option<CTy> {
+    /// arguments are `args`, as values.
+    fn checked(&self, def: DefId, args: &[CArg]) -> Option<&Expansion> {
         let table = self.analysis.types;
         let ty = *table
             .instances
             .get(&def)?
             .iter()
             .find(|&&ty| self.has_args(ty, args))?;
-        let inside = match table.expansions.get(&ty)? {
-            Expansion::Nominal { body, .. } => *body,
-            Expansion::Alias(to) => *to,
-            Expansion::Native | Expansion::Stuck => return None,
-        };
-        self.expand(&self.concrete(inside, &Subst::default()))
+        table.expansions.get(&ty)
     }
 
     /// True if the call `ty` that checking made has `args` as its arguments.

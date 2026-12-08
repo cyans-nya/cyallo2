@@ -26,23 +26,24 @@ pub(crate) enum FieldAccess {
 }
 
 impl<'a> Types<'a> {
-    /// What `ty` is; an error for [`TyId::NONE`].
+    /// What `ty` is; an error for [`TyId::NONE`]. A call that makes no
+    /// new type is the type it names.
     pub fn kind(&self, ty: TyId) -> &'a TyKind {
         static ERROR: TyKind = TyKind::Error;
         if ty == TyId::NONE {
             return &ERROR;
         }
-        self.table.kind(ty)
+        self.table.kind(self.table.named(ty))
     }
 
     /// The structure of a named type or of a call that builds one.
     fn body(&self, ty: TyId) -> Option<TyId> {
+        let ty = self.table.named(ty);
         match self.kind(ty) {
             TyKind::Shape { .. } | TyKind::Enum(..) => Some(ty),
             TyKind::Named(def) => self.named_body(*def),
             TyKind::Apply { .. } => match self.table.expansion(ty)? {
                 Expansion::Nominal { body, .. } => Some(*body),
-                Expansion::Alias(to) => self.body(*to),
                 _ => None,
             },
             _ => None,
@@ -191,7 +192,7 @@ impl<'a> Types<'a> {
                 ConstClass::Nominal(kind) => Some(*kind),
                 _ => None,
             },
-            TyKind::Apply { .. } => match self.table.expansion(ty)? {
+            TyKind::Apply { .. } => match self.table.expansion(self.table.named(ty))? {
                 Expansion::Nominal { kind, .. } => Some(*kind),
                 _ => None,
             },

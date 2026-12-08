@@ -654,6 +654,21 @@ impl TypeTable {
         self.expansions.get(&ty)
     }
 
+    /// `ty`, or the type it names if it is a call that makes no new type:
+    /// `MyVec(10)` is `[10]u8` when `MyVec`'s body is `{ [N]u8 }`. Only a
+    /// record or enum a call builds is a type of its own, so a call is
+    /// never an alias.
+    pub fn named(&self, ty: TyId) -> TyId {
+        let mut ty = ty;
+        for _ in 0..MAX_NESTING {
+            match self.expansions.get(&ty) {
+                Some(Expansion::Alias(to)) => ty = *to,
+                _ => return ty,
+            }
+        }
+        ty
+    }
+
     /// The type written at `ty` in `file`, if stage 1 saw it.
     pub fn of(&self, file: FileId, ty: TypeId) -> Option<TyId> {
         self.written.get(&(file, ty)).copied()
