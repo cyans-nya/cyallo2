@@ -34,7 +34,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
 use super::{
-    Builder, ConstClass, Expansion, FieldTy, LitTy, ParamSig, Region, TyArg, TyId, TyKind,
+    Builder, ConstClass, Expansion, FieldTy, LitTy, ParamSig, Region, TyArg, TyId, TyKind, Written,
 };
 use crate::error::AirError;
 use crate::flow::Jumps;
@@ -237,21 +237,21 @@ impl Builder<'_> {
         }
     }
 
-    /// Checks `expr`, written in a type in `owner` (an array length or a
-    /// value argument), as a value of type `expected`, once: an anonymous
-    /// `const` of its own (Q44.8). True if it checked without an error.
+    /// Checks `written`, written in a type in `owner` (an array length or
+    /// a value argument), as a value of type `expected`, once: an
+    /// anonymous `const` of its own (Q44.8). True if it checked without an
+    /// error.
     pub(in crate::types) fn check_anon(
         &mut self,
-        file: FileId,
-        expr: ExprId,
+        written: Written,
         owner: DefId,
         expected: TyId,
     ) -> bool {
         self.prepare_on_demand();
-        if let Some(&ok) = self.anon_checked.get(&(file, expr)) {
+        if let Some(&ok) = self.anon_checked.get(&written) {
             return ok;
         }
-        self.anon_checked.insert((file, expr), false);
+        self.anon_checked.insert(written, false);
         let trait_def = self
             .on_demand
             .as_ref()
@@ -265,10 +265,15 @@ impl Builder<'_> {
         {
             let mut checker = Checker::new(self, &cx, owner, self_ty);
             checker.trait_def = trait_def;
-            checker.anon(expr, expected);
+            match written {
+                Written::Expr(_, expr) => checker.anon(expr, expected),
+                Written::Path(_, ty) => checker.anon_path(ty, expected),
+                // A count is known, and of the type it is counted as.
+                Written::Count(_) => {}
+            }
         }
         let ok = !self.errors[reported..].iter().any(|e| !e.is_warning());
-        self.anon_checked.insert((file, expr), ok);
+        self.anon_checked.insert(written, ok);
         ok
     }
 }

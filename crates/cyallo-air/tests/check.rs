@@ -415,10 +415,10 @@ fn what_initializers_and_delete_reject() {
 #[test]
 fn code_runs_while_checking() {
     let (program, analysis) = check(
-        "fn square(x: u32) -> u32 { x * x }
-         fn sum_to(n: u32) -> u32 {
-             let mut total: u32 = 0;
-             let mut i: u32 = 0;
+        "fn square(x: usize) -> usize { x * x }
+         fn sum_to(n: usize) -> usize {
+             let mut total: usize = 0;
+             let mut i: usize = 0;
              while i <= n { total += i; i += 1; }
              total
          }
@@ -1759,7 +1759,7 @@ fn each_record_or_enum_expression_is_its_own_type() {
 #[test]
 fn a_call_that_gives_an_existing_type_is_that_type() {
     let (program, analysis) = check(
-        "fn MyVec(const N: i32) -> type { [N]u8 }
+        "fn MyVec(const N: usize) -> type { [N]u8 }
          fn Pair(const T: type) -> type { (T, T) }
          proc main() {
              let a: MyVec(10) = [0; 10];
@@ -1773,6 +1773,40 @@ fn a_call_that_gives_an_existing_type_is_that_type() {
     assert_eq!(
         errors(&program, &analysis),
         ["`a`: expected `MyVec(11)`, found `MyVec(10)`"]
+    );
+}
+
+/// A value written in a type is checked as an expression of the type its
+/// place gives, before anything reads it (Q44.8): an array's length is a
+/// `usize`, and a value argument has its parameter's type. A literal, a
+/// `const` and a parameter are checked as any other expression, and so is
+/// a type nothing builds.
+#[test]
+fn a_value_written_in_a_type_is_checked_as_its_place_says() {
+    let (program, analysis) = check(
+        "fn MyVec(const N: i8) -> type { record { arr: [N]u8 } }
+         fn Unused(const N: u32) -> type { [N]u8 }
+         fn Buf(const N: usize) -> type { record { arr: [N]u8 } }
+         const W: i16 = 2;
+         proc main() {
+             const N = 20000;
+             let a: MyVec(N) = N |> .{ arr: [42; $] };
+             let b: MyVec(300) = .{ arr: [1; 300] };
+             let c: MyVec(W) = .{ arr: [1; 2] };
+             let d: [-1]u8 = [];
+             let e: Buf(N) = N |> .{ arr: [42; $] };
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`N`: expected `usize`, found `i8`",
+            "`N`: expected `usize`, found `u32`",
+            "`N`: this constant's value, 20000, doesn't fit in `i8`",
+            "`300`: this literal doesn't fit in `i8`",
+            "`W`: expected `i8`, found `i16`",
+            "`1`: this literal doesn't fit in `usize`",
+        ]
     );
 }
 

@@ -796,6 +796,7 @@ pub fn build<'a>(
         written_values: HashMap::default(),
         unexplained: HashSet::default(),
         const_args: Vec::new(),
+        slots: HashMap::default(),
         anon_checked: HashMap::default(),
         eval_reported: HashSet::default(),
         marker_cache: HashMap::default(),
@@ -862,6 +863,17 @@ pub fn build<'a>(
     found.sort_by_key(|e| e.place().map(|(file, span)| (file, span.start, span.end)));
     errors.extend(found);
     table
+}
+
+/// What a value written in a type fills, which gives the type it is
+/// checked as: an array's length is a `usize`, and a value argument has
+/// its parameter's type.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    /// The length of an array type, `N` in `[N]u8`.
+    Length,
+    /// The `index`-th argument of the type-building `fn` `def`.
+    Arg(DefId, u32),
 }
 
 /// What a name in type position can be given.
@@ -947,9 +959,12 @@ struct Builder<'a> {
     /// evaluate after: the argument, the routine it is written in, and the
     /// parameter's type.
     const_args: Vec<(FileId, ExprId, DefId, TyId)>,
-    /// The expressions written in types checked as anonymous `const`s, and
+    /// Every value written in a type, with what it fills: what it is
+    /// checked against before anything reads its value (Q44.8).
+    slots: HashMap<Written, Slot>,
+    /// The values written in types checked as anonymous `const`s, and
     /// whether each checked without an error (Q44.8).
-    anon_checked: HashMap<(FileId, ExprId), bool>,
+    anon_checked: HashMap<Written, bool>,
     /// Where evaluation problems were reported, to report each once.
     eval_reported: HashSet<(FileId, u32, u32)>,
     /// Which types have which markers, for types with no variable.

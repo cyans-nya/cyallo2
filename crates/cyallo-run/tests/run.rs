@@ -591,7 +591,7 @@ fn a_returned_reference_is_written_through() {
 fn a_call_that_gives_an_existing_type_is_that_type() {
     assert_eq!(
         printed(
-            "fn MyVec(const N: i32) -> type { [N]u8 }
+            "fn MyVec(const N: usize) -> type { [N]u8 }
             fn Pair() -> type { (u8, u8) }
             fn Byte() -> type { u8 }
             proc main() {
@@ -604,6 +604,24 @@ fn a_call_that_gives_an_existing_type_is_that_type() {
             }"
         ),
         "023"
+    );
+}
+
+/// A `const` written as a type's argument, and the piped value it gives
+/// an array's length, are checked as `usize`s and evaluated, so the
+/// record's array has the length the run fills.
+#[test]
+fn a_const_argument_gives_a_record_its_array_length() {
+    assert_eq!(
+        printed(
+            "fn MyVec(const N: usize) -> type { record { arr: [N]u8 } }
+            proc main() {
+                const N = 2000;
+                let a: MyVec(N) = N |> .{ arr: [42; $] };
+                debug::print(&a.arr[1999]);
+            }"
+        ),
+        "42"
     );
 }
 

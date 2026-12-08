@@ -1,8 +1,8 @@
 //! Checking a routine's or `const`'s body as a whole, and finishing it.
 
 use super::{
-    AirError, Checker, ExprId, ExprKind, ItemKind, ParamKind, ParamSig, Prim, RoutineKind, Span,
-    TyId, TyKind, int_fits, literal_text, value_fits,
+    AirError, Checker, ExprId, ExprKind, ItemKind, ParamKind, ParamSig, Prim, Res, RoutineKind,
+    Span, TyId, TyKind, int_fits, literal_text, value_fits,
 };
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
@@ -71,6 +71,26 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.finish();
     }
 
+    /// A path written where a type could be that names a value, `N` in
+    /// `Buf(N)`, checked as a value of type `expected` (Q44.8), as the
+    /// same path written as an expression would be.
+    pub(super) fn anon_path(&mut self, ty: cyallo_hir::TypeId, expected: TyId) {
+        self.pure = Some("const");
+        let span = self.b.program.file(self.file).hir.ty(ty).span;
+        if let Some(&res) = self.b.resolution.types.get(&(self.file, ty)) {
+            let found = self.res(None, res, Some(expected));
+            // An untyped `const` takes its type here, and its value must
+            // fit it, as at any other use.
+            if let Res::Def(def) = res
+                && matches!(self.kind(found), TyKind::Var(_))
+            {
+                self.check_const_use(span, found, def);
+            }
+            self.coerce(found, expected, span);
+        }
+        self.finish();
+    }
+
     /// `Self` in a method's signature: the `impl`'s self type.
     pub(super) fn self_in(&mut self, ty: TyId) -> TyId {
         let Some(self_ty) = self.self_ty else {
@@ -125,7 +145,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         for (expr, ty) in std::mem::take(&mut self.records) {
             let ty = self.resolve(ty);
-            self.b.table.record_conversions.insert((self.file, expr), ty);
+            self.b
+                .table
+                .record_conversions
+                .insert((self.file, expr), ty);
         }
         for (pat, ty) in self.locals.clone() {
             let ty = self.resolve(ty);

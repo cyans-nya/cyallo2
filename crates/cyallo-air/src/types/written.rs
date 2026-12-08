@@ -4,7 +4,7 @@
 use super::{
     AirError, Arc, ArgKind, Builder, ConstArg, ConstClass, DefId, ExprId, ExprKind, FieldTy,
     FileId, GenericParamKind, GenericSig, ItemKind, List, Local, NominalKind, ParamKind, ParamSig,
-    Prim, Region, Res, RoutineSig, ShapeKind, Span, Symbol, TyArg, TyId, TyKind, TypeArgUse,
+    Prim, Region, Res, RoutineSig, ShapeKind, Slot, Span, Symbol, TyArg, TyId, TyKind, TypeArgUse,
     TypeId, TypeKind, Wanted, Written, generics_of, span_text, to_index,
 };
 use crate::reasons::Hider;
@@ -59,10 +59,14 @@ impl<'a> Builder<'a> {
                 return Some(self.table.kind(inner).clone());
             }
             TypeKind::Tuple(items) => TyKind::Tuple(self.types(file, items)),
-            TypeKind::Array { elem, len } => TyKind::Array {
-                elem: self.ty(file, elem),
-                len: Written::Expr(file, len),
-            },
+            TypeKind::Array { elem, len } => {
+                let len = Written::Expr(file, len);
+                self.slots.insert(len, Slot::Length);
+                TyKind::Array {
+                    elem: self.ty(file, elem),
+                    len,
+                }
+            }
             TypeKind::Slice(elem) => TyKind::Slice(self.ty(file, elem)),
             TypeKind::Ref {
                 lifetime,
@@ -273,22 +277,32 @@ impl<'a> Builder<'a> {
         arg: ConstArg,
         want: Option<Wanted>,
     ) -> TyArg {
+        let (def, index) = param;
         let found = match arg {
             ConstArg::Lifetime(lifetime) => {
                 let region = self.region(file, lifetime.span);
                 (Wanted::Lifetime, TyArg::Region(region), lifetime.span)
             }
-            ConstArg::Expr(expr) => (
-                Wanted::Value,
-                TyArg::Value(Written::Expr(file, expr)),
-                self.hir(file).expr(expr).span,
-            ),
+            ConstArg::Expr(expr) => {
+                let written = Written::Expr(file, expr);
+                // A value where something else is wanted is reported below.
+                if want == Some(Wanted::Value) {
+                    self.slots.insert(written, Slot::Arg(def, index));
+                }
+                (
+                    Wanted::Value,
+                    TyArg::Value(written),
+                    self.hir(file).expr(expr).span,
+                )
+            }
             ConstArg::Type(ty) => {
                 let span = self.hir(file).ty(ty).span;
                 // A path may name a value, as `N` in `Buf(N)` does.
                 if want == Some(Wanted::Value) && self.names_value(file, ty) {
                     self.values.insert((file, ty));
-                    (Wanted::Value, TyArg::Value(Written::Path(file, ty)), span)
+                    let written = Written::Path(file, ty);
+                    self.slots.insert(written, Slot::Arg(def, index));
+                    (Wanted::Value, TyArg::Value(written), span)
                 } else {
                     (Wanted::Type, TyArg::Ty(self.ty(file, ty)), span)
                 }
@@ -296,7 +310,6 @@ impl<'a> Builder<'a> {
         };
         let (kind, arg, span) = found;
         if let (Some(Wanted::Type), TyArg::Ty(ty)) = (want, &arg) {
-            let (def, index) = param;
             self.type_args.push(TypeArgUse {
                 file,
                 span,
@@ -613,12 +626,17 @@ impl<'a> Builder<'a> {
                 let args = args
                     .iter()
                     .enumerate()
-                    .map(|(i, &arg)| match wanted.get(i) {
-                        Some(Wanted::Type) => match self.expr_type(file, arg) {
-                            Some(ty) => TyArg::Ty(ty),
-                            None => TyArg::Value(Written::Expr(file, arg)),
-                        },
-                        _ => TyArg::Value(Written::Expr(file, arg)),
+                    .map(|(i, &arg)| {
+                        if wanted.get(i) == Some(&Wanted::Type)
+                            && let Some(ty) = self.expr_type(file, arg)
+                        {
+                            return TyArg::Ty(ty);
+                        }
+                        let written = Written::Expr(file, arg);
+                        if wanted.get(i) == Some(&Wanted::Value) {
+                            self.slots.insert(written, Slot::Arg(def, to_index(i)));
+                        }
+                        TyArg::Value(written)
                     })
                     .collect();
                 Some(self.table.intern(TyKind::Apply { def, args }))

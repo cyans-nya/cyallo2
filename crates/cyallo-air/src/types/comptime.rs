@@ -19,8 +19,7 @@ use dashu_int::IBig;
 use rustc_hash::FxHashSet as HashSet;
 use std::sync::Arc;
 
-use super::check::value_fits;
-use super::{Builder, ConstClass, FUEL, GivenUp, ParamSig, TyArg, TyId, TyKind, Written};
+use super::{Builder, ConstClass, FUEL, GivenUp, ParamSig, Slot, TyArg, TyId, TyKind, Written};
 use crate::AnalysisRef;
 use crate::error::AirError;
 use crate::prim::Prim;
@@ -566,6 +565,7 @@ impl Builder<'_> {
     /// with nothing reported why is reported where it is written: none is
     /// left unknown in silence.
     pub(super) fn record_values(&mut self) {
+        self.check_all_written();
         let usize_ty = self.table.intern(TyKind::Prim(Prim::Usize));
         let ids: Vec<TyId> = self.table.ids().collect();
         let mut written: Vec<(Written, TyId)> = Vec::new();
@@ -599,10 +599,8 @@ impl Builder<'_> {
             Written::Count(_) => (u32::MAX, 0),
         });
         for w in unexplained {
-            let (file, span) = match w {
-                Written::Expr(file, expr) => (file, self.hir(file).expr(expr).span),
-                Written::Path(file, ty) => (file, self.hir(file).ty(ty).span),
-                Written::Count(_) => continue,
+            let Some((file, span)) = self.written_at(w) else {
+                continue;
             };
             self.report_once(AirError::ConstArgumentUnknown { file, span });
         }
@@ -620,27 +618,14 @@ impl Builder<'_> {
             }
             let span = self.hir(file).expr(expr).span;
             let reported = self.errors.len();
+            // Checking the call checked the argument against the parameter,
+            // a value that doesn't fit included.
             match self.expr_value(file, expr, Some(caller), param) {
                 Some(Value::Int { value, .. }) => {
-                    if let &TyKind::Prim(ty) = self.table.kind(param)
-                        && !value_fits(&value, ty)
-                    {
-                        // A literal alone was reported as one already.
-                        if matches!(self.hir(file).expr(expr).kind, ExprKind::Lit(_)) {
-                            continue;
-                        }
-                        self.errors.push(AirError::ConstTooLarge {
-                            file,
-                            span,
-                            value,
-                            ty: ty.name().to_owned(),
-                        });
-                    } else {
-                        let ty = None;
-                        self.table
-                            .const_args
-                            .insert((file, expr), Value::Int { value, ty });
-                    }
+                    let ty = None;
+                    self.table
+                        .const_args
+                        .insert((file, expr), Value::Int { value, ty });
                 }
                 Some(value) => {
                     self.table.const_args.insert((file, expr), value);
@@ -655,10 +640,14 @@ impl Builder<'_> {
     }
 
     /// The value of something written as a type's argument or an array's
-    /// length, of type `expected`, evaluated once.
+    /// length, of type `expected`, evaluated once, after it checks as one.
     fn written_value(&mut self, written: Written, expected: TyId) -> Option<Value> {
         if let Some(known) = self.written_values.get(&written) {
             return known.clone();
+        }
+        if !self.check_written(written) {
+            self.written_values.insert(written, None);
+            return None;
         }
         let reported = self.errors.len();
         let can_run = self.evaluator.is_some();
@@ -688,9 +677,60 @@ impl Builder<'_> {
         value
     }
 
+    /// Checks the value `written`, written in a type, as a value of the type
+    /// what it fills gives it, once: an array's length as a `usize`, a
+    /// value argument as its parameter's type (Q44.8). Every value written
+    /// in a type is checked so, a literal, a `const` or a parameter as much
+    /// as any other expression, before anything reads it. True if it
+    /// checked without an error. One a body made, as `n` in `[x; n]`, is
+    /// checked with that body.
+    pub(super) fn check_written(&mut self, written: Written) -> bool {
+        let Some(&slot) = self.slots.get(&written) else {
+            return true;
+        };
+        if let Some(&ok) = self.anon_checked.get(&written) {
+            return ok;
+        }
+        let expected = match slot {
+            Slot::Length => self.table.intern(TyKind::Prim(Prim::Usize)),
+            Slot::Arg(def, index) => self.arg_ty(def, index as usize),
+        };
+        let Some((file, span)) = self.written_at(written) else {
+            return true;
+        };
+        let Some(owner) = self.owner_of(file, span) else {
+            return true;
+        };
+        self.check_anon(written, owner, expected)
+    }
+
+    /// Checks every value written in a type, whether or not anything read
+    /// it: one in a type nothing builds is checked as much as any other.
+    pub(super) fn check_all_written(&mut self) {
+        let mut written: Vec<Written> = self.slots.keys().copied().collect();
+        written.sort_by_key(|&w| self.written_at(w).map(|(f, s)| (f.0, s.start)));
+        for w in written {
+            self.check_written(w);
+        }
+    }
+
+    /// Where `written` is written; nowhere for a count a desugaring made.
+    fn written_at(&self, written: Written) -> Option<(FileId, Span)> {
+        match written {
+            Written::Expr(file, expr) => Some((file, self.hir(file).expr(expr).span)),
+            Written::Path(file, ty) => Some((file, self.hir(file).ty(ty).span)),
+            Written::Count(_) => None,
+        }
+    }
+
     /// What the value argument or array length `written` is, as a value of
     /// type `expected`: its value, or a parameter of the code it is in.
     pub(super) fn arg_value(&mut self, written: Written, expected: TyId) -> ArgValue {
+        // A parameter is checked as any other value: `[N]u8` needs `N` to
+        // be a `usize`.
+        if !self.check_written(written) {
+            return ArgValue::Unknown;
+        }
         if let Some((def, index)) = self.written_param(written) {
             return ArgValue::Param(def, index);
         }
@@ -787,7 +827,7 @@ impl Builder<'_> {
             _ => {}
         }
         let owner = owner.or_else(|| self.owner_of(file, node.span))?;
-        if !self.check_anon(file, expr, owner, expected) {
+        if !self.check_anon(Written::Expr(file, expr), owner, expected) {
             return None;
         }
         match self.run(Target::Expr { file, expr, owner }, (file, node.span)) {
@@ -821,16 +861,14 @@ impl Builder<'_> {
         Some(Value::Int { value, ty })
     }
 
-    /// The routine or `const` item that `span` in `file` is written in: the
-    /// innermost one holding it.
+    /// The item that `span` in `file` is written in: the innermost one
+    /// holding it, as a routine inside an `impl`.
     fn owner_of(&self, file: FileId, span: Span) -> Option<DefId> {
         let hir = self.hir(file);
         hir.item_ids()
             .filter(|&item| {
                 let node = hir.item(item);
-                matches!(node.kind, ItemKind::Routine(_) | ItemKind::Const { .. })
-                    && node.span.start <= span.start
-                    && span.end <= node.span.end
+                node.span.start <= span.start && span.end <= node.span.end
             })
             .min_by_key(|&item| {
                 let node = hir.item(item);
