@@ -555,3 +555,34 @@ fn a_specialized_generic_routine_runs_as_its_instance() {
         "42"
     );
 }
+
+#[test]
+fn a_returned_reference_is_read_through() {
+    let source = "const P = record { x: i64, y: i64 };
+                  fn id(r: &i64) -> &i64 { r }
+                  fn twice(r: &i64) -> &i64 { id(r) }
+                  fn second(p: &P) -> &i64 { &p.y }
+                  proc main() -> i64 {
+                      let a = 7;
+                      let b = 8;
+                      let p = P { x: 1, y: 9 };
+                      id(&a).* * 100 + twice(&b).* * 10 + second(&p).*
+                  }";
+    assert_eq!(returned(source), value("789"));
+}
+
+#[test]
+fn a_returned_reference_is_written_through() {
+    let source = "const P = record { x: i64, y: i64 };
+                  fn id[T](r: &mut T) -> &mut T { r }
+                  fn second(p: &mut P) -> &mut i64 { &mut p.y }
+                  proc main() -> i64 {
+                      let mut a = 1;
+                      id(&mut a).* = 4;
+                      let mut r = P { x: 1, y: 2 };
+                      id(&mut r).x = 5;
+                      second(&mut r).* += 4;
+                      a * 100 + r.x * 10 + r.y
+                  }";
+    assert_eq!(returned(source), value("456"));
+}

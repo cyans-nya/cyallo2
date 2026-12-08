@@ -12,11 +12,14 @@
 //! stands for [`Vref::at`]. A virtual reference used in any way but
 //! `r.*` (passed to a call that isn't inlined, stored, compared, cast)
 //! *escapes*: it needs an address, so its root is denied promotion and the
-//! body is lowered again.
+//! body is lowered again. Returning one is such a use, so a result is
+//! never virtual: the caller reads it after the body, inlined or not.
 
 use std::collections::HashSet;
 
-use cyallo_mir::mir::{Body, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind};
+use cyallo_mir::mir::{
+    Body, LocalId, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
+};
 
 use super::Unlowered;
 use super::body::BodyLowerer;
@@ -120,7 +123,11 @@ impl BodyLowerer<'_, '_> {
                         continue;
                     };
                     let d = dest.local.index();
-                    if !dest.projection.is_empty() || self.defs[d] != 1 || self.vrefs[d].is_some() {
+                    if !dest.projection.is_empty()
+                        || dest.local == LocalId::RETURN
+                        || self.defs[d] != 1
+                        || self.vrefs[d].is_some()
+                    {
                         continue;
                     }
                     let vref = match rvalue {
