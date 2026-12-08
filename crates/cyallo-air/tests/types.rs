@@ -132,6 +132,31 @@ fn consts_are_types_or_values() {
 }
 
 #[test]
+fn a_name_hiding_a_built_in_type_says_what_hides_it() {
+    let (program, analysis) = check(
+        "const P = record { x: f64 };
+         proc f64() {}
+         const i32 = 3;
+         fn a(x: i32) {}
+         fn b[u8: usize](x: u8) {}
+         proc main() {}",
+    );
+    let hides = |what: &str| {
+        format!(
+            "this names a {what}, not the built-in type: the {what} of this name hides it, so rename the {what}"
+        )
+    };
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`f64`: {}", hides("routine")),
+            format!("`i32`: {}", hides("`const` value")),
+            format!("`u8`: {}", hides("parameter")),
+        ]
+    );
+}
+
+#[test]
 fn a_path_in_type_position_must_name_a_type() {
     let (program, analysis) = check(
         "const Limit = 10;

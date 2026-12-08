@@ -7,6 +7,7 @@ use super::{
     Prim, Region, Res, RoutineSig, ShapeKind, Span, Symbol, TyArg, TyId, TyKind, TypeArgUse,
     TypeId, TypeKind, Wanted, Written, generics_of, span_text, to_index,
 };
+use crate::reasons::Hider;
 
 impl<'a> Builder<'a> {
     pub(super) fn ty(&mut self, file: FileId, ty: TypeId) -> TyId {
@@ -164,7 +165,7 @@ impl<'a> Builder<'a> {
                     ConstClass::Nominal(_) => TyKind::Named(def),
                     ConstClass::Alias(ty) => self.table.kind(ty).clone(),
                     ConstClass::Computed => TyKind::Const(def),
-                    ConstClass::Value => return self.not_a_type(file, span),
+                    ConstClass::Value => return self.not_a_type(file, span, Hider::Value),
                 },
                 // `impl Copy for Pair {}`: the `fn` alone, every instance.
                 // Any other `impl` naming it so is reported with markers.
@@ -182,17 +183,18 @@ impl<'a> Builder<'a> {
                         args: args.into(),
                     });
                 }
-                _ => return self.not_a_type(file, span),
+                ItemKind::Routine(_) => return self.not_a_type(file, span, Hider::Routine),
+                _ => return self.not_a_type(file, span, Hider::Item),
             },
             Res::Local(Local::GenericParam { def, index }) => {
                 if !self.generic_is_type(def, index) {
-                    return self.not_a_type(file, span);
+                    return self.not_a_type(file, span, Hider::Parameter);
                 }
                 TyKind::Param { def, index }
             }
             Res::Local(Local::ConstParam { def, index }) => {
                 if !self.const_param_is_type(def, index) {
-                    return self.not_a_type(file, span);
+                    return self.not_a_type(file, span, Hider::Parameter);
                 }
                 TyKind::ConstParam { def, index }
             }
@@ -200,11 +202,12 @@ impl<'a> Builder<'a> {
             Res::Deferred { .. } => TyKind::Deferred(file, id),
             // Desugared code names lang items; no type does.
             Res::Lang(_) => return None,
-            Res::Local(Local::Binding { .. })
-            | Res::SelfValue
-            | Res::Variant { .. }
-            | Res::Module(_)
-            | Res::Component(_) => return self.not_a_type(file, span),
+            Res::Local(Local::Binding { .. }) | Res::SelfValue => {
+                return self.not_a_type(file, span, Hider::Binding);
+            }
+            Res::Variant { .. } => return self.not_a_type(file, span, Hider::Variant),
+            Res::Module(_) => return self.not_a_type(file, span, Hider::Module),
+            Res::Component(_) => return self.not_a_type(file, span, Hider::Component),
         };
         if args.is_some() {
             self.errors
@@ -213,8 +216,20 @@ impl<'a> Builder<'a> {
         Some(kind)
     }
 
-    pub(super) fn not_a_type(&mut self, file: FileId, span: Span) -> Option<TyKind> {
-        self.errors.extend([AirError::NotAType { file, span }]);
+    /// Reports that the path at `span`, which names a `hider`, names no
+    /// type: as hiding a built-in type when its text is one's name.
+    pub(super) fn not_a_type(&mut self, file: FileId, span: Span, hider: Hider) -> Option<TyKind> {
+        let bytes = self.program.file(file).source.bytes();
+        let shadows = bytes
+            .get(span.start as usize..span.end as usize)
+            .and_then(|text| std::str::from_utf8(text).ok())
+            .and_then(|text| self.program.intern(text))
+            .is_some_and(|name| self.primitives.contains_key(&name));
+        self.errors.extend([if shadows {
+            AirError::ShadowedPrimitive { file, span, hider }
+        } else {
+            AirError::NotAType { file, span }
+        }]);
         None
     }
 

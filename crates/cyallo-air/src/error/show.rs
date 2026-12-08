@@ -31,6 +31,7 @@ impl AirError {
             | Self::CapitalBinding { file, span }
             | Self::InlineNonExhaustive { file, span }
             | Self::NotAType { file, span }
+            | Self::ShadowedPrimitive { file, span, .. }
             | Self::ArgumentsOnType { file, span }
             | Self::TypeArgumentCount { file, span, .. }
             | Self::TypeArgumentKind { file, span, .. }
@@ -178,6 +179,10 @@ impl fmt::Display for AirError {
                 "a record written inline belongs to no module, so its fields take no `priv`; name the record with a `const` to hide a field",
             ),
             Self::NotAType { .. } => f.write_str("this names no type"),
+            Self::ShadowedPrimitive { hider, .. } => write!(
+                f,
+                "this names a {hider}, not the built-in type: the {hider} of this name hides it, so rename the {hider}"
+            ),
             Self::ArgumentsOnType { .. } => {
                 f.write_str("this type takes no arguments: only a call of a type-building `fn` does")
             }

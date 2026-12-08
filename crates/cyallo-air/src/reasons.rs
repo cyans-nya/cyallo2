@@ -3,6 +3,43 @@
 
 use std::fmt;
 
+/// What a name in type position names instead of a type, when the name
+/// is also a built-in type's, as `f64` with a `proc f64` in scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hider {
+    /// A `fn` or `proc` that builds no type.
+    Routine,
+    /// A `const` whose value is not a type.
+    Value,
+    /// Another item.
+    Item,
+    /// A generic or `const` parameter that is a value.
+    Parameter,
+    /// A local binding, or `self`.
+    Binding,
+    /// A variant.
+    Variant,
+    /// A module.
+    Module,
+    /// A component.
+    Component,
+}
+
+impl fmt::Display for Hider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Routine => "routine",
+            Self::Value => "`const` value",
+            Self::Item => "item",
+            Self::Parameter => "parameter",
+            Self::Binding => "binding",
+            Self::Variant => "variant",
+            Self::Module => "module",
+            Self::Component => "component",
+        })
+    }
+}
+
 /// What a `fn` or `const` does that makes it impure (Q36).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Impurity {

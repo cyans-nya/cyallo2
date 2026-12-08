@@ -154,6 +154,16 @@ pub enum AirError {
         /// The path.
         span: Span,
     },
+    /// A built-in type's name in type position that names something else
+    /// in scope, which hides the type: `f64` with a `proc f64` declared.
+    ShadowedPrimitive {
+        /// The file.
+        file: FileId,
+        /// The name.
+        span: Span,
+        /// What the name names.
+        hider: crate::reasons::Hider,
+    },
     /// Arguments on a type that no call builds: `i32(u8)`.
     ArgumentsOnType {
         /// The file.
