@@ -443,7 +443,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 Entry::Def(def) | Entry::Import(Res::Def(def)) => Some(def),
                 _ => None,
             })
-            .filter(|&def| trait_members(program, def).contains(&member))
+            .filter(|&def| trait_members(program, def).any(|m| m == member))
             .collect();
         let traits = self.traits;
         let in_module = traits

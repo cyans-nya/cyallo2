@@ -241,9 +241,20 @@ pub(crate) fn place_ty(
     body: &crate::mir::Body,
     place: &crate::mir::Place,
 ) -> TyId {
+    steps_ty(types, body, place.local, &place.projection)
+}
+
+/// The type of the place `local` then `steps`, as [`place_ty`]: for a
+/// prefix of a place, with no place built for it.
+pub(crate) fn steps_ty(
+    types: Types<'_>,
+    body: &crate::mir::Body,
+    local: crate::mir::LocalId,
+    steps: &[crate::mir::Projection],
+) -> TyId {
     use crate::mir::Projection;
-    let mut ty = body.local(place.local).ty;
-    for step in &place.projection {
+    let mut ty = body.local(local).ty;
+    for step in steps {
         ty = match step {
             Projection::Deref => types.deref(ty),
             Projection::Field(name) => types.field(ty, *name),

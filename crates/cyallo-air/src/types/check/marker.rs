@@ -197,7 +197,7 @@ impl Checker<'_, '_, '_> {
             });
         }
         let Some(bound) = bound else { return };
-        for trait_ty in self.bound_traits(bound) {
+        for trait_ty in self.bound_traits(bound).iter().copied() {
             // A bound naming another parameter, as `From(T)`, waits for
             // the call's other arguments; not checked yet.
             if self.names_const_param(trait_ty) || self.implements(u.ty, trait_ty, 0) {
@@ -439,8 +439,8 @@ impl Builder<'_> {
             .decls
             .get("Option")
             .map(|d| self.component_of(d.file));
-        let impls = self.impls.all.clone();
-        for entry in impls {
+        for index in 0..self.impls.all.len() {
+            let entry = self.impls.all[index].clone();
             let m = entry.trait_def.and_then(|trait_def| {
                 Marker::ALL
                     .into_iter()

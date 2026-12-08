@@ -10,6 +10,7 @@
 
 use std::fmt;
 
+use crate::decode::MAX_OPERANDS;
 use crate::module::{MirLocation, SwitchTable, TrapCode};
 use crate::op::{Op, OperandKind, WIDE16, WIDE32};
 
@@ -141,11 +142,60 @@ impl fmt::Display for EncodeError {
     }
 }
 
+/// An instruction's operands, held inline: no instruction has more than
+/// [`MAX_OPERANDS`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Args {
+    items: [Arg; MAX_OPERANDS],
+    len: u8,
+}
+
+impl Args {
+    /// The operands `args`.
+    pub(crate) fn new(args: &[Arg]) -> Self {
+        assert!(args.len() <= MAX_OPERANDS, "{} operands", args.len());
+        let mut items = [Arg::Imm(0); MAX_OPERANDS];
+        items[..args.len()].copy_from_slice(args);
+        Self {
+            items,
+            len: args.len() as u8,
+        }
+    }
+
+    /// Drops every operand.
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+
+impl std::ops::Deref for Args {
+    type Target = [Arg];
+
+    fn deref(&self) -> &[Arg] {
+        &self.items[..usize::from(self.len)]
+    }
+}
+
+impl std::ops::DerefMut for Args {
+    fn deref_mut(&mut self) -> &mut [Arg] {
+        &mut self.items[..usize::from(self.len)]
+    }
+}
+
+impl<'a> IntoIterator for &'a Args {
+    type Item = &'a Arg;
+    type IntoIter = std::slice::Iter<'a, Arg>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
 /// An instruction waiting for layout.
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) struct Pending {
     pub(crate) op: Op,
-    pub(crate) args: Vec<Arg>,
+    pub(crate) args: Args,
     pub(crate) location: Option<MirLocation>,
 }
 
@@ -214,7 +264,7 @@ impl Assembler {
         self.forget(op, args);
         self.insns.push(Pending {
             op,
-            args: args.to_vec(),
+            args: Args::new(args),
             location: self.location,
         });
     }

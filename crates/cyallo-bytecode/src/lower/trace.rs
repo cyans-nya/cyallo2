@@ -38,7 +38,7 @@ impl Types<'_> {
         }
         match ty {
             CTy::Tuple(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.regs_at(item, at, out, depth + 1)?;
                 }
             }
@@ -60,7 +60,7 @@ impl Types<'_> {
             } => *at += self.width(ty)?,
             _ => match self.expand(ty) {
                 Some(CTy::Shape(ShapeKind::Record, fields)) => {
-                    for (_, field) in &fields {
+                    for (_, field) in fields.iter() {
                         self.regs_at(field, at, out, depth + 1)?;
                     }
                 }

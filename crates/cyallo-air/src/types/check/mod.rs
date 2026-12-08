@@ -61,7 +61,7 @@ mod view;
 pub(super) use marker::{Marker, Marking};
 pub(super) use purity::Purity;
 
-pub(super) use traits::Impls;
+pub(super) use traits::{Impls, TraitParts};
 
 /// What kind of value an inference variable may become.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,7 +147,7 @@ impl Builder<'_> {
                 };
                 if is_trait {
                     let (members, _) = self.trait_parts(def);
-                    for m in members {
+                    for m in members.iter().copied() {
                         trait_of.insert((file, m), def);
                     }
                 }

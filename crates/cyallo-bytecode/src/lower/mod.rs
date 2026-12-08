@@ -87,7 +87,7 @@ use cyallo_mir::mir::BodyOwner;
 
 pub use cty::{CArg, CTy, Subst, Types};
 pub use gate::{Rejected, gate};
-pub use layout::{Scalar, TAG, Unlaid};
+pub use layout::{Layouts, Scalar, Scalars, TAG, Unlaid};
 pub use owned::Owned;
 
 use crate::encode::EncodeError;
@@ -287,6 +287,8 @@ struct Driver<'a> {
     data: Vec<u8>,
     /// Where each text literal's units are in `data`.
     texts: HashMap<Vec<u8>, u64>,
+    /// A UTF-16 literal's bytes, refilled for each.
+    utf16: Vec<u8>,
     /// The intrinsics `br.call.intr` stubs invoke.
     intrinsics: Paths,
     /// The runtime routines `br.call.rt` stubs invoke.
@@ -322,15 +324,16 @@ impl Paths {
 impl Driver<'_> {
     /// Where `units`, units of `align` bytes, are in the module's data,
     /// added if they aren't yet.
-    fn intern(&mut self, units: Vec<u8>, align: usize) -> u64 {
-        if let Some(&at) = self.texts.get(&units) {
+    fn intern(&mut self, units: &[u8], align: usize) -> u64 {
+        if let Some(&at) = self.texts.get(units) {
             return at;
         }
         let at = self.data.len().next_multiple_of(align);
         self.data.resize(at, 0);
-        self.data.extend_from_slice(&units);
+        self.data.extend_from_slice(units);
         let at = at as u64;
-        self.texts.insert(units, at);
+        // Once per distinct text: the key outlives the call.
+        self.texts.insert(units.to_vec(), at);
         at
     }
 
@@ -338,12 +341,15 @@ impl Driver<'_> {
     /// UTF-16 units when `utf16`.
     fn text(&mut self, value: &str, utf16: bool) -> (u64, u64) {
         if utf16 {
-            let units: Vec<u16> = value.encode_utf16().collect();
-            let bytes = units.iter().flat_map(|u| u.to_le_bytes()).collect();
-            (self.intern(bytes, size_of::<u16>()), units.len() as u64)
+            let mut bytes = std::mem::take(&mut self.utf16);
+            bytes.clear();
+            bytes.extend(value.encode_utf16().flat_map(u16::to_le_bytes));
+            let at = self.intern(&bytes, size_of::<u16>());
+            let len = (bytes.len() / size_of::<u16>()) as u64;
+            self.utf16 = bytes;
+            (at, len)
         } else {
-            let bytes = value.as_bytes().to_vec();
-            (self.intern(bytes, 1), value.len() as u64)
+            (self.intern(value.as_bytes(), 1), value.len() as u64)
         }
     }
 
@@ -556,9 +562,11 @@ pub fn lower<'a>(
 ) -> Result<Lowered, Rejected> {
     let analysis = analysis.into();
     gate(program, analysis, mir)?;
+    let layouts = Layouts::default();
     let types = Types {
         program,
         analysis,
+        layouts: &layouts,
         checking: false,
     };
     let index = Index::new(types, mir);
@@ -599,9 +607,11 @@ pub fn lower_roots(
     mir: &Mir,
     roots: &[Root],
 ) -> Lowered {
+    let layouts = Layouts::default();
     let types = Types {
         program,
         analysis,
+        layouts: &layouts,
         checking: true,
     };
     let index = Index::new(types, mir);
@@ -634,6 +644,7 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Low
             bad: &bad,
             data: Vec::new(),
             texts: HashMap::new(),
+            utf16: Vec::new(),
             intrinsics: Paths::default(),
             runtime: Paths::default(),
             vtables: vtable::Vtables::default(),

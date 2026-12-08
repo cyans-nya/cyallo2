@@ -41,9 +41,12 @@ pub fn check(
         moved_at: first_moves(body, &flow.paths),
         reported: HashSet::new(),
         errors,
+        base: Place::local(LocalId(0)),
     };
+    // One block's state, refilled from its entry for each block.
+    let mut state = dataflow::State::new(0);
     for block in body.block_ids() {
-        let mut state = flow.entry[block.index()].clone();
+        state.clone_from(&flow.entry[block.index()]);
         let data = body.block(block);
         for stmt in &data.statements {
             for e in dataflow::statement_events(&stmt.kind) {
@@ -92,6 +95,8 @@ struct Checker<'a, 'e, E: Extend<MirError>> {
     moved_at: HashMap<PathId, Span>,
     reported: HashSet<(u32, u32)>,
     errors: &'e mut E,
+    /// A prefix of the place at hand, refilled for each.
+    base: Place,
 }
 
 impl<E: Extend<MirError>> Checker<'_, '_, E> {
@@ -104,14 +109,12 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
                 };
                 match lookup.through {
                     Some(at) => {
-                        let base = Place {
-                            local: place.local,
-                            projection: place.projection[..at].to_vec(),
-                        };
+                        let base = self.base(place, at);
                         self.read(state, &base, span);
                         if *moves {
                             self.moved_out(place, &base, at, span);
                         }
+                        self.base = base;
                     }
                     None => self.read(state, place, span),
                 }
@@ -121,15 +124,23 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
                 if let Some(lookup) = self.paths.lookup(place)
                     && let Some(at) = lookup.through
                 {
-                    let base = Place {
-                        local: place.local,
-                        projection: place.projection[..at].to_vec(),
-                    };
+                    let base = self.base(place, at);
                     self.read(state, &base, span);
+                    self.base = base;
                 }
             }
             Event::Storage(_) | Event::Drop(_) => {}
         }
+    }
+
+    /// `place`'s first `at` steps, in the buffer kept for them: the caller
+    /// gives it back to `self.base` when done.
+    fn base(&mut self, place: &Place, at: usize) -> Place {
+        let mut base = std::mem::replace(&mut self.base, Place::local(place.local));
+        base.local = place.local;
+        base.projection.clear();
+        base.projection.extend_from_slice(&place.projection[..at]);
+        base
     }
 
     /// The index locals a place reads.

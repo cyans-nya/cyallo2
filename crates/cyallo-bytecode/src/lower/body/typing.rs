@@ -7,6 +7,7 @@ use super::{
     StatementKind, Subst, TerminatorKind, Types, Unlowered, const_positions, literal, param_ty,
     signature_params,
 };
+use std::sync::Arc;
 
 /// How many times the types of untyped locals are worked out again from
 /// what is assigned to them.
@@ -65,7 +66,7 @@ pub(in crate::lower) fn local_types(
     // A local no code names holds nothing, whatever it was declared as.
     for (i, used) in body.mentioned().into_iter().enumerate().skip(sig.len()) {
         if !used {
-            tys[i] = CTy::Tuple(Vec::new());
+            tys[i] = CTy::unit();
         }
     }
     for _ in 0..INFER_PASSES {
@@ -151,7 +152,7 @@ pub(super) fn rvalue_ty(
             let (inner, sized) = place_ty(types, tys, place);
             CTy::Ref {
                 mutable: *mutable,
-                inner: Box::new(inner),
+                inner: Arc::new(inner),
                 sized,
             }
         }
@@ -175,7 +176,7 @@ pub(super) fn rvalue_ty(
             types.concrete(*ty, subst)
         }
         Rvalue::Aggregate(Aggregate::Array, operands) => CTy::Array {
-            elem: Box::new(
+            elem: Arc::new(
                 operands
                     .iter()
                     .map(|o| operand_ty(types, tys, o))
@@ -200,7 +201,7 @@ pub(super) fn rvalue_ty(
                 _ => return None,
             };
             CTy::Array {
-                elem: Box::new(operand_ty(types, tys, value)),
+                elem: Arc::new(operand_ty(types, tys, value)),
                 len: Some(len),
             }
         }
@@ -212,10 +213,10 @@ pub(super) fn rvalue_ty(
 pub(in crate::lower) fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Operand) -> CTy {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_ty(types, tys, place).0,
-        Operand::Constant(Constant::Unit) => CTy::Tuple(Vec::new()),
+        Operand::Constant(Constant::Unit) => CTy::unit(),
         Operand::Constant(Constant::Text { utf16, .. }) => CTy::Ref {
             mutable: false,
-            inner: Box::new(CTy::Prim(if *utf16 { Prim::Utf16 } else { Prim::Utf8 })),
+            inner: Arc::new(CTy::Prim(if *utf16 { Prim::Utf16 } else { Prim::Utf8 })),
             sized: false,
         },
         Operand::Constant(_) => CTy::Unknown,
@@ -230,14 +231,16 @@ pub(in crate::lower) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -
     let mut sized = true;
     for step in &place.projection {
         (ty, sized) = match (step, ty) {
-            (Projection::Deref, CTy::Ref { inner, sized, .. }) => (*inner, sized),
+            (Projection::Deref, CTy::Ref { inner, sized, .. }) => {
+                (Arc::unwrap_or_clone(inner), sized)
+            }
             (
                 Projection::Deref,
                 CTy::Pointer {
                     kind: PointerKind::Rc,
                     inner,
                 },
-            ) => (*inner, true),
+            ) => (Arc::unwrap_or_clone(inner), true),
             // MIR's receiver adjustment `&*xs` views an array as a slice.
             (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             (Projection::Field(name), t) => {
@@ -250,7 +253,9 @@ pub(in crate::lower) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -
                 types.payload(&t, *index).map_or(CTy::Unknown, |f| f.1),
                 true,
             ),
-            (Projection::Index(_), CTy::Array { elem, .. } | CTy::Slice(elem)) => (*elem, true),
+            (Projection::Index(_), CTy::Array { elem, .. } | CTy::Slice(elem)) => {
+                (Arc::unwrap_or_clone(elem), true)
+            }
             _ => (CTy::Unknown, true),
         };
     }

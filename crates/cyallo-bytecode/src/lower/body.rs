@@ -15,7 +15,7 @@ use cyallo_mir::mir::{
 use super::cty::{CArg, CTy, Subst, Types};
 use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
-use super::layout::{Scalar, TAG};
+use super::layout::{Scalar, Scalars, TAG};
 use super::ops::{binary_op, f64_to_int, literal, to_u32, unary_op, wrap_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::unlowered::{Built, CallKind};
@@ -128,17 +128,15 @@ pub(super) fn lower_instance(
             .map(|l| (l.first, l.count))
     };
     let live_in = &body.live_in;
-    let needs = |at: MirLocation| -> Vec<u32> {
+    let needs = |at: MirLocation, each: &mut dyn FnMut(u32)| {
         let live = live_in
             .get(at.block as usize)
             .and_then(|b| b.get(at.statement as usize));
-        let mut out = Vec::new();
         for local in live.into_iter().flatten() {
             if let Some((first, count)) = regs_of(local.index()) {
-                out.extend(first..first + count);
+                (first..first + count).for_each(&mut *each);
             }
         }
-        out
     };
     // An address a result or parameter is passed by is no value to lose.
     let all: Vec<u32> = frame
@@ -369,7 +367,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// What an operand's registers hold, if its type shows it.
-    fn operand_scalars(&self, operand: &Operand) -> Option<Vec<Scalar>> {
+    fn operand_scalars(&self, operand: &Operand) -> Option<Scalars> {
         let ty = operand_ty(self.types, &self.tys, operand);
         if has_unknown(&ty) {
             return None;
@@ -485,15 +483,16 @@ impl BodyLowerer<'_, '_> {
             .or_else(|| self.operand_scalars(right))
             .unwrap_or_else(|| {
                 if is_comparison(op) {
-                    vec![Scalar::of(Prim::I64).unwrap_or(Scalar::I64)]
+                    self.types
+                        .layouts
+                        .list(&[Scalar::of(Prim::I64).unwrap_or(Scalar::I64)])
                 } else {
                     dest.scalars.clone()
                 }
             });
-        let [scalar] = like.as_slice() else {
+        let [scalar] = like[..] else {
             return Err(Unlowered::Rvalue(Built::CompoundOperator));
         };
-        let scalar = *scalar;
         if scalar == Scalar::Int {
             return self.int_binary(dest, op, left, right);
         }
@@ -699,7 +698,7 @@ impl BodyLowerer<'_, '_> {
     ) -> Result<(), Unlowered> {
         let like = self
             .operand_scalars(discr)
-            .unwrap_or_else(|| vec![Scalar::I64]);
+            .unwrap_or_else(|| self.types.layouts.list(&[Scalar::I64]));
         let value = self.operand(discr, &like)?;
         let scalar = value
             .scalar()

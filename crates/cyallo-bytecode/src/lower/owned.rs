@@ -64,7 +64,7 @@ impl Types<'_> {
         let CTy::Apply(def, args) = ty else {
             return None;
         };
-        let held = match args.as_slice() {
+        let held = match &args[..] {
             [CArg::Ty(t)] => t.clone(),
             _ => return None,
         };

@@ -128,12 +128,12 @@ impl BodyLowerer<'_, '_> {
                 Some(CArg::Type(t)) => handle(*t),
                 // Equal values share an address, so the words of two types
                 // built from them are equal exactly when the values are.
-                Some(CArg::Const(v)) => self.driver.intern(v.encode(), 1),
+                Some(CArg::Const(v)) => self.driver.intern(&v.encode(), 1),
                 Some(CArg::Ty(_) | CArg::Region) | None => 0,
             });
         }
-        let bytes = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let at = self.driver.intern(bytes, DESCRIPTION_ALIGN);
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let at = self.driver.intern(&bytes, DESCRIPTION_ALIGN);
         let at = i64::try_from(at).map_err(|_| Unlowered::TooLarge)?;
         self.asm.emit(Op::AddrData, &[Arg::Reg(dst), Arg::Imm(at)]);
         Ok(())

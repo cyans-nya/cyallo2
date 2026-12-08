@@ -16,7 +16,7 @@ use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
 use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
-use super::layout::{FAT_REF, Scalar, TAG};
+use super::layout::{FAT_REF, Scalar, Scalars, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use super::stub::native_signature;
@@ -27,7 +27,7 @@ use crate::op::Op;
 /// How a result or argument passes.
 pub(super) enum Pass {
     /// In registers holding these.
-    Regs(Vec<Scalar>),
+    Regs(Scalars),
     /// By address, in one register.
     Address,
 }

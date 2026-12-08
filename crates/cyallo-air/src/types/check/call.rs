@@ -279,14 +279,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             let Some(bound) = bound else { continue };
-            for trait_ty in self.bound_traits(bound) {
+            for trait_ty in self.bound_traits(bound).iter().copied() {
                 if let Some(found) = self.implementing(ty, trait_ty, 0) {
                     if let Some((impl_def, nested)) = found {
                         self.record_chosen(check.expr, check.of, impl_def, nested);
                     }
                     // Code generic over the bound may use its supertraits
                     // too: their `impl`s are chosen here as well.
-                    for s in self.supertraits(trait_ty) {
+                    for s in self.supertraits(trait_ty).iter().copied() {
                         if let Some(Some((impl_def, nested))) = self.implementing(ty, s, 0) {
                             self.record_chosen(check.expr, check.of, impl_def, nested);
                         }

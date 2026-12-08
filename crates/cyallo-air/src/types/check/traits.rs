@@ -30,6 +30,7 @@ use cyallo_hir::hir::{ExprKind, ItemKind, SegmentName, TypeKind};
 use cyallo_hir::{ExprId, ItemId, TypeId};
 use cyallo_lexer::Symbol;
 use rustc_hash::FxHashMap as HashMap;
+use std::rc::Rc;
 
 use super::{Checker, VarKind};
 use crate::prim::{Prim, PrimClass};
@@ -117,19 +118,40 @@ pub(in crate::types) enum Head {
     Pointer(crate::types::PointerKind),
 }
 
+/// A trait's members, and the traits it requires, as written.
+pub(in crate::types) type TraitParts = (Rc<[ItemId]>, Rc<[TyId]>);
+
 /// Every `impl`, indexed by the head of its self type.
 #[derive(Debug, Default)]
 pub(in crate::types) struct Impls {
     pub all: Vec<std::rc::Rc<ImplEntry>>,
-    pub by_head: HashMap<Head, Vec<usize>>,
+    pub by_head: HashMap<Head, std::rc::Rc<[usize]>>,
     /// `impl`s whose self type is a generic parameter, as a blanket `impl`.
-    pub blanket: Vec<usize>,
+    pub blanket: std::rc::Rc<[usize]>,
+}
+
+/// The `impl`s that might be for a type: those with its head, then the
+/// blanket ones. The lists are shared with [`Impls`], so this copies none.
+pub(in crate::types) struct Candidates {
+    head: Option<std::rc::Rc<[usize]>>,
+    blanket: std::rc::Rc<[usize]>,
+}
+
+impl Candidates {
+    /// The indices into [`Impls::all`], head ones first.
+    pub(in crate::types) fn iter(&self) -> impl Iterator<Item = usize> + '_ {
+        let head: &[usize] = self.head.as_deref().unwrap_or_default();
+        head.iter().chain(self.blanket.iter()).copied()
+    }
 }
 
 impl Builder<'_> {
     /// Collects every `impl` in the program.
     pub(in crate::types) fn collect_impls(&mut self) {
         let mut impls = Impls::default();
+        // Built here, then shared: once per program.
+        let mut by_head: HashMap<Head, Vec<usize>> = HashMap::default();
+        let mut blanket = Vec::new();
         for index in 0..self.program.files.len() {
             let file = FileId(crate::program::to_index(index));
             let program = self.program;
@@ -167,18 +189,29 @@ impl Builder<'_> {
                 let _ = generics;
                 let at = impls.all.len();
                 match head(self.table.kind(self_ty)) {
-                    Some(h) => impls.by_head.entry(h).or_default().push(at),
-                    None => impls.blanket.push(at),
+                    Some(h) => by_head.entry(h).or_default().push(at),
+                    None => blanket.push(at),
                 }
                 impls.all.push(std::rc::Rc::new(entry));
             }
         }
+        impls.by_head = by_head.into_iter().map(|(h, at)| (h, at.into())).collect();
+        impls.blanket = blanket.into();
         self.impls = impls;
     }
 
     /// The members of the trait `def` defines, a `const` or a trait-building
-    /// `fn`, and the traits it requires.
-    pub(in crate::types) fn trait_parts(&mut self, def: DefId) -> (Vec<ItemId>, Vec<TyId>) {
+    /// `fn`, and the traits it requires: read once per trait.
+    pub(in crate::types) fn trait_parts(&mut self, def: DefId) -> TraitParts {
+        if let Some(known) = self.trait_parts.get(&def) {
+            return known.clone();
+        }
+        let parts = self.read_trait_parts(def);
+        self.trait_parts.insert(def, parts.clone());
+        parts
+    }
+
+    fn read_trait_parts(&mut self, def: DefId) -> TraitParts {
         let hir = &self.program.file(def.file).hir;
         let value = match hir.item(def.item).kind {
             ItemKind::Const { value, .. } => value,
@@ -188,17 +221,17 @@ impl Builder<'_> {
             }),
             _ => None,
         };
+        let none = || (Rc::from([]), Rc::from([]));
         let Some(value) = value else {
-            return (Vec::new(), Vec::new());
+            return none();
         };
         let ExprKind::Type(ty) = hir.expr(value).kind else {
-            return (Vec::new(), Vec::new());
+            return none();
         };
         let TypeKind::Trait { supertraits, items } = hir.ty(ty).kind else {
-            return (Vec::new(), Vec::new());
+            return none();
         };
-        // The members are kept in the trait table, which outlives this call.
-        let members = hir.list(items).to_vec();
+        let members = hir.list(items).into();
         let supers = hir
             .list(supertraits)
             .iter()
@@ -269,7 +302,7 @@ impl Checker<'_, '_, '_> {
             return None;
         }
         let want = self.trait_as_asked(trait_def, asked);
-        for index in self.candidates(ty) {
+        for index in self.candidates(ty).iter() {
             let entry = self.b.impls.all[index].clone();
             if entry.trait_def != Some(trait_def) {
                 continue;
@@ -430,13 +463,13 @@ impl Checker<'_, '_, '_> {
         let output = self.intern_symbol("Output")?;
         // A generic parameter: through its bounds.
         if let TyKind::Param { def, index } = self.kind(left) {
-            for b in self.bounds_of(def, index) {
-                if self.trait_includes(b, trait_def, 0) {
-                    return Some(match self.project(left, output, Some(trait_def)) {
-                        Some(t) => t,
-                        None => self.fresh(VarKind::Any),
-                    });
-                }
+            if let Some(b) = self.bounds_of(def, index)
+                && self.trait_includes(b, trait_def, 0)
+            {
+                return Some(match self.project(left, output, Some(trait_def)) {
+                    Some(t) => t,
+                    None => self.fresh(VarKind::Any),
+                });
             }
             return None;
         }

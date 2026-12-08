@@ -9,6 +9,7 @@
 //! instructions.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
@@ -378,7 +379,7 @@ impl Index {
                     Builtin::Compare(_) => CTy::Prim(cyallo_air::prim::Prim::Bool),
                     Builtin::Cmp => types.concrete(signature_ret(types, def), &subst),
                     Builtin::Arith(_) | Builtin::Unary(_) | Builtin::Forward => self_ty.clone(),
-                    Builtin::Assign(_) => CTy::Tuple(Vec::new()),
+                    Builtin::Assign(_) => CTy::unit(),
                 };
                 Ok(Resolved {
                     target: Target::Builtin(b),
@@ -620,7 +621,7 @@ pub(super) fn param_ty(types: Types<'_>, param: SigParam, subst: &Subst) -> CTy 
                     // A generic `Self` is `Sized` (Q41.3); a slice's
                     // or text's `impl` names its own.
                     sized: !is_run(&self_ty),
-                    inner: Box::new(self_ty),
+                    inner: Arc::new(self_ty),
                 },
             }
         }

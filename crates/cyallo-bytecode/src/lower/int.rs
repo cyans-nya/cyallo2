@@ -81,7 +81,7 @@ impl BodyLowerer<'_, '_> {
         for (i, &(arg, scalar)) in (0u32..).zip(args) {
             let regs = Regs {
                 first: window + helper.returns + i,
-                scalars: vec![scalar],
+                scalars: self.types.layouts.list(&[scalar]),
             };
             self.assign(&regs, arg)?;
         }
@@ -172,7 +172,7 @@ impl BodyLowerer<'_, '_> {
         let len = (bytes.len() as u64).to_le_bytes();
         block[RC_HEADER as usize..].copy_from_slice(&len);
         block.extend_from_slice(&bytes);
-        let at = self.driver.intern(block, BLOCK_ALIGN) + RC_HEADER;
+        let at = self.driver.intern(&block, BLOCK_ALIGN) + RC_HEADER;
         self.asm
             .emit(Op::AddrData, &[Arg::Reg(dst), Arg::Imm(at as i64)]);
     }
@@ -180,7 +180,7 @@ impl BodyLowerer<'_, '_> {
     /// Counts one more owner of each `Int` in `regs`, copied rather than
     /// moved there.
     pub(super) fn retain_ints(&mut self, regs: &Regs) {
-        for (i, scalar) in (0u32..).zip(&regs.scalars) {
+        for (i, scalar) in (0u32..).zip(regs.scalars.iter()) {
             if *scalar == Scalar::Int {
                 self.asm.emit(Op::IntRetain, &[Arg::Reg(regs.first + i)]);
             }

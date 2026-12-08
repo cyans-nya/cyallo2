@@ -285,7 +285,7 @@ impl<'a> Glue<'_, 'a> {
             CTy::Array { .. } => self.array(ty),
             _ => match types.expand(ty) {
                 Some(CTy::Shape(ShapeKind::Record, fields)) => {
-                    for (name, _) in &fields {
+                    for (name, _) in fields.iter() {
                         let (at, field) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
                         if let Some(f) = self.part(&field)? {
                             self.call_at(f, offset(at)?);

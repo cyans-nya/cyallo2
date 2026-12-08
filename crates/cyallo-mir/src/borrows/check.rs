@@ -18,7 +18,7 @@ use crate::mir::{
     BlockId, Body, Callee, LocalKind, LocalName, Operand, Place, Projection, Rvalue, StatementKind,
     TerminatorKind,
 };
-use crate::ty::place_ty;
+use crate::ty::steps_ty;
 
 /// A loan: what one `&` or `&mut` lends, and for how long (B2.1).
 struct Loan {
@@ -240,10 +240,13 @@ impl<'a> Checker<'a, '_, '_> {
         let mut entry: Vec<Option<BitSet>> = vec![None; body.blocks.len()];
         entry[BlockId::START.index()] = Some(BitSet::new(count));
         let mut work = vec![BlockId::START];
+        // One block's state, refilled from its entry for each block.
+        let mut state = BitSet::new(0);
         while let Some(block) = work.pop() {
-            let Some(mut state) = entry[block.index()].clone() else {
+            let Some(at_entry) = &entry[block.index()] else {
                 continue;
             };
+            state.clone_from(at_entry);
             for (point, at) in self.points.of_block(body, block) {
                 self.leave_regions(&mut state, point);
                 self.transfer(&mut state, &at, point);
@@ -602,11 +605,12 @@ impl<'a> Checker<'a, '_, '_> {
             if *step != Projection::Deref {
                 continue;
             }
-            let prefix = Place {
-                local: place.local,
-                projection: place.projection[..i].to_vec(),
-            };
-            let ty = place_ty(self.facts.types, self.body, &prefix);
+            let ty = steps_ty(
+                self.facts.types,
+                self.body,
+                place.local,
+                &place.projection[..i],
+            );
             let mutable = match self.facts.reference(ty) {
                 Some(m) => Some(m),
                 None if i == 0 => self.regions.locals[place.local.index()].reference,

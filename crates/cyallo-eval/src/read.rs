@@ -95,7 +95,7 @@ impl Reader<'_> {
             _ if types.is_int(ty) => self.int(self.word(address, Scalar::Int)?),
             CTy::Tuple(items) if items.is_empty() => Some(Value::Unit),
             CTy::Tuple(items) => (0u32..)
-                .zip(items)
+                .zip(items.iter())
                 .map(|(i, _)| {
                     let (at, item) = types.mem_element(ty, i).ok()?;
                     self.in_memory(&item, address.checked_add(at)?)

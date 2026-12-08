@@ -15,7 +15,10 @@
 //! What doesn't lay out yet (slices, pointers, routine values) is reported
 //! as not lowered. Where a layout holds references is in [`super::trace`].
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use cyallo_air::prim::{Prim, PrimClass};
 use cyallo_lexer::Symbol;
@@ -23,6 +26,31 @@ use cyallo_lexer::Symbol;
 use cyallo_hir::hir::PointerKind;
 
 use super::cty::{CTy, Types};
+
+/// A value's registers, shared: each distinct list is made once per
+/// lowering, by [`Layouts`].
+pub type Scalars = Arc<[Scalar]>;
+
+/// The register layouts worked out so far, by type, and every distinct
+/// list of registers: made once per lowering, so asking again for a
+/// layout, or for a fixed list as [`FAT_REF`], allocates nothing.
+#[derive(Default)]
+pub struct Layouts {
+    by_type: RefCell<HashMap<CTy, Scalars>>,
+    lists: RefCell<HashSet<Scalars>>,
+}
+
+impl Layouts {
+    /// The shared list `scalars`.
+    pub fn list(&self, scalars: &[Scalar]) -> Scalars {
+        if let Some(known) = self.lists.borrow().get(scalars) {
+            return known.clone();
+        }
+        let list: Scalars = scalars.into();
+        self.lists.borrow_mut().insert(list.clone());
+        list
+    }
+}
 
 /// What one register holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -207,10 +235,19 @@ impl Types<'_> {
     }
 
     /// The registers a value of type `ty` takes.
-    pub fn layout(&self, ty: &CTy) -> Result<Vec<Scalar>, Unlaid> {
+    pub fn layout(&self, ty: &CTy) -> Result<Scalars, Unlaid> {
+        if let Some(known) = self.layouts.by_type.borrow().get(ty) {
+            return Ok(known.clone());
+        }
+        // Once per distinct type.
         let mut out = Vec::new();
         self.lay(ty, &mut out, 0)?;
-        Ok(out)
+        let list = self.layouts.list(&out);
+        self.layouts
+            .by_type
+            .borrow_mut()
+            .insert(ty.clone(), list.clone());
+        Ok(list)
     }
 
     fn lay(&self, ty: &CTy, out: &mut impl Extend<Scalar>, depth: u32) -> Result<(), Unlaid> {
@@ -223,7 +260,7 @@ impl Types<'_> {
             CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => out.extend([Scalar::Word]),
             CTy::Prim(p) => out.extend([Scalar::of(*p).ok_or_else(|| self.unlaid(ty))?]),
             CTy::Tuple(items) => {
-                for item in items {
+                for item in items.iter() {
                     self.lay(item, out, depth + 1)?;
                 }
             }
@@ -239,13 +276,13 @@ impl Types<'_> {
             _ if let Some(words) = self.owned_words(ty) => out.extend(words.iter().copied()),
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
-                    for (_, field) in &fields {
+                    for (_, field) in fields.iter() {
                         self.lay(field, out, depth + 1)?;
                     }
                 }
                 Some(CTy::Enum(variants)) => {
                     let mut widest = 0;
-                    for (_, payload) in &variants {
+                    for (_, payload) in variants.iter() {
                         if let Some(p) = payload {
                             let mut inner = Vec::new();
                             self.lay(p, &mut inner, depth + 1)?;
@@ -268,7 +305,7 @@ impl Types<'_> {
             return Err(self.unlaid(ty));
         };
         let mut offset = 0;
-        for (n, field) in &fields {
+        for (n, field) in fields.iter() {
             if *n == name {
                 return Ok((offset, field.clone()));
             }
@@ -301,7 +338,7 @@ impl Types<'_> {
         };
         match variants.get(index as usize) {
             Some((_, Some(payload))) => Ok((1, payload.clone())),
-            Some((_, None)) => Ok((1, CTy::Tuple(Vec::new()))),
+            Some((_, None)) => Ok((1, CTy::unit())),
             None => Err(self.unlaid(ty)),
         }
     }
@@ -336,7 +373,7 @@ impl Types<'_> {
             }
             CTy::Tuple(items) => {
                 let mut fields = Vec::with_capacity(items.len());
-                for item in items {
+                for item in items.iter() {
                     fields.push(self.mem_at(item, depth + 1)?);
                 }
                 sequence(fields, &mut Vec::new()).ok_or_else(unlaid)?
@@ -354,14 +391,14 @@ impl Types<'_> {
             _ => match self.expand(ty) {
                 Some(CTy::Shape(cyallo_hir::hir::ShapeKind::Record, fields)) => {
                     let mut mems = Vec::with_capacity(fields.len());
-                    for (_, field) in &fields {
+                    for (_, field) in fields.iter() {
                         mems.push(self.mem_at(field, depth + 1)?);
                     }
                     sequence(mems, &mut Vec::new()).ok_or_else(unlaid)?
                 }
                 Some(CTy::Enum(variants)) => {
                     let mut payload = Mem::EMPTY;
-                    for (_, p) in &variants {
+                    for (_, p) in variants.iter() {
                         if let Some(p) = p {
                             let m = self.mem_at(p, depth + 1)?;
                             payload.size = payload.size.max(m.size);
@@ -410,7 +447,7 @@ impl Types<'_> {
             return Err(self.unlaid(ty));
         };
         let mut align = 1;
-        for (_, p) in &variants {
+        for (_, p) in variants.iter() {
             if let Some(p) = p {
                 align = self.mem(p)?.align.max(align);
             }

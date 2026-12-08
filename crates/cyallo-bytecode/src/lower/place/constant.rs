@@ -15,7 +15,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         match constant {
             Constant::Unit => Ok(()),
             Constant::Text { value, utf16 } => {
-                if dest.scalars != FAT_REF {
+                if *dest.scalars != FAT_REF {
                     return Err(Unlowered::Rvalue(Built::TextByValue));
                 }
                 let (at, len) = self.driver.text(value, *utf16);
@@ -163,7 +163,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                 };
                 items
                     .iter()
-                    .zip(tys)
+                    .zip(tys.iter())
                     .try_for_each(|(item, t)| self.const_registers(item, t, dest, next))
             }
             Value::Record(items) => {
@@ -172,7 +172,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                 };
                 items
                     .iter()
-                    .zip(&fields)
+                    .zip(fields.iter())
                     .try_for_each(|(item, (_, t))| self.const_registers(item, t, dest, next))
             }
             Value::Variant { index, payload } => {
@@ -231,7 +231,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                 let Some(CTy::Shape(_, fields)) = types.expand(ty) else {
                     return Err(Unlowered::Const);
                 };
-                for (item, (name, _)) in items.iter().zip(&fields) {
+                for (item, (name, _)) in items.iter().zip(fields.iter()) {
                     let (at, t) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
                     self.const_in_memory(ptr, offset + imm(at), &t, item)?;
                 }

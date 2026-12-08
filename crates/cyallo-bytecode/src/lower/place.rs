@@ -13,11 +13,12 @@ use cyallo_air::DefId;
 use cyallo_air::types::Value;
 use cyallo_hir::hir::{LitKind, PointerKind};
 use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
+use std::sync::Arc;
 
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
-use super::layout::{FAT_REF, Mem, Scalar, TAG, is_fat_ref};
+use super::layout::{FAT_REF, Mem, Scalar, Scalars, TAG, is_fat_ref};
 use super::ops::{const_bits, literal, to_u32};
 use super::unlowered::Built;
 use crate::encode::{Arg, Assembler, Label};
@@ -58,14 +59,14 @@ pub(super) struct At {
 #[derive(Clone, Debug)]
 pub(super) struct Regs {
     pub(super) first: u32,
-    pub(super) scalars: Vec<Scalar>,
+    pub(super) scalars: Scalars,
 }
 
 impl Regs {
     /// The single scalar of a one-register value.
     pub(super) fn scalar(&self) -> Option<Scalar> {
-        match self.scalars.as_slice() {
-            [s] => Some(*s),
+        match self.scalars[..] {
+            [s] => Some(s),
             _ => None,
         }
     }
@@ -221,7 +222,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                             ptr: array_ptr,
                             offset: array_offset,
                         },
-                        CTy::Slice(Box::new(array.elem)),
+                        CTy::Slice(Arc::new(array.elem)),
                     )
                 }
                 (Projection::Deref, loc) => {
@@ -398,7 +399,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                         self.asm.load(first + 1, n);
                         Ok(Regs {
                             first,
-                            scalars: FAT_REF.to_vec(),
+                            scalars: self.types.layouts.list(&FAT_REF),
                         })
                     }
                     _ => Ok(regs),
@@ -408,7 +409,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                 let first = self.scratch(like.len());
                 let regs = Regs {
                     first,
-                    scalars: like.to_vec(),
+                    scalars: self.types.layouts.list(like),
                 };
                 self.constant(constant, &regs)?;
                 Ok(regs)
@@ -478,7 +479,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         self.set_address(dest.first, ptr, offset);
         if let Some(len) = at.len {
             self.copy(dest.first + 1, len, 1);
-        } else if dest.scalars == FAT_REF {
+        } else if *dest.scalars == FAT_REF {
             // `&xs` of an array where a `&[]T` goes: MIR leaves the
             // coercion unwritten.
             let array = self.types.array(&at.ty).map_err(Unlowered::Type)?;
@@ -721,7 +722,7 @@ pub(super) fn transfer(
         }
         _ => match types.expand(ty) {
             Some(CTy::Shape(_, fields)) => {
-                for (name, _) in &fields {
+                for (name, _) in fields.iter() {
                     let (r, t) = types.field(ty, *name).map_err(Unlowered::Type)?;
                     let (m, _) = types.mem_field(ty, *name).map_err(Unlowered::Type)?;
                     part(asm, r, m, &t)?;

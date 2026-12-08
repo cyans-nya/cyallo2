@@ -76,11 +76,11 @@ impl Checker<'_, '_, '_> {
         let mut ok = true;
         let mut traits = Vec::new();
         for &b in bounds.iter() {
-            for t in self.bound_traits(b) {
+            for t in self.bound_traits(b).iter().copied() {
                 if !traits.contains(&t) {
                     traits.push(t);
                 }
-                for s in self.supertraits(t) {
+                for s in self.supertraits(t).iter().copied() {
                     if !traits.contains(&s) {
                         traits.push(s);
                     }
@@ -179,7 +179,7 @@ impl Checker<'_, '_, '_> {
         }
         let shown = self.b.table.display(self.b.program, inner);
         for &b in bounds.iter() {
-            for trait_ty in self.bound_traits(b) {
+            for trait_ty in self.bound_traits(b).iter().copied() {
                 if !self.implements(inner, trait_ty, 0) {
                     self.b.errors.push(AirError::DowncastNever {
                         file: self.file,
@@ -208,14 +208,12 @@ impl Checker<'_, '_, '_> {
     fn dyn_problem(&mut self, def: DefId) -> Option<NotDyn> {
         let (members, _) = self.b.trait_parts(def);
         let hir = &self.b.program.file(def.file).hir;
-        members
-            .into_iter()
-            .find_map(|item| match hir.item(item).kind {
-                ItemKind::Const { name, .. } => Some(NotDyn::ConstMember {
-                    name: self.b.program.name(name.name).to_owned(),
-                }),
-                _ => None,
-            })
+        members.iter().find_map(|&item| match hir.item(item).kind {
+            ItemKind::Const { name, .. } => Some(NotDyn::ConstMember {
+                name: self.b.program.name(name.name).to_owned(),
+            }),
+            _ => None,
+        })
     }
 
     /// Reports a call of `member` through the trait object `receiver`

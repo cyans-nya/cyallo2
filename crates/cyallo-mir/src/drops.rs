@@ -143,12 +143,14 @@ pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) 
     };
     let flow = dataflow::analyze(body);
     let mut plans: Vec<(BlockId, Vec<Step>, BlockId)> = Vec::new();
+    // One block's state, refilled from its entry for each block.
+    let mut state = dataflow::State::new(0);
     for block in body.block_ids() {
         let data = body.block(block);
         let TerminatorKind::Drop { place, target } = &data.terminator.kind else {
             continue;
         };
-        let mut state = flow.entry[block.index()].clone();
+        state.clone_from(&flow.entry[block.index()]);
         for stmt in &data.statements {
             for e in dataflow::statement_events(&stmt.kind) {
                 state.apply(&flow.paths, &e);
@@ -451,14 +453,27 @@ pub fn prune(body: &mut Body) {
     for (new, old) in order.iter().enumerate() {
         renumber[old.index()] = BlockId(new as u32);
     }
-    let mut blocks: Vec<BlockData> = order
-        .iter()
-        .map(|b| body.blocks[b.index()].clone())
-        .collect();
-    for block in &mut blocks {
+    // Move each block to its new place by swaps, the blocks never reached
+    // after the rest, then drop those: nothing is copied.
+    let mut target: Vec<u32> = renumber.iter().map(|b| b.0).collect();
+    let mut unreached = order.len() as u32;
+    for t in &mut target {
+        if *t == u32::MAX {
+            *t = unreached;
+            unreached += 1;
+        }
+    }
+    for i in 0..count {
+        while target[i] as usize != i {
+            let j = target[i] as usize;
+            body.blocks.swap(i, j);
+            target.swap(i, j);
+        }
+    }
+    body.blocks.truncate(order.len());
+    for block in &mut body.blocks {
         for t in block.terminator.kind.successors_mut() {
             *t = renumber[t.index()];
         }
     }
-    body.blocks = blocks;
 }

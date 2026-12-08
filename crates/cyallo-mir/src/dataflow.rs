@@ -317,15 +317,32 @@ pub(crate) fn terminator_events(kind: &TerminatorKind) -> Vec<Event<'_>> {
 pub(crate) type Set = crate::bits::BitSet;
 
 /// What may be true of every move path at one point.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) struct State {
     pub maybe_init: Set,
     pub maybe_uninit: Set,
     pub maybe_moved: Set,
 }
 
+impl Clone for State {
+    fn clone(&self) -> Self {
+        Self {
+            maybe_init: self.maybe_init.clone(),
+            maybe_uninit: self.maybe_uninit.clone(),
+            maybe_moved: self.maybe_moved.clone(),
+        }
+    }
+
+    /// Refills `self` in place, keeping its sets' storage.
+    fn clone_from(&mut self, source: &Self) {
+        self.maybe_init.clone_from(&source.maybe_init);
+        self.maybe_uninit.clone_from(&source.maybe_uninit);
+        self.maybe_moved.clone_from(&source.maybe_moved);
+    }
+}
+
 impl State {
-    fn new(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
         Self {
             maybe_init: Set::new(len),
             maybe_uninit: Set::new(len),
@@ -419,10 +436,13 @@ pub(crate) fn analyze(body: &Body) -> Flow {
     let mut entry: Vec<Option<State>> = vec![None; body.blocks.len()];
     entry[BlockId::START.index()] = Some(start);
     let mut work: Vec<BlockId> = vec![BlockId::START];
+    // One block's state, refilled from its entry for each block.
+    let mut state = State::new(0);
     while let Some(block) = work.pop() {
-        let Some(mut state) = entry[block.index()].clone() else {
+        let Some(at_entry) = &entry[block.index()] else {
             continue;
         };
+        state.clone_from(at_entry);
         let data = body.block(block);
         for stmt in &data.statements {
             for e in statement_events(&stmt.kind) {

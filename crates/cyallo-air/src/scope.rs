@@ -49,6 +49,18 @@ pub struct ModuleScope {
     levels: HashMap<Symbol, Level>,
 }
 
+/// One name a glob gives a module: the module, the name, what it means
+/// (`None` if ambiguous) and how far it is visible.
+type GlobName = (u32, u32, Option<Res>, Option<Level>);
+
+/// Buffers [`Scopes::apply_globs`] refills each round of resolving imports.
+#[derive(Default)]
+struct GlobScratch {
+    names: Vec<(Symbol, Option<Res>, Level)>,
+    before: Vec<GlobName>,
+    after: Vec<GlobName>,
+}
+
 /// How far a name is visible (S18): a `priv` item only in its module and
 /// the modules inside it, an unmarked one in its whole component, and a
 /// `pub` one everywhere. Ordered from the narrowest.
@@ -299,6 +311,7 @@ impl Scopes {
     ) {
         let mut pending: Vec<Import> = imports;
         let mut globs: Vec<Glob> = Vec::new();
+        let mut scratch = GlobScratch::default();
         loop {
             let mut progress = false;
             let mut still = Vec::new();
@@ -330,7 +343,7 @@ impl Scopes {
                     Err(_) => still.push(import),
                 }
             }
-            progress |= self.apply_globs(program, &globs);
+            progress |= self.apply_globs(program, &globs, &mut scratch);
             pending = still;
             if !progress || pending.is_empty() {
                 break;
@@ -355,11 +368,18 @@ impl Scopes {
     /// Gives each module the names its globs bring, starting over so that a
     /// name an explicit import has since replaced doesn't linger. Returns
     /// whether anything differs from before.
-    fn apply_globs(&mut self, program: &Program, globs: &[Glob]) -> bool {
-        let before = self.modules.clone();
+    fn apply_globs(
+        &mut self,
+        program: &Program,
+        globs: &[Glob],
+        scratch: &mut GlobScratch,
+    ) -> bool {
+        // Only what globs give changes here, so only that is compared.
+        self.glob_names(&mut scratch.before);
         for scope in &mut self.modules {
             scope.drop_globs();
         }
+        let names = &mut scratch.names;
         let mut changed = true;
         while changed {
             changed = false;
@@ -367,19 +387,46 @@ impl Scopes {
                 // A glob brings only what the importing module can see, and
                 // re-exports it no further than both it and the glob allow.
                 let source = self.module(glob.from);
-                let names: Vec<(Symbol, Option<Res>, Level)> = source
-                    .names()
-                    .filter(|&(name, _)| sees(program, glob.into, glob.from, source.level(name)))
-                    .map(|(name, res)| (name, Some(res), source.level(name).min(glob.level)))
-                    .chain(source.ambiguous().map(|name| (name, None, Level::Priv)))
-                    .collect();
+                names.clear();
+                names.extend(
+                    source
+                        .names()
+                        .filter(|&(name, _)| {
+                            sees(program, glob.into, glob.from, source.level(name))
+                        })
+                        .map(|(name, res)| (name, Some(res), source.level(name).min(glob.level)))
+                        .chain(source.ambiguous().map(|name| (name, None, Level::Priv))),
+                );
                 let scope = &mut self.modules[glob.into.0 as usize];
-                for (name, res, level) in names {
+                for &(name, res, level) in names.iter() {
                     changed |= scope.add_from_glob(name, res, level);
                 }
             }
         }
-        before != self.modules
+        self.glob_names(&mut scratch.after);
+        scratch.before != scratch.after
+    }
+
+    /// What globs give every module, in order: refills `out`.
+    fn glob_names(&self, out: &mut Vec<GlobName>) {
+        out.clear();
+        for (module, scope) in (0u32..).zip(&self.modules) {
+            out.extend(scope.from_glob.iter().map(|&name| {
+                (
+                    module,
+                    name.0,
+                    scope.names.get(&name).copied(),
+                    scope.levels.get(&name).copied(),
+                )
+            }));
+            out.extend(
+                scope
+                    .ambiguous
+                    .iter()
+                    .map(|&name| (module, name.0, None, None)),
+            );
+        }
+        out.sort_unstable_by_key(|&(module, name, ..)| (module, name));
     }
 
     /// [`Self::resolve_path`] for a `use`, which imports modules, items and
@@ -662,35 +709,26 @@ pub fn variant_index(program: &Program, def: DefId, name: Symbol) -> Option<u32>
 
 /// The names of the members of the trait that `def` defines, if it defines
 /// one.
-pub fn trait_members(program: &Program, def: DefId) -> Vec<Symbol> {
+pub fn trait_members(program: &Program, def: DefId) -> impl Iterator<Item = Symbol> + '_ {
     let hir = &program.file(def.file).hir;
-    let Some(ty) = defined_type(program, def) else {
-        return Vec::new();
+    let items: &[ItemId] = match defined_type(program, def).map(|ty| hir.ty(ty).kind) {
+        Some(TypeKind::Trait { items, .. }) => hir.list(items),
+        _ => &[],
     };
-    match hir.ty(ty).kind {
-        TypeKind::Trait { items, .. } => hir
-            .list(items)
-            .iter()
-            .filter_map(|&id| match hir.item(id).kind {
-                ItemKind::Const { name, .. } => Some(name.name),
-                ItemKind::Routine(routine) => Some(routine.name.name),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
+    items.iter().filter_map(|&id| match hir.item(id).kind {
+        ItemKind::Const { name, .. } => Some(name.name),
+        ItemKind::Routine(routine) => Some(routine.name.name),
+        _ => None,
+    })
 }
 
 /// The supertraits written in the trait that `def` defines, if it defines
 /// one: `A + B` in `trait: A + B { .. }`.
-pub fn trait_supertraits(program: &Program, def: DefId) -> Vec<cyallo_hir::TypeId> {
+pub fn trait_supertraits(program: &Program, def: DefId) -> &[cyallo_hir::TypeId] {
     let hir = &program.file(def.file).hir;
-    let Some(ty) = defined_type(program, def) else {
-        return Vec::new();
-    };
-    match hir.ty(ty).kind {
-        TypeKind::Trait { supertraits, .. } => hir.list(supertraits).to_vec(),
-        _ => Vec::new(),
+    match defined_type(program, def).map(|ty| hir.ty(ty).kind) {
+        Some(TypeKind::Trait { supertraits, .. }) => hir.list(supertraits),
+        _ => &[],
     }
 }
 

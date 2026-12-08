@@ -1,8 +1,8 @@
 //! Finding a trait member for a call, and settling which `impl` answers it.
 
 use super::{
-    Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, MAX_BOUND_DEPTH, ParamSig,
-    Symbol, TraitCall, TyArg, TyId, TyKind, VarKind,
+    Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, MAX_BOUND_DEPTH,
+    ParamSig, Symbol, TraitCall, TyArg, TyId, TyKind, VarKind,
 };
 
 impl Checker<'_, '_, '_> {
@@ -14,7 +14,7 @@ impl Checker<'_, '_, '_> {
         match self.kind(ty) {
             TyKind::Param { def, index } => {
                 let bounds = self.bounds_of(def, index);
-                return self.lookup_in_bounds(&bounds, ty, name);
+                return self.lookup_in_bounds(bounds.as_slice(), ty, name);
             }
             TyKind::SelfTy => {
                 // Inside a trait's default method: the trait's members.
@@ -35,7 +35,7 @@ impl Checker<'_, '_, '_> {
             self.ambiguous = traits;
         }
         for pass in [true, false] {
-            for &index in &candidates {
+            for index in candidates.iter() {
                 let entry = self.b.impls.all[index].clone();
                 if entry.trait_def.is_none() != pass {
                     continue;
@@ -88,12 +88,12 @@ impl Checker<'_, '_, '_> {
         &mut self,
         ty: TyId,
         name: Symbol,
-        candidates: &[usize],
+        candidates: &Candidates,
         scope: Option<&[DefId]>,
     ) -> Vec<DefId> {
         let mut found: Vec<DefId> = Vec::new();
         let mut inherent = false;
-        for &index in candidates {
+        for index in candidates.iter() {
             let entry = self.b.impls.all[index].clone();
             let gives = self.member_named(&entry, name).is_some()
                 || entry
@@ -149,7 +149,7 @@ impl Checker<'_, '_, '_> {
         name: Symbol,
     ) -> Option<Found> {
         for &bound in bounds {
-            for t in self.bound_traits(bound) {
+            for t in self.bound_traits(bound).iter().copied() {
                 let Some(trait_def) = self.trait_def_of(t) else {
                     continue;
                 };
@@ -182,8 +182,8 @@ impl Checker<'_, '_, '_> {
             return Some(Found { def, inst });
         }
         let (_, supers) = self.b.trait_parts(trait_def);
-        for s in supers {
-            for t in self.bound_traits(s) {
+        for s in supers.iter().copied() {
+            for t in self.bound_traits(s).iter().copied() {
                 let Some(d) = self.trait_def_of(t) else {
                     continue;
                 };
@@ -204,7 +204,8 @@ impl Checker<'_, '_, '_> {
         let (members, _) = self.b.trait_parts(def);
         let hir = &self.b.program.file(def.file).hir;
         members
-            .into_iter()
+            .iter()
+            .copied()
             .find(|&m| matches!(hir.item(m).kind, ItemKind::Routine(r) if r.name.name == name))
             .map(|item| DefId {
                 file: def.file,

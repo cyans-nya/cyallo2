@@ -654,8 +654,8 @@ impl<'a, 'm> Builder<'a, 'm> {
     /// Drops and frees what the scope at `depth` declared, newest first,
     /// without closing it: for a jump out of it, or one path out of two.
     fn exit_scope(&mut self, depth: usize, span: Span) {
-        let locals = self.scopes[depth].locals.clone();
-        for &local in locals.iter().rev() {
+        for i in (0..self.scopes[depth].locals.len()).rev() {
+            let local = self.scopes[depth].locals[i];
             if !self.body.local(local).copy {
                 let next = self.new_block();
                 self.terminate(

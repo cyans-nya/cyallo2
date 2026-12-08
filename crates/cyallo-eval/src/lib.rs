@@ -26,7 +26,9 @@ use cyallo_air::types::comptime::{Arg, Evaluate, Evaluated, Request, Target};
 use cyallo_air::types::{ConstValue, GivenUp, TyId, Value};
 use cyallo_air::{Analysis, DefId, FileId, Program, ThreadError};
 use cyallo_bytecode::lower::type_value::{TypeWord, decode, given_up as given_up_bits};
-use cyallo_bytecode::lower::{CArg, CTy, Lowered, Root, Subst, Types, Unlowered, lower_roots};
+use cyallo_bytecode::lower::{
+    CArg, CTy, Layouts, Lowered, Root, Subst, Types, Unlowered, lower_roots,
+};
 use cyallo_hir::ExprId;
 use cyallo_interp::{Trap, Vm};
 use cyallo_mir::Mir;
@@ -49,6 +51,9 @@ pub struct Evaluator {
     anon: HashMap<(FileId, ExprId), usize>,
     /// Those whose MIR has a problem: what calls them doesn't run.
     bad: HashSet<DefId>,
+    /// The bodies one lowering found missing that checking has ready,
+    /// refilled each time.
+    to_build: Vec<DefId>,
 }
 
 /// What a run starts in, and the type of what it gives.
@@ -88,9 +93,11 @@ impl Evaluate for Evaluator {
             Err(trap) => return self.trapped(trap, vm.trap_trace(), &lowered, &start.root),
         };
         let memory = vm.memory();
+        let layouts = Layouts::default();
         let types = Types {
             program: request.program,
             analysis: request.analysis,
+            layouts: &layouts,
             checking: true,
         };
         let ty = types.concrete(start.ty, &Subst::default());
@@ -178,12 +185,10 @@ impl Evaluator {
         if defs.iter().any(|d| self.bad.contains(d)) {
             return Err(Evaluated::Cannot);
         }
-        let new: Vec<DefId> = defs
-            .iter()
-            .copied()
-            .filter(|d| !self.built.contains_key(d))
-            .collect();
-        for &def in &new {
+        for &def in defs {
+            if self.built.contains_key(&def) {
+                continue;
+            }
             let errors = self.mir.errors.len();
             let range = cyallo_mir::build_for_checking(
                 request.program,
@@ -216,7 +221,8 @@ impl Evaluator {
                 &self.mir,
                 std::slice::from_ref(root),
             );
-            let mut build = Vec::new();
+            let mut build = std::mem::take(&mut self.to_build);
+            build.clear();
             let mut bodies = Vec::new();
             let mut consts = Vec::new();
             for error in &lowered.errors {
@@ -238,7 +244,9 @@ impl Evaluator {
                 if build.iter().all(|d| self.built.contains_key(d)) {
                     return Err(Evaluated::Cannot);
                 }
-                self.build(request, &build)?;
+                let built = self.build(request, &build);
+                self.to_build = build;
+                built?;
                 continue;
             }
             if !bodies.is_empty() || !consts.is_empty() {

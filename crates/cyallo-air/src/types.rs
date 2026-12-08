@@ -734,6 +734,9 @@ pub fn build<'a>(
         prim_ids: HashMap::default(),
         unit_id: TyId(0),
         impls: check::Impls::default(),
+        bound_traits: HashMap::default(),
+        supertraits: HashMap::default(),
+        trait_parts: HashMap::default(),
         trait_calls: HashMap::default(),
         const_values: HashMap::default(),
         written_values: HashMap::default(),
@@ -870,6 +873,12 @@ struct Builder<'a> {
     unit_id: TyId,
     /// Every `impl` (stage 3b).
     impls: check::Impls,
+    /// The traits each bound names, worked out once per bound.
+    bound_traits: HashMap<TyId, std::rc::Rc<[TyId]>>,
+    /// Each trait's supertraits, and theirs, worked out once per trait.
+    supertraits: HashMap<TyId, std::rc::Rc<[TyId]>>,
+    /// Each trait's members and the traits it requires, read once.
+    trait_parts: HashMap<DefId, check::TraitParts>,
     /// What a trait member called with a known `Self` gives, by member,
     /// `Self` and the trait as asked: `None` where no `impl` answers.
     trait_calls: HashMap<(DefId, TyId, TyId), Option<TyId>>,

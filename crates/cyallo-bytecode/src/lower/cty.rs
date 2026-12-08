@@ -7,6 +7,7 @@
 //! projection put in from a [`Subst`].
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cyallo_air::prim::Prim;
 use cyallo_air::types::{ConstValue, Expansion, LitTy, TyArg, TyId, TyKind, Written};
@@ -22,44 +23,53 @@ use super::layout::is_run;
 use cyallo_air::program::FileId;
 use cyallo_air::res::{Local, Res};
 
-/// A type with nothing left to fill in.
+/// A type with nothing left to fill in. Its parts are shared, so a copy
+/// costs a count, not the tree.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CTy {
     /// A built-in type, such as `i32`.
     Prim(Prim),
     /// `(a, b)`.
-    Tuple(Vec<CTy>),
+    Tuple(Arc<[CTy]>),
     /// A named type, the value of a `const` item.
     Named(DefId),
     /// A type a call builds, with its arguments.
-    Apply(DefId, Vec<CArg>),
+    Apply(DefId, Arc<[CArg]>),
     /// `&T` or `&mut T`. `sized` is whether `T` is `Sized` (Q41.2), so
     /// the reference is an address alone.
     Ref {
         mutable: bool,
-        inner: Box<CTy>,
+        inner: Arc<CTy>,
         sized: bool,
     },
     /// `gc T` and the other pointers.
-    Pointer { kind: PointerKind, inner: Box<CTy> },
+    Pointer { kind: PointerKind, inner: Arc<CTy> },
     /// `[N]T`.
-    Array { elem: Box<CTy>, len: Option<u64> },
+    Array { elem: Arc<CTy>, len: Option<u64> },
     /// `[]T`.
-    Slice(Box<CTy>),
+    Slice(Arc<CTy>),
     /// A structural record, object or view.
-    Shape(ShapeKind, Vec<(Symbol, CTy)>),
+    Shape(ShapeKind, Arc<[(Symbol, CTy)]>),
     /// A structural enum, as a type-building call's body gives it.
-    Enum(Vec<(Symbol, Option<CTy>)>),
+    Enum(Arc<[(Symbol, Option<CTy>)]>),
     /// A routine value's type.
     Routine {
         kind: RoutineKind,
-        params: Vec<CTy>,
-        ret: Box<CTy>,
+        params: Arc<[CTy]>,
+        ret: Arc<CTy>,
     },
     /// `dyn A + B`: the traits written, in order.
-    Dyn(Vec<DefId>),
+    Dyn(Arc<[DefId]>),
     /// What couldn't be made concrete.
     Unknown,
+}
+
+impl CTy {
+    /// `()`, shared: an empty tuple's list is made once.
+    pub fn unit() -> Self {
+        static UNIT: std::sync::LazyLock<Arc<[CTy]>> = std::sync::LazyLock::new(|| Arc::from([]));
+        Self::Tuple(UNIT.clone())
+    }
 }
 
 /// A concrete argument of a type-building call.
@@ -113,6 +123,8 @@ pub struct ImplEntry {
 pub struct Types<'a> {
     pub program: &'a Program,
     pub analysis: AnalysisRef<'a>,
+    /// The register layouts worked out so far.
+    pub layouts: &'a super::layout::Layouts,
     /// True when the code runs while checking (Q44): an integer literal
     /// nothing types is a `core::Int` then, and an `i64` at run time.
     pub checking: bool,
@@ -160,7 +172,7 @@ impl<'a> Types<'a> {
             return CTy::Unknown;
         }
         let go = |t: TyId| self.concrete_at(t, subst, depth + 1);
-        let boxed = |t: TyId| Box::new(self.concrete_at(t, subst, depth + 1));
+        let boxed = |t: TyId| Arc::new(self.concrete_at(t, subst, depth + 1));
         match self.kind(ty) {
             TyKind::Prim(p) => CTy::Prim(*p),
             TyKind::Literal(LitTy::Int) => match self.int_def() {
@@ -213,7 +225,7 @@ impl<'a> Types<'a> {
                     })
                     .collect();
                 match args {
-                    Some(args) => CTy::Apply(*def, args),
+                    Some(args) => CTy::Apply(*def, args.into()),
                     None => CTy::Unknown,
                 }
             }
@@ -248,7 +260,7 @@ impl<'a> Types<'a> {
                 params: params.iter().map(|&t| go(t)).collect(),
                 ret: boxed(*ret),
             },
-            TyKind::Dyn(bounds) => CTy::Dyn(self.trait_defs(bounds)),
+            TyKind::Dyn(bounds) => CTy::Dyn(self.trait_defs(bounds).into()),
             TyKind::Error
             | TyKind::Inline(..)
             | TyKind::Bounds(_)
@@ -576,7 +588,10 @@ impl<'a> Types<'a> {
             (TyKind::Literal(_), CTy::Prim(_)) => true,
             (TyKind::Tuple(items), CTy::Tuple(actuals)) => {
                 items.len() == actuals.len()
-                    && items.iter().zip(actuals).all(|(&p, a)| sub(p, a, subst))
+                    && items
+                        .iter()
+                        .zip(actuals.iter())
+                        .all(|(&p, a)| sub(p, a, subst))
             }
             (
                 TyKind::Ref { mutable, inner, .. },
@@ -598,7 +613,7 @@ impl<'a> Types<'a> {
             (TyKind::Apply { def, args }, CTy::Apply(a_def, a_args)) => {
                 def == a_def
                     && args.len() == a_args.len()
-                    && args.iter().zip(a_args).all(|(p, a)| match (p, a) {
+                    && args.iter().zip(a_args.iter()).all(|(p, a)| match (p, a) {
                         (TyArg::Ty(p), CArg::Ty(a)) => sub(*p, a, subst),
                         _ => true,
                     })
@@ -610,7 +625,7 @@ impl<'a> Types<'a> {
                 },
             ) => {
                 params.len() == ps.len()
-                    && params.iter().zip(ps).all(|(&p, a)| sub(p, a, subst))
+                    && params.iter().zip(ps.iter()).all(|(&p, a)| sub(p, a, subst))
                     && sub(*ret, r, subst)
             }
             (

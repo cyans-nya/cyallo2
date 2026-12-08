@@ -172,16 +172,15 @@ impl Checker<'_, '_, '_> {
             return None;
         }
         if let TyKind::Param { def, index } = self.kind(base) {
-            for bound in self.bounds_of(def, index) {
-                if let TyKind::Constrained { constraints, .. } = self.kind(bound)
-                    && let Some(&(_, t)) = constraints.iter().find(|(n, _)| *n == name)
-                {
-                    return Some(t);
-                }
+            if let Some(bound) = self.bounds_of(def, index)
+                && let TyKind::Constrained { constraints, .. } = self.kind(bound)
+                && let Some(&(_, t)) = constraints.iter().find(|(n, _)| *n == name)
+            {
+                return Some(t);
             }
             return None;
         }
-        for index in self.candidates(base) {
+        for index in self.candidates(base).iter() {
             let entry = self.b.impls.all[index].clone();
             if trait_def.is_some_and(|t| entry.trait_def != Some(t)) {
                 continue;

@@ -26,7 +26,8 @@
 //! An instruction a stack map follows (a call) is never dropped, and the
 //! marks and labels move with what is kept.
 
-use crate::encode::{Arg, Assembler, Label};
+use crate::decode::MAX_OPERANDS;
+use crate::encode::{Arg, Args, Assembler, Label};
 use crate::module::MirLocation;
 use crate::op::Op;
 use cyallo_mir::bits::BitSet;
@@ -44,13 +45,31 @@ pub struct Limits<'a> {
     /// The registers whose locals are live at a MIR location. Given, a
     /// write to the register of a local that is dead at every resume point
     /// after it may go (`docs/proposal_dead_locals.md`); not given, only a
-    /// write to a temporary may.
-    pub needs: Option<&'a dyn Fn(MirLocation) -> Vec<u32>>,
+    /// write to a temporary may. It hands each register to the callback.
+    pub needs: Option<&'a Needs<'a>>,
     /// The registers that hold locals.
     pub locals: &'a [u32],
     /// Test mode: before each resume point, the registers of the locals
     /// not live there are filled with a pattern, to show a read of one.
     pub poison: bool,
+}
+
+/// Hands each register whose local is live at a MIR location to the
+/// callback.
+pub type Needs<'a> = dyn Fn(MirLocation, &mut dyn FnMut(u32)) + 'a;
+
+/// The registers each instruction needs intact as a resume point, one run
+/// of `regs` per instruction.
+struct Needed {
+    regs: Vec<u32>,
+    starts: Vec<usize>,
+}
+
+impl Needed {
+    /// The registers instruction `i` needs.
+    fn of(&self, i: usize) -> &[u32] {
+        &self.regs[self.starts[i]..self.starts[i + 1]]
+    }
 }
 
 /// True if an instruction is a resume point: a call, a loop's back edge, or
@@ -76,7 +95,7 @@ struct Effect {
     /// The operand written, if one register is.
     def: Option<usize>,
     /// The operands read, each one register.
-    uses: Vec<usize>,
+    uses: Operands,
     /// Reads every register from this one on.
     uses_from: Option<u32>,
     /// Reads every register below this one.
@@ -91,13 +110,39 @@ struct Effect {
     pure: bool,
 }
 
+/// A set of an instruction's operands, by index: one bit each, as no
+/// instruction has more than [`MAX_OPERANDS`].
+#[derive(Clone, Copy, Default)]
+struct Operands(u8);
+
+const _: () = assert!(MAX_OPERANDS <= u8::BITS as usize);
+
+impl Operands {
+    /// The operand `i` alone.
+    fn one(i: usize) -> Self {
+        Self(1 << i)
+    }
+
+    /// The operands in `range` that are registers.
+    fn registers(args: &[Arg], range: std::ops::Range<usize>) -> Self {
+        let mut bits = 0;
+        for i in range {
+            if matches!(args.get(i), Some(Arg::Reg(_))) {
+                bits |= 1 << i;
+            }
+        }
+        Self(bits)
+    }
+
+    /// The operands' indices, in order.
+    fn iter(self) -> impl Iterator<Item = usize> {
+        (0..MAX_OPERANDS).filter(move |&i| self.0 & (1 << i) != 0)
+    }
+}
+
 fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
     let name = op.mnemonic();
-    let reg_args = |range: std::ops::Range<usize>| -> Vec<usize> {
-        range
-            .filter(|&i| matches!(args.get(i), Some(Arg::Reg(_))))
-            .collect()
-    };
+    let reg_args = |range: std::ops::Range<usize>| Operands::registers(args, range);
     let def_uses = |pure: bool| Effect {
         def: Some(0),
         uses: reg_args(1..args.len()),
@@ -117,7 +162,7 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
             ..Effect::default()
         },
         Op::MemFill | Op::HeapFree | Op::BrIf | Op::BrCase => Effect {
-            uses: vec![0],
+            uses: Operands::one(0),
             ..Effect::default()
         },
         Op::TrapRange | Op::TrapChar => Effect {
@@ -144,7 +189,7 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
                 return unknown();
             };
             Effect {
-                uses: vec![0],
+                uses: Operands::one(0),
                 uses_from: Some(window),
                 kills_from: Some(window),
                 ..Effect::default()
@@ -275,6 +320,8 @@ impl Assembler {
     fn propagate_copies(&mut self, limits: Limits<'_>) -> bool {
         let targets = self.jump_targets();
         let mut facts: Vec<(u32, u32)> = Vec::new();
+        // The registers live at one resume point, refilled at each.
+        let mut live = Vec::new();
         let mut changed = false;
         for i in 0..self.insns.len() {
             if targets[i] {
@@ -288,11 +335,12 @@ impl Assembler {
             if let (Some(needs), Some(at)) = (limits.needs, self.insns[i].location)
                 && is_resume(op)
             {
-                let live = needs(at);
+                live.clear();
+                needs(at, &mut |r| live.push(r));
                 let local = |r: &u32| limits.locals.contains(r);
                 facts.retain(|(d, s)| live.contains(s) || (!local(d) && !local(s)));
             }
-            for &u in &fx.uses {
+            for u in fx.uses.iter() {
                 if let Arg::Reg(r) = self.insns[i].args[u]
                     && let Some(&(_, src)) = facts.iter().find(|&&(d, _)| d == r)
                 {
@@ -371,7 +419,7 @@ impl Assembler {
                         .find(|&&(v, _)| v == value)
                         .map_or(*otherwise, |&(_, l)| l);
                     self.insns[i].op = Op::Br;
-                    self.insns[i].args = vec![Arg::Target(to)];
+                    self.insns[i].args = Args::new(&[Arg::Target(to)]);
                     return true;
                 }
                 (Op::BrIf, [Arg::Reg(r), Arg::Target(to)])
@@ -380,7 +428,7 @@ impl Assembler {
                     if value != 0 {
                         let to = *to;
                         self.insns[i].op = Op::Br;
-                        self.insns[i].args = vec![Arg::Target(to)];
+                        self.insns[i].args = Args::new(&[Arg::Target(to)]);
                         return true;
                     }
                     // Never taken.
@@ -462,7 +510,7 @@ impl Assembler {
     fn branch_to(&self, label: Label, from: usize) -> crate::encode::Pending {
         crate::encode::Pending {
             op: Op::Br,
-            args: vec![Arg::Target(label)],
+            args: Args::new(&[Arg::Target(label)]),
             location: self.insns[from].location,
         }
     }
@@ -609,7 +657,7 @@ impl Assembler {
                 {
                     inn.remove(d as usize);
                 }
-                for &u in &fx.uses {
+                for u in fx.uses.iter() {
                     if let Arg::Reg(r) = self.insns[i].args[u] {
                         set(&mut inn, r);
                     }
@@ -623,7 +671,7 @@ impl Assembler {
                 if fx.uses_all {
                     (0..regs).for_each(|r| set(&mut inn, r));
                 }
-                for &r in &needed[i] {
+                for &r in needed.of(i) {
                     set(&mut inn, r);
                 }
                 if out != live_out[i] || inn != live_in[i] {
@@ -662,14 +710,19 @@ impl Assembler {
     }
 
     /// The registers each instruction needs intact as a resume point.
-    fn needed(&self, limits: Limits<'_>) -> Vec<Vec<u32>> {
-        self.insns
-            .iter()
-            .map(|p| match (limits.needs, p.location) {
-                (Some(needs), Some(at)) if is_resume(p.op) => needs(at),
-                _ => Vec::new(),
-            })
-            .collect()
+    fn needed(&self, limits: Limits<'_>) -> Needed {
+        let mut regs = Vec::new();
+        let mut starts = Vec::with_capacity(self.insns.len() + 1);
+        for p in &self.insns {
+            starts.push(regs.len());
+            if let (Some(needs), Some(at)) = (limits.needs, p.location)
+                && is_resume(p.op)
+            {
+                needs(at, &mut |r| regs.push(r));
+            }
+        }
+        starts.push(regs.len());
+        Needed { regs, starts }
     }
 
     /// Fills the registers of the locals dead at each resume point with
@@ -682,19 +735,20 @@ impl Assembler {
         let mut i = self.insns.len();
         while i > 0 {
             i -= 1;
-            if needed[i].is_empty() && !is_resume(self.insns[i].op) {
+            if needed.of(i).is_empty() && !is_resume(self.insns[i].op) {
                 continue;
             }
             if self.insns[i].location.is_none() || !is_resume(self.insns[i].op) {
                 continue;
             }
+            // Test mode only: a list of fills per resume point is fine.
             let seq: Vec<_> = limits
                 .locals
                 .iter()
-                .filter(|r| !needed[i].contains(r))
+                .filter(|r| !needed.of(i).contains(r))
                 .map(|&r| crate::encode::Pending {
                     op: Op::MoveImm,
-                    args: vec![Arg::Reg(r), Arg::Imm(POISON)],
+                    args: Args::new(&[Arg::Reg(r), Arg::Imm(POISON)]),
                     location: self.insns[i].location,
                 })
                 .collect();
@@ -851,7 +905,7 @@ mod tests {
 
     /// Locals `r3`..`r5`, of which `live` are live everywhere.
     fn with_live(a: &mut Assembler, live: &[u32], poison: bool) {
-        let needs = |_: MirLocation| live.to_vec();
+        let needs = |_: MirLocation, each: &mut dyn FnMut(u32)| live.iter().copied().for_each(each);
         a.optimize(Limits {
             needs: Some(&needs),
             locals: &[3, 4, 5],

@@ -10,6 +10,7 @@
 //! same order.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use cyallo_air::DefId;
 use cyallo_air::types::TyKind;
@@ -51,15 +52,17 @@ pub(super) fn slots(types: Types<'_>, traits: &[DefId]) -> Vec<DefId> {
             continue;
         }
         seen.push(t);
-        let supers: Vec<DefId> = cyallo_air::scope::trait_supertraits(types.program, t)
-            .into_iter()
-            .filter_map(|written| types.analysis.types.of(t.file, written))
-            .filter_map(|ty| match types.analysis.types.kind(ty) {
-                TyKind::Named(d) | TyKind::Apply { def: d, .. } => Some(*d),
-                _ => None,
-            })
-            .collect();
-        work.extend(supers.into_iter().rev());
+        // Last first, so the first is taken next.
+        work.extend(
+            cyallo_air::scope::trait_supertraits(types.program, t)
+                .iter()
+                .rev()
+                .filter_map(|&written| types.analysis.types.of(t.file, written))
+                .filter_map(|ty| match types.analysis.types.kind(ty) {
+                    TyKind::Named(d) | TyKind::Apply { def: d, .. } => Some(*d),
+                    _ => None,
+                }),
+        );
     }
     let mut out = Vec::new();
     for t in seen {
@@ -158,7 +161,9 @@ impl BodyLowerer<'_, '_> {
                     inner: concrete, ..
                 },
                 CTy::Ref { inner: object, .. },
-            ) if matches!(**object, CTy::Dyn(_)) => Ok((*concrete, (**object).clone())),
+            ) if matches!(**object, CTy::Dyn(_)) => {
+                Ok((Arc::unwrap_or_clone(concrete), (**object).clone()))
+            }
             _ => Err(Unlowered::Rvalue(Built::TraitObjectKind)),
         }
     }
