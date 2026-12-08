@@ -26,7 +26,10 @@ impl Lowerer<'_> {
 
     /// Lowers the item `id`.
     pub(crate) fn item(&mut self, id: ast::ItemId) -> ItemId {
-        self.with_scope(JumpScope::Barrier, |l| l.item_inner(id))
+        let outer_topics = std::mem::replace(&mut self.outer_topics, self.topics.len());
+        let item = self.with_scope(JumpScope::Barrier, |l| l.item_inner(id));
+        self.outer_topics = outer_topics;
+        item
     }
 
     /// Lowers the item `id`, inside its barrier.

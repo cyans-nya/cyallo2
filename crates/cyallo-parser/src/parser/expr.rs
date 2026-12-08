@@ -137,12 +137,15 @@ impl Parser<'_> {
             let stage_start = self.start();
             self.bump();
             self.topics.push(0);
+            let reported = self.diagnostics.len();
             let rhs = self.expr_bp(Prec::Pipe.tighter(), r.without_let());
             let used = self.topics.pop().unwrap_or(0);
             // With no `$`, the right side is called with the value; one
             // that can't be called is an error, and stays as written.
             let bare = used == 0 && self.is_callee(rhs);
-            if used == 0 && !bare {
+            // A `$` already reported as out of reach explains why
+            // none was used.
+            if used == 0 && !bare && !self.reported_topic_since(reported) {
                 let span = self.ast.expr(rhs).span;
                 self.error(ParseError::PipeWithoutTopic { span });
             }
@@ -152,6 +155,14 @@ impl Parser<'_> {
         let stages = self.ast.list_finish(stages);
         let span = self.span_from(start);
         self.ast.alloc_expr(ExprKind::Pipe { first, stages }, span)
+    }
+
+    /// True if a `$` was reported as outside every `|>` after the first
+    /// `mark` diagnostics.
+    fn reported_topic_since(&self, mark: usize) -> bool {
+        self.diagnostics[mark..]
+            .iter()
+            .any(|error| matches!(error, ParseError::TopicOutsidePipe { .. }))
     }
 
     /// True if `id` can be called with a piped value as it stands: a path,

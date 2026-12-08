@@ -270,12 +270,14 @@ impl Parser<'_> {
         };
         let native = self.native_attribute(attrs);
         let outer_native = std::mem::replace(&mut self.native_item, native.is_some());
+        let outer_topics = std::mem::replace(&mut self.outer_topics, self.topics.len());
         let kind = if entered {
             self.item_kind(context)
         } else {
             ItemKind::Error
         };
         self.native_item = outer_native;
+        self.outer_topics = outer_topics;
         if let Some(span) = native
             && !matches!(kind, ItemKind::Routine(_) | ItemKind::Error)
         {

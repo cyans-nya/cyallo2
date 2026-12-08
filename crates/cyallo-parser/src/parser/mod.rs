@@ -134,6 +134,9 @@ pub(crate) struct Parser<'a> {
     /// last: how many `$`s it has used. Empty outside every right side,
     /// where `$` is an error.
     topics: Vec<u32>,
+    /// How many of `topics` belong to `|>`s around the item being read:
+    /// an item doesn't see them.
+    outer_topics: usize,
     /// Token position of the last diagnostic, to drop cascades at one token.
     last_error_at: Option<usize>,
     /// The tree being built.
@@ -189,6 +192,7 @@ impl<'a> Parser<'a> {
             native_item: false,
             max_tree_height: options.max_tree_height,
             topics: Vec::new(),
+            outer_topics: 0,
             ast,
             diagnostics: Vec::new(),
         }

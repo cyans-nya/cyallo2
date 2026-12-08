@@ -70,7 +70,7 @@ impl Parser<'_> {
             // The value piped into the nearest `|>`'s right side.
             TokenKind::Dollar => {
                 let span = self.bump().span;
-                match self.topics.last_mut() {
+                match self.topics[self.outer_topics..].last_mut() {
                     Some(count) => *count += 1,
                     None => self.error(ParseError::TopicOutsidePipe { span }),
                 }

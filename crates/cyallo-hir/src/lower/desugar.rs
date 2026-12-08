@@ -397,7 +397,7 @@ impl Lowerer<'_> {
     /// Lowers `$` to the binding of the value piped into the innermost
     /// `|>` stage. The parser reports a `$` outside one.
     pub(super) fn topic(&mut self, span: Span) -> ExprId {
-        let kind = match self.topics.last() {
+        let kind = match self.topics[self.outer_topics..].last() {
             Some(&local) => ExprKind::Generated(local),
             None => ExprKind::Error,
         };

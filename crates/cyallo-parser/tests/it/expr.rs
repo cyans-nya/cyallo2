@@ -276,3 +276,21 @@ fn topics_need_a_pipe() {
         ],
     );
 }
+
+#[test]
+fn an_item_does_not_see_the_topic_around_it() {
+    for source in [
+        "x |> { fn g() -> i64 { $ } g($) }",
+        "x |> { const C: i64 = $; $ }",
+        "x |> { const C: i64 = $; C }",
+    ] {
+        let printed = expr(source);
+        assert_eq!(printed.matches("error").count(), 1, "{printed}");
+        assert!(
+            printed.contains("`$` is the value piped by `|>`"),
+            "{printed}"
+        );
+    }
+    let own = "x |> { fn g(y: i64) -> i64 { y |> $ } g($) }";
+    assert!(!expr(own).contains("error"), "{}", expr(own));
+}
