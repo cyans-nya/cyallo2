@@ -1357,3 +1357,33 @@ fn a_variant_literal_checks_its_payload_fields() {
         ]
     );
 }
+
+#[test]
+fn an_anonymous_literal_only_builds_a_record() {
+    let (program, analysis) = check(
+        "const Point = record { x: f64 };
+         fn make[T]() -> T { .{ g: true } }
+         proc main() {
+             let n: i64 = .{ a: true };
+             let r: &Point = .{ x: 1.0 };
+             let p: gc Point = .{ x: 2.0 };
+             let q: gc i64 = gc .{ b: true };
+             let o: Option(i64) = .{ c: true };
+             let t: (i64, i64) = .{};
+             let a = [1, .{ d: true }];
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`.{ g: true }`: expected `T`, found `record { g: bool }`",
+            "`.{ a: true }`: expected `i64`, found `record { a: bool }`",
+            "`.{ x: 1.0 }`: expected `&Point`, found `record { x: {float} }`",
+            "`.{ x: 2.0 }`: expected `gc Point`, found `record { x: {float} }`",
+            "`gc .{ b: true }`: expected `gc i64`, found `gc record { b: bool }`",
+            "`.{ c: true }`: expected `Option(i64)`, found `record { c: bool }`",
+            "`.{}`: expected `(i64, i64)`, found `record { }`",
+            "`.{ d: true }`: expected `{integer}`, found `record { d: bool }`",
+        ]
+    );
+}

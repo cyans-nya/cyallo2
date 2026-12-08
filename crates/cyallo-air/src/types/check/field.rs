@@ -249,18 +249,36 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         enum_ty
     }
 
+    /// `.{ .. }`: a literal of the type expected. Where that can't be a
+    /// record, it is a record of what is written, which doesn't match.
+    pub(super) fn anon_literal(
+        &mut self,
+        expr: ExprId,
+        fields: cyallo_hir::hir::List<cyallo_hir::hir::FieldInit>,
+        rest: Option<cyallo_hir::hir::LiteralRest>,
+        expected: Option<TyId>,
+    ) -> TyId {
+        let expected = expected.filter(|&ty| self.may_have_fields(ty));
+        self.literal_fields(expr, None, fields, rest, expected)
+    }
+
     /// False if `ty` is known to be something braces can't build.
     fn may_have_fields(&mut self, ty: TyId) -> bool {
+        let ty = self.shallow(ty);
         self.fields_of(ty).is_some()
             || match self.kind(ty) {
-                TyKind::Var(_)
-                | TyKind::Unknown
+                // A literal's variable becomes a number or a string.
+                TyKind::Var(id) => self
+                    .var(id)
+                    .is_none_or(|i| self.vars[i].kind == VarKind::Any),
+                TyKind::Apply { .. } => {
+                    matches!(self.expansion(ty), None | Some(Expansion::Stuck))
+                }
+                TyKind::Unknown
                 | TyKind::Error
                 | TyKind::SelfTy
                 | TyKind::Deferred(..)
                 | TyKind::Const(_) => true,
-                // A call that evaluation hasn't unfolded.
-                TyKind::Apply { .. } => self.variants_of(ty).is_none(),
                 _ => false,
             }
     }

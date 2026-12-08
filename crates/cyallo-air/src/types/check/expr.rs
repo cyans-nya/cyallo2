@@ -121,7 +121,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 })
             }
             ExprKind::AnonLiteral { fields, rest } => {
-                self.literal_fields(expr, None, fields, rest, expected)
+                self.anon_literal(expr, fields, rest, expected)
             }
             ExprKind::TypedLiteral { path, fields, rest } => {
                 match self.literal_variant(expr, path, expected) {
