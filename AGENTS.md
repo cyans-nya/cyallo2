@@ -1,3 +1,5 @@
+Before writing code, read [docs/code_quality_enforcements.md](docs/code_quality_enforcements.md) and follow it. Also read [docs/design_note.md](docs/design_note.md) for the language and its pipeline, and the doc for the area you touch: [syntax](docs/syntax.md) for the parser, [borrow checking](docs/borrow_check.md) for the borrow checker, and [open questions](docs/open_questions.md) before a design decision. [docs/README.md](docs/README.md) lists every doc.
+
 <!-- gitbutler-agent-setup:start -->
 ## Version control
 
