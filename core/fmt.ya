@@ -109,50 +109,50 @@ fn write_signed[W: Write + ?Plain](out: &mut W, n: i64) -> Result {
 }
 
 impl Display for i8 {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, self.* as i64) }
 }
 
 impl Display for i16 {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, self.* as i64) }
 }
 
 impl Display for i32 {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, self.* as i64) }
 }
 
 impl Display for i64 {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, self.*) }
 }
 
 impl Display for isize {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, *self as i64) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_signed(out, self.* as i64) }
 }
 
 impl Display for u8 {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
-        write_integer(out, false, *self as u64)
+        write_integer(out, false, self.* as u64)
     }
 }
 
 impl Display for u16 {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
-        write_integer(out, false, *self as u64)
+        write_integer(out, false, self.* as u64)
     }
 }
 
 impl Display for u32 {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
-        write_integer(out, false, *self as u64)
+        write_integer(out, false, self.* as u64)
     }
 }
 
 impl Display for u64 {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_integer(out, false, *self) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_integer(out, false, self.*) }
 }
 
 impl Display for usize {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
-        write_integer(out, false, *self as u64)
+        write_integer(out, false, self.* as u64)
     }
 }
 
@@ -172,7 +172,7 @@ fn format_f32(value: f32, buf: &mut [328]u8) -> usize;
 impl Display for f64 {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
         let mut buf: [328]u8 = [0; 328];
-        let len = format_f64(*self, &mut buf);
+        let len = format_f64(self.*, &mut buf);
         write_bytes(out, &buf[..len])
     }
 }
@@ -180,19 +180,19 @@ impl Display for f64 {
 impl Display for f32 {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
         let mut buf: [328]u8 = [0; 328];
-        let len = format_f32(*self, &mut buf);
+        let len = format_f32(self.*, &mut buf);
         write_bytes(out, &buf[..len])
     }
 }
 
 impl Display for bool {
     fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result {
-        out.write_str(if *self { "true" } else { "false" })
+        out.write_str(if self.* { "true" } else { "false" })
     }
 }
 
 impl Display for char {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_char_utf8(out, *self) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { write_char_utf8(out, self.*) }
 }
 
 impl Display for utf8 {
@@ -201,5 +201,5 @@ impl Display for utf8 {
 
 /// A reference is written as what it refers to.
 impl['a, T: Display + ?Sized] Display for &'a T {
-    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { (**self).fmt(out) }
+    fn fmt[W: Write + ?Plain](&self, out: &mut W) -> Result { self.*.*.fmt(out) }
 }

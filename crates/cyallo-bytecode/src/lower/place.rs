@@ -142,7 +142,7 @@ impl<'a> BodyLowerer<'_, 'a> {
     pub(super) fn place(&mut self, place: &Place) -> Result<At, Unlowered> {
         let types = self.types;
         let local = place.local.index();
-        // A virtual reference stands for what it points to; `*r` starts
+        // A virtual reference stands for what it points to; `r.*` starts
         // there, and any other use of it needs an address it hasn't.
         let (mut loc, mut ty, mut len, steps) = match &self.vrefs[local] {
             Some(v) if place.projection.first() == Some(&Projection::Deref) => {
@@ -204,7 +204,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                         t,
                     )
                 }
-                // MIR's receiver adjustment `&*xs` views an array as a
+                // MIR's receiver adjustment `&xs.*` views an array as a
                 // slice: the same bytes, with its length.
                 (
                     Projection::Deref,

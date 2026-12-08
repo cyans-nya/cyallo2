@@ -196,7 +196,7 @@ pub(super) fn index_locals(place: &Place) -> impl Iterator<Item = LocalId> + '_ 
 }
 
 /// A place as the user wrote it, if it starts at a variable the user
-/// named or at a closure's capture: `v`, `p.x`, `*r`, `xs[_]`. A
+/// named or at a closure's capture: `v`, `p.x`, `r.*`, `xs[_]`. A
 /// dereference shows only as the last step; earlier ones, as in `r.x`,
 /// are implied.
 pub(super) fn place_name(program: &Program, body: &Body, place: &Place) -> Option<String> {
@@ -227,7 +227,7 @@ pub(super) fn place_name(program: &Program, body: &Body, place: &Place) -> Optio
                 text.push_str(&i.to_string());
             }
             Projection::Index(_) => text.push_str("[_]"),
-            Projection::Deref if steps.peek().is_none() => text.insert(0, '*'),
+            Projection::Deref if steps.peek().is_none() => text.push_str(".*"),
             Projection::Deref => {}
             Projection::Downcast { .. } => break,
         }

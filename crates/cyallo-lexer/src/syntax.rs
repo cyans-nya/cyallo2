@@ -90,7 +90,7 @@ pub enum TokenKind {
     KwPriv,
     KwProc,
 
-    // Punctuation kinds, following `docs/syntax.md` (S9-S11).
+    // Punctuation kinds, following `docs/syntax.md` (S9-S11, S39).
     Plus,
     Minus,
     Star,
@@ -145,6 +145,8 @@ pub enum TokenKind {
     /// `.{`, the opener of a literal whose type comes from context. Only when
     /// the two bytes are adjacent: `. {` is `.` then `{`.
     DotBrace,
+    /// `.*`, a dereference. Only when the two bytes are adjacent.
+    DotStar,
     /// `as?`, a checked conversion. Only when `?` directly follows `as`.
     AsQuestion,
 }
@@ -277,8 +279,9 @@ pub fn keyword_index(bytes: &[u8]) -> Option<usize> {
 /// the token; the others may be padding zeros). Returns the kind and its
 /// length, or `None` if `b0` is not punctuation. Longest match wins.
 ///
-/// `.{` is one token (S9 in `docs/syntax.md`). There is no `...` (S11): it
-/// lexes as `..` then `.`. `as?` is made in the identifier path, not here.
+/// `.{` and `.*` are one token each (S9 and S39 in `docs/syntax.md`), so
+/// `p.*=1` is `p`, `.*`, `=`, `1`. There is no `...` (S11): it lexes as `..`
+/// then `.`. `as?` is made in the identifier path, not here.
 pub fn scan_punct(b0: u8, b1: u8, b2: u8) -> Option<(TokenKind, usize)> {
     use TokenKind::*;
     let found = match (b0, b1, b2) {
@@ -307,6 +310,7 @@ pub fn scan_punct(b0: u8, b1: u8, b2: u8) -> Option<(TokenKind, usize)> {
         (b'=', b'>', _) => (FatArrow, 2),
         (b'.', b'.', _) => (DotDot, 2),
         (b'.', b'{', _) => (DotBrace, 2),
+        (b'.', b'*', _) => (DotStar, 2),
         (b'+', _, _) => (Plus, 1),
         (b'-', _, _) => (Minus, 1),
         (b'*', _, _) => (Star, 1),

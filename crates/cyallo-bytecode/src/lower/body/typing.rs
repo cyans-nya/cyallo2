@@ -241,7 +241,7 @@ pub(in crate::lower) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -
                     inner,
                 },
             ) => (Arc::unwrap_or_clone(inner), true),
-            // MIR's receiver adjustment `&*xs` views an array as a slice.
+            // MIR's receiver adjustment `&xs.*` views an array as a slice.
             (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             (Projection::Field(name), t) => {
                 (types.field(&t, *name).map_or(CTy::Unknown, |f| f.1), true)

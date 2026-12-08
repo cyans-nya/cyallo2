@@ -173,7 +173,7 @@ fn trace_area(
 }
 
 /// Which locals have their own address taken: those must live in memory.
-/// A reference through a `*` points elsewhere, so it takes none.
+/// A reference through a `.*` points elsewhere, so it takes none.
 fn address_taken(body: &Body) -> Vec<bool> {
     let mut taken = vec![false; body.locals.len()];
     for block in &body.blocks {

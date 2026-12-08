@@ -257,7 +257,7 @@ impl fmt::Display for AirError {
                 why: Unassignable::NotAPlace,
                 ..
             } => f.write_str(
-                "this can't be assigned to: only a variable, a field, an element or `*pointer` can",
+                "this can't be assigned to: only a variable, a field, an element or `pointer.*` can",
             ),
             Self::Unassignable {
                 why: Unassignable::Temporary,

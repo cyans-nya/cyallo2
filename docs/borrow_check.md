@@ -59,7 +59,7 @@ A routine type's own elided lifetimes stay bound (B4.5).
 
 **B1.4. String literals and `'body`.** A string literal's reference has region `'body`. `'body` contains every point of the body, outlives no signature lifetime, and is outlived by none. Code that returns or stores the literal is rejected, as Q32.5 decided.
 
-**B1.5. Reborrows.** `&'r *q`, where `q: &'q T` or `&'q mut T`, adds `'q: 'r`. The same applies through each dereference in the borrowed place, outermost first, as far as the first `&` (not `&mut`), as in [NLL's reborrow constraints](https://rust-lang.github.io/rfcs/2094-nll.html#reborrow-constraints): what is behind a `&` can be copied out, so the path to it doesn't matter. Dereferencing a `gc` or `rc` pointer adds none; B5 covers those.
+**B1.5. Reborrows.** `&'r q.*`, where `q: &'q T` or `&'q mut T`, adds `'q: 'r`. The same applies through each dereference in the borrowed place, outermost first, as far as the first `&` (not `&mut`), as in [NLL's reborrow constraints](https://rust-lang.github.io/rfcs/2094-nll.html#reborrow-constraints): what is behind a `&` can be copied out, so the path to it doesn't matter. Dereferencing a `gc` or `rc` pointer adds none; B5 covers those.
 
 **B1.6. Solving.** Each region variable's value is the smallest set that satisfies:
 
@@ -81,7 +81,7 @@ A routine type's own elided lifetimes stay bound (B4.5).
 - the point stays in the loan's region;
 - the borrowed place isn't overwritten.
 
-Overwriting a local `p` ends the loans whose place goes through `*p` (`p = &y` ends a loan of `*p`). This is a forward dataflow like the ones moves use (`dataflow.rs`).
+Overwriting a local `p` ends the loans whose place goes through `p.*` (`p = &y` ends a loan of `p.*`). This is a forward dataflow like the ones moves use (`dataflow.rs`).
 
 **B2.2. Accesses.** Each MIR statement and terminator accesses places:
 
@@ -116,7 +116,7 @@ Two indexes always overlap, since their values aren't known. A shallow access ov
 
 - A write to a local not declared `mut`, other than its first assignment on every path.
 - `&mut` to a local not declared `mut`.
-- Any write through `*r` where `r: &T`, or `&mut *r` there.
+- Any write through `r.*` where `r: &T`, or `&mut r.*` there.
 
 A `mut` binding that is never written is not an error (a lint may come later). `self` taken by value isn't checked: there is no `mut self` to write (the syntax has `self`, `&self` and `&mut self` only), so it counts as `mut`. A closure's captures are its own to change. A `|>`'s `$` is a local never declared `mut` (S40).
 
@@ -276,7 +276,7 @@ Rust's wording and labels, as moves already use (`` `v` is used after it was mov
 
 A lifetime error names the regions as Rust does: a written lifetime by its name, an elided one by its position among the parameters (`'1`, `'2`). Its variants: `` a text literal lives only as long as this body, so it can't outlive `'a` `` (B1.4), `` `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing `` (Q45.5), `this routine isn't general enough for its type` (B4.5), and `missing lifetime` (B4.2). It is shown at the code that made the one region outlive the other.
 
-Each comes with three labels where they apply: where the loan was made, the conflicting access, and the loan's later use. *Built:* the error records all three (`MirError::Borrowed`'s `borrowed` and `later`), and is shown at the access, except "doesn't live long enough", which is shown at the borrow, as in Rust; the other two aren't drawn yet, as a move error's second place isn't. A place is named as written (`p.a`, `*r`); one with no name is "a temporary value". Mutability (B2.5) is reported as `` `x` is assigned twice, but isn't declared `mut` ``, `` `p.a` can't be assigned: `p` isn't declared `mut` `` and `` `*r` can't be assigned: it is behind a `&` reference ``.
+Each comes with three labels where they apply: where the loan was made, the conflicting access, and the loan's later use. *Built:* the error records all three (`MirError::Borrowed`'s `borrowed` and `later`), and is shown at the access, except "doesn't live long enough", which is shown at the borrow, as in Rust; the other two aren't drawn yet, as a move error's second place isn't. A place is named as written (`p.a`, `r.*`); one with no name is "a temporary value". Mutability (B2.5) is reported as `` `x` is assigned twice, but isn't declared `mut` ``, `` `p.a` can't be assigned: `p` isn't declared `mut` `` and `` `r.*` can't be assigned: it is behind a `&` reference ``.
 
 ## Assurance
 

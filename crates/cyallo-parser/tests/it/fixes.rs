@@ -73,6 +73,27 @@ fn rust_spellings_are_rewritten() {
 }
 
 #[test]
+fn prefix_dereferences_move_after_their_operand() {
+    check(&[
+        (As::Expr, "*a", "a.*"),
+        (As::Expr, "* a", "a.*"),
+        (As::Expr, "**a", "a.*.*"),
+        (As::Expr, "*a.b?", "a.b?.*"),
+        (As::Expr, "*(*a).b", "(a.*).b.*"),
+        (As::Expr, "*a = *b", "a.* = b.*"),
+        (As::Expr, "*a*=2", "a.**=2"),
+        (As::Expr, "&*a", "&a.*"),
+        (As::Expr, "&mut*a", "&mut a.*"),
+        (As::Expr, "*&a", "(&a).*"),
+        (As::Expr, "*-*a", "(-a.*).*"),
+        (As::Expr, "*gc a", "(gc a).*"),
+        (As::Expr, "*1", "(1).*"),
+        (As::Expr, "*f(a", "f(a).*"),
+        (As::Body, "*match a {} = 1;", "match a {}.* = 1;"),
+    ]);
+}
+
+#[test]
 fn expressions_are_completed_or_regrouped() {
     check(&[
         (As::Expr, "a..=", "a.."),

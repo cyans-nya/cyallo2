@@ -139,7 +139,7 @@ fn what_main_calls_that_isnt_lowered_is_followed() {
 fn main_may_use_arrays_and_slices() {
     let source = "fn total(xs: &[]i64) -> i64 {
                       let mut sum: i64 = 0;
-                      for x in xs.iter() { sum = sum + *x; }
+                      for x in xs.iter() { sum = sum + x.*; }
                       sum
                   }
                   proc main() -> i64 { let xs: [4]i64 = [1, 2, 3, 4]; total(&xs) }";
@@ -401,7 +401,7 @@ fn an_rc_value_is_freed_when_its_owner_goes() {
         proc main() -> i64 {
             let a = rc Point { x: 3, y: 4 };
             let b = rc 10i64;
-            sum(a) + *b
+            sum(a) + b.*
         }";
     let ran = run_with(source, Limits::default()).expect("it runs");
     assert_eq!(ran.result, value("17"));

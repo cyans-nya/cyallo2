@@ -1,7 +1,7 @@
 //! What the checker knows about a type when it asks a question of it.
 //!
 //! Checking fails closed: a question about a type (its fields, its
-//! variants, what `*` gives) is answered from the type when the type is
+//! variants, what `.*` gives) is answered from the type when the type is
 //! known, and a known type that has no answer is reported where it is
 //! asked. Only two other answers are silent: the type holds a problem
 //! already reported, or it is one of the few kinds that aren't known yet

@@ -4,7 +4,7 @@
 //!
 //! A **move path** is a place that can be moved out of or set on its own:
 //! a local, or a field or tuple element of one, never through a reference
-//! or pointer (`*p`) or an index (`a[i]`), out of which nothing moves. A
+//! or pointer (`p.*`) or an index (`a[i]`), out of which nothing moves. A
 //! variant's payload counts as the whole enum value, so moving out of
 //! `(x as Some).0` moves `x`.
 //!

@@ -77,7 +77,7 @@ pub const Eq = trait: PartialEq {};
 /// `&utf8`.
 impl['a, T: PartialEq + ?Sized] PartialEq for &'a T {
     fn eq(&self, other: &Self) -> bool {
-        (**self).eq(*other)
+        self.*.*.eq(other.*)
     }
 }
 

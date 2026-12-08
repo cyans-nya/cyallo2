@@ -56,7 +56,7 @@ fn expressions() {
         "1 + 2 * 3",
         "-a.b(c)[d].0",
         "!x && (y || z)",
-        "*p = &mut q",
+        "p.* = &mut q",
         "a += b",
         "a <<= 2",
         "x as i32",

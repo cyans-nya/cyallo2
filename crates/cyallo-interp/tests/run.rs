@@ -274,7 +274,7 @@ fn display_writes_into_a_plain_buffer() {
         const Buf = record { bytes: [64]u8, len: usize };
         impl Write for Buf {
             fn write_str(&mut self, s: &utf8) -> Result {
-                for b in s.as_bytes() { self.bytes[self.len] = *b; self.len += 1; }
+                for b in s.as_bytes() { self.bytes[self.len] = b.*; self.len += 1; }
                 Ok(())
             }
         }
@@ -408,7 +408,7 @@ fn arrays_pass_by_value_and_by_reference() {
 fn slices_carry_their_length() {
     let source = "fn total(xs: &[]i64) -> i64 {
                       let mut sum: i64 = 0;
-                      for x in xs.iter() { sum = sum + *x; }
+                      for x in xs.iter() { sum = sum + x.*; }
                       sum
                   }
                   fn fill(xs: &mut []i64, v: i64) {
@@ -416,7 +416,7 @@ fn slices_carry_their_length() {
                       while i < xs.len() { xs[i] = v + i as i64; i = i + 1; }
                   }
                   fn second(xs: &[]i64) -> i64 {
-                      match xs.get(1) { Option::Some(x) => *x, Option::None => -1 }
+                      match xs.get(1) { Option::Some(x) => x.*, Option::None => -1 }
                   }
                   fn last(bs: &[]u8) -> u8 { bs[bs.len() - 1] }
                   fn rows(rs: &[][2]i64) -> i64 { rs[1][0] * 10 + rs.len() as i64 }
@@ -449,7 +449,7 @@ fn slices_carry_their_length() {
 fn slices_are_cut_by_ranges() {
     let source = "fn sum(xs: &[]i64) -> i64 {
                       let mut s: i64 = 0;
-                      for x in xs { s = s + *x; }
+                      for x in xs { s = s + x.*; }
                       s
                   }
                   fn tail(xs: &[]u8) -> &[]u8 { &xs[1..] }
@@ -528,7 +528,7 @@ fn values_in_memory_keep_their_layout() {
                       let xs: [2]Option(i64) = [Option::Some(5), Option::None];
                       pick(xs, i)
                   }
-                  fn bump(x: &mut i32) { *x = *x + 1; }
+                  fn bump(x: &mut i32) { x.* = x.* + 1; }
                   fn borrowed() -> i32 { let mut a: i32 = 41; bump(&mut a); a }
                   fn swap() -> i64 {
                       let mut t: (i64, i64) = (1, 2);
@@ -585,7 +585,7 @@ fn enums_are_built_and_matched() {
 #[test]
 fn references_reach_a_caller_s_registers() {
     let source = "const Point = record { x: i64, y: i64 };
-                  fn bump(n: &mut i64) { *n += 1; }
+                  fn bump(n: &mut i64) { n.* += 1; }
                   fn shift(p: &mut Point) { p.x += 10; bump(&mut p.y); }
                   fn twice(n: i64) -> i64 { let mut v = n; bump(&mut v); bump(&mut v); v }
                   fn moved(x: i64, y: i64) -> i64 {
@@ -800,7 +800,7 @@ fn references_follow_the_frame_block_when_it_moves() {
     let source = "fn deep(n: i64, r: &i64) -> i64 {
                       let pad: [32]i64 = [n; 32];
                       let here = n + 1;
-                      if n == 0 { *r + pad[31] } else { deep(n - 1, &here) + *r + pad[0] - n }
+                      if n == 0 { r.* + pad[31] } else { deep(n - 1, &here) + r.* + pad[0] - n }
                   }
                   fn start(n: i64) -> i64 { let top = 1000; deep(n, &top) }";
     let n = 200;
@@ -831,7 +831,7 @@ fn every_kind_of_reference_follows_the_frame_block() {
                       let c = 300;
                       let rs: [2]&i64 = [&a, &b];
                       let out = pick(&c, rs, depth);
-                      *out[0] + *out[1] * 2 + *rs[0] + *rs[1]
+                      out[0].* + out[1].* * 2 + rs[0].* + rs[1].*
                   }";
     // From [&a, &b]: depth 1 gives [&b, &c], 2 swaps to [&c, &b], 3 gives
     // [&b, &c], and so on.
@@ -854,7 +854,7 @@ fn lowering_maps_where_references_are() {
     let source = "fn f(r: &i64, n: i64) -> i64 {
                       let here = n;
                       let xs: [3]&i64 = [r, &here, r];
-                      if n == 0 { *xs[1] } else { f(xs[0], n - 1) }
+                      if n == 0 { xs[1].* } else { f(xs[0], n - 1) }
                   }";
     let (_, lowered) = lowered(source);
     assert_eq!(lowered.errors, Vec::new());
@@ -1264,7 +1264,7 @@ fn a_reference_that_escapes_sends_its_target_back_to_memory() {
     // `bump` is called, not inlined (it loops), so the reference to `n`
     // needs an address.
     let source =
-        "fn bump(x: &mut i64) { let mut k: i64 = 0; while k < 3 { *x = *x + 1; k = k + 1; } }
+        "fn bump(x: &mut i64) { let mut k: i64 = 0; while k < 3 { x.* = x.* + 1; k = k + 1; } }
                   fn go(a: i64) -> i64 { let mut n: i64 = a; bump(&mut n); n }";
     assert_eq!(run(source, "go", &[i(10)]), Ok(vec![i(13)]));
 }
@@ -1272,7 +1272,7 @@ fn a_reference_that_escapes_sends_its_target_back_to_memory() {
 #[test]
 fn a_reference_to_a_field_is_followed_through_an_inlined_callee() {
     let source = "const P = record { a: i64, b: i64 };
-                  fn inc(x: &mut i64) { *x = *x + 1; }
+                  fn inc(x: &mut i64) { x.* = x.* + 1; }
                   fn go(a: i64) -> i64 { let mut p = P { a: a, b: 5 }; inc(&mut p.b); inc(&mut p.b); p.a + p.b }";
     assert_eq!(run(source, "go", &[i(1)]), Ok(vec![i(8)]));
 }

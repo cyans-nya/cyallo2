@@ -314,17 +314,9 @@ impl Printer<'_> {
 
     fn place(&self, place: &Place) -> String {
         let mut s = format!("_{}", place.local.0);
-        let mut deref = false;
         for step in &place.projection {
-            if deref {
-                s = format!("({s})");
-                deref = false;
-            }
             match step {
-                Projection::Deref => {
-                    s = format!("*{s}");
-                    deref = true;
-                }
+                Projection::Deref => s.push_str(".*"),
                 Projection::Field(name) => {
                     let _ = write!(s, ".{}", self.program.name(*name));
                 }

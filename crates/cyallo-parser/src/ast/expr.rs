@@ -55,7 +55,7 @@ pub enum ExprKind {
         /// A trailing `..` or `..base`.
         rest: Option<LiteralRest>,
     },
-    /// `-e`, `!e`, `*e`, `&e` or `&mut e`.
+    /// `-e`, `!e`, `e.*`, `&e` or `&mut e`.
     Unary {
         /// The operator.
         op: UnaryOp,
@@ -289,14 +289,14 @@ pub enum Safety {
     Unsafe,
 }
 
-/// A prefix operator.
+/// An operator with one operand: all prefix but `.*`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UnaryOp {
     /// `-e`.
     Neg,
     /// `!e`.
     Not,
-    /// `*e`.
+    /// `e.*` (S39).
     Deref,
     /// `&e`.
     Ref,

@@ -22,8 +22,8 @@ fn a_body_is_checked_against_its_signature() {
     );
     // B4.7: what is behind a `&mut` is invariant.
     rejects(
-        "proc f['a](x: &mut &'a i64, y: &i64) { *x = y; }",
-        &["`*x = y`: lifetime may not live long enough: `'2` must outlive `'a`"],
+        "proc f['a](x: &mut &'a i64, y: &i64) { x.* = y; }",
+        &["`x.* = y`: lifetime may not live long enough: `'2` must outlive `'a`"],
     );
     // B1.4: a text literal lives for its body.
     rejects(
@@ -37,7 +37,7 @@ fn known_facts_are_assumed() {
     // B4.3: written.
     accepts("fn pick['a, 'b: 'a](x: &'a i64, y: &'b i64) -> &'a i64 { y }");
     // B4.3: implied by `&'a &'b i64`.
-    accepts("fn inner['a, 'b](x: &'a &'b i64) -> &'a i64 { *x }");
+    accepts("fn inner['a, 'b](x: &'a &'b i64) -> &'a i64 { x.* }");
     // B4.3: implied by a built type's field.
     accepts(
         "fn Holder('a, const T: type) -> type { record { r: &'a T } }\n\
@@ -122,12 +122,12 @@ fn variance_is_computed_from_fields() {
 fn a_closure_type_is_bounded_by_an_elided_lifetime() {
     // Q45.5: in a result, elision gives the closure the one input
     // lifetime.
-    accepts("fn adder(x: &i64) -> proc(i64) -> i64 { proc [x] |y: i64| -> i64 { *x + y } }");
+    accepts("fn adder(x: &i64) -> proc(i64) -> i64 { proc [x] |y: i64| -> i64 { x.* + y } }");
     // Q45.5: where elision gives none, it may borrow nothing.
     rejects(
-        "fn adder(x: &i64, z: &i64) -> proc(i64) -> i64 { proc [x] |y: i64| -> i64 { *x + y } }",
+        "fn adder(x: &i64, z: &i64) -> proc(i64) -> i64 { proc [x] |y: i64| -> i64 { x.* + y } }",
         &[
-            "`proc [x] |y: i64| -> i64 { *x + y }`: `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing",
+            "`proc [x] |y: i64| -> i64 { x.* + y }`: `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing",
         ],
     );
     // Q45.5: a parameter's has a lifetime of its own.
@@ -161,8 +161,8 @@ fn calls_keep_what_their_signatures_say() {
     rejects(
         "fn Counter() -> type { record { n: i64 } }\n\
          impl Counter() { fn get(&mut self) -> &mut i64 { &mut self.n } }\n\
-         proc f(c: &mut Counter()) { let a = c.get(); let b = c.get(); *a = 1i64; }",
-        &["`c.get()`: `*c` can't be borrowed as mutable more than once at a time"],
+         proc f(c: &mut Counter()) { let a = c.get(); let b = c.get(); a.* = 1i64; }",
+        &["`c.get()`: `c.*` can't be borrowed as mutable more than once at a time"],
     );
 }
 
@@ -177,9 +177,9 @@ fn what_a_closure_needs_is_proven_where_it_is_made() {
         ],
     );
     rejects(
-        "proc f(out: &mut &i64, y: &i64) { let g = proc [out, y] || { *out = y; }; }",
+        "proc f(out: &mut &i64, y: &i64) { let g = proc [out, y] || { out.* = y; }; }",
         &[
-            "`proc [out, y] || { *out = y; }`: lifetime may not live long enough: `'3` must outlive `'2`",
+            "`proc [out, y] || { out.* = y; }`: lifetime may not live long enough: `'3` must outlive `'2`",
         ],
     );
     // B4.8: each region of a capture is its own, so only the one stored
@@ -217,7 +217,7 @@ fn an_impl_method_knows_only_what_its_trait_gives() {
     accepts(
         "const Inner = trait { fn inner['a, 'b](x: &'a &'b i64) -> &'a i64; };\n\
          fn Unit() -> type { record { n: i64 } }\n\
-         impl Inner for Unit() { fn inner['a, 'b](x: &'a &'b i64) -> &'a i64 { *x } }",
+         impl Inner for Unit() { fn inner['a, 'b](x: &'a &'b i64) -> &'a i64 { x.* } }",
     );
 }
 

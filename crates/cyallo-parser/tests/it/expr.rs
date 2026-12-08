@@ -41,7 +41,7 @@ fn precedence_follows_rust() {
             ("a < b + 1", "(< a (+ b 1))"),
             ("-a * b", "(* (neg a) b)"),
             ("!a.b", "(! (. a b))"),
-            ("*a?", "(deref (? a))"),
+            ("a?.*", "(deref (? a))"),
             ("&a", "(& a)"),
             ("&mut a", "(&mut a)"),
             ("&&a", "(& (& a))"),
@@ -49,6 +49,26 @@ fn precedence_follows_rust() {
             ("-x as u32", "(as (neg x) u32)"),
             ("a as u8 + 1", "(+ (as a u8) 1)"),
             ("a * b as f64", "(* a (as b f64))"),
+        ],
+    );
+}
+
+#[test]
+fn dereference_is_postfix() {
+    check_all(
+        expr,
+        &[
+            ("a.*", "(deref a)"),
+            ("a.*.*", "(deref (deref a))"),
+            ("a.*.b", "(. (deref a) b)"),
+            ("a.b.*", "(deref (. a b))"),
+            ("a.*?", "(? (deref a))"),
+            ("&mut a.*", "(&mut (deref a))"),
+            ("-a.* * b", "(* (neg (deref a)) b)"),
+            ("a.**b", "(* (deref a) b)"),
+            ("a.*=1", "(= (deref a) 1)"),
+            ("a.* += 1", "(+= (deref a) 1)"),
+            ("a.**=2", "(*= (deref a) 2)"),
         ],
     );
 }

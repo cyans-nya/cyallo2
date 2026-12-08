@@ -934,5 +934,6 @@ fn is_value_operator(kind: TokenKind) -> bool {
             | TokenKind::PipeGt
             | TokenKind::Dollar
             | TokenKind::DotBrace
+            | TokenKind::DotStar
     )
 }

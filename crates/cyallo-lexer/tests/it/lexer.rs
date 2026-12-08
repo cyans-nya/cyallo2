@@ -61,6 +61,7 @@ const FRAGMENTS: &[&str] = &[
     "{",
     "}",
     ".{",
+    ".*",
     "..=",
     "...",
     "as?",
@@ -243,6 +244,25 @@ fn ranges_are_not_floats() {
         [(K::Int, "1"), (K::Dot, "."), (K::Ident, "foo")]
     );
     assert_eq!(sig("..."), [(K::DotDot, ".."), (K::Dot, ".")]);
+}
+
+#[test]
+fn dot_star_is_one_token() {
+    let [p, star] = [(K::Ident, "p"), (K::DotStar, ".*")];
+    let one = (K::Int, "1");
+    assert_eq!(sig("p.*=1"), [p, star, (K::Eq, "="), one]);
+    assert_eq!(sig("p.* += 1"), [p, star, (K::PlusEq, "+="), one]);
+    assert_eq!(sig("p.**=1"), [p, star, (K::StarEq, "*="), one]);
+    assert_eq!(sig("p.**p"), [p, star, (K::Star, "*"), p]);
+    assert_eq!(sig("p.*.*"), [p, star, star]);
+    // A tuple index after the `.` that follows is still one.
+    let dot = (K::Dot, ".");
+    assert_eq!(sig("p.*.0.1"), [p, star, dot, (K::Int, "0"), dot, one]);
+    // Not when something else takes the `.`, or the bytes are apart.
+    assert_eq!(sig("p..*p"), [p, (K::DotDot, ".."), (K::Star, "*"), p]);
+    assert_eq!(sig("p. *"), [p, dot, (K::Star, "*")]);
+    assert_eq!(sig("1.*p"), [(K::Float, "1."), (K::Star, "*"), p]);
+    assert_eq!(sig("p::*"), [p, (K::PathSep, "::"), (K::Star, "*")]);
 }
 
 #[test]

@@ -186,8 +186,8 @@ impl Parser<'_> {
     ///
     /// As in Rust, a statement that starts with a block-like expression
     /// (`if`, `match`, a loop, a block) ends after it, so `{ a } - 1` is two
-    /// statements. Only `.` and `?` continue it, as in `match x { .. }.f()`;
-    /// then it is an ordinary expression again.
+    /// statements. Only `.` (also in `.*`) and `?` continue it, as in
+    /// `match x { .. }.f()`; then it is an ordinary expression again.
     ///
     /// A `match` arm's body follows the same rule.
     pub(crate) fn stmt_expr(&mut self, start: u32) -> (ExprId, bool) {
@@ -196,7 +196,11 @@ impl Parser<'_> {
         }
         let head = self.atom(Restrictions::NONE);
         let block_like = self.ends_with_block(head);
-        if block_like && !matches!(self.kind(), TokenKind::Dot | TokenKind::Question) {
+        let continues = matches!(
+            self.kind(),
+            TokenKind::Dot | TokenKind::DotStar | TokenKind::Question
+        );
+        if block_like && !continues {
             return (head, true);
         }
         let expr = self.postfix(head, start);

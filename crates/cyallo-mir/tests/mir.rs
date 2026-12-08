@@ -146,7 +146,7 @@ fn a_dynamic_property_is_an_operation_and_a_declared_field_a_place() {
         text.contains("set_prop(copy _1, \"score\", 1, feedback: #0);"),
         "{text}"
     );
-    assert!(text.contains("_0 = copy (*_1).name;"), "{text}");
+    assert!(text.contains("_0 = copy _1.*.name;"), "{text}");
     let text = body(
         "proc read(v: gc dynamic { name?: i32 }) -> Option(i32) { v.name }",
         "read",
@@ -495,7 +495,7 @@ fn a_point_keeps_the_local_it_sets_when_read_after() {
 
 #[test]
 fn a_local_whose_address_is_taken_is_always_live() {
-    let sets = live_sets("fn f(a: i64) -> i64 { let x = a; let r = &x; *r }", "f");
+    let sets = live_sets("fn f(a: i64) -> i64 { let x = a; let r = &x; r.* }", "f");
     assert!(sets.iter().all(|s| s.contains(&2)), "{sets:?}");
 }
 
@@ -594,12 +594,12 @@ fn a_piped_value_is_not_mutable() {
         ["`$ = 4`: `$` can't be assigned: the value `|>` pipes is never `mut`"]
     );
     assert_eq!(
-        mir_errors("proc f(v: i64) -> i64 { v |> { let r = &mut $; *r = 9; $ } }"),
+        mir_errors("proc f(v: i64) -> i64 { v |> { let r = &mut $; r.* = 9; $ } }"),
         ["`&mut $`: `$` can't be borrowed as mutable: the value `|>` pipes is never `mut`"]
     );
     // Through a `&mut` that was piped in, the write is to what it points at.
     assert_eq!(
-        mir_errors("proc f(v: &mut i64) { v |> { *$ = 4; } }"),
+        mir_errors("proc f(v: &mut i64) { v |> { $.* = 4; } }"),
         [] as [&str; 0]
     );
 }

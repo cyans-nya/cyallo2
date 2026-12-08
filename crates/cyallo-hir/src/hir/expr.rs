@@ -66,7 +66,7 @@ pub enum ExprKind {
         /// A trailing `..` or `..base`.
         rest: Option<LiteralRest>,
     },
-    /// `-e`, `!e`, `*e`, `&e` or `&mut e`.
+    /// `-e`, `!e`, `e.*`, `&e` or `&mut e`.
     Unary {
         /// The operator.
         op: UnaryOp,

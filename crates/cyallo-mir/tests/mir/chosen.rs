@@ -132,7 +132,7 @@ fn a_drop_impls_header_must_follow_from_its_type() {
     accepts(
         "use core::ops::Drop;\n\
          fn Nest('a, 'b) -> type { record { r: &'a &'b i64, out: &'a mut Vec(&'a i64) } }\n\
-         impl['a, 'b: 'a] Drop for Nest('a, 'b) { proc drop(&mut self) { self.out.push(*self.r) } }\n\
+         impl['a, 'b: 'a] Drop for Nest('a, 'b) { proc drop(&mut self) { self.out.push(self.r.*) } }\n\
          proc f['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'l &'s i64) { let n: Nest('l, 's) = .{ r: x, out: out }; }",
     );
 }

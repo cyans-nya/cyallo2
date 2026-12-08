@@ -498,7 +498,7 @@ fn a_reference_type_where_a_value_goes() {
              let c: Cell = &mut n;
              let d: Borrowed('_, u8) = &xs[0];
              let mut total: u8 = 0;
-             for x in xs.iter() { total += *x; }
+             for x in xs.iter() { total += x.*; }
              let mut it = xs.iter();
              let first = it.next();
              let wrong: Bytes = 5;
@@ -1255,7 +1255,7 @@ fn only_a_place_is_assigned_to() {
              (a) = 1;
              r.x = 2;
              b[0] = 3;
-             *p = 4;
+             p.* = 4;
              g.x = 5;
              f(&mut r).x = 6;
              (a, (b[1], _)) = (7, (8, 9));
@@ -1271,7 +1271,7 @@ fn only_a_place_is_assigned_to() {
          }",
     );
     let not_a_place = "this can't be assigned to: only a variable, a field, an element or \
-                       `*pointer` can";
+                       `pointer.*` can";
     let temporary = "this writes into a temporary value, which is then dropped: bind it with \
                      `let mut` first";
     assert_eq!(
@@ -1299,7 +1299,7 @@ fn a_destructuring_target_is_a_record_of_places() {
          }",
     );
     let not_a_place = "this can't be assigned to: only a variable, a field, an element or \
-                       `*pointer` can";
+                       `pointer.*` can";
     assert_eq!(
         errors(&program, &analysis),
         [
@@ -1399,9 +1399,9 @@ fn an_operation_a_known_type_lacks_is_reported() {
          fn field[T](t: T) -> i32 { t.foo }
          proc main() {
              let x = 1u8;
-             let y = *x;
+             let y = x.*;
              let p = Point { x: 1.0 };
-             let q = *p;
+             let q = p.*;
              let c = true as (u8, u8);
              let d = p as u8;
              let o: Option(i32) = Option::None;
@@ -1412,8 +1412,8 @@ fn an_operation_a_known_type_lacks_is_reported() {
         errors(&program, &analysis),
         [
             "`t.foo`: `T` has no field `foo`",
-            "`*x`: `*` doesn't apply to `u8`",
-            "`*p`: `*` doesn't apply to `Point`",
+            "`x.*`: `.*` doesn't apply to `u8`",
+            "`p.*`: `.*` doesn't apply to `Point`",
             "`true as (u8, u8)`: `bool` can't be cast to `(u8, u8)` with `as`",
             "`p as u8`: `Point` can't be cast to `u8` with `as`",
             "`o.foo`: `Option(i32)` has no field `foo`",

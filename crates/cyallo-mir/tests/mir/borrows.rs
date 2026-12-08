@@ -26,22 +26,22 @@ pub(crate) fn accepts(source: &str) {
 fn conflicting_borrows_are_rejected() {
     // B2.3: two `&mut` at once.
     rejects(
-        "proc f() { let mut x = 1i64; let a = &mut x; let b = &mut x; *a = 2; }",
+        "proc f() { let mut x = 1i64; let a = &mut x; let b = &mut x; a.* = 2; }",
         &["`&mut x`: `x` can't be borrowed as mutable more than once at a time"],
     );
     // B2.3: `&mut` while a `&` is used later.
     rejects(
-        "proc f() { let mut x = 1i64; let a = &x; let b = &mut x; let c = *a; }",
+        "proc f() { let mut x = 1i64; let a = &x; let b = &mut x; let c = a.*; }",
         &["`&mut x`: `x` can't be borrowed as mutable while it is borrowed as shared"],
     );
     // B2.3: `&` while a `&mut` is used later.
     rejects(
-        "proc f() { let mut x = 1i64; let a = &mut x; let b = &x; *a = 2; }",
+        "proc f() { let mut x = 1i64; let a = &mut x; let b = &x; a.* = 2; }",
         &["`&x`: `x` can't be borrowed as shared while it is borrowed as mutable"],
     );
     // B2.3: a read while a `&mut` is used later.
     rejects(
-        "proc f() { let mut x = 1i64; let a = &mut x; let y = x; *a = 3; }",
+        "proc f() { let mut x = 1i64; let a = &mut x; let y = x; a.* = 3; }",
         &["`x`: `x` can't be used while it is borrowed as mutable"],
     );
 }
@@ -50,7 +50,7 @@ fn conflicting_borrows_are_rejected() {
 fn changing_what_is_borrowed_is_rejected() {
     // B2.3: an assignment.
     rejects(
-        "proc f() { let mut x = 1i64; let a = &x; x = 2; let c = *a; }",
+        "proc f() { let mut x = 1i64; let a = &x; x = 2; let c = a.*; }",
         &["`x = 2`: `x` can't be assigned while it is borrowed"],
     );
     // B2.3: a move.
@@ -65,12 +65,12 @@ fn changing_what_is_borrowed_is_rejected() {
     );
     // B2.3, B1.5: through a reborrow that is used later.
     rejects(
-        "proc f(mut x: i64) { let a = &mut x; let b = &mut *a; *a = 1; *b = 2; }",
-        &["`*a = 1`: `*a` can't be assigned while it is borrowed"],
+        "proc f(mut x: i64) { let a = &mut x; let b = &mut a.*; a.* = 1; b.* = 2; }",
+        &["`a.* = 1`: `a.*` can't be assigned while it is borrowed"],
     );
     rejects(
-        "proc f(v: &mut Vec(i64)) { let r = &mut *v; let s = &*v; r.push(1); }",
-        &["`&*v`: `*v` can't be borrowed as shared while it is borrowed as mutable"],
+        "proc f(v: &mut Vec(i64)) { let r = &mut v.*; let s = &v.*; r.push(1); }",
+        &["`&v.*`: `v.*` can't be borrowed as shared while it is borrowed as mutable"],
     );
 }
 
@@ -79,18 +79,18 @@ fn places_overlap_unless_their_fields_differ() {
     // B2.4: the same field twice, or a field and the whole.
     rejects(
         "const Pair = record { a: i64, b: i64 };
-         proc f() { let mut p = Pair { a: 1, b: 2 }; let a = &mut p.a; let b = &mut p.a; *a = 1; }",
+         proc f() { let mut p = Pair { a: 1, b: 2 }; let a = &mut p.a; let b = &mut p.a; a.* = 1; }",
         &["`&mut p.a`: `p.a` can't be borrowed as mutable more than once at a time"],
     );
     rejects(
         "const Pair = record { a: i64, b: i64 };
-         proc f() { let mut p = Pair { a: 1, b: 2 }; let a = &mut p.a; let b = &p; *a = 1; }",
+         proc f() { let mut p = Pair { a: 1, b: 2 }; let a = &mut p.a; let b = &p; a.* = 1; }",
         &["`&p`: `p` can't be borrowed as shared while it is borrowed as mutable"],
     );
     // Two different fields don't overlap.
     accepts(
         "const Pair = record { a: i64, b: i64 };
-         proc f(mut p: Pair) { let a = &mut p.a; let b = &mut p.b; *a = *b; }",
+         proc f(mut p: Pair) { let a = &mut p.a; let b = &mut p.b; a.* = b.*; }",
     );
 }
 
@@ -98,7 +98,7 @@ fn places_overlap_unless_their_fields_differ() {
 fn a_value_must_outlive_its_borrows() {
     // B2.2, storage end: a borrow kept past the end of its value's block.
     rejects(
-        "proc f() -> i64 { let mut r: &i64 = &0; { let x = 5i64; r = &x; } *r }",
+        "proc f() -> i64 { let mut r: &i64 = &0; { let x = 5i64; r = &x; } r.* }",
         &["`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope"],
     );
     // B1.7 in step 1: what is returned holds every point, and after.
@@ -178,8 +178,8 @@ fn mut_is_needed_to_change_a_variable() {
         &["`p.a = 3`: `p.a` can't be assigned: `p` isn't declared `mut`"],
     );
     rejects(
-        "proc f(r: &i64) { *r = 3; }",
-        &["`*r = 3`: `*r` can't be assigned: it is behind a `&` reference"],
+        "proc f(r: &i64) { r.* = 3; }",
+        &["`r.* = 3`: `r.*` can't be assigned: it is behind a `&` reference"],
     );
     rejects(
         "proc f(x: i64) { x = 3; }",
@@ -205,7 +205,7 @@ fn borrows_end_at_their_last_use() {
          }",
     );
     accepts("proc f(v: &mut Vec(i64)) { v.push(1); v.push(2); let n = v.len(); v.push(3); }");
-    accepts("proc f(mut x: i64) { let r = &mut x; *r = 1; x = 2; let s = &x; let y = *s; }");
+    accepts("proc f(mut x: i64) { let r = &mut x; r.* = 1; x = 2; let s = &x; let y = s.*; }");
     accepts(
         "proc f(mut v: Vec(i64)) { for i in 0..3 { v.push(i); } let mut n = 0i64; while n < 3 { n += 1; } }",
     );
@@ -214,6 +214,6 @@ fn borrows_end_at_their_last_use() {
         "proc f(o: &Option(i64)) -> i64 { match o { Option::Some(n) => n, Option::None => 0 } }",
     );
     accepts(
-        "proc f(mut o: Option(i64)) { match &mut o { Option::Some(ref mut n) => { *n = 1; } Option::None => {} } }",
+        "proc f(mut o: Option(i64)) { match &mut o { Option::Some(ref mut n) => { n.* = 1; } Option::None => {} } }",
     );
 }

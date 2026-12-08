@@ -31,7 +31,7 @@ fn a_vec_grows_and_gives_its_items_back() {
             let mut i = 0i64;
             while i < 100i64 { v.push(i); i += 1i64; }
             let mut total = v.len() as i64;
-            match v.get(42usize) { Option::Some(x) => total += *x * 1000i64, Option::None => {} }
+            match v.get(42usize) { Option::Some(x) => total += x.* * 1000i64, Option::None => {} }
             match v.get(100usize) { Option::Some(_) => total = -1i64, Option::None => {} }
             match v.pop() { Option::Some(x) => total += x * 1000000i64, Option::None => {} }
             total + v.len() as i64 * 1000000000i64

@@ -1,12 +1,12 @@
 //! Operators: the Pratt loop for infix operators, prefix operators, and
-//! postfix calls, fields, indexing and `?`.
+//! postfix calls, fields, indexing, `.*` and `?`.
 
 use cyallo_lexer::{Span, TokenKind};
 
 use super::prec::{Infix, Prec, infix};
 use super::{AMPERSAND_LEN, Parser, Restrictions};
 use crate::ast::{
-    AllocKind, BinaryOp, BinaryTerm, ExprId, ExprKind, PipeStage, RangeKind, UnaryOp,
+    AllocKind, BinaryOp, BinaryTerm, ExprId, ExprKind, LitKind, PipeStage, RangeKind, UnaryOp,
 };
 use crate::error::{Delimiter, Edit, Expected, Fix, ParseError, Qualifier};
 
@@ -228,7 +228,7 @@ impl Parser<'_> {
     fn postfix_after_cast(&mut self, cast: ExprId, start: u32) -> ExprId {
         if matches!(
             self.kind(),
-            TokenKind::Question | TokenKind::Dot | TokenKind::LBracket
+            TokenKind::Question | TokenKind::Dot | TokenKind::DotStar | TokenKind::LBracket
         ) {
             let cast_span = self.ast.expr(cast).span;
             self.error(ParseError::PostfixAfterCast {
@@ -326,7 +326,7 @@ impl Parser<'_> {
         let op = match self.kind() {
             TokenKind::Minus => UnaryOp::Neg,
             TokenKind::Bang => UnaryOp::Not,
-            TokenKind::Star => UnaryOp::Deref,
+            TokenKind::Star => return self.prefix_deref(start, operand_r),
             // `&'a T` where a value goes is a reference type (S38): no value
             // has a lifetime after its `&`.
             TokenKind::And if self.nth(1) == TokenKind::Lifetime => {
@@ -435,7 +435,74 @@ impl Parser<'_> {
         self.ast.alloc_expr(ExprKind::Unary { op, operand }, span)
     }
 
-    /// Calls, indexing, fields, tuple indices and `?` after `lhs`.
+    /// Rust's `*e`, which is written `e.*` (S39): reported, then read as
+    /// the dereference it means. Called at the `*`.
+    fn prefix_deref(&mut self, start: u32, r: Restrictions) -> ExprId {
+        let star = self.bump().span;
+        let mark = self.diagnostics.len();
+        let operand = self.unary(r);
+        let node = self.ast.expr(operand);
+        if !matches!(node.kind, ExprKind::Error) {
+            let fix = self.deref_fix(star, operand);
+            // Before what the operand reported, so that applying every fix
+            // closes the operand before this one's `.*` follows it.
+            self.diagnostics
+                .insert(mark, ParseError::PrefixDeref { span: star, fix });
+        }
+        let span = self.span_from(start);
+        let kind = ExprKind::Unary {
+            op: UnaryOp::Deref,
+            operand,
+        };
+        self.ast.alloc_expr(kind, span)
+    }
+
+    /// The edits that turn the `*` at `star` and its `operand` into
+    /// `operand.*`.
+    fn deref_fix(&self, star: Span, operand: ExprId) -> Fix {
+        let span = self.ast.expr(operand).span;
+        let wrap = !self.takes_postfix(operand);
+        let removed = Span {
+            start: star.start,
+            end: self.after_space(star.end),
+        };
+        // `&mut*p` must not become `&mutp.*`.
+        let joins_words = !wrap
+            && removed.end == star.end
+            && self.source[..star.start as usize]
+                .last()
+                .is_some_and(|&b| b == b'_' || b.is_ascii_alphanumeric());
+        let removal = Edit::replace(removed, if joins_words { " " } else { "" });
+        Fix::many(if wrap {
+            vec![
+                removal,
+                Edit::insert(span.start, "("),
+                Edit::insert(span.end, ").*"),
+            ]
+        } else {
+            vec![removal, Edit::insert(span.end, ".*")]
+        })
+    }
+
+    /// True if a `.*` written after `id` applies to all of it. Not so after
+    /// another prefix operator, whose operand would take it, nor after a
+    /// number, which would read the `.` as its own.
+    fn takes_postfix(&self, id: ExprId) -> bool {
+        match self.ast.expr(id).kind {
+            ExprKind::Unary { op, .. } => op == UnaryOp::Deref,
+            ExprKind::Lit(kind) => !matches!(kind, LitKind::Int | LitKind::Float),
+            ExprKind::Alloc { .. }
+            | ExprKind::Range { .. }
+            | ExprKind::Closure(_)
+            | ExprKind::Return(_)
+            | ExprKind::Break { .. }
+            | ExprKind::Let { .. }
+            | ExprKind::Type(_) => false,
+            _ => true,
+        }
+    }
+
+    /// Calls, indexing, fields, tuple indices, `.*` and `?` after `lhs`.
     pub(crate) fn postfix(&mut self, mut lhs: ExprId, start: u32) -> ExprId {
         loop {
             lhs = match self.kind() {
@@ -459,6 +526,15 @@ impl Parser<'_> {
                         Some(expr) => expr,
                         None => return self.error_expr(start),
                     }
+                }
+                TokenKind::DotStar => {
+                    self.bump();
+                    let span = self.span_from(start);
+                    let kind = ExprKind::Unary {
+                        op: UnaryOp::Deref,
+                        operand: lhs,
+                    };
+                    self.ast.alloc_expr(kind, span)
                 }
                 TokenKind::Question => {
                     self.bump();

@@ -1,7 +1,7 @@
 //! What the left side of an assignment may be: a place, or for `=`, a
 //! tuple, array or record of places to take the value apart into.
 //!
-//! A place is a variable or parameter, `*p`, or a field, tuple field or
+//! A place is a variable or parameter, `p.*`, or a field, tuple field or
 //! element of a place or of what a reference or pointer refers to. Anything
 //! else would take the write into a temporary and lose it.
 

@@ -38,7 +38,7 @@ pub(super) enum Wait {
         base: TyId,
         index: u32,
     },
-    /// `*operand`.
+    /// `operand.*`.
     Deref { expr: ExprId, operand: TyId },
     /// `-operand` or `!operand`.
     Unary {

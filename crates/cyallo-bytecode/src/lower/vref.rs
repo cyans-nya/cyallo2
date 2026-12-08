@@ -3,14 +3,14 @@
 //!
 //! `for i in 0..n` takes `&mut` of its iterator and hands it to `next`.
 //! Once `next` is inlined the reference only reaches into the iterator, so
-//! the iterator can stay in registers and `*self` can mean those registers.
+//! the iterator can stay in registers and `self.*` can mean those registers.
 //!
 //! A local is *promoted*, kept in registers though its address is taken,
 //! if every `&` of it (or of a field of it) is assigned to a local nothing
 //! else assigns. Such a reference local, and a parameter of an inlined
 //! callee that is given one, is *virtual*: it holds no register and
 //! stands for [`Vref::at`]. A virtual reference used in any way but
-//! `*r` (passed to a call that isn't inlined, stored, compared, cast)
+//! `r.*` (passed to a call that isn't inlined, stored, compared, cast)
 //! *escapes*: it needs an address, so its root is denied promotion and the
 //! body is lowered again.
 
@@ -168,7 +168,7 @@ impl BodyLowerer<'_, '_> {
     }
 }
 
-/// True if `place` is `*r` and then only fields.
+/// True if `place` is `r.*` and then only fields.
 fn only_fields_after_deref(place: &Place) -> bool {
     place.projection[1..].iter().all(|p| {
         matches!(

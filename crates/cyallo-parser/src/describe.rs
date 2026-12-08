@@ -110,6 +110,7 @@ fn name(kind: TokenKind) -> Name {
         DotDot => Spelled(".."),
         DotDotEq => Spelled("..="),
         DotBrace => Spelled(".{"),
+        DotStar => Spelled(".*"),
         AsQuestion => Spelled("as?"),
     }
 }

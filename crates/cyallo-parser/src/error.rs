@@ -280,6 +280,13 @@ pub enum ParseError {
         /// The suggested replacement.
         fix: Fix,
     },
+    /// `*e`, Rust's dereference, which is written `e.*` (S39).
+    PrefixDeref {
+        /// The `*`.
+        span: Span,
+        /// The suggested replacement.
+        fix: Fix,
+    },
     /// `<..>`, `::<..>` or `::[..]` after a type, whose arguments go in
     /// parentheses.
     TypeArgumentsNotInParens {
@@ -593,6 +600,7 @@ impl ParseError {
             | Self::Unclosed { fix, .. }
             | Self::InclusiveRangeWithoutEnd { fix, .. }
             | Self::PostfixAfterCast { fix, .. }
+            | Self::PrefixDeref { fix, .. }
             | Self::TypeArgumentsNotInParens { fix, .. }
             | Self::SecondRestPattern { fix, .. }
             | Self::UnsafeFn { fix, .. }
@@ -636,6 +644,7 @@ impl ParseError {
             | Self::ChainedRange { span }
             | Self::InclusiveRangeWithoutEnd { span, .. }
             | Self::PostfixAfterCast { span, .. }
+            | Self::PrefixDeref { span, .. }
             | Self::AngleBracketArguments { span, .. }
             | Self::UnsafeBlockInFn { span, .. }
             | Self::UnsafeBlockInConst { span }
@@ -732,6 +741,9 @@ impl fmt::Display for ParseError {
             Self::InclusiveRangeWithoutEnd { .. } => f.write_str("`..=` needs an end"),
             Self::PostfixAfterCast { .. } => {
                 f.write_str("a cast must be put in parentheses before a postfix operator")
+            }
+            Self::PrefixDeref { .. } => {
+                f.write_str("a dereference is written after its operand: `x.*`, not `*x`")
             }
             Self::TypeArgumentsNotInParens { .. } => {
                 f.write_str("a type takes its arguments in parentheses, as in `List(i32)`")

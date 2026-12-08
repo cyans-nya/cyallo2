@@ -280,7 +280,7 @@ impl Place {
 /// One step of a [`Place`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Projection {
-    /// `*p`: what a reference or pointer refers to.
+    /// `p.*`: what a reference or pointer refers to.
     Deref,
     /// `.name`: a field at a fixed offset, of a record or of an object's
     /// declared fields.

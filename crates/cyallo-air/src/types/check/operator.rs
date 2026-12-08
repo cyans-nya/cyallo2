@@ -112,7 +112,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
-    /// `*ty`: what a reference or pointer points to, or a `Deref` `impl`'s
+    /// `ty.*`: what a reference or pointer points to, or a `Deref` `impl`'s
     /// `Target`.
     pub(super) fn deref_of(&mut self, expr: ExprId, ty: TyId) -> TyId {
         let t = match self.known(ty) {
@@ -130,7 +130,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
                 inner,
             } => inner,
-            TyKind::Prim(p) => self.bad_operand(expr, "*", p),
+            TyKind::Prim(p) => self.bad_operand(expr, ".*", p),
             _ => {
                 let target = match (
                     self.operator_trait("Deref"),
@@ -147,7 +147,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     None => {
                         let resolved = self.resolve(t);
                         let shown = self.b.table.display(self.b.program, resolved);
-                        self.bad_operand_text(expr, "*", &shown)
+                        self.bad_operand_text(expr, ".*", &shown)
                     }
                 }
             }
