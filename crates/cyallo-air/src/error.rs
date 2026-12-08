@@ -754,8 +754,8 @@ pub enum AirError {
         /// The path.
         span: Span,
     },
-    /// `e.[..]` on a value that isn't a generic routine, with no
-    /// `Specialize` trait to implement.
+    /// `e.[..]` on a value that isn't a generic routine named by its path:
+    /// no `Specialize` trait exists yet (Q21).
     NotSpecializable {
         /// The file.
         file: FileId,

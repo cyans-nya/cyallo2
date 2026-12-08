@@ -1674,24 +1674,37 @@ fn brackets_after_a_method_or_a_path_through_a_type_are_checked() {
 }
 
 #[test]
-fn specializing_what_is_no_generic_routine_is_reported() {
-    // What `f.[i32]` gives a generic routine is open (Q21); a value that
-    // can't be specialized at all is reported.
+fn specializing_checks_a_generic_routine_and_reports_the_rest() {
+    // `id.[i32]` is `id::[i32]`, checked here (Q21.2); with no
+    // `Specialize` trait yet, nothing else can be specialized.
     let (program, analysis) = check(
         "fn id[T](x: T) -> T { x }
+         fn plain(x: i32) -> i32 { x }
+         const P = record { x: i32 };
+         impl P { fn new[T](v: T) -> T { v } }
          proc main() {
              let n: u8 = 1;
              let a = n.[i32];
+             let b: bool = id.[i32](1);
+             let c = id.[i32, u8];
+             let d = id.[1];
+             let e = plain.[i32];
              let f: fn(i32) -> i32 = id;
-             let b = f.[i32];
-             let c = f.[1];
+             let g = f.[i32];
+             let h: i64 = id.[i64](2);
+             let i: bool = P::new.[i64](2);
          }",
     );
     assert_eq!(
         errors(&program, &analysis),
         [
-            "`n.[i32]`: `u8` can't be specialized with `.[..]`: only a generic routine or a type that implements `Specialize` can",
+            "`n.[i32]`: `u8` can't be specialized with `.[..]`: only a generic routine, named by its path, can",
+            "`id.[i32](1)`: expected `bool`, found `i32`",
+            "`id.[i32, u8]`: this routine's brackets take 1 argument, but 2 were given",
             "`1`: expected a type here",
+            "`plain.[i32]`: this routine's brackets take 0 arguments, but 1 was given",
+            "`f.[i32]`: `fn(i32) -> i32` can't be specialized with `.[..]`: only a generic routine, named by its path, can",
+            "`P::new.[i64](2)`: expected `bool`, found `i64`",
         ]
     );
 }

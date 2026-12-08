@@ -286,7 +286,9 @@ impl<'a> Builder<'a, '_> {
                     .unwrap_or(TyId::NONE),
             },
             ExprKind::Closure(closure) => self.closure(expr, closure),
-            ExprKind::Specialize { base, .. } => Rvalue::Specialize(self.as_operand(base)),
+            // A generic routine specialized, `id.[i32]`: checking gave the
+            // base its instance, as for `id::[i32]` (Q21.2).
+            ExprKind::Specialize { base, .. } => Rvalue::Use(self.as_operand(base)),
             ExprKind::Type(t) => Rvalue::Use(Operand::Constant(Constant::Type(
                 self.cx
                     .analysis

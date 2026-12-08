@@ -538,3 +538,20 @@ fn assignment_destructures_arrays_and_records() {
                   }";
     assert_eq!(returned(source), value("21346"));
 }
+
+#[test]
+fn a_specialized_generic_routine_runs_as_its_instance() {
+    assert_eq!(
+        printed(
+            r#"fn id[T](x: T) -> T { x }
+            const P = record { x: i32 };
+            impl P { fn new[T](v: T) -> T { v } }
+            proc main() {
+                let b: i64 = id.[i64](40);
+                let c: i64 = P::new.[i64](2);
+                debug::print(&(b + c));
+            }"#
+        ),
+        "42"
+    );
+}

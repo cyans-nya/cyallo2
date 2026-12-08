@@ -130,7 +130,9 @@ impl<'a> Builder<'a, '_> {
     ) {
         let span = self.span(expr);
         let target = match self.cx.hir.expr(callee).kind {
-            ExprKind::Instantiate { target, .. } => target,
+            ExprKind::Instantiate { target, .. } | ExprKind::Specialize { base: target, .. } => {
+                target
+            }
             _ => callee,
         };
         let node = *self.cx.hir.expr(target);

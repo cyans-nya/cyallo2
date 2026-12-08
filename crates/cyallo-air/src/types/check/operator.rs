@@ -3,9 +3,9 @@
 use super::known::Known;
 use super::obligation::Wait;
 use super::{
-    AirError, Arc, BinaryOp, Checker, ExprId, ExprKind, LitKind, PointerKind, Prim, PrimClass,
-    Region, Span, TyArg, TyId, TyKind, UnaryOp, VarKind, assign_op, assign_op_text,
-    compound_trait_name, is_arithmetic, op_text, operator_trait_name,
+    AirError, Arc, BinaryOp, Checker, ExprId, ExprKind, ItemKind, LitKind, PathRef, PointerKind,
+    Prim, PrimClass, Region, Res, Span, TyArg, TyId, TyKind, UnaryOp, VarKind, assign_op,
+    assign_op_text, compound_trait_name, is_arithmetic, op_text, operator_trait_name,
 };
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
@@ -368,38 +368,58 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// `Option(T)`, through the lang item.
-    /// `e.[..]` on `ty`. What it gives a generic routine, and how a
-    /// `Specialize` `impl` takes the types, are open (Q21), so those stay
-    /// pending; any other known type is reported.
-    pub(super) fn specialize_on(&mut self, expr: ExprId, ty: TyId) -> TyId {
-        match self.known(ty) {
-            Known::Is(t) => match self.kind(t) {
-                TyKind::Routine { .. } => self.pending(),
-                _ if self.cx.lang.decls.contains_key("Specialize") => self.pending(),
-                _ => {
-                    let shown = self.resolve(t);
-                    self.b.errors.push(AirError::NotSpecializable {
-                        file: self.file,
-                        span: self.span(expr),
-                        ty: self.b.table.display(self.b.program, shown),
-                    });
-                    self.reported()
+    /// `base.[args]`: a generic routine named by its path, specialized
+    /// as `base::[args]` would be and checked here (Q21.2). Anything else
+    /// is reported: no `Specialize` trait exists yet.
+    pub(super) fn specialization(
+        &mut self,
+        expr: ExprId,
+        base: ExprId,
+        args: cyallo_hir::hir::List<cyallo_hir::hir::ConstArg>,
+    ) -> TyId {
+        let program = self.b.program;
+        let hir = &program.file(self.file).hir;
+        let names_routine = match hir.expr(base).kind {
+            ExprKind::Path(PathRef::Written(path)) => {
+                match self.b.resolution.exprs.get(&(self.file, base)) {
+                    Some(&Res::Def(def)) => matches!(
+                        program.file(def.file).hir.item(def.item).kind,
+                        ItemKind::Routine(_)
+                    ),
+                    // `Point::new`: a routine found through its type.
+                    Some(Res::Primitive(_) | Res::SelfType | Res::Deferred { .. }) => {
+                        hir.list(path.segments).len() > 1
+                    }
+                    _ => false,
                 }
-            },
-            Known::Unbound(var) => {
-                let span = self.span(expr);
-                self.wait(span, var, Wait::Specialize { expr, base: ty })
             }
-            Known::Pending => self.pending(),
-            Known::Reported => self.reported(),
+            _ => false,
+        };
+        if names_routine {
+            if !self.specialize_args(args) {
+                // No instance to give the routine: it is left unchecked.
+                let reported = self.reported();
+                self.exprs.push((base, reported));
+                return reported;
+            }
+            return self.instantiation(expr, base, args);
         }
+        let ty = self.expr(base, None);
+        if !matches!(self.known(ty), Known::Reported) {
+            let shown = self.resolve(ty);
+            self.b.errors.push(AirError::NotSpecializable {
+                file: self.file,
+                span: self.span(expr),
+                ty: self.b.table.display(self.b.program, shown),
+            });
+        }
+        self.reported()
     }
 
-    /// The types in `e.[..]`, which takes types only (Q21.1).
-    pub(super) fn specialize_args(
-        &mut self,
-        args: cyallo_hir::hir::List<cyallo_hir::hir::ConstArg>,
-    ) {
+    /// The types in `e.[..]`, which takes types only (Q21.1): false if one
+    /// isn't, which is reported.
+    fn specialize_args(&mut self, args: cyallo_hir::hir::List<cyallo_hir::hir::ConstArg>) -> bool {
+        let mut all_types = true;
         use cyallo_hir::hir::ConstArg;
         let hir = &self.b.program.file(self.file).hir;
         for &arg in hir.list(args) {
@@ -414,7 +434,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 span,
                 expected: crate::error::ArgKind::Type,
             });
+            all_types = false;
         }
+        all_types
     }
 
     pub(super) fn option_of(&mut self, inner: TyId) -> TyId {

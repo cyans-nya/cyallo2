@@ -221,11 +221,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             } => self.fields_init(expr, target, fields, rest, expected),
             ExprKind::Delete(place) => self.delete(expr, place),
             ExprKind::Instantiate { target, args } => self.instantiation(expr, target, args),
-            ExprKind::Specialize { base, args } => {
-                let base_ty = self.expr(base, None);
-                self.specialize_args(args);
-                self.specialize_on(expr, base_ty)
-            }
+            ExprKind::Specialize { base, args } => self.specialization(expr, base, args),
             ExprKind::Field { base, name } => {
                 let writing = self.targets.contains(&Target::Place(expr));
                 let base_ty = self.expr(base, None);

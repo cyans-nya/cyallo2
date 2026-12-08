@@ -68,8 +68,6 @@ pub(super) enum Wait {
         name: Symbol,
         args: Box<[(ExprId, TyId)]>,
     },
-    /// `base.[..]`.
-    Specialize { expr: ExprId, base: TyId },
     /// `value as to`.
     Cast { expr: ExprId, from: TyId, to: TyId },
     /// `left op right` through the operator's trait.
@@ -196,7 +194,6 @@ impl Checker<'_, '_, '_> {
                 name,
                 args,
             } => self.method_typed(expr, receiver, recv, name, &args, Some(o.result)),
-            Wait::Specialize { expr, base } => self.specialize_on(expr, base),
             Wait::Cast { expr, from, to } => {
                 self.cast(expr, from, to);
                 return;

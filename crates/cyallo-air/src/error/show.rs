@@ -410,7 +410,7 @@ impl fmt::Display for AirError {
             ),
             Self::NotSpecializable { ty, .. } => write!(
                 f,
-                "`{ty}` can't be specialized with `.[..]`: only a generic routine or a type that implements `Specialize` can"
+                "`{ty}` can't be specialized with `.[..]`: only a generic routine, named by its path, can"
             ),
             Self::VariantNeedsPayload { written, .. } => write!(
                 f,
