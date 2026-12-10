@@ -112,7 +112,7 @@ fn errors_are_those_of_what_a_lookup_reaches() {
     let fetch = require(&mut analyzer, entry, "fetch");
     let websocket = require(&mut analyzer, entry, "websocket");
     let found = |r: &Required| {
-        let mut found = placed(analyzer.program(), &r.errors);
+        let mut found = placed(analyzer.program(), &analyzer.analysis().types, &r.errors);
         found.sort();
         found
     };
@@ -164,12 +164,12 @@ fn problems_on_an_unused_impl_are_not_a_runs() {
     let (mut analyzer, entry) = host(&files);
     let main = require(&mut analyzer, entry, "main");
     assert_eq!(
-        placed(analyzer.program(), &main.errors),
+        placed(analyzer.program(), &analyzer.analysis().types, &main.errors),
         Vec::<String>::new()
     );
     let mine = require(&mut analyzer, entry, "uses_mine");
     assert_eq!(
-        placed(analyzer.program(), &mine.errors),
+        placed(analyzer.program(), &analyzer.analysis().types, &mine.errors),
         ["main.ya `#[lang = \"Range\"]`: only `core` can bind lang items"]
     );
 }

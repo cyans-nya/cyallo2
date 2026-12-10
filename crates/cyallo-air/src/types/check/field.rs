@@ -6,6 +6,7 @@ use super::{
     AirError, Arc, Checker, ConstClass, DefId, ExprId, ExprKind, FieldName, FieldTy, HashSet,
     ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyArg, TyId, TyKind, VarKind,
 };
+use crate::error::FieldKey;
 use crate::reasons::NoLiteral;
 use crate::types::{GivenUp, Region, Variant};
 use cyallo_hir::hir::{FieldInit, List, LiteralRest, ShapeKind};
@@ -69,16 +70,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     // A property added at run time, of a type not known.
                     None if writing && self.is_open(base) => self.pending(),
                     None if self.is_open(base) => self.undeclared_read(),
-                    None => {
-                        let name = self.b.program.name(name);
-                        self.no_field(expr, base, &name)
-                    }
+                    None => self.no_field(expr, base, FieldKey::Name(name)),
                 }
             }
-            Lookup::Missing => {
-                let name = self.b.program.name(name);
-                self.no_field(expr, base, &name)
-            }
+            Lookup::Missing => self.no_field(expr, base, FieldKey::Name(name)),
             Lookup::Unbound(var) => self.wait(
                 span,
                 var,
@@ -100,7 +95,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.known(base) {
             Known::Is(t) => match self.kind(t) {
                 TyKind::Tuple(items) if (index as usize) < items.len() => items[index as usize],
-                _ => self.no_field(expr, t, &index.to_string()),
+                _ => self.no_field(expr, t, FieldKey::Index(index)),
             },
             Known::Unbound(var) => {
                 let span = self.span(expr);
@@ -147,13 +142,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.option_of(borrowed)
     }
 
-    pub(super) fn no_field(&mut self, expr: ExprId, ty: TyId, name: &str) -> TyId {
+    pub(super) fn no_field(&mut self, expr: ExprId, ty: TyId, name: FieldKey) -> TyId {
         let ty = self.resolve(ty);
         self.b.errors.push(AirError::NoField {
             file: self.file,
             span: self.span(expr),
-            ty: self.b.table.display(self.b.program, ty),
-            name: name.to_owned(),
+            ty,
+            name,
         });
         self.reported()
     }
@@ -281,8 +276,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.b.errors.push(AirError::NoVariant {
                         file: self.file,
                         span,
-                        ty: self.b.table.display(self.b.program, shown),
-                        name: self.b.program.name(name),
+                        ty: shown,
+                        name,
                     });
                     Some(None)
                 }
@@ -316,10 +311,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.b.errors.push(AirError::CantBuild {
                     file: self.file,
                     span: self.span(expr),
-                    ty: self.b.table.display(self.b.program, shown),
-                    why: NoLiteral::NoRecord {
-                        variant: self.b.program.name(name),
-                    },
+                    ty: shown,
+                    why: NoLiteral::NoRecord { variant: name },
                 });
                 // What is written is still checked.
                 self.record_of(expr, fields, rest, None);
@@ -370,7 +363,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.b.errors.push(AirError::CantBuild {
                     file: self.file,
                     span: self.span(expr),
-                    ty: self.b.table.display(self.b.program, shown),
+                    ty: shown,
                     why: NoLiteral::NotRecord,
                 });
                 // What is written is still checked.
@@ -509,8 +502,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.b.errors.push(AirError::NoField {
             file: self.file,
             span,
-            ty: self.b.table.display(self.b.program, resolved),
-            name: self.b.program.name(name),
+            ty: resolved,
+            name: FieldKey::Name(name),
         });
     }
 
@@ -525,16 +518,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if self.is_dynamic(target) {
             return;
         }
-        let missing: Vec<String> = declared
+        let missing: Vec<Symbol> = declared
             .iter()
             .filter(|f| !given.contains(&f.name) && !f.optional)
-            .map(|f| format!("`{}`", self.b.program.name(f.name)))
+            .map(|f| f.name)
             .collect();
         if !missing.is_empty() {
             self.b.errors.push(AirError::MissingFields {
                 file: self.file,
                 span: self.span(expr),
-                names: missing.join(", "),
+                names: missing,
             });
         }
     }

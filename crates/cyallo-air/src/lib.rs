@@ -58,6 +58,7 @@ pub mod resolve;
 pub mod scope;
 mod sink;
 pub mod types;
+pub mod words;
 
 pub use analyzer::{Analyzer, RequireError, Required};
 pub use cyallo_parser::DEFAULT_MAX_HEIGHT;

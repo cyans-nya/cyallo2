@@ -51,7 +51,8 @@ pub fn air_errors(program: &Program, analysis: &Analysis) -> Vec<String> {
         .filter(|e| !e.is_warning())
         .filter_map(|e| {
             let (file, _) = e.place()?;
-            (program.file(file).path == "main.ya").then(|| e.to_string())
+            (program.file(file).path == "main.ya")
+                .then(|| e.display(program, &analysis.types).to_string())
         })
         .collect()
 }

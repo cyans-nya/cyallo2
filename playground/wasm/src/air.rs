@@ -89,7 +89,10 @@ impl View<'_> {
                 place => place.map(|(_, span)| span),
             };
             j.begin_object();
-            j.field_str("message", &error.to_string());
+            j.field_str(
+                "message",
+                &error.display(self.program, &self.analysis.types).to_string(),
+            );
             write_span(j, at);
             j.key("warning");
             j.bool(error.is_warning());

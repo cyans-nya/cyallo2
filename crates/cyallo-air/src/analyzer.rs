@@ -68,7 +68,7 @@ impl fmt::Display for RequireError {
             Self::Missing => f.write_str("there is no item of that name"),
             Self::NotAnItem(_) => f.write_str("that name is not an item"),
             Self::Ambiguous => f.write_str("that name comes from more than one `*` import"),
-            Self::Import(error) => write!(f, "an import does not resolve: {error}"),
+            Self::Import(_) => f.write_str("an import does not resolve"),
             Self::Thread(error) => write!(f, "{error}"),
         }
     }

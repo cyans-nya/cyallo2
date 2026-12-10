@@ -174,7 +174,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.b.errors.push(AirError::NotCallable {
                     file: self.file,
                     span: self.span(callee),
-                    ty: self.b.table.display(self.b.program, resolved),
+                    ty: resolved,
                 });
                 self.reported()
             }
@@ -392,8 +392,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.b.errors.push(AirError::NotSized {
                         file: self.file,
                         span: self.span(check.expr),
-                        ty: self.b.table.display(self.b.program, shown),
-                        param: self.b.program.name(param),
+                        ty: shown,
+                        param,
                     });
                 }
             }
@@ -419,9 +419,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.b.errors.push(AirError::BoundNotMet {
                     file: self.file,
                     span: self.span(check.expr),
-                    ty: self.b.table.display(self.b.program, shown),
-                    bound: self.b.table.display(self.b.program, trait_ty),
-                    param: self.b.program.name(param),
+                    ty: shown,
+                    bound: trait_ty,
+                    param,
                 });
             }
         }
@@ -514,20 +514,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if traits.len() < 2 {
             return;
         }
-        let names: Vec<String> = traits
-            .iter()
-            .map(|t| {
-                let n = crate::resolve::item_name(&self.b.program.file(t.file).hir, t.item)
-                    .map(|(n, _)| self.b.program.name(n))
-                    .unwrap_or_default();
-                format!("`{n}`")
-            })
-            .collect();
         self.b.errors.push(AirError::AmbiguousMethod {
             file: self.file,
             span: self.span(expr),
-            name: self.b.program.name(name),
-            traits: names.join(" and "),
+            name,
+            traits,
         });
     }
 
@@ -621,7 +612,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.b.errors.push(AirError::NotCallable {
                         file: self.file,
                         span: self.span(expr),
-                        ty: self.b.table.display(self.b.program, resolved),
+                        ty: resolved,
                     });
                     self.reported()
                 }
@@ -644,8 +635,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.b.errors.push(AirError::NoMethod {
             file: self.file,
             span: self.span(expr),
-            ty: self.b.table.display(self.b.program, resolved),
-            name: self.b.program.name(name),
+            ty: resolved,
+            name,
         });
         self.reported()
     }

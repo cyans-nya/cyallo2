@@ -6,6 +6,8 @@ use super::{
     AirError, Arc, BindingName, Checker, ConstClass, ItemKind, LangTarget, LitKind, PatId, PatKind,
     PathRef, Prim, Region, Res, RoutineKind, Span, Symbol, TyId, TyKind, VarKind, is_rest,
 };
+use crate::error::FieldKey;
+use crate::reasons::PatternKind;
 use cyallo_hir::hir::FieldPat;
 
 /// What a pattern's path names.
@@ -166,12 +168,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     },
                     PatPath::Variant(None) => {
                         let unit = self.unit();
-                        let what = format!("a payload of {}", elems.len());
-                        self.pattern_mismatch(node.span, unit, &what);
+                        self.pattern_mismatch(node.span, unit, PatternKind::Payload(elems.len()));
                         self.reported_patterns(elems);
                     }
                     PatPath::Type(t) => {
-                        self.pattern_mismatch(node.span, t, "a variant");
+                        self.pattern_mismatch(node.span, t, PatternKind::Variant);
                         self.reported_patterns(elems);
                     }
                     PatPath::Pending => self.pending_patterns(elems),
@@ -194,7 +195,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             written,
                         });
                     }
-                    PatPath::Type(t) => self.pattern_mismatch(node.span, t, "a type"),
+                    PatPath::Type(t) => self.pattern_mismatch(node.span, t, PatternKind::Type),
                 },
             },
             PatKind::Struct { path, fields, rest } => {
@@ -205,7 +206,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     PatPath::Variant(None) => {
                         let unit = self.unit();
-                        self.pattern_mismatch(node.span, unit, "a record");
+                        self.pattern_mismatch(node.span, unit, PatternKind::Record);
                         self.reported_fields(fields);
                     }
                     PatPath::Type(t) => {
@@ -238,12 +239,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.known(t) {
             Known::Is(t) => match self.kind(t) {
                 TyKind::Tuple(tys) if rest_at.is_none() && tys.len() != items.len() => {
-                    self.pattern_mismatch(span, t, &format!("a tuple of {}", items.len()));
+                    self.pattern_mismatch(span, t, PatternKind::Tuple(items.len()));
                     self.reported_parts(items, parts);
                 }
                 TyKind::Tuple(tys) if rest_at.is_some() && tys.len() + 1 < items.len() => {
                     let least = items.len() - 1;
-                    self.pattern_mismatch(span, t, &format!("a tuple of at least {least}"));
+                    self.pattern_mismatch(span, t, PatternKind::TupleAtLeast(least));
                     self.reported_parts(items, parts);
                 }
                 TyKind::Tuple(tys) => {
@@ -257,7 +258,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                 }
                 _ => {
-                    self.pattern_mismatch(span, t, &format!("a tuple of {}", items.len()));
+                    self.pattern_mismatch(span, t, PatternKind::Tuple(items.len()));
                     self.reported_parts(items, parts);
                 }
             },
@@ -302,16 +303,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 // Without `..`, every field is named, unless one is hidden,
                 // which was just reported.
                 if !rest && self.b.errors.len() == before {
-                    let missing: Vec<String> = declared
+                    let missing: Vec<Symbol> = declared
                         .iter()
                         .filter(|d| !d.optional && !named.iter().any(|&(n, _)| n == d.name))
-                        .map(|d| format!("`{}`", self.b.program.name(d.name)))
+                        .map(|d| d.name)
                         .collect();
                     if !missing.is_empty() {
                         self.b.errors.push(AirError::PatternMissingFields {
                             file: self.file,
                             span,
-                            names: missing.join(", "),
+                            names: missing,
                         });
                     }
                 }
@@ -323,8 +324,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             self.b.errors.push(AirError::NoField {
                                 file: self.file,
                                 span: f.name.span,
-                                ty: self.b.table.display(self.b.program, resolved),
-                                name: self.b.program.name(f.name.name),
+                                ty: resolved,
+                                name: FieldKey::Name(f.name.name),
                             });
                             self.reported()
                         }
@@ -333,7 +334,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             Lookup::Missing => {
-                self.pattern_mismatch(span, t, "a record");
+                self.pattern_mismatch(span, t, PatternKind::Record);
                 let pats: Vec<PatId> = fields.iter().map(|f| f.pat).collect();
                 self.reported_parts(&pats, parts);
             }
@@ -574,13 +575,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         t
     }
 
-    pub(super) fn pattern_mismatch(&mut self, span: Span, ty: TyId, what: &str) {
+    pub(super) fn pattern_mismatch(&mut self, span: Span, ty: TyId, what: PatternKind) {
         let resolved = self.resolve(ty);
-        self.b.errors.push(AirError::TypeMismatch {
+        self.b.errors.push(AirError::PatternMismatch {
             file: self.file,
             span,
-            expected: self.b.table.display(self.b.program, resolved),
-            found: what.to_owned(),
+            expected: resolved,
+            found: what,
         });
     }
 }

@@ -6,7 +6,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use cyallo_air::{Analyzer, MemoryLoader, Options, load_with_core};
+use cyallo_air::error::AirError;
+use cyallo_air::types::TypeTable;
+use cyallo_air::{Analyzer, MemoryLoader, Options, Program, load_with_core};
 use cyallo_eval::analyze;
 use proptest::collection::vec;
 use proptest::prelude::{Strategy, prop_assert_eq, proptest};
@@ -85,13 +87,25 @@ fn run(files: &[(String, String)]) -> String {
         .fold(MemoryLoader::new(), |l, (p, t)| l.file(p, t.as_str()));
     let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     let paths: Vec<String> = program.files.iter().map(|f| f.path.clone()).collect();
-    let checked = analyze(&program).expect("a thread starts").errors;
-    let load_errors = program.errors.clone();
+    let analysis = analyze(&program).expect("a thread starts");
+    // Rendered, as the ids in an error number names in the order they were
+    // met, which two runs need not share.
+    let shown = |errors: &[AirError], program: &Program, types: &TypeTable| -> Vec<String> {
+        errors
+            .iter()
+            .map(|e| format!("{:?}: {}", e.place(), e.display(program, types)))
+            .collect()
+    };
+    let checked = shown(&analysis.errors, &program, &analysis.types);
+    let load_errors = shown(&program.errors, &program, &analysis.types);
     let paths = format!("{paths:?}");
     let mut analyzer = Analyzer::new(program).expect("a thread starts");
     let required = root.map(|root| {
         let main = analyzer.require(root, "main");
-        main.map(|main| (main.new, main.errors))
+        main.map(|main| {
+            let types = &analyzer.analysis().types;
+            (main.new, shown(&main.errors, analyzer.program(), types))
+        })
     });
     format!("{paths} {load_errors:?} {checked:?} {required:?}")
 }

@@ -60,7 +60,7 @@ impl Checker<'_, '_, '_> {
             return;
         }
         let span = self.span(expr);
-        let shown = self.b.table.display(self.b.program, source);
+        let shown = source;
         if !self.has_marker(source, super::Marker::Sized) {
             self.b.errors.push(AirError::DynUnsized {
                 file: self.file,
@@ -96,7 +96,7 @@ impl Checker<'_, '_, '_> {
                 self.b.errors.push(AirError::DynIncompatible {
                     file: self.file,
                     span,
-                    name: self.b.table.display(self.b.program, trait_ty),
+                    name: trait_ty,
                     why,
                 });
                 ok = false;
@@ -113,8 +113,8 @@ impl Checker<'_, '_, '_> {
                     self.b.errors.push(AirError::DynNotImplemented {
                         file: self.file,
                         span,
-                        ty: shown.clone(),
-                        name: self.b.table.display(self.b.program, trait_ty),
+                        ty: shown,
+                        name: trait_ty,
                     });
                     ok = false;
                 }
@@ -152,7 +152,7 @@ impl Checker<'_, '_, '_> {
             return;
         };
         let span = self.span(expr);
-        let shown_object = self.b.table.display(self.b.program, object);
+        let shown_object = object;
         let target = self.resolve(target);
         let inner = match self.kind(target) {
             TyKind::Ref { mutable, inner, .. } if (!mutable || from_mut) => inner,
@@ -161,7 +161,7 @@ impl Checker<'_, '_, '_> {
                     file: self.file,
                     span,
                     object: shown_object,
-                    target: self.b.table.display(self.b.program, target),
+                    target,
                 });
                 return;
             }
@@ -173,19 +173,19 @@ impl Checker<'_, '_, '_> {
                 file: self.file,
                 span,
                 object: shown_object,
-                target: self.b.table.display(self.b.program, target),
+                target,
             });
             return;
         }
-        let shown = self.b.table.display(self.b.program, inner);
+        let shown = inner;
         for &b in bounds.iter() {
             for trait_ty in self.bound_traits(b).iter().copied() {
                 if !self.implements(inner, trait_ty, 0) {
                     self.b.errors.push(AirError::DowncastNever {
                         file: self.file,
                         span,
-                        ty: shown.clone(),
-                        object: shown_object.clone(),
+                        ty: shown,
+                        object: shown_object,
                     });
                     return;
                 }
@@ -209,9 +209,7 @@ impl Checker<'_, '_, '_> {
         let (members, _) = self.b.trait_parts(def);
         let hir = &self.b.program.file(def.file).hir;
         members.iter().find_map(|&item| match hir.item(item).kind {
-            ItemKind::Const { name, .. } => Some(NotDyn::ConstMember {
-                name: self.b.program.name(name.name).to_owned(),
-            }),
+            ItemKind::Const { name, .. } => Some(NotDyn::ConstMember { name: name.name }),
             _ => None,
         })
     }
@@ -229,8 +227,8 @@ impl Checker<'_, '_, '_> {
         self.b.errors.push(AirError::DynMethod {
             file: self.file,
             span: self.span(expr),
-            name: self.b.program.name(r.name.name),
-            object: self.b.table.display(self.b.program, receiver),
+            name: r.name.name,
+            object: receiver,
         });
     }
 }

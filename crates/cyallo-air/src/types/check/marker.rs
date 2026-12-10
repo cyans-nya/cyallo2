@@ -24,6 +24,7 @@ use crate::res::DefId;
 use crate::types::{
     Builder, ConstClass, Expansion, NominalKind, PointerKind, RoutineKind, TyId, TyKind,
 };
+use cyallo_lexer::Symbol;
 
 /// A marker trait.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -185,15 +186,17 @@ impl Checker<'_, '_, '_> {
             return;
         }
         let bound = self.const_bound_of(u.def, u.index);
-        let param = self.const_param_name(u.def, u.index);
-        let shown = self.b.table.display(self.b.program, u.ty);
+        let Some(param) = self.const_param_name(u.def, u.index) else {
+            return;
+        };
+        let shown = u.ty;
         let lifted = bound.is_some_and(|b| self.lifts_sized(b));
         if !lifted && !self.has_marker(u.ty, Marker::Sized) {
             self.b.errors.push(AirError::NotSized {
                 file: u.file,
                 span: u.span,
-                ty: shown.clone(),
-                param: param.clone(),
+                ty: shown,
+                param,
             });
         }
         let Some(bound) = bound else { return };
@@ -206,9 +209,9 @@ impl Checker<'_, '_, '_> {
             self.b.errors.push(AirError::BoundNotMet {
                 file: u.file,
                 span: u.span,
-                ty: shown.clone(),
-                bound: self.b.table.display(self.b.program, trait_ty),
-                param: param.clone(),
+                ty: shown,
+                bound: trait_ty,
+                param,
             });
         }
     }
@@ -225,14 +228,14 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The name of the routine `def`'s parameter `index`.
-    fn const_param_name(&self, def: DefId, index: u32) -> String {
+    fn const_param_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let hir = &self.b.program.file(def.file).hir;
         let ItemKind::Routine(r) = hir.item(def.item).kind else {
-            return String::new();
+            return None;
         };
         match hir.list(r.params).get(index as usize).map(|p| p.kind) {
-            Some(cyallo_hir::hir::ParamKind::Const { name, .. }) => self.b.program.name(name.name),
-            _ => String::new(),
+            Some(cyallo_hir::hir::ParamKind::Const { name, .. }) => Some(name.name),
+            _ => None,
         }
     }
 
@@ -504,7 +507,7 @@ impl Builder<'_> {
             // Gives its buffers back to the builder, which is used next.
             drop(checker);
             if let Some(why) = why {
-                let shown = self.table.display(self.program, entry.self_ty);
+                let shown = entry.self_ty;
                 self.errors.push(AirError::BadCopy {
                     file: entry.def.file,
                     span,
@@ -581,8 +584,8 @@ impl Checker<'_, '_, '_> {
             if !self.has_marker(field.ty, Marker::Copy) {
                 let shown = self.resolve(field.ty);
                 return Some(NotCopy::Field {
-                    name: self.b.program.name(field.name).to_owned(),
-                    ty: self.b.table.display(self.b.program, shown),
+                    name: field.name,
+                    ty: shown,
                 });
             }
         }

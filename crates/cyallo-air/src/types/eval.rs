@@ -385,11 +385,7 @@ impl Builder<'_> {
             TyKind::Enum(variants, had, site) => TyKind::Enum(variants, had.union(given_up), site),
             TyKind::Error => return None,
             _ => {
-                let error = AirError::WithoutNamedType {
-                    file,
-                    span,
-                    ty: self.table.display(self.program, ty),
-                };
+                let error = AirError::WithoutNamedType { file, span, ty };
                 if !self.errors.contains(&error) {
                     self.errors.push(error);
                 }

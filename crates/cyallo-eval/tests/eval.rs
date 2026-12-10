@@ -20,7 +20,7 @@ fn value_of(source: &str, name: &str) -> Option<Value> {
         .errors
         .iter()
         .filter(|e| !e.is_warning())
-        .map(ToString::to_string)
+        .map(|e| e.display(&program, &analysis.types).to_string())
         .collect();
     assert!(errors.is_empty(), "{errors:?}");
     let root = analysis.scopes.module(program.component(component).root);
@@ -32,12 +32,12 @@ fn value_of(source: &str, name: &str) -> Option<Value> {
 
 /// The errors analyzing `source` found, as text.
 fn errors(source: &str) -> Vec<String> {
-    let (_, analysis, _) = analyze(source);
+    let (program, analysis, _) = analyze(source);
     analysis
         .errors
         .iter()
         .filter(|e| !e.is_warning())
-        .map(ToString::to_string)
+        .map(|e| e.display(&program, &analysis.types).to_string())
         .collect()
 }
 

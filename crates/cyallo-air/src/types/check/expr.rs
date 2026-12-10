@@ -421,10 +421,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.want_operator(expr, "Index", slice, Some(index_ty));
                     match self.operator_output("Index", slice, Some(index_ty)) {
                         Some(out) => out,
-                        None => {
-                            let shown = self.b.table.display(self.b.program, slice);
-                            self.bad_operand_text(expr, "[]", &shown)
-                        }
+                        None => self.bad_operand(expr, "[]", slice),
                     }
                 } else {
                     let usize = self.prim(Prim::Usize);
@@ -443,8 +440,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     None => {
                         let resolved = self.resolve(t);
-                        let ty = self.b.table.display(self.b.program, resolved);
-                        self.bad_operand_text(expr, "[]", &ty)
+                        self.bad_operand(expr, "[]", resolved)
                     }
                 }
             }

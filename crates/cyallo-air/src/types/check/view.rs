@@ -194,7 +194,7 @@ impl Checker<'_, '_, '_> {
                     crate::error::AirError::ViewMissingField {
                         file: self.file,
                         span,
-                        field: self.b.program.name(field),
+                        field,
                         source: self.shown(source),
                     }
                 }
@@ -208,7 +208,7 @@ impl Checker<'_, '_, '_> {
                     crate::error::AirError::ViewFieldType {
                         file: self.file,
                         span,
-                        field: self.b.program.name(field),
+                        field,
                         view: self.shown(view),
                         found: self.shown(source_field),
                         source: self.shown(source),
@@ -219,7 +219,7 @@ impl Checker<'_, '_, '_> {
                     crate::error::AirError::ViewFieldMayBeMissing {
                         file: self.file,
                         span,
-                        field: self.b.program.name(field),
+                        field,
                         source: self.shown(source),
                     }
                 }
@@ -228,7 +228,7 @@ impl Checker<'_, '_, '_> {
                     crate::error::AirError::HiddenConversion {
                         file: self.file,
                         span,
-                        field: self.b.program.name(field),
+                        field,
                         ty: self.shown(named),
                     }
                 }
@@ -243,7 +243,7 @@ impl Checker<'_, '_, '_> {
                 ViewNote::Never { field, source } => crate::error::AirError::ViewFieldNever {
                     file: self.file,
                     span,
-                    field: self.b.program.name(field),
+                    field,
                     source: self.shown(source),
                 },
             };
@@ -252,9 +252,9 @@ impl Checker<'_, '_, '_> {
         reported_error
     }
 
-    fn shown(&mut self, ty: TyId) -> String {
-        let ty = self.resolve(ty);
-        self.b.table.display(self.b.program, ty)
+    /// `ty` as an error shows it: with the variables that are known filled in.
+    fn shown(&mut self, ty: TyId) -> TyId {
+        self.resolve(ty)
     }
 }
 

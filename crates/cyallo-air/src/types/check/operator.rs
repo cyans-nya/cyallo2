@@ -93,7 +93,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         };
         match self.kind(t) {
             TyKind::Prim(p) if applies(p) => ty,
-            TyKind::Prim(p) => self.bad_operand(expr, text, p),
+            TyKind::Prim(_) => self.bad_operand(expr, text, t),
             // A literal's variable: an integer or float literal is negated
             // or inverted as the type it becomes, checked once it is one.
             TyKind::Var(id) => match self.var(id).map(|i| self.vars[i].kind) {
@@ -101,8 +101,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 Some(VarKind::Float) if op == UnaryOp::Neg => ty,
                 _ => {
                     let resolved = self.resolve(t);
-                    let shown = self.b.table.display(self.b.program, resolved);
-                    self.bad_operand_text(expr, text, &shown)
+                    self.bad_operand(expr, text, resolved)
                 }
             },
             _ => {
@@ -130,7 +129,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
                 inner,
             } => inner,
-            TyKind::Prim(p) => self.bad_operand(expr, ".*", p),
+            TyKind::Prim(_) => self.bad_operand(expr, ".*", t),
             _ => {
                 let target = match (
                     self.operator_trait("Deref"),
@@ -146,20 +145,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     None => {
                         let resolved = self.resolve(t);
-                        let shown = self.b.table.display(self.b.program, resolved);
-                        self.bad_operand_text(expr, ".*", &shown)
+                        self.bad_operand(expr, ".*", resolved)
                     }
                 }
             }
         }
     }
 
-    pub(super) fn bad_operand(&mut self, expr: ExprId, op: &str, ty: Prim) -> TyId {
+    pub(super) fn bad_operand(&mut self, expr: ExprId, op: &'static str, ty: TyId) -> TyId {
         self.b.errors.push(AirError::BadOperand {
             file: self.file,
             span: self.span(expr),
-            op: op.to_owned(),
-            ty: ty.to_string(),
+            op,
+            ty,
         });
         self.intern(TyKind::Error)
     }
@@ -235,8 +233,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.b.errors.push(AirError::TypeMismatch {
             file: self.file,
             span: self.span(at),
-            expected: self.b.table.display(self.b.program, expected),
-            found: self.b.table.display(self.b.program, found),
+            expected,
+            found,
         });
     }
 
@@ -255,8 +253,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.b.errors.push(AirError::TypeMismatch {
                 file: self.file,
                 span,
-                expected: self.b.table.display(self.b.program, lr),
-                found: self.b.table.display(self.b.program, rr),
+                expected: lr,
+                found: rr,
             });
             return self.intern(TyKind::Error);
         }
@@ -271,21 +269,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             _ => true,
         };
         if !ok {
-            let TyKind::Prim(p) = self.kind(t) else {
-                unreachable!()
-            };
             self.b.errors.push(AirError::BadOperand {
                 file: self.file,
                 span,
-                op: op_text(op).to_owned(),
-                ty: p.to_string(),
+                op: op_text(op),
+                ty: t,
             });
             return self.intern(TyKind::Error);
         }
         l
     }
 
-    pub(super) fn integer_operand(&mut self, span: Span, op: &str, ty: TyId) {
+    pub(super) fn integer_operand(&mut self, span: Span, op: &'static str, ty: TyId) {
         let t = self.shallow(ty);
         if let TyKind::Prim(p) = self.kind(t)
             && !p.is_int()
@@ -293,8 +288,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.b.errors.push(AirError::BadOperand {
                 file: self.file,
                 span,
-                op: op.to_owned(),
-                ty: p.to_string(),
+                op,
+                ty: t,
             });
         }
     }
@@ -361,8 +356,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.b.errors.push(AirError::BadCast {
                 file: self.file,
                 span,
-                from: self.b.table.display(self.b.program, fr),
-                to: self.b.table.display(self.b.program, tr),
+                from: fr,
+                to: tr,
             });
         }
     }
@@ -410,7 +405,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.b.errors.push(AirError::NotSpecializable {
                 file: self.file,
                 span: self.span(expr),
-                ty: self.b.table.display(self.b.program, shown),
+                ty: shown,
             });
         }
         self.reported()
@@ -524,12 +519,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     Known::Reported => return self.reported(),
                 };
                 let resolved = self.resolve(l);
-                let ty = self.b.table.display(self.b.program, resolved);
                 self.b.errors.push(AirError::BadOperand {
                     file: self.file,
                     span,
-                    op: text.to_owned(),
-                    ty,
+                    op: text,
+                    ty: resolved,
                 });
                 self.intern(TyKind::Error)
             }
@@ -541,7 +535,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         &mut self,
         expr: ExprId,
         trait_name: &str,
-        op: &str,
+        op: &'static str,
         ty: TyId,
     ) -> TyId {
         match self.operator_output(trait_name, ty, None) {
@@ -552,8 +546,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             None => {
                 let resolved = self.resolve(ty);
-                let text = self.b.table.display(self.b.program, resolved);
-                self.bad_operand_text(expr, op, &text)
+                self.bad_operand(expr, op, resolved)
             }
         }
     }
@@ -598,23 +591,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
         } else {
             let resolved = self.resolve(t);
-            let text = self.b.table.display(self.b.program, resolved);
             self.b.errors.push(AirError::BadOperand {
                 file: self.file,
                 span,
-                op: op_text(op).to_owned(),
-                ty: text,
+                op: op_text(op),
+                ty: resolved,
             });
         }
-    }
-
-    pub(super) fn bad_operand_text(&mut self, expr: ExprId, op: &str, ty: &str) -> TyId {
-        self.b.errors.push(AirError::BadOperand {
-            file: self.file,
-            span: self.span(expr),
-            op: op.to_owned(),
-            ty: ty.to_string(),
-        });
-        self.intern(TyKind::Error)
     }
 }

@@ -160,7 +160,11 @@ fn path_imports_are_bound_by_name() {
         ["import `other`: only path imports are read for now; write `other = { path = \"..\" }`"]
     );
     let analysis = analyze(&loaded.program).expect("a thread starts");
-    let errors: Vec<String> = analysis.errors.iter().map(ToString::to_string).collect();
+    let errors: Vec<String> = analysis
+        .errors
+        .iter()
+        .map(|e| e.display(&loaded.program, &analysis.types).to_string())
+        .collect();
     assert_eq!(
         errors,
         ["this item isn't `pub`: it is visible only in its own component"]
@@ -184,11 +188,12 @@ fn a_file_in_another_components_folder_is_not_a_module() {
     ]);
     let root = locate(Path::new("app/main.ya"), &files).expect("found");
     let loaded = load(&root, &files, Options::default());
+    let types = cyallo_air::types::TypeTable::default();
     let errors: Vec<String> = loaded
         .program
         .errors
         .iter()
-        .map(ToString::to_string)
+        .map(|e| e.display(&loaded.program, &types).to_string())
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("sub"), "{errors:?}");

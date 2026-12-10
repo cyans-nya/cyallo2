@@ -583,7 +583,7 @@ impl Checker<'_, '_, '_> {
                 && (operator || self.takes_mut_self(declared))
             {
                 if self.has_marker(entry.self_ty, super::Marker::Plain) {
-                    let shown = self.b.table.display(self.b.program, entry.self_ty);
+                    let shown = entry.self_ty;
                     self.b
                         .errors
                         .push(crate::error::AirError::ProcMemberOnPlain {
@@ -598,7 +598,7 @@ impl Checker<'_, '_, '_> {
             self.b.errors.push(crate::error::AirError::MemberKind {
                 file: def.file,
                 span: r.name.span,
-                name: self.b.program.name(r.name.name),
+                name: r.name.name,
                 declared: match theirs {
                     crate::types::RoutineKind::Fn => "fn",
                     _ => "proc",

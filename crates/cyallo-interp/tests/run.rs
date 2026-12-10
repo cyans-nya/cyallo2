@@ -27,7 +27,7 @@ fn lowered(source: &str) -> (Program, Lowered) {
             e.place()
                 .is_some_and(|(f, _)| program.file(f).path == "main.ya")
         })
-        .map(ToString::to_string)
+        .map(|e| e.display(&program, &analysis.types).to_string())
         .collect();
     assert_eq!(problems, Vec::<String>::new(), "the program checks");
     let mir = cyallo_mir::build(&program, &analysis).expect("a thread starts");

@@ -3,7 +3,7 @@
 use super::{
     DefId, FileId, GenericParamKind, GenericSig, ItemKind, LitTy, ParamKind, ParamSig, PointerKind,
     Program, Region, Resolution, RoutineKind, RoutineSig, SelfMode, ShapeKind, TyArg, TyId, TyKind,
-    TypeId, TypeTable, Written, generics_of, given_up_header, span_text,
+    TypeId, TypeTable, VAR_FLAG, Written, generics_of, given_up_header, span_text,
 };
 
 impl TypeTable {
@@ -107,6 +107,12 @@ struct Show<'a> {
 
 impl Show<'_> {
     fn ty(&self, out: &mut String, ty: TyId) {
+        // A variable's kind lives only as long as the body that made it, so
+        // an error that outlived the body may hold one that means nothing.
+        if ty.0 & VAR_FLAG != 0 {
+            out.push('_');
+            return;
+        }
         match self.table.kind(ty) {
             TyKind::Error => out.push_str("{error}"),
             TyKind::Prim(p) => out.push_str(p.name()),

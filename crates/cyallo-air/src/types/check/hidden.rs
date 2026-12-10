@@ -121,8 +121,8 @@ impl Checker<'_, '_, '_> {
         self.b.errors.push(AirError::HiddenField {
             file: self.file,
             span,
-            ty: self.b.table.display(self.b.program, shown),
-            name: self.b.program.name(name),
+            ty: shown,
+            name,
         });
     }
 
@@ -136,10 +136,7 @@ impl Checker<'_, '_, '_> {
         let hidden = self.hidden_fields(&origin);
         let why = if !hidden.is_empty() {
             NoLiteral::Hidden {
-                fields: hidden
-                    .iter()
-                    .map(|&n| self.b.program.name(n).to_owned())
-                    .collect(),
+                fields: hidden.clone(),
             }
         } else if origin.grows && self.foreign(&origin) {
             NoLiteral::MayGrow
@@ -150,7 +147,7 @@ impl Checker<'_, '_, '_> {
         self.b.errors.push(AirError::CantBuild {
             file: self.file,
             span: self.span(expr),
-            ty: self.b.table.display(self.b.program, shown),
+            ty: shown,
             why,
         });
         true
@@ -183,7 +180,7 @@ impl Checker<'_, '_, '_> {
             self.b.errors.push(AirError::PatternNeedsRest {
                 file: self.file,
                 span: self.b.program.file(self.file).hir.pat(pat).span,
-                ty: self.b.table.display(self.b.program, shown),
+                ty: shown,
             });
         }
     }
@@ -206,7 +203,7 @@ impl Checker<'_, '_, '_> {
             self.b.errors.push(AirError::MatchNeedsCatchAll {
                 file: self.file,
                 span: self.span(expr),
-                ty: self.b.table.display(self.b.program, shown),
+                ty: shown,
             });
         }
     }

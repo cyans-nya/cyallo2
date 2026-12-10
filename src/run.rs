@@ -80,7 +80,7 @@ pub fn run(
     let mut analysis = None;
     if !has_problem(&found) {
         analysis = analyze_component(&loaded)?;
-        found.extend(analysis.iter().flat_map(air));
+        found.extend(analysis.iter().flat_map(|a| air(&loaded.program, a)));
     }
     let failed = has_problem(&found);
     let Reported { problems, .. } = report(&loaded, found, color, err)?;

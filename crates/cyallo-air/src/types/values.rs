@@ -239,11 +239,10 @@ impl Builder<'_> {
         if self.builds_type(def) {
             return;
         }
-        let routine = self.routine_name(def);
         self.report_once(AirError::ParamInType {
             file,
             span,
-            routine,
+            routine: def,
         });
     }
 
@@ -253,12 +252,6 @@ impl Builder<'_> {
             TyKind::Param { def, .. } | TyKind::ConstParam { def, .. } => Some(def),
             ref kind => super::eval::children(kind).find_map(|t| self.param_in(t)),
         }
-    }
-
-    /// The name of the routine `def`, as written.
-    fn routine_name(&self, def: DefId) -> String {
-        let span = self.routine_name_span(def);
-        super::span_text(self.program, def.file, span)
     }
 
     /// Checks the value `written`, written in a type, as a value of the type

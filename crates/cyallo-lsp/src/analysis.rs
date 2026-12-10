@@ -186,7 +186,8 @@ impl DocumentAnalysis {
         }
         for e in self.program.errors.iter().chain(&self.analysis.errors) {
             if let Some(span) = self.span_here(e) {
-                add(span, e.to_string(), Stage::Air, None, e.is_warning());
+                let message = e.display(&self.program, &self.analysis.types).to_string();
+                add(span, message, Stage::Air, None, e.is_warning());
             }
         }
         problems

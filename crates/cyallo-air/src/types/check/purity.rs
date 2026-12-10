@@ -201,11 +201,9 @@ impl Checker<'_, '_, '_> {
                 _ => {
                     let name = def.and_then(|d| {
                         crate::resolve::item_name(&self.b.program.file(d.file).hir, d.item)
-                            .map(|(n, _)| self.b.program.name(n))
+                            .map(|(n, _)| n)
                     });
-                    let why = Impurity::CallsProc {
-                        name: name.map(|n| n.to_string()),
-                    };
+                    let why = Impurity::CallsProc { name };
                     self.impure(span, context, why);
                 }
             }
@@ -327,20 +325,12 @@ impl Checker<'_, '_, '_> {
 
     /// Reports, in a pure context, an operator whose `impl` for `ty` is a
     /// `proc` (Q35.4), as `operator_output` found it.
-    pub(super) fn note_operator(&mut self, span: Span, op: &str, ty: TyId) {
+    pub(super) fn note_operator(&mut self, span: Span, op: &'static str, ty: TyId) {
         if let Some(context) = self.pure
             && std::mem::take(&mut self.proc_operator)
         {
             let shown = self.resolve(ty);
-            let shown = self.b.table.display(self.b.program, shown);
-            self.impure(
-                span,
-                context,
-                Impurity::ProcOperator {
-                    op: op.to_owned(),
-                    ty: shown,
-                },
-            );
+            self.impure(span, context, Impurity::ProcOperator { op, ty: shown });
         }
     }
 
@@ -369,7 +359,6 @@ impl Checker<'_, '_, '_> {
                 && self.goes_through_frozen(ty)
             {
                 let shown = self.resolve(ty);
-                let shown = self.b.table.display(self.b.program, shown);
                 self.b.errors.push(AirError::FrozenWrite {
                     file: self.file,
                     span: self.span(place),
@@ -444,7 +433,6 @@ impl Checker<'_, '_, '_> {
                     // giving it data that isn't is impure (Q36.8).
                     if !self.has_marker(t, super::Marker::Plain) && !self.is_maybe_plain(t) {
                         let shown = self.resolve(t);
-                        let shown = self.b.table.display(self.b.program, shown);
                         self.impure(span, context, Impurity::MutToNonPlain { ty: shown });
                     }
                 }
@@ -460,7 +448,7 @@ impl Checker<'_, '_, '_> {
 
     /// The pointer or view in `ty`, followed as a method or field lookup
     /// does up to `until`, that a pure context can't go through.
-    fn impure_path(&mut self, ty: TyId, until: Option<TyId>) -> Option<String> {
+    fn impure_path(&mut self, ty: TyId, until: Option<TyId>) -> Option<TyId> {
         let mut t = self.shallow(ty);
         for _ in 0..crate::types::MAX_NESTING {
             if until == Some(t) {
@@ -474,8 +462,7 @@ impl Checker<'_, '_, '_> {
                 ),
             };
             if bad {
-                let shown = self.resolve(t);
-                return Some(self.b.table.display(self.b.program, shown));
+                return Some(self.resolve(t));
             }
             match self.kind(t) {
                 TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => {

@@ -2,7 +2,11 @@
 
 mod show;
 
-use crate::reasons::{Impurity, NoLiteral, NotCopy, NotDyn};
+use crate::prim::Prim;
+use crate::reasons::{Impurity, NoLiteral, NotCopy, NotDyn, PatternKind};
+use crate::res::DefId;
+use crate::types::TyId;
+use cyallo_lexer::Symbol;
 use std::fmt;
 
 use cyallo_lexer::{SourceError, Span};
@@ -192,6 +196,18 @@ pub enum AirError {
         /// What the parameter takes.
         expected: ArgKind,
     },
+    /// A pattern that can't match the type it is matched against, as a
+    /// tuple pattern against a number (stage 3).
+    PatternMismatch {
+        /// The file.
+        file: FileId,
+        /// The pattern.
+        span: Span,
+        /// The type matched.
+        expected: TyId,
+        /// What the pattern is.
+        found: PatternKind,
+    },
     /// A value whose type isn't the one expected (stage 3).
     TypeMismatch {
         /// The file.
@@ -199,9 +215,9 @@ pub enum AirError {
         /// The value.
         span: Span,
         /// The type expected, as written.
-        expected: String,
+        expected: TyId,
         /// The type found.
-        found: String,
+        found: TyId,
     },
     /// A call with the wrong number of arguments.
     ArgumentCount {
@@ -221,7 +237,7 @@ pub enum AirError {
         /// What was called.
         span: Span,
         /// Its type.
-        ty: String,
+        ty: TyId,
     },
     /// A field that the type doesn't have.
     NoField {
@@ -230,9 +246,9 @@ pub enum AirError {
         /// The access, or the literal's field.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// The field.
-        name: String,
+        name: FieldKey,
     },
     /// A method or associated item the type doesn't have.
     NoMethod {
@@ -241,9 +257,9 @@ pub enum AirError {
         /// The call or path.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// The method.
-        name: String,
+        name: Symbol,
     },
     /// `T::[..]` or `T::{ .. }` on a type without `FromList` or
     /// `FromFields`.
@@ -253,7 +269,7 @@ pub enum AirError {
         /// The initializer.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// True for `::[..]`, false for `::{ .. }`.
         list: bool,
     },
@@ -265,9 +281,9 @@ pub enum AirError {
         /// The `delete`.
         span: Span,
         /// The type `f` is a field of.
-        ty: String,
+        ty: TyId,
         /// The field.
-        name: String,
+        name: Symbol,
     },
     /// A conversion to a view that requires a field the source has not.
     ViewMissingField {
@@ -276,9 +292,9 @@ pub enum AirError {
         /// The value converted.
         span: Span,
         /// The field.
-        field: String,
+        field: Symbol,
         /// The source's type.
-        source: String,
+        source: TyId,
     },
     /// A conversion to a view whose field has another type in the source.
     ViewFieldType {
@@ -287,13 +303,13 @@ pub enum AirError {
         /// The value converted.
         span: Span,
         /// The field.
-        field: String,
+        field: Symbol,
         /// Its type in the view.
-        view: String,
+        view: TyId,
         /// Its type in the source.
-        found: String,
+        found: TyId,
         /// The source's type.
-        source: String,
+        source: TyId,
     },
     /// A conversion to a view that requires a field the source has but
     /// doesn't guarantee.
@@ -303,9 +319,9 @@ pub enum AirError {
         /// The value converted.
         span: Span,
         /// The field.
-        field: String,
+        field: Symbol,
         /// The source's type.
-        source: String,
+        source: TyId,
     },
     /// A conversion to a `dynamic` view of a value that holds a borrowed
     /// lifetime (Q45.6).
@@ -315,7 +331,7 @@ pub enum AirError {
         /// The value converted.
         span: Span,
         /// The source's type.
-        source: String,
+        source: TyId,
     },
     /// A warning: a view's optional field a record can never have.
     ViewFieldNever {
@@ -324,9 +340,9 @@ pub enum AirError {
         /// The value converted.
         span: Span,
         /// The field.
-        field: String,
+        field: Symbol,
         /// The source's type.
-        source: String,
+        source: TyId,
     },
     /// `x.m()` where several traits in scope give `m` (Q35.5).
     AmbiguousMethod {
@@ -335,9 +351,9 @@ pub enum AirError {
         /// The call or path.
         span: Span,
         /// The method.
-        name: String,
+        name: Symbol,
         /// The traits, as text.
-        traits: String,
+        traits: Vec<DefId>,
     },
     /// A field used where it is hidden (Q30.1).
     HiddenField {
@@ -346,9 +362,9 @@ pub enum AirError {
         /// The use.
         span: Span,
         /// The record.
-        ty: String,
+        ty: TyId,
         /// The field.
-        name: String,
+        name: Symbol,
     },
     /// A literal of a type it can't build here: a record (Q30.2, Q30.8),
     /// or a variant that holds none.
@@ -358,7 +374,7 @@ pub enum AirError {
         /// The literal.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// Why.
         why: NoLiteral,
     },
@@ -370,7 +386,7 @@ pub enum AirError {
         /// The pattern.
         span: Span,
         /// The record.
-        ty: String,
+        ty: TyId,
     },
     /// A `match` on another component's enum marked `_` without a
     /// catch-all (Q30.8).
@@ -380,7 +396,7 @@ pub enum AirError {
         /// The `match`.
         span: Span,
         /// The enum.
-        ty: String,
+        ty: TyId,
     },
     /// `delete` through `&` or `frozen gc` (Q36.7).
     DeleteNeedsMut {
@@ -389,7 +405,7 @@ pub enum AirError {
         /// The `delete`.
         span: Span,
         /// What the field is reached through.
-        ty: String,
+        ty: TyId,
     },
     /// Code run while checking built more than the memory limit allows.
     EvalMemory {
@@ -406,9 +422,9 @@ pub enum AirError {
         /// The value converted.
         span: Span,
         /// The hidden field.
-        field: String,
+        field: Symbol,
         /// The named record.
-        ty: String,
+        ty: TyId,
     },
     /// An assignment to something that can't keep the value.
     Unassignable {
@@ -426,7 +442,7 @@ pub enum AirError {
         /// What is written to.
         span: Span,
         /// The frozen pointer's type.
-        ty: String,
+        ty: TyId,
     },
     /// A trait member implemented as a `fn` where the trait says `proc`,
     /// or the other way round.
@@ -436,7 +452,7 @@ pub enum AirError {
         /// The member's name in the `impl`.
         span: Span,
         /// The member.
-        name: String,
+        name: Symbol,
         /// What the trait declares: `fn` or `proc`.
         declared: &'static str,
     },
@@ -448,7 +464,7 @@ pub enum AirError {
         /// The member's name in the `impl`.
         span: Span,
         /// The self type.
-        ty: String,
+        ty: TyId,
         /// True for an operator's method.
         operator: bool,
     },
@@ -477,11 +493,11 @@ pub enum AirError {
         /// The routine's name where it is used.
         span: Span,
         /// The type inferred.
-        ty: String,
+        ty: TyId,
         /// The trait it doesn't implement.
-        bound: String,
+        bound: TyId,
         /// The parameter.
-        param: String,
+        param: Symbol,
     },
     /// A type that isn't `Sized` given for a parameter that needs it: every
     /// generic parameter does unless its bound says `?Sized` (Q41.3).
@@ -491,9 +507,9 @@ pub enum AirError {
         /// Where the type is given.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// The parameter.
-        param: String,
+        param: Symbol,
     },
     /// A reference in a field whose lifetime is elided or `'_`: elision
     /// applies only to signatures (Q33.3).
@@ -538,9 +554,9 @@ pub enum AirError {
         /// The coerced expression.
         span: Span,
         /// The value's type.
-        ty: String,
+        ty: TyId,
         /// The trait.
-        name: String,
+        name: TyId,
     },
     /// A trait a trait object can't stand for.
     DynIncompatible {
@@ -549,7 +565,7 @@ pub enum AirError {
         /// The coerced expression.
         span: Span,
         /// The trait.
-        name: String,
+        name: TyId,
         /// Why not.
         why: NotDyn,
     },
@@ -560,7 +576,7 @@ pub enum AirError {
         /// The coerced expression.
         span: Span,
         /// The value's type.
-        ty: String,
+        ty: TyId,
     },
     /// A method called through a trait object that isn't in its vtable.
     DynMethod {
@@ -569,9 +585,9 @@ pub enum AirError {
         /// The call.
         span: Span,
         /// The method.
-        name: String,
+        name: Symbol,
         /// The trait object.
-        object: String,
+        object: TyId,
     },
     /// `d as? T` on a reference to a trait object, where `T` isn't a
     /// reference to a sized type, or is `&mut` where `d` is `&`.
@@ -581,9 +597,9 @@ pub enum AirError {
         /// The cast.
         span: Span,
         /// The trait object.
-        object: String,
+        object: TyId,
         /// What was asked for.
-        target: String,
+        target: TyId,
     },
     /// `d as? &P` where `P` doesn't implement the trait object's traits.
     DowncastNever {
@@ -592,9 +608,9 @@ pub enum AirError {
         /// The cast.
         span: Span,
         /// The type asked for.
-        ty: String,
+        ty: TyId,
         /// The trait object.
-        object: String,
+        object: TyId,
     },
     /// `d as? &P` where `P` holds a borrow.
     DowncastBorrowed {
@@ -603,9 +619,9 @@ pub enum AirError {
         /// The cast.
         span: Span,
         /// The type asked for.
-        ty: String,
+        ty: TyId,
         /// The trait object.
-        object: String,
+        object: TyId,
     },
     /// A coercion to a trait object where nothing records it, as a field
     /// given by shorthand.
@@ -637,7 +653,7 @@ pub enum AirError {
         /// The trait written.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// Why not.
         why: NotCopy,
     },
@@ -648,7 +664,7 @@ pub enum AirError {
         /// The literal.
         span: Span,
         /// The fields left out, as `` `a`, `b` ``.
-        names: String,
+        names: Vec<Symbol>,
     },
     /// An argument of a `const` parameter that can't be known while
     /// checking.
@@ -668,7 +684,7 @@ pub enum AirError {
         /// The value.
         span: Span,
         /// The routine whose parameter it depends on.
-        routine: String,
+        routine: DefId,
     },
     /// An untyped integer `const` used where its value doesn't fit.
     ConstTooLarge {
@@ -679,7 +695,7 @@ pub enum AirError {
         /// The `const`'s value.
         value: dashu_int::IBig,
         /// The type the use gives it.
-        ty: String,
+        ty: TyId,
     },
     /// An integer literal too large, or negative, for its type.
     LiteralTooLarge {
@@ -688,7 +704,7 @@ pub enum AirError {
         /// The literal.
         span: Span,
         /// Its type.
-        ty: String,
+        ty: Prim,
     },
     /// A `let` whose literal type nothing fixed (Q26.3).
     UnfixedLiteral {
@@ -704,9 +720,9 @@ pub enum AirError {
         /// The operation.
         span: Span,
         /// The operator.
-        op: String,
+        op: &'static str,
         /// The type.
-        ty: String,
+        ty: TyId,
     },
     /// An operation on a value whose type nothing fixed by the end of the
     /// body, as Rust's E0282.
@@ -743,9 +759,9 @@ pub enum AirError {
         /// The path.
         span: Span,
         /// The enum.
-        ty: String,
+        ty: TyId,
         /// The name.
-        name: String,
+        name: Symbol,
     },
     /// `T::NAME` where `T` has no variant, routine or `const` `NAME`.
     NoAssociated {
@@ -754,9 +770,9 @@ pub enum AirError {
         /// The path.
         span: Span,
         /// The type.
-        ty: String,
+        ty: TyId,
         /// The name.
-        name: String,
+        name: Symbol,
     },
     /// A `const` of an `impl`, reached through its type as `P::ZERO`, used
     /// as a value or a pattern, which isn't built yet.
@@ -774,7 +790,7 @@ pub enum AirError {
         /// The expression.
         span: Span,
         /// The value's type.
-        ty: String,
+        ty: TyId,
     },
     /// A variant holding a value, matched by its path alone, as `Some`.
     VariantNeedsPayload {
@@ -792,7 +808,7 @@ pub enum AirError {
         /// The pattern.
         span: Span,
         /// The fields left out, as `` `a`, `b` ``.
-        names: String,
+        names: Vec<Symbol>,
     },
     /// An `as` cast between types it doesn't convert.
     BadCast {
@@ -801,9 +817,9 @@ pub enum AirError {
         /// The cast.
         span: Span,
         /// The value's type.
-        from: String,
+        from: TyId,
         /// The target type.
-        to: String,
+        to: TyId,
     },
     /// A type-building `fn` whose body ends with something that isn't a
     /// type, or with nothing.
@@ -891,7 +907,7 @@ pub enum AirError {
         /// The type-building `fn` or `const` the run made it for.
         span: Span,
         /// The type given.
-        ty: String,
+        ty: TyId,
     },
     /// `_` on a record written inline, which no other component can name
     /// (Q30.8).
@@ -1030,6 +1046,15 @@ pub enum AirError {
 }
 
 /// The loops whose value is always `()`.
+/// A field as an access names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKey {
+    /// A record's, object's or view's field.
+    Name(Symbol),
+    /// A tuple's, as the `1` in `t.1`.
+    Index(u32),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LoopKind {
     /// `while` and `while let`.

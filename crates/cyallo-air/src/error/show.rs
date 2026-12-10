@@ -1,8 +1,21 @@
 //! How each [`AirError`] is located and written.
 
 use super::{AirError, FileId, LoopKind, Span, Unassignable, fmt};
+use crate::program::Program;
+use crate::types::TypeTable;
+use crate::words::{Shown, Words};
 
 impl AirError {
+    /// This error in words, with the `program` that names what it is about
+    /// and the `types` it mentions: what `{}` writes. An error from loading
+    /// the program mentions no type, so any table will do for it.
+    pub fn display<'a>(&'a self, program: &'a Program, types: &'a TypeTable) -> Shown<'a, Self> {
+        Shown {
+            what: self,
+            words: Words { program, types },
+        }
+    }
+
     /// Whether this is a warning: something worth fixing that doesn't stop
     /// the program from running.
     pub fn is_warning(&self) -> bool {
@@ -54,6 +67,7 @@ impl AirError {
             | Self::DeleteFixed { file, span, .. }
             | Self::AmbiguousMethod { file, span, .. }
             | Self::Impure { file, span, .. }
+            | Self::PatternMismatch { file, span, .. }
             | Self::UnsafeCall { file, span }
             | Self::FrozenWrite { file, span, .. }
             | Self::Unassignable { file, span, .. }
@@ -134,71 +148,72 @@ impl AirError {
     }
 }
 
-impl fmt::Display for AirError {
+impl fmt::Display for Shown<'_, AirError> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EntryNotFound { path } => write!(f, "cannot read the entry file `{path}`"),
-            Self::Thread(error) => write!(f, "{error}"),
-            Self::Source { path, error } => write!(f, "`{path}`: {error}"),
-            Self::ModuleNotFound { tried, .. } => write!(
+        let words = self.words;
+        match self.what {
+            AirError::EntryNotFound { path } => write!(f, "cannot read the entry file `{path}`"),
+            AirError::Thread(error) => write!(f, "{error}"),
+            AirError::Source { path, error } => write!(f, "`{path}`: {error}"),
+            AirError::ModuleNotFound { tried, .. } => write!(
                 f,
                 "module file not found: neither `{}` nor `{}` exists",
                 tried[0], tried[1]
             ),
-            Self::ModuleFileConflict { found, .. } => write!(
+            AirError::ModuleFileConflict { found, .. } => write!(
                 f,
                 "module is in two files, `{}` and `{}`; remove one",
                 found[0], found[1]
             ),
-            Self::DuplicateName { .. } => {
+            AirError::DuplicateName { .. } => {
                 f.write_str("this name is already defined in this module or block")
             }
-            Self::DuplicateCapture { .. } => f.write_str("this is already captured"),
-            Self::NotCaptured { .. } => {
+            AirError::DuplicateCapture { .. } => f.write_str("this is already captured"),
+            AirError::NotCaptured { .. } => {
                 f.write_str("this is not in the capture list of the `proc` closure")
             }
-            Self::NoSelf { .. } => {
+            AirError::NoSelf { .. } => {
                 f.write_str("there is no `self` here: this routine has no `self` parameter")
             }
-            Self::DuplicateBinding { .. } => {
+            AirError::DuplicateBinding { .. } => {
                 f.write_str("this name is already bound by this pattern or parameter list")
             }
-            Self::NotInEveryAlternative { .. } => {
+            AirError::NotInEveryAlternative { .. } => {
                 f.write_str("not every alternative of the or-pattern binds this name")
             }
-            Self::BoundDifferently { .. } => f.write_str(
+            AirError::BoundDifferently { .. } => f.write_str(
                 "the alternatives bind this name differently: use the same `ref` and `mut` in each",
             ),
-            Self::ModuleInBlock { .. } => f.write_str("a module can't be declared in a block"),
-            Self::LangOutsideCore { .. } => f.write_str("only `core` can bind lang items"),
-            Self::ReturnOutsideRoutine { .. } => {
+            AirError::ModuleInBlock { .. } => f.write_str("a module can't be declared in a block"),
+            AirError::LangOutsideCore { .. } => f.write_str("only `core` can bind lang items"),
+            AirError::ReturnOutsideRoutine { .. } => {
                 f.write_str("`return` outside a routine or closure")
             }
-            Self::QuestionOutsideRoutine { .. } => f.write_str(
+            AirError::QuestionOutsideRoutine { .. } => f.write_str(
                 "`?` returns on failure, and there is no routine or closure to return from",
             ),
-            Self::Ambiguous { .. } => f.write_str(
+            AirError::Ambiguous { .. } => f.write_str(
                 "this name comes from more than one `*` import; import the one you mean by name",
             ),
-            Self::Unresolved { .. } => f.write_str("cannot find this name"),
-            Self::NativeOutsideBuiltin { .. } => f.write_str(
+            AirError::Unresolved { .. } => f.write_str("cannot find this name"),
+            AirError::NativeOutsideBuiltin { .. } => f.write_str(
                 "only built-in components may declare `#[cyallo::runtime]` routines",
             ),
-            Self::Private { .. } => f.write_str(
+            AirError::Private { .. } => f.write_str(
                 "this item is `priv`: it is visible only in its module and the modules inside it",
             ),
-            Self::InlineFieldVisibility { .. } => f.write_str(
+            AirError::InlineFieldVisibility { .. } => f.write_str(
                 "a record written inline has no routines of its own to build it, so its fields take no `priv`; name the record with a `const` to hide a field",
             ),
-            Self::NotAType { .. } => f.write_str("this names no type"),
-            Self::ShadowedPrimitive { hider, .. } => write!(
+            AirError::NotAType { .. } => f.write_str("this names no type"),
+            AirError::ShadowedPrimitive { hider, .. } => write!(
                 f,
                 "this names a {hider}, not the built-in type: the {hider} of this name hides it, so rename the {hider}"
             ),
-            Self::ArgumentsOnType { .. } => {
+            AirError::ArgumentsOnType { .. } => {
                 f.write_str("this type takes no arguments: only a call of a type-building `fn` does")
             }
-            Self::TypeArgumentCount {
+            AirError::TypeArgumentCount {
                 expected, found, ..
             } => write!(
                 f,
@@ -206,11 +221,19 @@ impl fmt::Display for AirError {
                 if *expected == 1 { "argument" } else { "arguments" },
                 if *found == 1 { "was" } else { "were" }
             ),
-            Self::TypeArgumentKind { expected, .. } => write!(f, "expected {expected} here"),
-            Self::TypeMismatch {
+            AirError::TypeArgumentKind { expected, .. } => write!(f, "expected {expected} here"),
+            AirError::PatternMismatch { expected, found, .. } => {
+                let expected = words.ty(*expected);
+                write!(f, "expected `{expected}`, found `{found}`")
+            }
+            AirError::TypeMismatch {
                 expected, found, ..
-            } => write!(f, "expected `{expected}`, found `{found}`"),
-            Self::ArgumentCount {
+            } => {
+                let expected = words.ty(*expected);
+                let found = words.ty(*found);
+                write!(f, "expected `{expected}`, found `{found}`")
+            }
+            AirError::ArgumentCount {
                 expected, found, ..
             } => write!(
                 f,
@@ -218,217 +241,372 @@ impl fmt::Display for AirError {
                 if *expected == 1 { "argument" } else { "arguments" },
                 if *found == 1 { "was" } else { "were" }
             ),
-            Self::NotCallable { ty, .. } => write!(f, "`{ty}` is not a routine, so it can't be called"),
-            Self::NoField { ty, name, .. } => write!(f, "`{ty}` has no field `{name}`"),
-            Self::NoMethod { ty, name, .. } => write!(f, "`{ty}` has no method `{name}`"),
-            Self::NoInitializer { ty, list: true, .. } => {
+            AirError::NotCallable { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(f, "`{ty}` is not a routine, so it can't be called")
+            }
+            AirError::NoField { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.field(*name);
+                write!(f, "`{ty}` has no field `{name}`")
+            }
+            AirError::NoMethod { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.name(*name);
+                write!(f, "`{ty}` has no method `{name}`")
+            }
+            AirError::NoInitializer { ty, list: true, .. } => {
+                let ty = words.ty(*ty);
+                {
                 write!(f, "`{ty}` has no list initializer: it doesn't implement `FromList`")
             }
-            Self::NoInitializer { ty, list: false, .. } => {
+            }
+            AirError::NoInitializer { ty, list: false, .. } => {
+                let ty = words.ty(*ty);
+                {
                 write!(f, "`{ty}` has no field initializer: it doesn't implement `FromFields`")
             }
-            Self::Impure { context, why, .. } => write!(f, "a `{context}` can't {why}"),
-            Self::HiddenField { ty, name, .. } => {
+            }
+            AirError::Impure { context, why, .. } => {
+                let why = Shown { what: why, words };
+                write!(f, "a `{context}` can't {why}")
+            }
+            AirError::HiddenField { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.name(*name);
+                {
                 write!(f, "`{ty}`'s field `{name}` is hidden here")
             }
-            Self::CantBuild { ty, why, .. } => {
+            }
+            AirError::CantBuild { ty, why, .. } => {
+                let ty = words.ty(*ty);
+                let why = Shown { what: why, words };
+                {
                 write!(f, "a literal can't build `{ty}` here: {why}")
             }
-            Self::PatternNeedsRest { ty, .. } => write!(
+            }
+            AirError::PatternNeedsRest { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`{ty}` has fields this pattern can't name here, so it needs `..`"
-            ),
-            Self::MatchNeedsCatchAll { ty, .. } => write!(
+            )
+            }
+            AirError::MatchNeedsCatchAll { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`{ty}` may gain variants (`_`), so a `match` on it here needs a catch-all arm, `_ => ..`"
-            ),
-            Self::DeleteNeedsMut { ty, .. } => write!(
+            )
+            }
+            AirError::DeleteNeedsMut { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`delete` changes what it deletes from, and `{ty}` gives no mutable access; use `&mut` or a `gc` pointer"
-            ),
-            Self::EvalMemory { .. } => write!(
+            )
+            }
+            AirError::EvalMemory { .. } => write!(
                 f,
                 "evaluating this while checking takes more than {} bytes of memory",
                 crate::types::comptime::EVAL_AREA_BYTES
             ),
-            Self::HiddenConversion { field, ty, .. } => write!(
+            AirError::HiddenConversion { field, ty, .. } => {
+                let field = words.name(*field);
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "an anonymous record becomes a `{ty}` only where every field is visible, and `{field}` is hidden here"
-            ),
-            Self::Unassignable {
+            )
+            }
+            AirError::Unassignable {
                 why: Unassignable::NotAPlace,
                 ..
             } => f.write_str(
                 "this can't be assigned to: only a variable, a field, an element or `pointer.*` can",
             ),
-            Self::Unassignable {
+            AirError::Unassignable {
                 why: Unassignable::Temporary,
                 ..
             } => f.write_str(
                 "this writes into a temporary value, which is then dropped: bind it with `let mut` first",
             ),
-            Self::FrozenWrite { ty, .. } => write!(
+            AirError::FrozenWrite { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "this writes into a `{ty}` object, whose fields never change once it is made"
-            ),
-            Self::MemberKind { name, declared, .. } => write!(
+            )
+            }
+            AirError::MemberKind { name, declared, .. } => {
+                let name = words.name(*name);
+                write!(
                 f,
                 "the trait declares `{name}` a `{declared}`, so its `impl` keeps it one"
-            ),
-            Self::ProcMemberOnPlain {
+            )
+            }
+            AirError::ProcMemberOnPlain {
                 ty, operator: true, ..
-            } => write!(
+            } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`{ty}` is plain data, so its operator methods stay `fn`s; a `proc` operator is for data that isn't plain, such as a `gc string`"
-            ),
-            Self::ProcMemberOnPlain { ty, .. } => write!(
+            )
+            }
+            AirError::ProcMemberOnPlain { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`{ty}` is plain data, so this member stays a `fn`; a `proc` one is for data that isn't plain, such as a sink that writes to the host"
-            ),
-            Self::UnsafeCall { .. } => f.write_str(
+            )
+            }
+            AirError::UnsafeCall { .. } => f.write_str(
                 "this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check"
             ),
-            Self::BoundNotMet {
+            AirError::BoundNotMet {
                 ty, bound, param, ..
-            } => write!(
+            } => {
+                let ty = words.ty(*ty);
+                let bound = words.ty(*bound);
+                let param = words.name(*param);
+                write!(
                 f,
                 "`{ty}` doesn't implement `{bound}`, which `{param}` requires here"
-            ),
-            Self::NotSized { ty, param, .. } => write!(
+            )
+            }
+            AirError::NotSized { ty, param, .. } => {
+                let ty = words.ty(*ty);
+                let param = words.name(*param);
+                write!(
                 f,
                 "`{ty}` has no fixed size, so it can't fill `{param}`, which is `Sized` unless its bound says `?Sized`"
-            ),
-            Self::UnnamedFieldLifetime { .. } => f.write_str(
+            )
+            }
+            AirError::UnnamedFieldLifetime { .. } => f.write_str(
                 "a reference in a field needs a named lifetime: give the type one, as `fn S('a) -> type { record { r: &'a T } }`",
             ),
-            Self::BuildsOtherKind {
+            AirError::BuildsOtherKind {
                 trait_built: true, ..
             } => f.write_str("this `fn` builds a trait, which is a `constraint`: return `constraint`"),
-            Self::BuildsOtherKind { .. } => {
+            AirError::BuildsOtherKind { .. } => {
                 f.write_str("this `fn` builds a type, not a `constraint`: return `type`")
             }
-            Self::MaybeNotSized { .. } => f.write_str(
+            AirError::MaybeNotSized { .. } => f.write_str(
                 "only `?Sized` and `?Plain` can be written: `?Sized` lifts the bound a parameter has without saying so, and `?Plain` lets a `fn` take `&mut` to it"
             ),
-            Self::MarkerImpl { marker, .. } => write!(
+            AirError::MarkerImpl { marker, .. } => write!(
                 f,
                 "`{marker}` is computed from a type's fields: only `core` writes an `impl` of it, and a type gives it up in its header, as `record: !{marker} {{ .. }}`"
             ),
-            Self::BadCopy { ty, why, .. } => write!(f, "`{ty}` can't be `Copy`: {why}"),
-            Self::DynNotImplemented { ty, name, .. } => write!(
+            AirError::BadCopy { ty, why, .. } => {
+                let ty = words.ty(*ty);
+                let why = Shown { what: why, words };
+                write!(f, "`{ty}` can't be `Copy`: {why}")
+            }
+            AirError::DynNotImplemented { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.ty(*name);
+                write!(
                 f,
                 "`{ty}` doesn't implement `{name}`, so it can't be seen as `dyn {name}`"
-            ),
-            Self::DynIncompatible { name, why, .. } => write!(
+            )
+            }
+            AirError::DynIncompatible { name, why, .. } => {
+                let name = words.ty(*name);
+                let why = Shown { what: why, words };
+                write!(
                 f,
                 "`{name}` can't be used as `dyn {name}`: {why}"
-            ),
-            Self::DynUnsized { ty, .. } => write!(
+            )
+            }
+            AirError::DynUnsized { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`{ty}` has no size known while checking, so it can't be seen as a trait object"
-            ),
-            Self::DynMethod { name, object, .. } => write!(
+            )
+            }
+            AirError::DynMethod { name, object, .. } => {
+                let name = words.name(*name);
+                let object = words.ty(*object);
+                write!(
                 f,
                 "`{name}` can't be called through `{object}`: only a method taking `&self` or `&mut self`, with no parameters in brackets and no other `Self`, is in its vtable"
-            ),
-            Self::DowncastTarget { object, target, .. } => write!(
+            )
+            }
+            AirError::DowncastTarget { object, target, .. } => {
+                let object = words.ty(*object);
+                let target = words.ty(*target);
+                write!(
                 f,
                 "a `{object}` is found again as a reference to a sized type, as `as? &T`, and as `&mut` only through `&mut {object}`, not as `{target}`"
-            ),
-            Self::DowncastNever { ty, object, .. } => write!(
+            )
+            }
+            AirError::DowncastNever { ty, object, .. } => {
+                let ty = words.ty(*ty);
+                let object = words.ty(*object);
+                write!(
                 f,
                 "`{ty}` doesn't implement every trait of `{object}`, so a `{object}` is never one"
-            ),
-            Self::DowncastBorrowed { ty, object, .. } => write!(
+            )
+            }
+            AirError::DowncastBorrowed { ty, object, .. } => {
+                let ty = words.ty(*ty);
+                let object = words.ty(*object);
+                write!(
                 f,
                 "`{ty}` holds a reference, so it can't be found again behind a `{object}`, which keeps none of its lifetimes"
-            ),
-            Self::DynCoercionHere { .. } => f.write_str(
+            )
+            }
+            AirError::DynCoercionHere { .. } => f.write_str(
                 "a value can't be seen as a trait object here yet: write it as `name: value`"
             ),
-            Self::CopyHeader { .. } => f.write_str(
+            AirError::CopyHeader { .. } => f.write_str(
                 "a `Copy` impl takes no header: a type is `Copy` wherever each of its fields is, so `impl Copy for Pair {}` covers every `Pair(T)` that can be"
             ),
-            Self::CopyNotItem { .. } => f.write_str(
+            AirError::CopyNotItem { .. } => f.write_str(
                 "`impl Copy` names a type's item, as `impl Copy for Point {}`, or a type-building `fn` alone, as `impl Copy for Pair {}`"
             ),
-            Self::AmbiguousMethod { name, traits, .. } => write!(
+            AirError::AmbiguousMethod { name, traits, .. } => {
+                let name = words.name(*name);
+                let traits = words.items(traits);
+                write!(
                 f,
                 "`{name}` is given by more than one trait in scope, {traits}; name the trait, as in `Trait::{name}(x)`"
-            ),
-            Self::ViewMissingField { field, source, .. } => write!(
+            )
+            }
+            AirError::ViewMissingField { field, source, .. } => {
+                let field = words.name(*field);
+                let source = words.ty(*source);
+                write!(
                 f,
                 "`{source}` has no field `{field}`, which the view requires"
-            ),
-            Self::ViewFieldType {
+            )
+            }
+            AirError::ViewFieldType {
                 field,
                 view,
                 found,
                 source,
                 ..
-            } => write!(
+            } => {
+                let field = words.name(*field);
+                let view = words.ty(*view);
+                let found = words.ty(*found);
+                let source = words.ty(*source);
+                write!(
                 f,
                 "the view's `{field}` is `{view}`, but `{source}`'s is `{found}`"
-            ),
-            Self::ViewFieldMayBeMissing { field, source, .. } => write!(
+            )
+            }
+            AirError::ViewFieldMayBeMissing { field, source, .. } => {
+                let field = words.name(*field);
+                let source = words.ty(*source);
+                write!(
                 f,
                 "field `{field}` may be missing at runtime: `{source}` doesn't guarantee it; mark it optional (`{field}?`) and handle the `Option`, or convert with `as?`"
-            ),
-            Self::ViewOfBorrowed { source, .. } => write!(
+            )
+            }
+            AirError::ViewOfBorrowed { source, .. } => {
+                let source = words.ty(*source);
+                write!(
                 f,
                 "`{source}` holds a reference, so it can't be seen as `dynamic`: a `dynamic` value holds no borrow"
-            ),
-            Self::ViewFieldNever { field, source, .. } => write!(
+            )
+            }
+            AirError::ViewFieldNever { field, source, .. } => {
+                let field = words.name(*field);
+                let source = words.ty(*source);
+                write!(
                 f,
                 "`{source}` never has the view's `{field}?` as written: it is always missing"
-            ),
-            Self::DeleteFixed { ty, name, .. } => write!(
+            )
+            }
+            AirError::DeleteFixed { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.name(*name);
+                write!(
                 f,
                 "`{name}` can't be deleted: `{ty}` guarantees it, so it always exists"
-            ),
-            Self::MissingFields { names, .. } => write!(f, "missing fields: {names}"),
-            Self::ParamInType { routine, .. } => write!(
+            )
+            }
+            AirError::MissingFields { names, .. } => {
+                let names = words.names(names);
+                write!(f, "missing fields: {names}")
+            }
+            AirError::ParamInType { routine, .. } => {
+                let routine = words.item_name(*routine);
+                write!(
                 f,
                 "a type needs this value while checking, but it depends on a parameter of \
                  `{routine}`, which is known only for each call"
-            ),
-            Self::ConstArgumentUnknown { .. } => f.write_str(
+            )
+            }
+            AirError::ConstArgumentUnknown { .. } => f.write_str(
                 "this argument must be known while checking: it can use literals, `const`s, \
                  `const` parameters and what `fn`s compute from them, but no value only a run has",
             ),
-            Self::ConstTooLarge { value, ty, .. } => {
+            AirError::ConstTooLarge { value, ty, .. } => {
+                let ty = words.ty(*ty);
+                {
                 write!(f, "this constant's value, {value}, doesn't fit in `{ty}`")
             }
-            Self::LiteralTooLarge { ty, .. } => write!(f, "this literal doesn't fit in `{ty}`"),
-            Self::UnfixedLiteral { .. } => f.write_str(
+            }
+            AirError::LiteralTooLarge { ty, .. } => {
+                let ty = ty.name();
+                write!(f, "this literal doesn't fit in `{ty}`")
+            }
+            AirError::UnfixedLiteral { .. } => f.write_str(
                 "nothing fixes this number's type; write it, as in `let x: i32 = ..`",
             ),
-            Self::BadOperand { op, ty, .. } => write!(f, "`{op}` doesn't apply to `{ty}`"),
-            Self::BadCast { from, to, .. } => write!(f, "`{from}` can't be cast to `{to}` with `as`"),
-            Self::TypeNeeded { .. } => f.write_str(
+            AirError::BadOperand { op, ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(f, "`{op}` doesn't apply to `{ty}`")
+            }
+            AirError::BadCast { from, to, .. } => {
+                let from = words.ty(*from);
+                let to = words.ty(*to);
+                write!(f, "`{from}` can't be cast to `{to}` with `as`")
+            }
+            AirError::TypeNeeded { .. } => f.write_str(
                 "the type of this must be known here; write it, as in `let x: T = ..`",
             ),
-            Self::NoVariant { ty, name, .. } => write!(f, "`{ty}` has no variant `{name}`"),
-            Self::NoAssociated { ty, name, .. } => {
+            AirError::NoVariant { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.name(*name);
+                write!(f, "`{ty}` has no variant `{name}`")
+            }
+            AirError::NoAssociated { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                let name = words.name(*name);
+                {
                 write!(f, "`{ty}` has no variant, routine or `const` named `{name}`")
             }
-            Self::AssociatedConstValue { .. } => f.write_str(
+            }
+            AirError::AssociatedConstValue { .. } => f.write_str(
                 "a `const` reached through its type can't be used as a value or a pattern yet",
             ),
-            Self::NotSpecializable { ty, .. } => write!(
+            AirError::NotSpecializable { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`{ty}` can't be specialized with `.[..]`: only a generic routine, named by its path, can"
-            ),
-            Self::VariantNeedsPayload { written, .. } => write!(
+            )
+            }
+            AirError::VariantNeedsPayload { written, .. } => write!(
                 f,
                 "this variant holds a value, which the pattern must match: add {written} after its name"
             ),
-            Self::PatternMissingFields { names, .. } => write!(
+            AirError::PatternMissingFields { names, .. } => {
+                let names = words.names(names);
+                write!(
                 f,
                 "this pattern leaves out {names}; list every field, or end it with `..`"
-            ),
-            Self::NotAValue { .. } => f.write_str("this names a module, not a value"),
-            Self::GenericArgumentCount {
+            )
+            }
+            AirError::NotAValue { .. } => f.write_str("this names a module, not a value"),
+            AirError::GenericArgumentCount {
                 expected, found, ..
             } => write!(
                 f,
@@ -436,71 +614,74 @@ impl fmt::Display for AirError {
                 if *expected == 1 { "argument" } else { "arguments" },
                 if *found == 1 { "was" } else { "were" }
             ),
-            Self::TypeFnNotType { .. } => {
+            AirError::TypeFnNotType { .. } => {
                 f.write_str("a type-building `fn` must end with a type")
             }
-            Self::TypeTooDeep { .. } => write!(
+            AirError::TypeTooDeep { .. } => write!(
                 f,
                 "expanding this type nests calls more than {} deep; does a type-building `fn` build an ever larger call of itself?",
                 crate::types::MAX_NESTING
             ),
-            Self::TypeFuel { .. } => {
+            AirError::TypeFuel { .. } => {
                 f.write_str("expanding types ran out of fuel here")
             }
-            Self::EvalPanic { message, .. } => {
+            AirError::EvalPanic { message, .. } => {
                 write!(f, "evaluating this while checking panicked: {message}")
             }
-            Self::EvalFuel { .. } => write!(
+            AirError::EvalFuel { .. } => write!(
                 f,
                 "evaluating this while checking took more than {} calls and loop iterations",
                 crate::types::FUEL
             ),
-            Self::TypeFnNotRun { .. } => f.write_str(
+            AirError::TypeFnNotRun { .. } => f.write_str(
                 "this type-building `fn` can't be run while checking for the arguments a type \
                  gives it",
             ),
-            Self::EvalTooDeep { .. } => write!(
+            AirError::EvalTooDeep { .. } => write!(
                 f,
                 "evaluating this while checking nested calls more than {} deep",
                 crate::types::MAX_CALL_DEPTH
             ),
-            Self::ConstCycle { .. } => f.write_str("this `const`'s value needs itself"),
-            Self::TypeAliasCycle { .. } => {
+            AirError::ConstCycle { .. } => f.write_str("this `const`'s value needs itself"),
+            AirError::TypeAliasCycle { .. } => {
                 f.write_str("this type alias refers to itself")
             }
-            Self::WithoutNamedType { ty, .. } => write!(
+            AirError::WithoutNamedType { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
                 f,
                 "`without` gives up a marker only on a record, object, view or enum written in place, not on `{ty}`: a named type gives it up in its own header"
-            ),
-            Self::UnknownMarker { .. } => f.write_str(
+            )
+            }
+            AirError::UnknownMarker { .. } => f.write_str(
                 "not a computed marker: a type's header can give up `!Plain`, `!Owned`, `!Send` or `!Sync`",
             ),
-            Self::InlineNonExhaustive { .. } => f.write_str(
+            AirError::InlineNonExhaustive { .. } => f.write_str(
                 "no other component can name a record written inline, so it can't be marked `_` to grow later; name the record with a `const`",
             ),
-            Self::InlineImpl { .. } => f.write_str(
+            AirError::InlineImpl { .. } => f.write_str(
                 "a record or enum written here is a type of its own that nothing else can name, so this `impl` could never be used; name the type with a `const` and implement that",
             ),
-            Self::CapitalBinding { .. } => f.write_str(
+            AirError::CapitalBinding { .. } => f.write_str(
                 "no `const` of this name is in scope, so this is a new binding, which matches anything; a binding is named in lower case",
             ),
-            Self::PrivateInPublic { .. } => f.write_str(
+            AirError::PrivateInPublic { .. } => f.write_str(
                 "this item isn't `pub`, but a `pub` item's interface names it: other components can't name it",
             ),
-            Self::NotExported { .. } => f.write_str(
+            AirError::NotExported { .. } => f.write_str(
                 "this item isn't `pub`: it is visible only in its own component",
             ),
-            Self::SuperAtRoot { .. } => f.write_str("`super` in the root module"),
-            Self::UnknownLangItem { .. } => f.write_str("unknown lang item"),
-            Self::DuplicateLangItem { .. } => f.write_str("this lang item is already defined"),
-            Self::MissingLangItem { name } => write!(f, "`core` has no lang item `{name}`"),
-            Self::BreakOutsideLoop { .. } => f.write_str("`break` outside a loop"),
-            Self::ContinueOutsideLoop { .. } => f.write_str("`continue` outside a loop"),
-            Self::UndeclaredLabel { .. } => f.write_str("no enclosing loop or block has this label"),
-            Self::ContinueToBlock { .. } => {
+            AirError::SuperAtRoot { .. } => f.write_str("`super` in the root module"),
+            AirError::UnknownLangItem { .. } => f.write_str("unknown lang item"),
+            AirError::DuplicateLangItem { .. } => f.write_str("this lang item is already defined"),
+            AirError::MissingLangItem { name } => write!(f, "`core` has no lang item `{name}`"),
+            AirError::BreakOutsideLoop { .. } => f.write_str("`break` outside a loop"),
+            AirError::ContinueOutsideLoop { .. } => f.write_str("`continue` outside a loop"),
+            AirError::UndeclaredLabel { .. } => f.write_str("no enclosing loop or block has this label"),
+            AirError::ContinueToBlock { .. } => {
                 f.write_str("`continue` can only go to a loop, and this label is a block's")
             }
-            Self::BreakWithValueInLoop { kind, .. } => write!(
+            AirError::BreakWithValueInLoop { kind, .. } => write!(
                 f,
                 "`break` with a value leaves a `{}` loop, whose value is always `()`",
                 match kind {
@@ -508,14 +689,12 @@ impl fmt::Display for AirError {
                     LoopKind::For => "for",
                 }
             ),
-            Self::UnlabeledJumpInLabeledBlock { .. } => f.write_str(
+            AirError::UnlabeledJumpInLabeledBlock { .. } => f.write_str(
                 "an unlabeled `break` or `continue` inside a labeled block; name the loop with a label",
             ),
-            Self::JumpInWhileCondition { .. } => f.write_str(
+            AirError::JumpInWhileCondition { .. } => f.write_str(
                 "an unlabeled `break` or `continue` in a `while` condition; name the loop with a label",
             ),
         }
     }
 }
-
-impl std::error::Error for AirError {}

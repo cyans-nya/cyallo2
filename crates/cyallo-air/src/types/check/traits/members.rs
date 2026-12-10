@@ -249,9 +249,7 @@ impl Checker<'_, '_, '_> {
         name: Symbol,
         pattern: bool,
     ) {
-        let shown = self.resolve(base);
-        let ty = self.b.table.display(self.b.program, shown);
-        let text = self.b.program.name(name);
+        let ty = self.resolve(base);
         let error = if self.has_const_member(base, name) {
             AirError::AssociatedConstValue {
                 file: self.file,
@@ -262,21 +260,21 @@ impl Checker<'_, '_, '_> {
                 file: self.file,
                 span,
                 ty,
-                name: text,
+                name,
             }
         } else if pattern {
             AirError::NoAssociated {
                 file: self.file,
                 span,
                 ty,
-                name: text,
+                name,
             }
         } else {
             AirError::NoMethod {
                 file: self.file,
                 span,
                 ty,
-                name: text,
+                name,
             }
         };
         self.b.errors.push(error);

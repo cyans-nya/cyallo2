@@ -168,7 +168,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.b.errors.push(AirError::LiteralTooLarge {
                         file: self.file,
                         span,
-                        ty: name.to_string(),
+                        ty: name,
                     });
                 }
             }
@@ -182,7 +182,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     file: self.file,
                     span,
                     value,
-                    ty: name.to_string(),
+                    ty,
                 });
             }
         }

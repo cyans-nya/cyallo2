@@ -9,7 +9,8 @@ use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
 
-use cyallo_air::{AirError, Analysis, FileId, Options, ThreadError};
+use cyallo_air::types::TypeTable;
+use cyallo_air::{AirError, Analysis, FileId, Options, Program, ThreadError};
 use cyallo_eval::analyze;
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Span, lex};
@@ -68,7 +69,7 @@ pub fn check(
     let (program, component) = (&loaded.program, loaded.component);
     let mut found = front_end(&loaded);
     if let Some(analysis) = &analysis {
-        found.extend(air(analysis));
+        found.extend(air(program, analysis));
         // MIR goes on past syntax problems, but not past AIR's.
         match cyallo_mir::build(program, analysis) {
             Ok(built) => found.extend(mir(&built.errors)),
@@ -199,13 +200,22 @@ pub fn front_end(loaded: &Loaded) -> Vec<Found> {
             });
         }
     }
-    found.extend(program.errors.iter().map(air_problem));
+    // An error from loading mentions no type, so an empty table serves.
+    let types = TypeTable::default();
+    found.extend(
+        program
+            .errors
+            .iter()
+            .map(|e| air_problem(e, program, &types)),
+    );
     found
 }
 
 /// What AIR found.
-pub fn air(analysis: &Analysis) -> Vec<Found> {
-    analysis.errors.iter().map(air_problem).collect()
+pub fn air(program: &Program, analysis: &Analysis) -> Vec<Found> {
+    (analysis.errors.iter())
+        .map(|e| air_problem(e, program, &analysis.types))
+        .collect()
 }
 
 /// What MIR's checks found.
@@ -221,10 +231,10 @@ pub fn mir(errors: &[MirError]) -> Vec<Found> {
         .collect()
 }
 
-fn air_problem(error: &AirError) -> Found {
+fn air_problem(error: &AirError, program: &Program, types: &TypeTable) -> Found {
     Found {
         at: error.place(),
-        message: error.to_string(),
+        message: error.display(program, types).to_string(),
         help: None,
         warning: error.is_warning(),
     }

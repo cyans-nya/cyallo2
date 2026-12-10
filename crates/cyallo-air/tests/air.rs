@@ -4,6 +4,7 @@
 use cyallo_air::error::AirError;
 use cyallo_air::lang::ALL;
 use cyallo_air::resolve::item_name;
+use cyallo_air::types::TypeTable;
 use cyallo_air::{
     Analysis, Analyzer, ComponentId, DefId, FileId, Local, MemoryLoader, Options, Program,
     RequireError, Required, Res, load_with_core,
@@ -47,13 +48,15 @@ fn syntax_errors(program: &Program) -> Vec<String> {
 
 /// Each analysis error as `path START..END: message`.
 fn errors(program: &Program, analysis: &Analysis) -> Vec<String> {
-    let mut out: Vec<String> = program.errors.iter().map(ToString::to_string).collect();
-    out.extend(placed(program, &analysis.errors));
+    let mut out: Vec<String> = (program.errors.iter())
+        .map(|e| e.display(program, &analysis.types).to_string())
+        .collect();
+    out.extend(placed(program, &analysis.types, &analysis.errors));
     out
 }
 
 /// Each of `found` as `path `text`: message`, or the message alone.
-fn placed(program: &Program, found: &[AirError]) -> Vec<String> {
+fn placed(program: &Program, types: &TypeTable, found: &[AirError]) -> Vec<String> {
     let mut out = Vec::new();
     for e in found {
         let at = match e.place() {
@@ -68,7 +71,7 @@ fn placed(program: &Program, found: &[AirError]) -> Vec<String> {
             None => String::new(),
         };
         let warning = if e.is_warning() { "warning: " } else { "" };
-        out.push(format!("{at}{warning}{e}"));
+        out.push(format!("{at}{warning}{}", e.display(program, types)));
     }
     out
 }

@@ -64,7 +64,7 @@ fn errors(program: &Program, analysis: &Analysis) -> Vec<String> {
                     &f.source.bytes()[span.start as usize..span.end as usize],
                 )
                 .into_owned();
-                format!("`{text}`: {e}")
+                format!("`{text}`: {}", e.display(program, &analysis.types))
             })
         })
         .collect()

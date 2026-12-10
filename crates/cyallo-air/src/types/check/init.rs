@@ -9,7 +9,7 @@ use cyallo_hir::hir::{ExprKind, FieldInit, ItemKind, List, LiteralRest, ShapeKin
 
 use super::Checker;
 use super::known::Known;
-use crate::error::AirError;
+use crate::error::{AirError, FieldKey};
 use crate::prim::Prim;
 use crate::res::Res;
 use crate::types::{PointerKind, TyArg, TyId, TyKind, Written};
@@ -178,7 +178,7 @@ impl Checker<'_, '_, '_> {
         self.b.errors.push(AirError::NoInitializer {
             file: self.file,
             span: self.span(expr),
-            ty: self.b.table.display(self.b.program, resolved),
+            ty: resolved,
             list,
         });
         None
@@ -243,10 +243,7 @@ impl Checker<'_, '_, '_> {
         }
         let Some((kind, fields, open)) = self.shape_of(ty) else {
             return match self.known(ty) {
-                Known::Is(_) => {
-                    let text = self.b.program.name(name);
-                    self.no_field(expr, ty, &text)
-                }
+                Known::Is(_) => self.no_field(expr, ty, FieldKey::Name(name)),
                 // Deleting needs the type: it says whether the field may go.
                 Known::Unbound(_) => {
                     let span = self.span(expr);
@@ -272,8 +269,7 @@ impl Checker<'_, '_, '_> {
             // added at run time.
             (ShapeKind::Object | ShapeKind::Dynamic, None) if open => false,
             (_, None) => {
-                let text = self.b.program.name(name);
-                return self.no_field(expr, ty, &text);
+                return self.no_field(expr, ty, FieldKey::Name(name));
             }
         };
         let field = match field {
@@ -286,8 +282,8 @@ impl Checker<'_, '_, '_> {
             self.b.errors.push(AirError::DeleteFixed {
                 file: self.file,
                 span: self.span(expr),
-                ty: self.b.table.display(self.b.program, resolved),
-                name: self.b.program.name(name),
+                ty: resolved,
+                name,
             });
         } else if mutable == Some(false) {
             // A record under a view is only known at runtime, where it
@@ -296,7 +292,7 @@ impl Checker<'_, '_, '_> {
             self.b.errors.push(AirError::DeleteNeedsMut {
                 file: self.file,
                 span: self.span(expr),
-                ty: self.b.table.display(self.b.program, resolved),
+                ty: resolved,
             });
         }
         field

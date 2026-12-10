@@ -382,8 +382,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.b.errors.push(AirError::TypeMismatch {
             file: self.file,
             span,
-            expected: self.b.table.display(self.b.program, expected),
-            found: self.b.table.display(self.b.program, found),
+            expected,
+            found,
         });
     }
 
