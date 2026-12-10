@@ -4,8 +4,8 @@ use super::known::Known;
 use super::obligation::Wait;
 use super::{
     AirError, Arc, BinaryOp, Checker, ExprId, ExprKind, ItemKind, LitKind, PathRef, PointerKind,
-    Prim, PrimClass, Region, Res, Span, TyArg, TyId, TyKind, UnaryOp, VarKind, assign_op,
-    assign_op_text, compound_trait_name, is_arithmetic, op_text, operator_trait_name,
+    Prim, Region, Res, Span, TyArg, TyId, TyKind, UnaryOp, VarKind, assign_op, assign_op_text,
+    compound_trait_name, is_arithmetic, op_text, operator_trait_name,
 };
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
@@ -294,9 +294,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
-    /// `value as T`: between numeric types, `bool` and `char` to integers,
-    /// and `u8` to `char`; otherwise only what converts without `as`
-    /// (Q26.3). Anything else is reported.
+    /// `value as T`: from a number, `bool` or `char` to a type that holds
+    /// each of its values (`Prim::widens_to`, Q47); otherwise only what
+    /// converts without `as` (Q26.3). Anything else is reported, a
+    /// narrowing with what to write instead.
     pub(super) fn cast(&mut self, expr: ExprId, from: TyId, to: TyId) {
         let span = self.span(expr);
         let f = match self.known(from) {
@@ -312,23 +313,32 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Known::Unbound(_) | Known::Pending | Known::Reported => return,
         };
         let ok = match (self.kind(f), self.kind(t)) {
-            (TyKind::Prim(a), TyKind::Prim(b)) => {
-                (a.is_number() && b.is_number())
-                    || (matches!(a.class(), PrimClass::Bool | PrimClass::Char) && b.is_int())
-                    || (a == Prim::U8 && b == Prim::Char)
-                    || a == b
+            (TyKind::Prim(a), TyKind::Prim(b)) if a.is_number() && b.is_number() => {
+                if !a.widens_to(b) {
+                    self.b.errors.push(AirError::NarrowingCast {
+                        file: self.file,
+                        span,
+                        from: a,
+                        to: b,
+                    });
+                    return;
+                }
+                true
             }
-            // A literal takes the target type when it can, and a number
-            // literal casts to any numeric type; a string literal is text,
-            // which `as` doesn't convert.
+            (TyKind::Prim(a), TyKind::Prim(b)) => a.widens_to(b),
+            // A literal takes the target type when it can: an integer
+            // literal casts to any number, where its value must fit, and a
+            // float literal to a float; a string literal is text, which
+            // `as` doesn't convert.
             (TyKind::Var(id), target) => {
-                let numeric = matches!(target, TyKind::Prim(p) if p.is_number());
-                self.unify(f, t)
-                    || (numeric
-                        && matches!(
-                            self.var(id).map(|i| self.vars[i].kind),
-                            Some(VarKind::Int | VarKind::Float)
-                        ))
+                let kind = self.var(id).map(|i| self.vars[i].kind);
+                let fits = match target {
+                    TyKind::Prim(p) if p.is_number() => {
+                        kind == Some(VarKind::Int) || (kind == Some(VarKind::Float) && p.is_float())
+                    }
+                    _ => false,
+                };
+                self.unify(f, t) || fits
             }
             _ => {
                 let value = match self.b.program.file(self.file).hir.expr(expr).kind {
@@ -359,6 +369,35 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 from: fr,
                 to: tr,
             });
+        }
+    }
+
+    /// `value as? T`: from a number, `bool` or `char` to a number, `Some`
+    /// where the value is exactly a value of `T` and `None` where it isn't
+    /// (Q47), or a reference to a trait object to what it holds.
+    pub(super) fn checked_cast(&mut self, expr: ExprId, from: TyId, to: TyId) {
+        let (f, t) = (self.resolve(from), self.resolve(to));
+        match (self.kind(f), self.kind(t)) {
+            (TyKind::Prim(a), TyKind::Prim(b)) => {
+                let converts = b.is_number() && (a.is_number() || (a.is_int_like() && b.is_int()));
+                if !converts {
+                    let span = self.span(expr);
+                    self.b.errors.push(AirError::BadCheckedCast {
+                        file: self.file,
+                        span,
+                        from: a,
+                        to: b,
+                    });
+                }
+            }
+            // A literal is a value of `T`, which it must fit.
+            (TyKind::Var(id), TyKind::Prim(b)) if b.is_number() => {
+                let kind = self.var(id).map(|i| self.vars[i].kind);
+                if kind == Some(VarKind::Int) || (kind == Some(VarKind::Float) && b.is_float()) {
+                    self.unify(f, t);
+                }
+            }
+            _ => self.downcast(expr, from, to),
         }
     }
 

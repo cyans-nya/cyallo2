@@ -10,6 +10,28 @@ pub fn From(const T: type) -> constraint {
     }
 }
 
+/// A fixed-width integer type: what `truncate` converts between.
+pub const Integer = trait {};
+
+impl Integer for u8 {}
+impl Integer for u16 {}
+impl Integer for u32 {}
+impl Integer for u64 {}
+impl Integer for usize {}
+impl Integer for i8 {}
+impl Integer for i16 {}
+impl Integer for i32 {}
+impl Integer for i64 {}
+impl Integer for isize {}
+
+/// The low bits of `value`, as many as a `U` holds, read as a `U`: the
+/// conversion `as` doesn't make, since a `U` can't hold every `T` (Q47).
+/// A signed `U` reads its top bit as the sign: `let low: u8 =
+/// truncate(0x1234u16);` is `0x34`.
+#[lang = "truncate"]
+#[cyallo::runtime]
+pub fn truncate[T: Integer, U: Integer](value: T) -> U;
+
 /// Every type converts to itself, so `?` works when the error types
 /// already match.
 impl[T] From(T) for T {

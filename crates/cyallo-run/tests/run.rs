@@ -632,10 +632,10 @@ fn a_const_argument_gives_a_record_its_array_length() {
 fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
     assert_eq!(
         printed(
-            "fn Wide(const N: i8) -> type { record { arr: [N as usize]u8 } }
+            "fn Wide(const N: u8) -> type { record { arr: [N as usize]u8 } }
             fn Twice(const N: usize) -> type { [N * 2]u8 }
             fn Inner(const M: usize) -> type { record { cells: [M + 1]u8 } }
-            fn Outer(const N: i8) -> type { Inner(N as usize) }
+            fn Outer(const N: u8) -> type { Inner(N as usize) }
             fn Run(const N: usize) -> type {
                 let unused = 1;
                 record { cells: [N + 3]u8 }
@@ -655,25 +655,35 @@ fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
     );
 }
 
-/// `as` between integer types keeps the low bits, of a `const` as of a
-/// variable, when the program runs and while checking: the cast reads the
-/// `const` as its own type, not the result's.
+/// `truncate` keeps the low bits and `as?` checks, of a `const` as of a
+/// variable, when the program runs and while checking: each reads the
+/// `const` as its own type, not the result's (Q47).
 #[test]
-fn a_cast_of_a_const_keeps_its_low_bits() {
+fn conversions_of_a_const_read_it_as_its_own_type() {
     assert_eq!(
         printed(
             "const N: usize = 1270;
-            const M = N as u8;
-            fn MyVec(const N: usize) -> type { record { arr: [N as u8 as usize]u8 } }
+            const M: u8 = truncate(N);
+            fn Low(const N: usize) -> type {
+                record { arr: [truncate::[usize, u8](N) as usize]u8 }
+            }
+            fn Fits(const N: usize) -> type {
+                record { arr: [match N as? u8 { Some(b) => b as usize, None => 0 }]u8 }
+            }
             proc main() {
-                let y = N as u8;
+                let y: u8 = truncate(N);
                 debug::print(&y);
                 debug::print(&M);
-                let a: MyVec(1270) = .{ arr: [42; 246] };
+                let a: Low(1270) = .{ arr: [42; 246] };
                 debug::print(&a.arr[245]);
+                let none: Fits(1270) = .{ arr: [] };
+                let seven: Fits(7) = .{ arr: [1; 7] };
+                debug::print(&seven.arr[6]);
+                let id = 5u8;
+                debug::print(&(id as i16));
             }"
         ),
-        "24624642"
+        "2462464215"
     );
 }
 

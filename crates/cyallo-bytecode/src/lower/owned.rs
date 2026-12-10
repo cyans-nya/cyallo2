@@ -94,6 +94,44 @@ fn unsized_held(held: &CTy) -> bool {
     is_run(held) || matches!(held, CTy::Dyn(_))
 }
 
+/// True if `def` is `core::convert::truncate`, which lowering writes, as
+/// it does an owned type's methods, for each pair of integer types.
+pub(super) fn is_truncate(types: Types<'_>, def: DefId) -> bool {
+    types.analysis.lang.decls.get("truncate") == Some(&def)
+}
+
+/// Lowers `instance`, `truncate` for one pair of integer types: the value
+/// cut to the result's width, as `as` once cut it (Q47).
+pub(super) fn lower_truncate(
+    driver: &mut Driver<'_>,
+    instance: &Instance,
+) -> Result<Function, Failure> {
+    let types = driver.types;
+    let span = types
+        .program
+        .file(instance.def.file)
+        .hir
+        .item(instance.def.item)
+        .span;
+    let fail = |what| (span, what);
+    let mut native = Native::new(driver, instance).map_err(fail)?;
+    let scalar = |ty: &CTy| match ty {
+        CTy::Prim(p) => Scalar::of(*p),
+        _ => None,
+    };
+    let not_integer = || fail(Unlowered::Callee(CallKind::NativeMethodShape));
+    let (to, from) = match native.sig.as_slice() {
+        [(to, _), (from, _)] => (scalar(to), scalar(from)),
+        _ => (None, None),
+    };
+    let (Some(to), Some(from)) = (to, from) else {
+        return Err(not_integer());
+    };
+    let value = native.param(0).map_err(fail)?;
+    super::ops::emit_convert(&mut native.asm, 0, value, from, to).ok_or_else(not_integer)?;
+    native.finish(&instance.name).map_err(fail)
+}
+
 /// True if `instance` is a `#[cyallo::runtime]` method of `Vec` or `Box`, or
 /// `Vec`'s `from_list`, which lowering writes itself.
 pub(super) fn is_owned_native(types: Types<'_>, def: DefId, self_ty: Option<&CTy>) -> bool {

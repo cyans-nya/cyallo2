@@ -428,7 +428,8 @@ impl Driver<'_> {
             None if native::is_native(self.types.program, def)
                 && native::builtin_module_path(self.types.program, def.file).is_some()
                 && (!self.index.is_generic(self.types, def)
-                    || owned::is_owned_native(self.types, def, subst.self_ty.as_ref())) =>
+                    || owned::is_owned_native(self.types, def, subst.self_ty.as_ref())
+                    || owned::is_truncate(self.types, def)) =>
             {
                 None
             }
@@ -684,6 +685,9 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Low
                     ) =>
                 {
                     owned::lower_native(&mut driver, &instance)
+                }
+                (None, None) if owned::is_truncate(driver.types, instance.def) => {
+                    owned::lower_truncate(&mut driver, &instance)
                 }
                 (None, None) => stub::lower_stub(&mut driver, &instance),
             };

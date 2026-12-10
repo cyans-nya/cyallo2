@@ -152,8 +152,8 @@ fn a_destructor_uses_what_it_holds() {
 fn two_phase_borrows() {
     // B2.6: an automatic `&mut self` is only reserved while the arguments
     // are read.
-    accepts("proc f(mut v: Vec(i64)) { v.push(v.len() as i64); }");
-    accepts("proc f(v: &mut Vec(i64)) { v.push(v.len() as i64); }");
+    accepts("proc f(mut v: Vec(i64)) { v.push(truncate(v.len())); }");
+    accepts("proc f(v: &mut Vec(i64)) { v.push(truncate(v.len())); }");
     // But a second `&mut` in the arguments still conflicts.
     rejects(
         "proc f(mut v: Vec(i64)) { v.push(v.pop().unwrap_or(0)); }",

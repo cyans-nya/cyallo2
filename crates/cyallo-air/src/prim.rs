@@ -145,6 +145,57 @@ impl Prim {
     pub fn is_text(self) -> bool {
         self.class() == PrimClass::Text
     }
+
+    /// True for `bool` and `char`, which convert to integers.
+    pub fn is_int_like(self) -> bool {
+        matches!(self.class(), PrimClass::Bool | PrimClass::Char)
+    }
+
+    /// The fewest and most bits a number takes on any target: `usize` and
+    /// `isize` are as wide as an address, 32 or 64 bits, and every other
+    /// type is its width everywhere.
+    pub fn bits_anywhere(self) -> (u32, u32) {
+        match self {
+            Self::Usize | Self::Isize => (32, 64),
+            _ => (self.bits(), self.bits()),
+        }
+    }
+
+    /// True if every value of `self` is a value of `to`, exactly and on
+    /// every target: what `as` converts (Q47). `u8` widens to `i16` and
+    /// `u32` to `usize`; `i8` doesn't widen to `u16`, nor `u64` to `usize`,
+    /// nor `i64` to `f64`, which can't hold every `i64`. `bool` widens to
+    /// every integer, `char` to one of at least 32 bits, and `u8` to
+    /// `char`.
+    pub fn widens_to(self, to: Self) -> bool {
+        /// The bits of an `f32`'s and an `f64`'s significand.
+        const SIGNIFICAND: [(Prim, u32); 2] = [(Prim::F32, 24), (Prim::F64, 53)];
+        if self == to {
+            return true;
+        }
+        let (_, most) = self.bits_anywhere();
+        let (fewest, _) = to.bits_anywhere();
+        match (self.class(), to.class()) {
+            (PrimClass::Unsigned, PrimClass::Unsigned) | (PrimClass::Signed, PrimClass::Signed) => {
+                most <= fewest
+            }
+            (PrimClass::Unsigned, PrimClass::Signed) => most < fewest,
+            (PrimClass::Float, PrimClass::Float) => most <= fewest,
+            // Every integer below 2^significand is exact; a signed type's
+            // magnitude takes one bit fewer than its width.
+            (PrimClass::Unsigned | PrimClass::Signed, PrimClass::Float) => {
+                let magnitude = if self.is_signed() { most - 1 } else { most };
+                SIGNIFICAND
+                    .iter()
+                    .any(|&(float, bits)| float == to && magnitude <= bits)
+            }
+            (PrimClass::Bool, PrimClass::Unsigned | PrimClass::Signed) => true,
+            // A `char` is at most U+10FFFF, 21 bits.
+            (PrimClass::Char, PrimClass::Unsigned | PrimClass::Signed) => fewest >= 32,
+            (PrimClass::Unsigned, PrimClass::Char) => self == Self::U8,
+            _ => false,
+        }
+    }
 }
 
 impl fmt::Display for Prim {
@@ -156,6 +207,48 @@ impl fmt::Display for Prim {
 #[cfg(test)]
 mod tests {
     use super::Prim;
+
+    /// Widening keeps every value, on every target.
+    #[test]
+    fn widening_keeps_every_value() {
+        let widens = |from: &str, to: &str| {
+            Prim::from_name(from)
+                .unwrap()
+                .widens_to(Prim::from_name(to).unwrap())
+        };
+        for (from, to) in [
+            ("u8", "u16"),
+            ("u8", "i16"),
+            ("i8", "i64"),
+            ("u32", "usize"),
+            ("usize", "u64"),
+            ("isize", "i64"),
+            ("f32", "f64"),
+            ("i32", "f64"),
+            ("u16", "f32"),
+            ("bool", "u8"),
+            ("char", "u32"),
+            ("u8", "char"),
+        ] {
+            assert!(widens(from, to), "{from} as {to}");
+        }
+        for (from, to) in [
+            ("u16", "u8"),
+            ("i8", "u16"),
+            ("u64", "usize"),
+            ("usize", "u32"),
+            ("usize", "isize"),
+            ("u32", "i32"),
+            ("f64", "f32"),
+            ("f64", "i64"),
+            ("i64", "f64"),
+            ("u32", "f32"),
+            ("char", "u16"),
+            ("u16", "char"),
+        ] {
+            assert!(!widens(from, to), "{from} as {to}");
+        }
+    }
 
     #[test]
     fn the_table_and_the_enum_agree() {

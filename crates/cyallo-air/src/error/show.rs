@@ -110,6 +110,8 @@ impl AirError {
             | Self::UnfixedLiteral { file, span }
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
+            | Self::NarrowingCast { file, span, .. }
+            | Self::BadCheckedCast { file, span, .. }
             | Self::TypeNeeded { file, span }
             | Self::NoVariant { file, span, .. }
             | Self::NoAssociated { file, span, .. }
@@ -568,6 +570,20 @@ impl fmt::Display for Shown<'_, AirError> {
                 let from = words.ty(*from);
                 let to = words.ty(*to);
                 write!(f, "`{from}` can't be cast to `{to}` with `as`")
+            }
+            AirError::NarrowingCast { from, to, .. } => {
+                write!(
+                    f,
+                    "`as` only widens, and not every `{from}` fits in `{to}`: write `as? {to}` \
+                     for an `Option({to})`"
+                )?;
+                if from.is_int() && to.is_int() {
+                    f.write_str(", or `truncate` to keep the low bits")?;
+                }
+                Ok(())
+            }
+            AirError::BadCheckedCast { from, to, .. } => {
+                write!(f, "`{from}` can't be cast to `{to}` with `as?`")
             }
             AirError::TypeNeeded { .. } => f.write_str(
                 "the type of this must be known here; write it, as in `let x: T = ..`",

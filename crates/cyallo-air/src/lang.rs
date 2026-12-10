@@ -38,7 +38,7 @@ pub const ALL: [LangItem; 14] = [
 ];
 
 /// The names `#[lang = ".."]` accepts.
-pub const DECLS: [&str; 57] = [
+pub const DECLS: [&str; 58] = [
     "Int",
     "Vec",
     "Box",
@@ -96,6 +96,7 @@ pub const DECLS: [&str; 57] = [
     "Deref",
     "DerefMut",
     "Step",
+    "truncate",
 ];
 
 /// Where a lang item is: the marked item, and the member inside it if the

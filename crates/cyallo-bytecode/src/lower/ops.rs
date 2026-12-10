@@ -5,7 +5,54 @@ use cyallo_hir::hir::{BinaryOp, LitKind, UnaryOp};
 use cyallo_lexer::number::{IntLiteral, split_suffix};
 
 use super::layout::Scalar;
+use crate::encode::{Arg, Assembler};
 use crate::op::Op;
+
+/// Emits `dst = src` converted from `from` to `to`: an integer cut to
+/// `to`'s width, keeping its low bits, an integer to the nearest float,
+/// a float to the integer toward zero, saturating, or a float widened or
+/// rounded. `None` if one of them isn't a number, `bool` or `char`.
+pub(super) fn emit_convert(
+    asm: &mut Assembler,
+    dst: u32,
+    src: u32,
+    from: Scalar,
+    to: Scalar,
+) -> Option<()> {
+    let mut emit = |op: Op, x: u32, y: u32| asm.emit(op, &[Arg::Reg(x), Arg::Reg(y)]);
+    match (from.float(), to.float()) {
+        (false, false) => match wrap_op(to) {
+            Some(op) => emit(op, dst, src),
+            None if dst != src => emit(Op::MoveReg, dst, src),
+            None => {}
+        },
+        (false, true) => {
+            let op = match (from.signed(), to) {
+                (true, Scalar::F32) => Op::ConvI64F32,
+                (false, Scalar::F32) => Op::ConvU64F32,
+                (true, _) => Op::ConvI64F64,
+                (false, _) => Op::ConvU64F64,
+            };
+            emit(op, dst, src);
+        }
+        (true, true) => match (from, to) {
+            (Scalar::F32, Scalar::F64) => emit(Op::ConvF32F64, dst, src),
+            (Scalar::F64, Scalar::F32) => emit(Op::ConvF64F32, dst, src),
+            _ if dst != src => emit(Op::MoveReg, dst, src),
+            _ => {}
+        },
+        (true, false) => {
+            let op = f64_to_int(to)?;
+            if from == Scalar::F32 {
+                emit(Op::ConvF32F64, dst, src);
+                emit(op, dst, dst);
+            } else {
+                emit(op, dst, src);
+            }
+        }
+    }
+    Some(())
+}
 
 /// The instruction for `left op right` on `scalar`, and whether its
 /// operands swap (`a > b` is `b < a`).

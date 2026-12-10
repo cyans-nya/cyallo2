@@ -821,6 +821,29 @@ pub enum AirError {
         /// The target type.
         to: TyId,
     },
+    /// `as` from a number to one that can't hold each of its values: `as`
+    /// only widens (Q47).
+    NarrowingCast {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The value's type.
+        from: Prim,
+        /// The target type.
+        to: Prim,
+    },
+    /// `as?` between types it doesn't convert.
+    BadCheckedCast {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The value's type.
+        from: Prim,
+        /// The target type.
+        to: Prim,
+    },
     /// A type-building `fn` whose body ends with something that isn't a
     /// type, or with nothing.
     TypeFnNotType {

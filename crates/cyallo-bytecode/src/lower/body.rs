@@ -16,7 +16,7 @@ use super::cty::{CArg, CTy, Subst, Types};
 use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
 use super::layout::{Scalar, Scalars, TAG};
-use super::ops::{binary_op, f64_to_int, literal, to_u32, unary_op, wrap_op};
+use super::ops::{binary_op, emit_convert, literal, to_u32, unary_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::unlowered::{Built, CallKind};
 use super::{Driver, Instance, Unlowered};
@@ -544,40 +544,76 @@ impl BodyLowerer<'_, '_> {
             .unwrap_or_else(|| dest.scalars.clone());
         let a = self.operand(operand, &from_scalars)?;
         let from = a.scalar().ok_or(Unlowered::Cast)?;
-        let (src, dst) = (a.first, dest.first);
-        let emit = |asm: &mut Assembler, op: Op, x: u32, y: u32| {
-            asm.emit(op, &[Arg::Reg(x), Arg::Reg(y)]);
-        };
-        match (from.float(), to.float()) {
-            (false, false) => match wrap_op(to) {
-                Some(op) => emit(&mut self.asm, op, dst, src),
-                None => self.copy(dst, src, 1),
-            },
-            (false, true) => {
-                let op = match (from.signed(), to) {
-                    (true, Scalar::F32) => Op::ConvI64F32,
-                    (false, Scalar::F32) => Op::ConvU64F32,
-                    (true, _) => Op::ConvI64F64,
-                    (false, _) => Op::ConvU64F64,
-                };
-                emit(&mut self.asm, op, dst, src);
-            }
-            (true, true) => match (from, to) {
-                (Scalar::F32, Scalar::F64) => emit(&mut self.asm, Op::ConvF32F64, dst, src),
-                (Scalar::F64, Scalar::F32) => emit(&mut self.asm, Op::ConvF64F32, dst, src),
-                _ => self.copy(dst, src, 1),
-            },
-            (true, false) => {
-                let op = f64_to_int(to).ok_or(Unlowered::Cast)?;
-                if from == Scalar::F32 {
-                    emit(&mut self.asm, Op::ConvF32F64, dst, src);
-                    emit(&mut self.asm, op, dst, dst);
-                } else {
-                    emit(&mut self.asm, op, dst, src);
-                }
-            }
+        emit_convert(&mut self.asm, dest.first, a.first, from, to).ok_or(Unlowered::Cast)
+    }
+
+    /// `v as? T` between numbers (Q47): `v` converted, `Some` where
+    /// converting it back gives `v` again with its sign, and `None` where
+    /// it doesn't, as for `300 as? u8`, `-1 as? u16`, `2.5 as? i32` or a
+    /// NaN. A conversion to or from a 64-bit integer saturates or rounds
+    /// at 2^63 or 2^64, where converting back can give the value again by
+    /// accident, so values from there on are `None` too.
+    pub(super) fn checked_number(
+        &mut self,
+        dest: &Regs,
+        operand: &Operand,
+        from: Scalar,
+        to: Scalar,
+    ) -> Result<(), Unlowered> {
+        let unlowered = || Unlowered::Rvalue(Built::CheckedCast);
+        // `Some` is `Option`'s first variant: the tag is 1 for `None`. The
+        // payload is the word after it.
+        let tag = dest.first;
+        let value = dest.first + 1;
+        let x = self.operand(operand, &[from])?.first;
+        emit_convert(&mut self.asm, value, x, from, to).ok_or_else(unlowered)?;
+        let back = self.scratch(1);
+        emit_convert(&mut self.asm, back, value, to, from).ok_or_else(unlowered)?;
+        self.emit_binary(tag, BinaryOp::Ne, from, back, x)?;
+        let int = |s: Scalar| !s.float();
+        // A sign lost or gained: a negative value to an unsigned type, or
+        // a big unsigned value read as a negative one.
+        if from.signed() && int(to) && !to.signed() {
+            self.or_below_zero(tag, x, from)?;
+        }
+        if int(from) && !from.signed() && to.signed() {
+            self.or_below_zero(tag, value, to)?;
+        }
+        // Where a 64-bit integer's range ends, as a float.
+        let limit = |s: Scalar| if s.signed() { 63 } else { 64 };
+        if from.float() && int(to) && to.bits() == 64 {
+            self.or_at_least_power(tag, x, from, limit(to))?;
+        }
+        if int(from) && from.bits() == 64 && to.float() {
+            self.or_at_least_power(tag, value, to, limit(from))?;
         }
         Ok(())
+    }
+
+    /// `tag |= reg < 0`, `reg` a `scalar`.
+    fn or_below_zero(&mut self, tag: u32, reg: u32, scalar: Scalar) -> Result<(), Unlowered> {
+        let (zero, below) = (self.scratch(1), self.scratch(1));
+        self.asm.load(zero, 0);
+        self.emit_binary(below, BinaryOp::Lt, scalar, reg, zero)?;
+        self.emit_binary(tag, BinaryOp::BitOr, Scalar::U64, tag, below)
+    }
+
+    /// `tag |= reg >= 2^power`, `reg` a float of type `scalar`.
+    fn or_at_least_power(
+        &mut self,
+        tag: u32,
+        reg: u32,
+        scalar: Scalar,
+        power: i32,
+    ) -> Result<(), Unlowered> {
+        let (bound, above) = (self.scratch(1), self.scratch(1));
+        let bits = match scalar {
+            Scalar::F32 => u64::from(2f32.powi(power).to_bits()),
+            _ => 2f64.powi(power).to_bits(),
+        };
+        self.asm.load(bound, bits);
+        self.emit_binary(above, BinaryOp::Ge, scalar, reg, bound)?;
+        self.emit_binary(tag, BinaryOp::BitOr, Scalar::U64, tag, above)
     }
 
     // ---- Branches ----

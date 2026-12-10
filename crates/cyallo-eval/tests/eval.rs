@@ -100,13 +100,13 @@ fn an_array_length_is_evaluated_while_its_body_is_paused() {
     // a record, so only bytecode can give it, in the middle of `f`.
     let source = format!(
         "{POINT} fn f() {{ let a: [N]u8 = [0u8; 8]; }}
-        const N: usize = sum(Point {{ x: 3, y: 4 }}) as usize;"
+        const N: usize = truncate(sum(Point {{ x: 3, y: 4 }}));"
     );
     let found = errors(&source);
     assert_eq!(found.len(), 1, "{found:?}");
     let ok = format!(
         "{POINT} fn f() {{ let a: [N]u8 = [0u8; 7]; }}
-        const N: usize = sum(Point {{ x: 3, y: 4 }}) as usize;"
+        const N: usize = truncate(sum(Point {{ x: 3, y: 4 }}));"
     );
     assert_eq!(errors(&ok), Vec::<String>::new());
 }
@@ -231,7 +231,7 @@ fn values_in_memory_read_back() {
         fn squares(n: usize) -> [4]u16 {{
             let mut out = [0u16; 4];
             let mut i = 0;
-            while i < n {{ out[i] = (i * i) as u16; i += 1; }}
+            while i < n {{ out[i] = truncate(i * i); i += 1; }}
             out
         }}
         const A: [4]u16 = squares(4);

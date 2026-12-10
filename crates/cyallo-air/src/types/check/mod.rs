@@ -40,7 +40,7 @@ use super::{
 use crate::error::AirError;
 use crate::flow::Jumps;
 use crate::lang::{LangItems, LangTarget};
-use crate::prim::{Prim, PrimClass};
+use crate::prim::Prim;
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
 

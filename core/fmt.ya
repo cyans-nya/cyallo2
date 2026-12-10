@@ -6,6 +6,7 @@
 //! plain data, as a buffer, is pure, so a `fn` can format; writing into a
 //! sink that reaches the host makes the call impure, so only a `proc` can.
 
+use crate::convert::truncate;
 use crate::marker::{Plain, Sized};
 
 /// Formatting failed: the writer could take no more.
@@ -56,22 +57,22 @@ fn char_bytes(c: char) -> ([4]u8, usize) {
     // One byte below 0x80; else a lead byte with the length in its high
     // bits, then `10xxxxxx` bytes of six bits each.
     let len: usize = if code < 0x80 {
-        bytes[0] = code as u8;
+        bytes[0] = truncate(code);
         1
     } else if code < 0x800 {
-        bytes[0] = (0xC0 | (code >> 6)) as u8;
-        bytes[1] = (0x80 | (code & 0x3F)) as u8;
+        bytes[0] = truncate(0xC0 | (code >> 6));
+        bytes[1] = truncate(0x80 | (code & 0x3F));
         2
     } else if code < 0x10000 {
-        bytes[0] = (0xE0 | (code >> 12)) as u8;
-        bytes[1] = (0x80 | ((code >> 6) & 0x3F)) as u8;
-        bytes[2] = (0x80 | (code & 0x3F)) as u8;
+        bytes[0] = truncate(0xE0 | (code >> 12));
+        bytes[1] = truncate(0x80 | ((code >> 6) & 0x3F));
+        bytes[2] = truncate(0x80 | (code & 0x3F));
         3
     } else {
-        bytes[0] = (0xF0 | (code >> 18)) as u8;
-        bytes[1] = (0x80 | ((code >> 12) & 0x3F)) as u8;
-        bytes[2] = (0x80 | ((code >> 6) & 0x3F)) as u8;
-        bytes[3] = (0x80 | (code & 0x3F)) as u8;
+        bytes[0] = truncate(0xF0 | (code >> 18));
+        bytes[1] = truncate(0x80 | ((code >> 12) & 0x3F));
+        bytes[2] = truncate(0x80 | ((code >> 6) & 0x3F));
+        bytes[3] = truncate(0x80 | (code & 0x3F));
         4
     };
     (bytes, len)
@@ -85,7 +86,8 @@ fn write_integer[W: Write + ?Plain](out: &mut W, negative: bool, magnitude: u64)
     let mut n = magnitude;
     loop {
         at -= 1;
-        digits[at] = b'0' + (n % 10) as u8;
+        let digit: u8 = truncate(n % 10);
+        digits[at] = b'0' + digit;
         n = n / 10;
         if n == 0 {
             break;
@@ -103,8 +105,14 @@ fn write_integer[W: Write + ?Plain](out: &mut W, negative: bool, magnitude: u64)
 
 /// Writes a signed integer in decimal.
 fn write_signed[W: Write + ?Plain](out: &mut W, n: i64) -> Result {
-    // `-(n + 1) + 1` reaches `i64::MIN`'s magnitude without overflowing.
-    let magnitude = if n < 0 { (-(n + 1)) as u64 + 1 } else { n as u64 };
+    // `-(n + 1) + 1` reaches `i64::MIN`'s magnitude without overflowing;
+    // either way the `i64` cut is not negative, so it keeps its value.
+    let magnitude: u64 = if n < 0 {
+        let below: u64 = truncate(-(n + 1));
+        below + 1
+    } else {
+        truncate(n)
+    };
     write_integer(out, n < 0, magnitude)
 }
 

@@ -296,7 +296,7 @@ fn a_value_written_in_a_type_is_checked_as_its_place_says() {
 #[test]
 fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
     let (program, analysis) = check(
-        "fn Wide(const N: i8) -> type { record { arr: [N as usize]u8 } }
+        "fn Wide(const N: u8) -> type { record { arr: [N as usize]u8 } }
          fn Inner(const M: usize) -> type { record { a: [M + 1]u8 } }
          fn Middle(const N: usize) -> type { Inner(N * 2) }
          fn Twice(const N: usize) -> type { [N * 2]u8 }
@@ -353,19 +353,77 @@ fn a_type_is_its_expression_and_the_arguments_its_body_uses() {
     );
 }
 
-/// A length a cast computes is the cast's value, and a `$` shows the value
-/// it stands for: `1270 as u8` is 246, so 1270 elements don't fit.
+/// `as` only widens (Q47): `N as u8` is reported, with what to write
+/// instead. A length `truncate` computes is its value, and a `$` shows the
+/// value it stands for: 1270 cut to a `u8` is 246, so 1270 elements don't
+/// fit.
 #[test]
-fn a_cast_in_a_length_is_its_value() {
+fn a_length_is_the_value_its_conversion_gives() {
     let (program, analysis) = check(
         "fn MyVec(const N: usize) -> type { record { arr: [N as u8 as usize]u8 } }
+         fn Low(const N: usize) -> type { record { arr: [truncate::[usize, u8](N) as usize]u8 } }
          proc main() {
              const N = 1270;
-             let a: MyVec(N) = N |> .{ arr: [42; $] };
+             let a: Low(N) = N |> .{ arr: [42; $] };
          }",
     );
     assert_eq!(
         errors(&program, &analysis),
-        ["`[42; $]`: expected `[246]u8`, found `[1270]u8`"]
+        [
+            "`N as u8`: `as` only widens, and not every `usize` fits in `u8`: write `as? u8` \
+             for an `Option(u8)`, or `truncate` to keep the low bits",
+            "`[42; $]`: expected `[246]u8`, found `[1270]u8`",
+        ]
+    );
+}
+
+/// `as` converts only to a type that holds every value of the source, on
+/// every target, `usize` as 32 or 64 bits (Q47); a narrowing is reported
+/// with what to write instead. `as?` converts between numbers, and
+/// `truncate` between integers only.
+#[test]
+fn as_only_widens() {
+    let (program, analysis) = check(
+        "proc main() {
+             let a: usize = 3;
+             let ok1 = a as u64;
+             let ok2 = 3u8 as i16;
+             let ok3 = 3i32 as f64;
+             let ok4 = 'a' as u32;
+             let ok5 = true as i8;
+             let ok6 = a as? u8;
+             let ok7 = 2.5 as? i32;
+             let ok8: u8 = truncate(a);
+             let b = a as u8;
+             let c = -1i8 as u16;
+             let d = 3u64 as usize;
+             let e = 3i64 as f64;
+             let f = 1.5 as i32;
+             let g = 2.0f64 as? char;
+             let h: u8 = truncate(2.0f64);
+         }",
+    );
+    let narrowing = |from: &str, to: &str, integers: bool| {
+        let truncate = if integers {
+            ", or `truncate` to keep the low bits"
+        } else {
+            ""
+        };
+        format!(
+            "`as` only widens, and not every `{from}` fits in `{to}`: write `as? {to}` for an \
+             `Option({to})`{truncate}"
+        )
+    };
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`a as u8`: {}", narrowing("usize", "u8", true)),
+            format!("`-1i8 as u16`: {}", narrowing("i8", "u16", true)),
+            format!("`3u64 as usize`: {}", narrowing("u64", "usize", true)),
+            format!("`3i64 as f64`: {}", narrowing("i64", "f64", false)),
+            "`1.5 as i32`: `{float}` can't be cast to `i32` with `as`".to_owned(),
+            "`2.0f64 as? char`: `f64` can't be cast to `char` with `as?`".to_owned(),
+            "`truncate`: `f64` doesn't implement `Integer`, which `T` requires here".to_owned(),
+        ]
     );
 }

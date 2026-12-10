@@ -200,7 +200,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     // `v as? T` gives an `Option(T)`.
                     CastKind::Checked => {
-                        self.downcast(expr, from, target);
+                        self.checked_cast(expr, from, target);
                         self.option_of(target)
                     }
                 }
