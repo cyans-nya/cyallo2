@@ -781,6 +781,7 @@ impl<'a> Builder<'a, '_> {
         Constant::Lit {
             kind,
             text: text.into(),
+            ty: TyId::NONE,
         }
     }
 

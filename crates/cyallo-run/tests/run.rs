@@ -687,6 +687,22 @@ fn conversions_of_a_const_read_it_as_its_own_type() {
     );
 }
 
+/// A literal keeps the type checking gave it, so a generic parameter only
+/// an argument names is filled from a literal argument too.
+#[test]
+fn a_literal_argument_fills_a_generic_parameter() {
+    assert_eq!(
+        printed(
+            "fn size[T](x: T) -> usize { 1 }
+            proc main() {
+                debug::print(&size(2.5));
+                debug::print(&size(7u8));
+            }"
+        ),
+        "11"
+    );
+}
+
 #[test]
 fn a_generic_routine_sees_through_a_call_that_names_a_type() {
     let source = "fn Id(const T: type) -> type { T }

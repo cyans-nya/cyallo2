@@ -199,6 +199,7 @@ impl<'a> Builder<'a, '_> {
             let lit = Constant::Lit {
                 kind: LitKind::Bool(value == "true"),
                 text: value.into(),
+                ty: TyId::NONE,
             };
             self.assign(dest.clone(), Rvalue::Use(Operand::Constant(lit)), span);
             self.goto(join, span);
@@ -362,6 +363,7 @@ impl<'a> Builder<'a, '_> {
         Constant::Lit {
             kind,
             text: text.into(),
+            ty: self.cx.ty(expr),
         }
     }
 
@@ -704,6 +706,7 @@ impl<'a> Builder<'a, '_> {
         let index = Constant::Lit {
             kind: LitKind::Int,
             text: i.to_string().into(),
+            ty: self.cx.types.usize_ty(),
         };
         self.assign(
             Place::local(local),

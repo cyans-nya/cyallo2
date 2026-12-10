@@ -188,7 +188,7 @@ pub(super) fn rvalue_ty(
         },
         Rvalue::Repeat(value, count) => {
             let len = match count {
-                Operand::Constant(Constant::Lit { kind, text }) => {
+                Operand::Constant(Constant::Lit { kind, text, .. }) => {
                     literal(*kind, text, Scalar::U64)?
                 }
                 Operand::Constant(Constant::Param {
@@ -238,17 +238,24 @@ fn constant_ty(types: Types<'_>, constant: &Constant) -> CTy {
         _ => CTy::Unknown,
     };
     match constant {
-        Constant::Lit { kind, text } => match kind {
-            LitKind::Bool(_) => CTy::Prim(Prim::Bool),
-            LitKind::Char => CTy::Prim(Prim::Char),
-            LitKind::Byte => CTy::Prim(Prim::U8),
-            LitKind::Int | LitKind::Float => {
-                let unsigned = text.strip_prefix('-').unwrap_or(text);
-                let (_, suffix) = cyallo_lexer::number::split_suffix(unsigned);
-                Prim::from_name(suffix).map_or(CTy::Unknown, CTy::Prim)
+        Constant::Lit { kind, text, ty } => {
+            // The type checking gave it, if it fixed one, or `f64` for a
+            // float nothing fixed; else what its kind or suffix says.
+            let float = |t| {
+                matches!(
+                    table.kind(t),
+                    cyallo_air::types::TyKind::Literal(cyallo_air::types::LitTy::Float)
+                )
+            };
+            let checked = (*ty != cyallo_air::types::TyId::NONE).then(|| match float(*ty) {
+                true => CTy::Prim(Prim::F64),
+                false => own(Some(*ty)),
+            });
+            match checked {
+                Some(ty) if ty != CTy::Unknown => ty,
+                _ => lit_ty(*kind, text),
             }
-            _ => CTy::Unknown,
-        },
+        }
         Constant::Const(def) => own(table.const_types.get(def).copied()),
         Constant::ConstArg(file, expr) => own(table.expr_type(*file, *expr)),
         Constant::Param {
@@ -265,6 +272,22 @@ fn constant_ty(types: Types<'_>, constant: &Constant) -> CTy {
             }) => own(Some(ty)),
             _ => CTy::Unknown,
         },
+        _ => CTy::Unknown,
+    }
+}
+
+/// The type a literal's kind or suffix gives it: unknown for an integer
+/// or float written without a suffix.
+fn lit_ty(kind: LitKind, text: &str) -> CTy {
+    match kind {
+        LitKind::Bool(_) => CTy::Prim(Prim::Bool),
+        LitKind::Char => CTy::Prim(Prim::Char),
+        LitKind::Byte => CTy::Prim(Prim::U8),
+        LitKind::Int | LitKind::Float => {
+            let unsigned = text.strip_prefix('-').unwrap_or(text);
+            let (_, suffix) = cyallo_lexer::number::split_suffix(unsigned);
+            Prim::from_name(suffix).map_or(CTy::Unknown, CTy::Prim)
+        }
         _ => CTy::Unknown,
     }
 }

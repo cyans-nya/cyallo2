@@ -318,6 +318,10 @@ pub enum Constant {
         kind: LitKind,
         /// The source text, with a leading `-` for a negated pattern.
         text: Box<str>,
+        /// The type checking gave it, as `f64` for `2.0` passed where a
+        /// generic `T` is wanted; [`TyId::NONE`] where none did, so it
+        /// takes the type of where it goes.
+        ty: TyId,
     },
     /// A text literal, its escapes turned into what they mean: a `&utf8`,
     /// or a `&utf16` when `utf16`.

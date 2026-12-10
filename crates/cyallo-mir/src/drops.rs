@@ -308,6 +308,7 @@ fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>
             Rvalue::Use(Operand::Constant(Constant::Lit {
                 kind: LitKind::Bool(value),
                 text: if value { "true" } else { "false" }.into(),
+                ty: TyId::NONE,
             })),
         ),
         span,

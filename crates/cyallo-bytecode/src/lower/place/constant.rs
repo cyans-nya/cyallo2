@@ -27,13 +27,14 @@ impl<'a> BodyLowerer<'_, 'a> {
             Constant::Lit {
                 kind: LitKind::Int,
                 text,
+                ..
             } if dest.scalar() == Some(Scalar::Int) => {
                 let value =
                     crate::lower::int::parse(text).ok_or(Unlowered::Rvalue(Built::Literal))?;
                 self.int_constant(dest.first, &value);
                 Ok(())
             }
-            Constant::Lit { kind, text } => {
+            Constant::Lit { kind, text, .. } => {
                 let Some(scalar) = dest.scalar() else {
                     return Err(Unlowered::Rvalue(Built::CompoundLiteral));
                 };
