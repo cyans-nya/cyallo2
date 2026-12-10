@@ -11,22 +11,16 @@ use std::env;
 
 /// The backends, by the value of the `dispatch` cfg.
 const LOOP: &str = "loop";
-const TAIL: &str = "tail";
 const BECOME: &str = "become";
 
 /// The features that pick a backend, and what each picks.
-const CHOICES: [(&str, &str); 3] = [
+const CHOICES: [(&str, &str); 2] = [
     ("CARGO_FEATURE_DISPATCH_MATCH", LOOP),
-    ("CARGO_FEATURE_DISPATCH_TAIL", TAIL),
     ("CARGO_FEATURE_DISPATCH_BECOME", BECOME),
 ];
 
-/// Cargo's optimization level for a build without optimizations.
-const UNOPTIMIZED: &str = "0";
-
 fn main() {
-    println!("cargo::rustc-check-cfg=cfg(dispatch, values(\"{LOOP}\", \"{TAIL}\", \"{BECOME}\"))");
-    let optimized = env::var("OPT_LEVEL").is_ok_and(|level| level != UNOPTIMIZED);
+    println!("cargo::rustc-check-cfg=cfg(dispatch, values(\"{LOOP}\", \"{BECOME}\"))");
     let picked: Vec<&str> = CHOICES
         .iter()
         .filter(|(feature, _)| env::var_os(feature).is_some())
@@ -35,14 +29,7 @@ fn main() {
     let backend = match picked.as_slice() {
         [] => BECOME,
         [backend] => backend,
-        _ => panic!(
-            "choose one of the features `dispatch-match`, `dispatch-tail` and `dispatch-become`"
-        ),
+        _ => panic!("choose one of the features `dispatch-match` and `dispatch-become`"),
     };
-    assert!(
-        backend != TAIL || optimized,
-        "`dispatch-tail` needs an optimized build: without one, each instruction grows the native \
-         stack; use `dispatch-become` to tail-call in debug builds"
-    );
     println!("cargo::rustc-cfg=dispatch=\"{backend}\"");
 }

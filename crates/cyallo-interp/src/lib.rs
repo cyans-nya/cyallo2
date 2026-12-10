@@ -31,9 +31,8 @@
 //!
 //! **Dispatch** (Q39.6). Each instruction's body is written once
 //! ([`exec`]), generic over the operand width so it is generated per width
-//! (Q39.3), and three backends run it ([`dispatch`]): a `match` loop, and a
-//! table of handlers that tail-call each other, either trusting LLVM or
-//! with `become`. Every build takes the table with `become`, debug builds
+//! (Q39.3), and two backends run it ([`dispatch`]): a `match` loop, and a
+//! table of handlers that tail-call each other with `become`. Every build takes the table with `become`, debug builds
 //! and the playground's WebAssembly included, unless a feature names
 //! another.
 

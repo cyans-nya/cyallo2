@@ -12,10 +12,8 @@ checked = []
 #
 # A `match` loop: portable, for a target without tail calls.
 dispatch-match = []
-# A table of handlers that tail-call each other, trusting LLVM to make each
-# call a jump: optimized builds only.
-dispatch-tail = []
-# The same table, with `become`, which guarantees the jump.
+# A table of handlers that tail-call each other with `become`, which
+# guarantees each call is a jump.
 dispatch-become = []
 
 [dependencies]

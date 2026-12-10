@@ -1,6 +1,6 @@
 //! Dispatch: getting from one instruction to the next (Q39.6).
 //!
-//! Three backends share the handlers of [`crate::exec`]. The build script
+//! Two backends share the handlers of [`crate::exec`]. The build script
 //! names one in the `dispatch` cfg: the one a feature asks for, or else
 //! `become`, in every build.
 //!
@@ -8,19 +8,14 @@
 //!   width.
 //!   It runs on any target, one without tail calls included, but every
 //!   instruction goes through the loop's shared jumps.
-//! - **`dispatch-tail`**: a table of handlers, one function per opcode and
-//!   width, each ending in a call of the next instruction's handler, as
-//!   V8's Ignition does. The hot state travels as the handlers' three
-//!   arguments, so it stays in machine registers, and every handler has
-//!   its own indirect jump, which the branch predictor tells apart. It
-//!   relies on LLVM turning each final call into a jump, which an
-//!   optimized build on x86-64 and ARM64 does but nothing guarantees; a
-//!   build without optimizations would grow the native stack on every
-//!   instruction, so the build script refuses it.
-//! - **`dispatch-become`**: the same table, with `become`, which
-//!   guarantees the jump, in debug builds too, and on WebAssembly with the
-//!   tail-call proposal. It needs nightly Rust, which the project pins.
-//!   The default.
+//! - **`dispatch-become`**: a table of handlers, one function per opcode
+//!   and width, each ending in a `become` of the next instruction's
+//!   handler, as V8's Ignition ends in a tail call. The hot state travels
+//!   as the handlers' three arguments, so it stays in machine registers,
+//!   and every handler has its own indirect jump, which the branch
+//!   predictor tells apart. `become` guarantees the jump, in debug builds
+//!   too, and on WebAssembly with the tail-call proposal. It needs nightly
+//!   Rust, which the project pins. The default.
 //!
 //! The `dispatch` example times them.
 
@@ -60,7 +55,7 @@ mod looped {
     }
 }
 
-/// The handler table, for both tail-call backends.
+/// The handler table, run with `become`.
 #[cfg(not(dispatch = "loop"))]
 mod table {
     use cyallo_bytecode::Op;
@@ -77,24 +72,6 @@ mod table {
     /// How many entries a table has: one per byte value.
     const ENTRIES: usize = 1 << u8::BITS;
 
-    /// `become f(args)`: a guaranteed tail call. Declared apart from the
-    /// other `tail!`, since `become` is rejected wherever the feature is
-    /// off, even in code `cfg` removes.
-    #[cfg(dispatch = "become")]
-    macro_rules! tail {
-        ($handler:ident($($arg:expr),*)) => {
-            become $handler($($arg),*)
-        };
-    }
-
-    /// `return f(args)`, which LLVM makes a jump in an optimized build.
-    #[cfg(dispatch = "tail")]
-    macro_rules! tail {
-        ($handler:ident($($arg:expr),*)) => {
-            return $handler($($arg),*)
-        };
-    }
-
     /// Runs from the instruction at `ip` until the outermost function
     /// returns or a trap.
     pub(crate) fn run(cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> Result<(), Trap> {
@@ -108,7 +85,7 @@ mod table {
         match exec::<W>(opcode(OP), cx, ip, fp) {
             Step::Go(next, frame) => {
                 let handler = NARROW[usize::from(byte(cx, next, 0))];
-                tail!(handler(cx, next.wrapping_add(1), frame))
+                become handler(cx, next.wrapping_add(1), frame)
             }
             Step::Done(result) => result,
         }
@@ -123,7 +100,7 @@ mod table {
             &WIDE_32
         };
         let handler = table[usize::from(byte(cx, ip, 0))];
-        tail!(handler(cx, ip.wrapping_add(1), fp))
+        become handler(cx, ip.wrapping_add(1), fp)
     }
 
     /// A byte no verified code has where an opcode goes.

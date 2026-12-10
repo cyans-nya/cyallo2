@@ -3,7 +3,6 @@
 //!
 //! ```text
 //! cargo run --release -p cyallo-interp --example dispatch --features dispatch-match
-//! cargo run --release -p cyallo-interp --example dispatch --features dispatch-tail
 //! cargo run --release -p cyallo-interp --example dispatch  # dispatch-become, the default
 //! ```
 
