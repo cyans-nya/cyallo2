@@ -404,6 +404,13 @@ impl<'a> Checker<'a> {
 
     // ---- Usefulness ----
 
+    // This allocates a matrix of rows for each column it narrows, and the
+    // lists beside it, as the textbook algorithm does. It runs once for each
+    // `match`, not for each token or node, and the rows differ in each
+    // recursion, so none can be borrowed or reused. The proper fix, if a
+    // `match` with thousands of arms makes it slow, is rows as views into
+    // one arena of patterns.
+
     /// The witnesses of values none of `rows` matches: one pattern per
     /// column for each.
     fn usefulness(&self, rows: Vec<Vec<Pat>>, tys: &[TyId]) -> Vec<Vec<Witness>> {
@@ -665,7 +672,8 @@ fn expand_row(row: Vec<Pat>, out: &mut Vec<Vec<Pat>>) {
     match &row[0] {
         Pat::Or(alts) if out.len() < MAX_ALTERNATIVES => {
             for alt in alts {
-                let mut r = vec![alt.clone()];
+                let mut r = Vec::with_capacity(row.len());
+                r.push(alt.clone());
                 r.extend(row[1..].iter().cloned());
                 expand_row(r, out);
             }

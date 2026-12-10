@@ -28,6 +28,8 @@ impl Builder<'_> {
     pub(super) fn record_values(&mut self) {
         self.check_all_written();
         let usize_ty = self.table.intern(TyKind::Prim(Prim::Usize));
+        // Once per program: the loop below interns types, which the table
+        // can't do while it is iterated.
         let ids: Vec<TyId> = self.table.ids().collect();
         let mut written: Vec<(Written, TyId)> = Vec::new();
         for ty in ids {
@@ -178,7 +180,11 @@ impl Builder<'_> {
         if !self.check_written(Written::Expr(applied.file, applied.expr)) {
             return None;
         }
-        let params = self.table.routines.get(&applied.def)?.params.clone();
+        if !self.table.routines.contains_key(&applied.def) {
+            return None;
+        }
+        // Once for each call of a type-building `fn` that is expanded, and
+        // each then runs the interpreter, so this list is not what costs.
         let mut args = Vec::with_capacity(applied.args.len());
         for (i, arg) in applied.args.iter().enumerate() {
             args.push(match arg {
@@ -190,10 +196,7 @@ impl Builder<'_> {
                     Arg::Type(*t)
                 }
                 TyArg::Value(w) => {
-                    let expected = match params.get(i) {
-                        Some(&ParamSig::Const { ty, .. }) => ty,
-                        _ => self.table.intern(TyKind::Unknown),
-                    };
+                    let expected = self.arg_ty(applied.def, i);
                     match self.arg_value(*w, expected) {
                         ArgValue::Known(value) => Arg::Value(value.value().clone()),
                         ArgValue::Param(def, _) => {

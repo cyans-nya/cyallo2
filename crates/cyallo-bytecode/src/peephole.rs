@@ -378,12 +378,15 @@ impl Assembler {
         let targets = self.jump_targets();
         let n = self.insns.len();
         let mut consts: Vec<(u32, u64)> = Vec::new();
+        // What `known_case` tracks along the moves it would copy, kept for
+        // every site tried.
+        let mut known: Vec<(u32, u64)> = Vec::new();
         for i in 0..n {
             // The path that falls into a jump target.
             if targets[i]
                 && i > 0
                 && !ends_flow(self.insns[i - 1].op)
-                && let Some((copy, to)) = self.known_case(&consts, i, &targets)
+                && let Some((copy, to)) = self.known_case(&consts, &mut known, i, &targets)
             {
                 let mut seq = copy;
                 seq.push(self.branch_to(to, i - 1));
@@ -399,12 +402,12 @@ impl Assembler {
                 && let Some(&Arg::Target(label)) = insn.args.first()
                 && let Some(j) = self.target_of(label)
                 && j != i + 1
-                && let Some((copy, to)) = self.known_case(&consts, j, &targets)
+                && let Some((copy, to)) = self.known_case(&consts, &mut known, j, &targets)
             {
                 let mut seq = copy;
                 seq.push(self.branch_to(to, i));
-                self.insns.splice(i..=i, seq.clone());
                 let by = seq.len() - 1;
+                self.insns.splice(i..=i, seq);
                 self.shift_after(i, by);
                 return true;
             }
@@ -466,14 +469,17 @@ impl Assembler {
     }
 
     /// If the run of moves at `j` ends in a `br.case` on a register whose
-    /// value `consts` gives, the moves and where the case goes.
+    /// value `consts` gives, the moves and where the case goes. `known` is
+    /// a buffer for what the moves leave known, refilled from `consts`.
     fn known_case(
         &self,
         consts: &[(u32, u64)],
+        known: &mut Vec<(u32, u64)>,
         j: usize,
         targets: &[bool],
     ) -> Option<(Vec<crate::encode::Pending>, Label)> {
-        let mut known = consts.to_vec();
+        known.clear();
+        known.extend_from_slice(consts);
         let mut k = j;
         while k < self.insns.len() && k - j <= Self::MAX_COPIED {
             if k > j && targets[k] {
