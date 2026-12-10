@@ -104,8 +104,12 @@ pub(super) fn solve(
     points: &Points,
     facts: &mut TypeFacts<'_>,
     closures: &Closures,
-    errors: &mut Vec<MirError>,
+    errors: &mut impl Extend<MirError>,
 ) -> (Regions, Vec<Need>) {
+    let mut errors = NotesElision {
+        out: errors,
+        seen: false,
+    };
     let mut g = Graph::default();
     let owned = g.universal(Universal::Owned);
     let body_var = g.universal(Universal::Body);
@@ -128,7 +132,7 @@ pub(super) fn solve(
         captures: HashMap::new(),
         slots: HashMap::new(),
     };
-    let signature = builder.signature(errors);
+    let signature = builder.signature(&mut errors);
     builder.shapes(signature);
     builder.constraints(points);
     let liveness = liveness(body, points, builder.facts, &builder.locals);
@@ -228,9 +232,7 @@ pub(super) fn solve(
     .violations();
     // An unnamed result already reported (B4.2) borrows nothing; what
     // that rejects is the same mistake.
-    let named = !errors
-        .iter()
-        .any(|e| matches!(e, MirError::ElisionNeedsName { .. }));
+    let named = !errors.seen;
     errors.extend(found.into_iter().filter(|e| {
         named
             || !matches!(
@@ -242,6 +244,21 @@ pub(super) fn solve(
             )
     }));
     (regions, needs)
+}
+
+/// Passes errors on, and notes whether one said a result needs a name.
+struct NotesElision<'a, E> {
+    out: &'a mut E,
+    seen: bool,
+}
+
+impl<E: Extend<MirError>> Extend<MirError> for NotesElision<'_, E> {
+    fn extend<I: IntoIterator<Item = MirError>>(&mut self, errors: I) {
+        let seen = &mut self.seen;
+        self.out.extend(errors.into_iter().inspect(|e| {
+            *seen |= matches!(e, MirError::ElisionNeedsName { .. });
+        }));
+    }
 }
 
 /// A body's own local: its lifetimes are fresh, those its signature
