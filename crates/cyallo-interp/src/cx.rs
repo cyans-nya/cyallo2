@@ -107,6 +107,9 @@ pub(crate) struct Fuel {
 /// to tier up to.
 pub const BUDGET_FACTOR: i64 = 8;
 
+/// How many times its length the register stack grows each time it fills.
+const STACK_GROWTH: usize = 2;
+
 /// A function's budget when full: its size times [`BUDGET_FACTOR`].
 pub(crate) fn full_budget(f: &Function) -> i64 {
     i64::try_from(f.code.len()).unwrap_or(i64::MAX) * BUDGET_FACTOR
@@ -218,11 +221,13 @@ impl<'m> Cx<'m> {
         Ok(())
     }
 
-    /// Doubles the stack, or more, up to the limit.
+    /// Grows the stack by [`STACK_GROWTH`], or more, up to the limit.
     #[cold]
     #[inline(never)]
     fn grow(&mut self, registers: usize) {
-        let len = registers.max(self.stack.len() * 2).min(self.limit);
+        let len = registers
+            .max(self.stack.len() * STACK_GROWTH)
+            .min(self.limit);
         self.stack.resize(len, 0);
     }
 

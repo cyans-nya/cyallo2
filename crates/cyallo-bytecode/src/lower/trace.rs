@@ -10,8 +10,12 @@
 use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
-use super::layout::{MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
+use super::layout::{FAT_REF, MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
 use crate::module::Trace;
+
+/// The registers a reference to an unsized value takes: its address and
+/// its length.
+const FAT_REF_WORDS: u32 = FAT_REF.len() as u32;
 
 impl Types<'_> {
     /// Adds to `out` where a value of type `ty`, in registers from
@@ -48,7 +52,7 @@ impl Types<'_> {
             }
             _ if is_fat_ref(ty) => {
                 out.extend([Trace::Addr(*at)]);
-                *at += 2;
+                *at += FAT_REF_WORDS;
             }
             // An `rc` value, a `Vec` and a `Box` are on the heap, which never
             // moves.

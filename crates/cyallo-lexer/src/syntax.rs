@@ -232,12 +232,21 @@ const MAX_KEYWORD_LEN: usize = 8;
 /// Slots in the keyword table: a power of two, so a mask finds the slot.
 const KEYWORD_SLOTS: usize = 128;
 
+/// What each byte, and the length, counts for in [`keyword_slot`]. Chosen so
+/// that no two keywords share a slot; the table's test checks it.
+const FIRST_BYTE_WEIGHT: usize = 3;
+const SECOND_BYTE_WEIGHT: usize = 58;
+const LENGTH_WEIGHT: usize = 15;
+
 /// The keyword table's hash (a perfect hash for `KEYWORDS`, Q25.5): the
 /// first two bytes, the last byte and the length, as pierre's lexer does
 /// (`docs/lexer_reference.md`). `bytes` has at least two bytes.
 const fn keyword_slot(bytes: &[u8]) -> usize {
     let len = bytes.len();
-    let hash = bytes[0] as usize * 3 + bytes[1] as usize * 58 + bytes[len - 1] as usize + len * 15;
+    let hash = bytes[0] as usize * FIRST_BYTE_WEIGHT
+        + bytes[1] as usize * SECOND_BYTE_WEIGHT
+        + bytes[len - 1] as usize
+        + len * LENGTH_WEIGHT;
     hash & (KEYWORD_SLOTS - 1)
 }
 

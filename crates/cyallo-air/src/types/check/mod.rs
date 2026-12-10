@@ -934,6 +934,6 @@ fn int_fits(text: &str, negative: bool, ty: Prim) -> bool {
             value < limit
         }
     } else {
-        !negative && (bits == 128 || value < (1u128 << bits))
+        !negative && (bits == u128::BITS || value < (1u128 << bits))
     }
 }
