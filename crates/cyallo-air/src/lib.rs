@@ -44,6 +44,7 @@ pub mod fields;
 pub mod flow;
 pub mod interface;
 pub mod lang;
+pub mod literal;
 pub mod loader;
 pub mod native;
 pub mod options;

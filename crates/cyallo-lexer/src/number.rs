@@ -13,12 +13,14 @@ use crate::simd::ident_run;
 use crate::source::SourceBuffer;
 use crate::syntax::TokenKind;
 
-/// Base of `0x` literals.
-const HEX: u32 = 16;
+/// Base of `0x` literals, and of the digits in `\x` and `\u{..}` escapes.
+pub const HEX_RADIX: u32 = 16;
 /// Base of `0o` literals.
 const OCTAL: u32 = 8;
 /// Base of `0b` literals.
 const BINARY: u32 = 2;
+/// Base of literals with no prefix.
+const DECIMAL: u32 = 10;
 
 /// Length of a `0x`, `0o` or `0b` prefix.
 const PREFIX_LEN: usize = 2;
@@ -27,7 +29,7 @@ const PREFIX_LEN: usize = 2;
 /// select a base too: the prefix is reported, and its digits still scanned.
 fn prefix_base(letter: u8) -> Option<u32> {
     match letter {
-        b'x' | b'X' => Some(HEX),
+        b'x' | b'X' => Some(HEX_RADIX),
         b'o' | b'O' => Some(OCTAL),
         b'b' | b'B' => Some(BINARY),
         _ => None,
@@ -212,7 +214,7 @@ fn scan_based_digits(
         }
         // Hex takes letters too; the other bases take every decimal digit
         // so `0b12` is one bad literal, not two tokens.
-        let in_alphabet = if base == HEX {
+        let in_alphabet = if base == HEX_RADIX {
             byte.is_ascii_hexdigit()
         } else {
             byte.is_ascii_digit()
@@ -220,7 +222,9 @@ fn scan_based_digits(
         if !in_alphabet {
             break;
         }
-        let too_large = char::from(byte).to_digit(HEX).is_none_or(|d| d >= base);
+        let too_large = char::from(byte)
+            .to_digit(HEX_RADIX)
+            .is_none_or(|d| d >= base);
         if too_large && !reported_bad_digit {
             reported_bad_digit = true;
             diagnostics.extend([LexError::InvalidDigit {
@@ -238,4 +242,92 @@ fn scan_based_digits(
         }]);
     }
     at
+}
+
+/// Splits the text of a number literal, with no sign, into what comes
+/// before its suffix and the suffix, as `("1_000", "u8")`. The suffix is
+/// empty if there is none. In a `0x` literal, which takes the letters `a` to
+/// `f` as digits, a suffix starts at the first other character, so `f32` is
+/// never a suffix there; elsewhere it starts at the first `i`, `u` or `f`.
+pub fn split_suffix(text: &str) -> (&str, &str) {
+    let bytes = text.as_bytes();
+    let hex = matches!(bytes, [b'0', b'x' | b'X', ..]);
+    let from = if hex { PREFIX_LEN } else { 0 };
+    let at = bytes[from..]
+        .iter()
+        .position(|&b| {
+            if hex {
+                !(b.is_ascii_hexdigit() || b == b'_')
+            } else {
+                matches!(b, b'i' | b'u' | b'f')
+            }
+        })
+        .map_or(bytes.len(), |at| from + at);
+    text.split_at(at)
+}
+
+/// An integer literal's text taken apart: sign, base, digits and suffix.
+/// Nothing is copied. Whether the digits are valid and fit is asked of
+/// [`IntLiteral::magnitude`] or [`IntLiteral::digit_values`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntLiteral<'a> {
+    /// A `-` came before it.
+    pub negative: bool,
+    /// The base its prefix selects.
+    pub radix: u32,
+    /// What follows the prefix and precedes the suffix: digits and `_`.
+    pub digits: &'a str,
+    /// The text after the digits, as `u8`; empty if there is none.
+    pub suffix: &'a str,
+}
+
+impl<'a> IntLiteral<'a> {
+    /// Takes `text` apart: an optional `-`, then `0x`, `0o` or `0b` if the
+    /// base is not ten, the digits, and the suffix. A pattern's span may
+    /// have a space after its `-`.
+    pub fn new(text: &'a str) -> Self {
+        let (negative, text) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest.trim_start()),
+            None => (false, text),
+        };
+        let (body, suffix) = split_suffix(text);
+        let prefixed = match body.as_bytes() {
+            [b'0', letter, ..] => prefix_base(*letter),
+            _ => None,
+        };
+        let (radix, digits) = match prefixed {
+            Some(radix) => (radix, &body[PREFIX_LEN..]),
+            None => (DECIMAL, body),
+        };
+        Self {
+            negative,
+            radix,
+            digits,
+            suffix,
+        }
+    }
+
+    /// The value of each digit, skipping `_`; `None` for a character that is
+    /// no digit of the base.
+    pub fn digit_values(&self) -> impl Iterator<Item = Option<u32>> + 'a {
+        let radix = self.radix;
+        self.digits
+            .chars()
+            .filter(|&c| c != '_')
+            .map(move |c| c.to_digit(radix))
+    }
+
+    /// The value of the digits, without the sign. `None` if there is no
+    /// digit, a character is no digit of the base, or the value is over
+    /// `u128::MAX`.
+    pub fn magnitude(&self) -> Option<u128> {
+        let radix = u128::from(self.radix);
+        let mut value: u128 = 0;
+        let mut any = false;
+        for digit in self.digit_values() {
+            value = value.checked_mul(radix)?.checked_add(u128::from(digit?))?;
+            any = true;
+        }
+        any.then_some(value)
+    }
 }

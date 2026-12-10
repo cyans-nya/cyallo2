@@ -17,6 +17,7 @@ use cyallo_hir::hir::{
 };
 use cyallo_hir::{ExprId, TypeId};
 use cyallo_lexer::Symbol;
+use cyallo_lexer::number::IntLiteral;
 
 use super::layout::is_run;
 
@@ -337,7 +338,8 @@ impl<'a> Types<'a> {
             let span = self.hir(file).expr(expr).span;
             let bytes = self.program.file(file).source.bytes();
             let text = bytes.get(span.start as usize..span.end as usize)?;
-            return super::ops::int_literal(std::str::from_utf8(text).ok()?)
+            return IntLiteral::new(std::str::from_utf8(text).ok()?)
+                .magnitude()
                 .and_then(|v| u64::try_from(v).ok());
         }
         self.written_value(written, subst)?.number()

@@ -12,6 +12,7 @@
 //! their closing quote and hashes end them.
 
 use crate::error::{EscapeProblem, LexError, Span};
+use crate::number::HEX_RADIX;
 use crate::simd::find_string_special;
 use crate::source::SourceBuffer;
 use crate::syntax::TokenKind;
@@ -28,9 +29,6 @@ const MAX_UNICODE_DIGITS: usize = 6;
 
 /// Length of a backslash plus the escape letter.
 const SIMPLE_ESCAPE_LEN: usize = 2;
-
-/// Radix of hex digits.
-const HEX_RADIX: u32 = 16;
 
 /// Length of the backslash that starts an escape.
 const BACKSLASH_LEN: usize = 1;

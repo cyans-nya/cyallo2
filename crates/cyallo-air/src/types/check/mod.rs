@@ -28,6 +28,7 @@ use cyallo_hir::hir::{
     PatKind, PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
 };
 use cyallo_hir::{ExprId, PatId};
+use cyallo_lexer::number::{IntLiteral, split_suffix};
 use cyallo_lexer::{Span, Symbol};
 use dashu_int::IBig;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -894,23 +895,7 @@ fn literal_text(program: &crate::program::Program, file: FileId, span: Span) -> 
 
 /// The type a numeric literal's suffix names, as `u8` in `42u8`.
 pub(super) fn suffix(text: &str) -> Option<Prim> {
-    // Most literals have no suffix, and every suffix has an `i`, `u` or
-    // `f` in it.
-    if !text.bytes().any(|b| matches!(b, b'i' | b'u' | b'f')) {
-        return None;
-    }
-    let digits = text
-        .trim_start_matches("0x")
-        .trim_start_matches("0o")
-        .trim_start_matches("0b");
-    let hex = text.starts_with("0x");
-    Prim::ALL.iter().copied().find(|p| {
-        p.is_number()
-            && digits.ends_with(p.name())
-            // In hex, `f32` could be digits; Rust allows no float suffix
-            // there, and neither does Cyallo.
-            && !(hex && p.is_float())
-    })
+    crate::literal::number_type(split_suffix(text).1)
 }
 
 /// True if the integer `value` is in the range of `ty`. A non-integer type
@@ -937,20 +922,7 @@ fn int_fits(text: &str, negative: bool, ty: Prim) -> bool {
         return true;
     }
     // A pattern's span may take in its `-`, which `negative` already says.
-    let mut body = text.trim_start_matches('-').trim_start().replace('_', "");
-    if let Some(s) = suffix(&body) {
-        body.truncate(body.len() - s.name().len());
-    }
-    let (radix, digits) = if let Some(d) = body.strip_prefix("0x") {
-        (16, d)
-    } else if let Some(d) = body.strip_prefix("0o") {
-        (8, d)
-    } else if let Some(d) = body.strip_prefix("0b") {
-        (2, d)
-    } else {
-        (10, body.as_str())
-    };
-    let Ok(value) = u128::from_str_radix(digits, radix) else {
+    let Some(value) = IntLiteral::new(text).magnitude() else {
         return false;
     };
     let bits = ty.bits();

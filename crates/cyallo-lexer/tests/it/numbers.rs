@@ -76,3 +76,46 @@ proptest! {
         check_one_number(&text, K::Int);
     }
 }
+
+mod literal_text {
+    use cyallo_lexer::number::{HEX_RADIX, IntLiteral, split_suffix};
+
+    #[test]
+    fn a_suffix_starts_at_the_first_i_u_or_f() {
+        assert_eq!(split_suffix("1_000u8"), ("1_000", "u8"));
+        assert_eq!(split_suffix("42"), ("42", ""));
+        assert_eq!(split_suffix("1.5f32"), ("1.5", "f32"));
+        assert_eq!(split_suffix("0b101isize"), ("0b101", "isize"));
+    }
+
+    #[test]
+    fn in_hex_the_letters_a_to_f_are_digits() {
+        assert_eq!(split_suffix("0x1f32"), ("0x1f32", ""));
+        assert_eq!(split_suffix("0xFF_u8"), ("0xFF_", "u8"));
+        assert_eq!(split_suffix("0xdeadbeefi64"), ("0xdeadbeef", "i64"));
+    }
+
+    #[test]
+    fn a_literal_is_taken_apart_without_copying() {
+        let lit = IntLiteral::new("- 0o17_u8");
+        assert_eq!(
+            (lit.negative, lit.radix, lit.digits, lit.suffix),
+            (true, 8, "17_", "u8")
+        );
+        assert_eq!(lit.magnitude(), Some(15));
+        assert_eq!(IntLiteral::new("0xFFFF_FFFF").radix, HEX_RADIX);
+    }
+
+    #[test]
+    fn the_magnitude_is_none_without_digits_or_with_a_bad_one_or_too_big() {
+        assert_eq!(IntLiteral::new("0x").magnitude(), None);
+        assert_eq!(IntLiteral::new("0b102").magnitude(), None);
+        assert_eq!(IntLiteral::new("1.5").magnitude(), None);
+        let max = u128::MAX.to_string();
+        assert_eq!(IntLiteral::new(&max).magnitude(), Some(u128::MAX));
+        assert_eq!(
+            IntLiteral::new("340282366920938463463374607431768211456").magnitude(),
+            None
+        );
+    }
+}

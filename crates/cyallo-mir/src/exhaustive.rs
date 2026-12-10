@@ -19,6 +19,7 @@ use cyallo_air::res::Res;
 use cyallo_air::types::{TyId, TyKind};
 use cyallo_hir::PatId;
 use cyallo_hir::hir::{LitKind, PatKind, PathRef, RangeKind, SegmentName};
+use cyallo_lexer::number::IntLiteral;
 
 use crate::build::Cx;
 
@@ -696,20 +697,7 @@ fn specialize(rows: &[Vec<Pat>], ctor: &Ctor, arity: usize) -> Vec<Vec<Pat>> {
 
 /// The value of an integer literal, with its prefix, `_`s and suffix.
 fn int_value(text: &str) -> Option<i128> {
-    let text = text.trim_start_matches('-').replace('_', "");
-    let (digits, radix) = if let Some(rest) = text.strip_prefix("0x") {
-        (rest.to_owned(), 16)
-    } else if let Some(rest) = text.strip_prefix("0o") {
-        (rest.to_owned(), 8)
-    } else if let Some(rest) = text.strip_prefix("0b") {
-        (rest.to_owned(), 2)
-    } else {
-        (text, 10)
-    };
-    let end = digits
-        .find(|c: char| !c.is_digit(radix))
-        .unwrap_or(digits.len());
-    i128::from_str_radix(&digits[..end], radix).ok()
+    i128::try_from(IntLiteral::new(text).magnitude()?).ok()
 }
 
 /// The value of the inside of a `char` or byte literal.

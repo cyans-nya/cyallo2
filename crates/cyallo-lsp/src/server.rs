@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use cyallo_air::{Options, ThreadError};
 use cyallo_highlight::highlight;
+use cyallo_lexer::number::HEX_RADIX;
 use cyallo_lexer::{Interner, SourceBuffer, lex};
 use lsp_server::{
     Connection, ErrorCode, ExtractError, Message, Notification, ProtocolError, Request, Response,
@@ -457,9 +458,6 @@ fn path_of(uri: &Uri) -> Option<PathBuf> {
 
 /// The length of a percent escape, `%2F`.
 const ESCAPE_LEN: usize = 3;
-
-/// Percent escapes are hexadecimal.
-const HEX_RADIX: u32 = 16;
 
 /// The `file:` URI of an absolute path, percent-encoded.
 fn uri_of(path: &Path) -> Option<Uri> {

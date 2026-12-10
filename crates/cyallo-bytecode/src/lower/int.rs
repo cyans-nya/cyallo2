@@ -9,14 +9,16 @@
 //! does, giving them up, so an operand MIR copies rather than moves counts
 //! one more owner first.
 
+use cyallo_air::literal;
 use cyallo_hir::hir::{BinaryOp, UnaryOp};
+use cyallo_lexer::number::IntLiteral;
 use cyallo_mir::mir::Operand;
 use dashu_int::IBig;
 
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::layout::Scalar;
-use super::ops::{strip_suffix, wrap_op};
+use super::ops::wrap_op;
 use super::place::Regs;
 use super::unlowered::Built;
 use super::{Helper, IntrinsicStub};
@@ -197,17 +199,7 @@ fn small(value: &IBig) -> Option<u64> {
 
 /// The value of an integer literal of any size, as written: digits in
 /// base 2, 8, 10 or 16, with `_` between them, a `-` before when negated,
-/// and no type after.
+/// and a number type's name after, if any.
 pub(super) fn parse(text: &str) -> Option<IBig> {
-    let (negative, text) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text),
-    };
-    let digits = strip_suffix(text).replace('_', "");
-    let (radix, digits) = [("0x", 16), ("0o", 8), ("0b", 2)]
-        .into_iter()
-        .find_map(|(prefix, radix)| digits.strip_prefix(prefix).map(|d| (radix, d.to_owned())))
-        .unwrap_or((10, digits));
-    let value = IBig::from_str_radix(&digits, radix).ok()?;
-    Some(if negative { -value } else { value })
+    literal::int_value(&IntLiteral::new(text))
 }

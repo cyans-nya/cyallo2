@@ -13,8 +13,7 @@ const RAW: char = 'r';
 /// The mark a raw literal's quotes are wrapped in.
 const HASH: char = '#';
 
-/// Radix of the digits in `\x` and `\u{..}`.
-const HEX_RADIX: u32 = 16;
+use crate::number::HEX_RADIX;
 
 /// The text a text literal, `"a\tb"` or `r#"a"b"#`, stands for.
 pub fn text_value(literal: &str) -> Option<String> {

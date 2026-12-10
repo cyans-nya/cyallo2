@@ -7,11 +7,13 @@
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::{ExprKind, ItemKind, LitKind};
 use cyallo_lexer::Span;
+use cyallo_lexer::number::IntLiteral;
 use dashu_int::IBig;
 
 use super::comptime::{Arg, ArgValue, ConstValue, Outcome, Target, Value};
 use super::{AppliedId, Builder, ParamSig, Slot, TyArg, TyId, TyKind, Written};
 use crate::error::AirError;
+use crate::literal;
 use crate::prim::Prim;
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
@@ -444,21 +446,15 @@ impl Builder<'_> {
     fn int_literal(&self, file: FileId, span: Span) -> Option<Value> {
         let bytes = self.program.file(file).source.bytes();
         let text = std::str::from_utf8(bytes.get(span.start as usize..span.end as usize)?).ok()?;
-        let text = text.replace('_', "");
-        let ty = super::check::suffix(&text);
-        let mut body = text.as_str();
-        if let Some(s) = ty {
-            body = &body[..body.len() - s.name().len()];
-        }
-        let (radix, digits) = [("0x", 16), ("0o", 8), ("0b", 2)]
-            .into_iter()
-            .find_map(|(prefix, radix)| body.strip_prefix(prefix).map(|d| (radix, d)))
-            .unwrap_or((10, body));
-        let value = IBig::from_str_radix(digits, radix).ok()?;
+        let literal = IntLiteral::new(text);
+        let ty = literal::number_type(literal.suffix);
         if ty.is_some_and(Prim::is_float) {
             return None;
         }
-        Some(Value::Int { value, ty })
+        Some(Value::Int {
+            value: literal::int_value(&literal)?,
+            ty,
+        })
     }
 
     /// The item that `span` in `file` is written in: the innermost one
