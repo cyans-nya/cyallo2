@@ -352,3 +352,20 @@ fn a_type_is_its_expression_and_the_arguments_its_body_uses() {
         ]
     );
 }
+
+/// A length a cast computes is the cast's value, and a `$` shows the value
+/// it stands for: `1270 as u8` is 246, so 1270 elements don't fit.
+#[test]
+fn a_cast_in_a_length_is_its_value() {
+    let (program, analysis) = check(
+        "fn MyVec(const N: usize) -> type { record { arr: [N as u8 as usize]u8 } }
+         proc main() {
+             const N = 1270;
+             let a: MyVec(N) = N |> .{ arr: [42; $] };
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        ["`[42; $]`: expected `[246]u8`, found `[1270]u8`"]
+    );
+}

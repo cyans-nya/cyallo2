@@ -655,6 +655,28 @@ fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
     );
 }
 
+/// `as` between integer types keeps the low bits, of a `const` as of a
+/// variable, when the program runs and while checking: the cast reads the
+/// `const` as its own type, not the result's.
+#[test]
+fn a_cast_of_a_const_keeps_its_low_bits() {
+    assert_eq!(
+        printed(
+            "const N: usize = 1270;
+            const M = N as u8;
+            fn MyVec(const N: usize) -> type { record { arr: [N as u8 as usize]u8 } }
+            proc main() {
+                let y = N as u8;
+                debug::print(&y);
+                debug::print(&M);
+                let a: MyVec(1270) = .{ arr: [42; 246] };
+                debug::print(&a.arr[245]);
+            }"
+        ),
+        "24624642"
+    );
+}
+
 #[test]
 fn a_generic_routine_sees_through_a_call_that_names_a_type() {
     let source = "fn Id(const T: type) -> type { T }

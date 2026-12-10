@@ -123,11 +123,7 @@ impl Builder<'_> {
         }
         if let Written::Applied(id) = written {
             let value = self.applied_value(id);
-            self.written_values.insert(written, value.clone());
-            // Recorded now, so a type shown in a message shows it.
-            if let Some(value) = &value {
-                self.record_value(written, ConstValue::new(value.clone()));
-            }
+            self.remember(written, value.as_ref());
             return value;
         }
         let reported = self.errors.len();
@@ -149,7 +145,7 @@ impl Builder<'_> {
             },
             Written::Applied(_) => None,
         };
-        self.written_values.insert(written, value.clone());
+        self.remember(written, value.as_ref());
         // Unknown with nothing said why: reported at the end, so no value
         // argument is ever left unknown in silence. Without an evaluator
         // only literals are known, which is no problem to report.
@@ -279,6 +275,15 @@ impl Builder<'_> {
             return true;
         };
         self.check_anon(written, owner, expected)
+    }
+
+    /// Keeps what `written` evaluated to, and records a value in the table
+    /// now, so a type a message shows while checking goes on shows it.
+    fn remember(&mut self, written: Written, value: Option<&Value>) {
+        self.written_values.insert(written, value.cloned());
+        if let Some(value) = value {
+            self.record_value(written, ConstValue::new(value.clone()));
+        }
     }
 
     /// Records in the table that `written` is `value`, for later stages.

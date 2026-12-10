@@ -7,6 +7,7 @@ use super::{
     StatementKind, Subst, TerminatorKind, Types, Unlowered, const_positions, literal, param_ty,
     signature_params,
 };
+use cyallo_hir::hir::LitKind;
 use std::sync::Arc;
 
 /// How many times the types of untyped locals are worked out again from
@@ -219,7 +220,52 @@ pub(in crate::lower) fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Oper
             inner: Arc::new(CTy::Prim(if *utf16 { Prim::Utf16 } else { Prim::Utf8 })),
             sized: false,
         },
-        Operand::Constant(_) => CTy::Unknown,
+        Operand::Constant(constant) => constant_ty(types, constant),
+    }
+}
+
+/// The type a constant has of its own: a literal's with a suffix, a
+/// `bool`'s, `char`'s or byte's, a `const` item's, argument's or
+/// parameter's. Unknown for one that takes the type of where it goes, as
+/// an integer literal or an untyped `const` does. A call's generic
+/// parameters and a cast's source are found from it, as from a place's.
+fn constant_ty(types: Types<'_>, constant: &Constant) -> CTy {
+    let table = types.analysis.types;
+    let own = |ty: Option<cyallo_air::types::TyId>| match ty {
+        Some(t) if !matches!(table.kind(t), cyallo_air::types::TyKind::Literal(_)) => {
+            types.concrete(t, &Subst::default())
+        }
+        _ => CTy::Unknown,
+    };
+    match constant {
+        Constant::Lit { kind, text } => match kind {
+            LitKind::Bool(_) => CTy::Prim(Prim::Bool),
+            LitKind::Char => CTy::Prim(Prim::Char),
+            LitKind::Byte => CTy::Prim(Prim::U8),
+            LitKind::Int | LitKind::Float => {
+                let unsigned = text.strip_prefix('-').unwrap_or(text);
+                let (_, suffix) = cyallo_lexer::number::split_suffix(unsigned);
+                Prim::from_name(suffix).map_or(CTy::Unknown, CTy::Prim)
+            }
+            _ => CTy::Unknown,
+        },
+        Constant::Const(def) => own(table.const_types.get(def).copied()),
+        Constant::ConstArg(file, expr) => own(table.expr_type(*file, *expr)),
+        Constant::Param {
+            def,
+            index,
+            generic: false,
+        } => match table
+            .routines
+            .get(def)
+            .and_then(|sig| sig.params.get(*index as usize))
+        {
+            Some(&cyallo_air::types::ParamSig::Const {
+                ty, is_type: false, ..
+            }) => own(Some(ty)),
+            _ => CTy::Unknown,
+        },
+        _ => CTy::Unknown,
     }
 }
 

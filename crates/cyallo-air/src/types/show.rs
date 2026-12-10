@@ -290,6 +290,16 @@ impl Show<'_> {
 
     fn written(&self, out: &mut String, written: Written) {
         let (file, span) = match written {
+            // A `$` names no value, so the value it stands for is shown.
+            Written::Expr(file, expr)
+                if matches!(
+                    self.program.file(file).hir.expr(expr).kind,
+                    cyallo_hir::hir::ExprKind::Generated(_)
+                ) && self.table.counts.contains_key(&written) =>
+            {
+                out.push_str(&self.table.counts[&written].to_string());
+                return;
+            }
             Written::Expr(file, expr) => (file, self.program.file(file).hir.expr(expr).span),
             Written::Path(file, ty) => (file, self.program.file(file).hir.ty(ty).span),
             Written::Count(n) => {
