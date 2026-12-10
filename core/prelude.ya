@@ -10,4 +10,4 @@ pub use crate::result::Result::{Ok, Err};
 pub use crate::cmp::{PartialEq, Eq, PartialOrd, Ord};
 pub use crate::iter::{Iterator, IntoIterator};
 pub use crate::marker::{Plain, Owned, Send, Sync, Copy, Sized};
-pub use crate::convert::truncate;
+pub use crate::convert::{From, Into, TryFrom, TryInto, TruncateFrom, TruncateInto};

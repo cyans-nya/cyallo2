@@ -8,6 +8,76 @@ use super::layout::Scalar;
 use crate::encode::{Arg, Assembler};
 use crate::op::Op;
 
+/// Emits `dst = a op b` on `scalar`; `None` if no instruction does it.
+fn emit_op(
+    asm: &mut Assembler,
+    dst: u32,
+    op: BinaryOp,
+    scalar: Scalar,
+    a: u32,
+    b: u32,
+) -> Option<()> {
+    let (op, swap) = binary_op(op, scalar)?;
+    let (x, y) = if swap { (b, a) } else { (a, b) };
+    asm.emit(op, &[Arg::Reg(dst), Arg::Reg(x), Arg::Reg(y)]);
+    Some(())
+}
+
+/// Emits `x`, a `from`, converted to `to` into `value`, and into `tag` 0
+/// where the result equals `x` exactly and 1 where it doesn't (Q47): it
+/// converts back and compares, and checks the sign, so 300 to a `u8`, -1
+/// to a `u16`, 2.5 or a NaN to an `i32` are 1. A conversion to or from a
+/// 64-bit integer saturates or rounds at 2^63 or 2^64, where converting
+/// back can give the value again by accident, so values from there on are
+/// 1 too. `temp` gives a free register. `None` if one of the types isn't
+/// a number, `bool` or `char`.
+pub(super) fn emit_exact(
+    asm: &mut Assembler,
+    (tag, value): (u32, u32),
+    x: u32,
+    (from, to): (Scalar, Scalar),
+    temp: &mut impl FnMut() -> u32,
+) -> Option<()> {
+    emit_convert(asm, value, x, from, to)?;
+    let back = temp();
+    emit_convert(asm, back, value, to, from)?;
+    emit_op(asm, tag, BinaryOp::Ne, from, back, x)?;
+    let int = |s: Scalar| !s.float();
+    // `tag |= reg < 0`, `reg` a `scalar`: a sign lost or gained.
+    let mut below_zero = |asm: &mut Assembler, reg: u32, scalar: Scalar| {
+        let (zero, below) = (temp(), temp());
+        asm.load(zero, 0);
+        emit_op(asm, below, BinaryOp::Lt, scalar, reg, zero)?;
+        emit_op(asm, tag, BinaryOp::BitOr, Scalar::U64, tag, below)
+    };
+    if from.signed() && int(to) && !to.signed() {
+        below_zero(asm, x, from)?;
+    }
+    if int(from) && !from.signed() && to.signed() {
+        below_zero(asm, value, to)?;
+    }
+    // `tag |= reg >= 2^power`, `reg` a float of type `scalar`: where a
+    // 64-bit integer's range ends.
+    let mut at_least_power = |asm: &mut Assembler, reg: u32, scalar: Scalar, power: i32| {
+        let (bound, above) = (temp(), temp());
+        let bits = match scalar {
+            Scalar::F32 => u64::from(2f32.powi(power).to_bits()),
+            _ => 2f64.powi(power).to_bits(),
+        };
+        asm.load(bound, bits);
+        emit_op(asm, above, BinaryOp::Ge, scalar, reg, bound)?;
+        emit_op(asm, tag, BinaryOp::BitOr, Scalar::U64, tag, above)
+    };
+    let limit = |s: Scalar| if s.signed() { 63 } else { 64 };
+    if from.float() && int(to) && to.bits() == 64 {
+        at_least_power(asm, x, from, limit(to))?;
+    }
+    if int(from) && from.bits() == 64 && to.float() {
+        at_least_power(asm, value, to, limit(from))?;
+    }
+    Some(())
+}
+
 /// Emits `dst = src` converted from `from` to `to`: an integer cut to
 /// `to`'s width, keeping its low bits, an integer to the nearest float,
 /// a float to the integer toward zero, saturating, or a float widened or

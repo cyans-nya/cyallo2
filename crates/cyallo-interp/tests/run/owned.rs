@@ -30,11 +30,11 @@ fn a_vec_grows_and_gives_its_items_back() {
             let mut v: Vec(i64) = Vec::new();
             let mut i = 0i64;
             while i < 100i64 { v.push(i); i += 1i64; }
-            let mut total: i64 = truncate(v.len());
+            let mut total: i64 = v.len().truncate_into();
             match v.get(42usize) { Option::Some(x) => total += x.* * 1000i64, Option::None => {} }
             match v.get(100usize) { Option::Some(_) => total = -1i64, Option::None => {} }
             match v.pop() { Option::Some(x) => total += x * 1000000i64, Option::None => {} }
-            total + truncate(v.len()) * 1000000000i64
+            total + v.len().truncate_into() * 1000000000i64
         }";
     gives(source, "main", 100 + 42_000 + 99_000_000 + 99_000_000_000);
 }
@@ -95,7 +95,7 @@ fn dropping_a_vec_drops_its_items() {
                 outer.push(inner);
                 i += 1i64;
             }
-            truncate(outer.len())
+            outer.len().truncate_into()
         }";
     gives(source, "main", 3);
 }
@@ -119,7 +119,7 @@ fn zero_sized_items_are_counted_not_stored() {
             let mut v: Vec(()) = Vec::new();
             v.push(());
             v.push(());
-            truncate(v.len())
+            v.len().truncate_into()
         }";
     gives(source, "main", 2);
 }
@@ -141,7 +141,7 @@ fn a_vec_of_rc_values_releases_each() {
             let mut v: Vec(rc P) = Vec::new();
             v.push(shared);
             v.push(rc P { x: 6i64 });
-            truncate(v.len())
+            v.len().truncate_into()
         }";
     gives(source, "main", 2);
 }

@@ -372,30 +372,37 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
-    /// `value as? T`: from a number, `bool` or `char` to a number, `Some`
-    /// where the value is exactly a value of `T` and `None` where it isn't
-    /// (Q47), or a reference to a trait object to what it holds.
+    /// `value as? T`: a reference to a trait object to what it holds. A
+    /// number converts with `TryFrom` and `TryInto` instead (Q47), which
+    /// the report says.
     pub(super) fn checked_cast(&mut self, expr: ExprId, from: TyId, to: TyId) {
         let (f, t) = (self.resolve(from), self.resolve(to));
+        let number = |kind: &TyKind| match kind {
+            TyKind::Prim(p) => p.is_number() || p.is_int_like(),
+            TyKind::Var(_) => true,
+            _ => false,
+        };
         match (self.kind(f), self.kind(t)) {
-            (TyKind::Prim(a), TyKind::Prim(b)) => {
-                let converts = b.is_number() && (a.is_number() || (a.is_int_like() && b.is_int()));
-                if !converts {
-                    let span = self.span(expr);
-                    self.b.errors.push(AirError::BadCheckedCast {
-                        file: self.file,
-                        span,
-                        from: a,
-                        to: b,
-                    });
-                }
+            (TyKind::Prim(a), TyKind::Prim(b)) if !(number(&TyKind::Prim(a)) && b.is_number()) => {
+                let span = self.span(expr);
+                self.b.errors.push(AirError::BadCheckedCast {
+                    file: self.file,
+                    span,
+                    from: a,
+                    to: b,
+                });
             }
-            // A literal is a value of `T`, which it must fit.
-            (TyKind::Var(id), TyKind::Prim(b)) if b.is_number() => {
-                let kind = self.var(id).map(|i| self.vars[i].kind);
-                if kind == Some(VarKind::Int) || (kind == Some(VarKind::Float) && b.is_float()) {
+            (from_kind, TyKind::Prim(b)) if number(&from_kind) && b.is_number() => {
+                // A literal takes `T`, so it isn't left untyped.
+                if matches!(from_kind, TyKind::Var(_)) {
                     self.unify(f, t);
                 }
+                let span = self.span(expr);
+                self.b.errors.push(AirError::CheckedNumberCast {
+                    file: self.file,
+                    span,
+                    to: b,
+                });
             }
             _ => self.downcast(expr, from, to),
         }

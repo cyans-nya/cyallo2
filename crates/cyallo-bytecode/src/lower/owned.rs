@@ -94,15 +94,18 @@ fn unsized_held(held: &CTy) -> bool {
     is_run(held) || matches!(held, CTy::Dyn(_))
 }
 
-/// True if `def` is `core::convert::truncate`, which lowering writes, as
-/// it does an owned type's methods, for each pair of integer types.
-pub(super) fn is_truncate(types: Types<'_>, def: DefId) -> bool {
-    types.analysis.lang.decls.get("truncate") == Some(&def)
+/// True if `def` is `core::convert`'s `truncate` or `exact`, which
+/// lowering writes, as it does an owned type's methods, for each pair of
+/// number types (Q47).
+pub(super) fn is_conversion(types: Types<'_>, def: DefId) -> bool {
+    let decls = &types.analysis.lang.decls;
+    [decls.get("truncate"), decls.get("exact")].contains(&Some(&def))
 }
 
-/// Lowers `instance`, `truncate` for one pair of integer types: the value
-/// cut to the result's width, as `as` once cut it (Q47).
-pub(super) fn lower_truncate(
+/// Lowers `instance`, `truncate` or `exact` for one pair of number types:
+/// the value cut to the result's width, or `Some` of it converted where
+/// the result equals it exactly (Q47).
+pub(super) fn lower_conversion(
     driver: &mut Driver<'_>,
     instance: &Instance,
 ) -> Result<Function, Failure> {
@@ -119,16 +122,27 @@ pub(super) fn lower_truncate(
         CTy::Prim(p) => Scalar::of(*p),
         _ => None,
     };
-    let not_integer = || fail(Unlowered::Callee(CallKind::NativeMethodShape));
-    let (to, from) = match native.sig.as_slice() {
-        [(to, _), (from, _)] => (scalar(to), scalar(from)),
-        _ => (None, None),
-    };
-    let (Some(to), Some(from)) = (to, from) else {
-        return Err(not_integer());
+    let not_number = || fail(Unlowered::Callee(CallKind::NativeMethodShape));
+    // The type parameters: what is converted, and to what.
+    let param = |index| instance.subst.params.get(&(instance.def, index));
+    let (Some(from), Some(to)) = (param(0).and_then(scalar), param(1).and_then(scalar)) else {
+        return Err(not_number());
     };
     let value = native.param(0).map_err(fail)?;
-    super::ops::emit_convert(&mut native.asm, 0, value, from, to).ok_or_else(not_integer)?;
+    let exact = types.analysis.lang.decls.get("exact") == Some(&instance.def);
+    if exact {
+        // An `Option`: its tag, then its payload's word. The code is
+        // written apart while `temp` takes registers from `native`.
+        let mut asm = std::mem::replace(&mut native.asm, Assembler::new());
+        let done = {
+            let mut temp = || native.temp();
+            super::ops::emit_exact(&mut asm, (0, 1), value, (from, to), &mut temp)
+        };
+        native.asm = asm;
+        done.ok_or_else(not_number)?;
+    } else {
+        super::ops::emit_convert(&mut native.asm, 0, value, from, to).ok_or_else(not_number)?;
+    }
     native.finish(&instance.name).map_err(fail)
 }
 

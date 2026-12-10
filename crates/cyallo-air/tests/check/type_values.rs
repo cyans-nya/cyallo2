@@ -354,14 +354,14 @@ fn a_type_is_its_expression_and_the_arguments_its_body_uses() {
 }
 
 /// `as` only widens (Q47): `N as u8` is reported, with what to write
-/// instead. A length `truncate` computes is its value, and a `$` shows the
-/// value it stands for: 1270 cut to a `u8` is 246, so 1270 elements don't
-/// fit.
+/// instead. A length `truncate_from` computes is its value, and a `$`
+/// shows the value it stands for: 1270 cut to a `u8` is 246, so 1270
+/// elements don't fit.
 #[test]
 fn a_length_is_the_value_its_conversion_gives() {
     let (program, analysis) = check(
         "fn MyVec(const N: usize) -> type { record { arr: [N as u8 as usize]u8 } }
-         fn Low(const N: usize) -> type { record { arr: [truncate::[usize, u8](N) as usize]u8 } }
+         fn Low(const N: usize) -> type { record { arr: [u8::truncate_from(N) as usize]u8 } }
          proc main() {
              const N = 1270;
              let a: Low(N) = N |> .{ arr: [42; $] };
@@ -370,8 +370,8 @@ fn a_length_is_the_value_its_conversion_gives() {
     assert_eq!(
         errors(&program, &analysis),
         [
-            "`N as u8`: `as` only widens, and not every `usize` fits in `u8`: write `as? u8` \
-             for an `Option(u8)`, or `truncate` to keep the low bits",
+            "`N as u8`: `as` only widens, and not every `usize` fits in `u8`: `u8::try_from(v)` \
+             gives a `Result`, and `u8::truncate_from(v)` keeps the low bits",
             "`[42; $]`: expected `[246]u8`, found `[1270]u8`",
         ]
     );
@@ -379,10 +379,11 @@ fn a_length_is_the_value_its_conversion_gives() {
 
 /// `as` converts only to a type that holds every value of the source, on
 /// every target, `usize` as 32 or 64 bits (Q47); a narrowing is reported
-/// with what to write instead. `as?` converts between numbers, and
-/// `truncate` between integers only.
+/// with what to write instead, and so is `as?` between numbers. `From`
+/// and `Into` widen, `TryFrom` and `TryInto` convert between numbers, and
+/// `TruncateFrom` and `TruncateInto` between integers only.
 #[test]
-fn as_only_widens() {
+fn conversions_widen_or_say_how() {
     let (program, analysis) = check(
         "proc main() {
              let a: usize = 3;
@@ -391,27 +392,31 @@ fn as_only_widens() {
              let ok3 = 3i32 as f64;
              let ok4 = 'a' as u32;
              let ok5 = true as i8;
-             let ok6 = a as? u8;
-             let ok7 = 2.5 as? i32;
-             let ok8: u8 = truncate(a);
+             let ok6: u64 = a.into();
+             let ok7 = u8::try_from(a);
+             let ok8: Result(i32, core::convert::TryFromNumberError) = 2.5f64.try_into();
+             let ok9: u8 = a.truncate_into();
              let b = a as u8;
              let c = -1i8 as u16;
              let d = 3u64 as usize;
              let e = 3i64 as f64;
              let f = 1.5 as i32;
-             let g = 2.0f64 as? char;
-             let h: u8 = truncate(2.0f64);
+             let g = a as? u8;
+             let h = 2.0f64 as? char;
+             let i: u8 = 2.0f64.truncate_into();
+             let j: bool = 5u8.into();
+             let k: u8 = a.into();
          }",
     );
     let narrowing = |from: &str, to: &str, integers: bool| {
         let truncate = if integers {
-            ", or `truncate` to keep the low bits"
+            format!(", and `{to}::truncate_from(v)` keeps the low bits")
         } else {
-            ""
+            String::new()
         };
         format!(
-            "`as` only widens, and not every `{from}` fits in `{to}`: write `as? {to}` for an \
-             `Option({to})`{truncate}"
+            "`as` only widens, and not every `{from}` fits in `{to}`: `{to}::try_from(v)` gives a \
+             `Result`{truncate}"
         )
     };
     assert_eq!(
@@ -422,8 +427,14 @@ fn as_only_widens() {
             format!("`3u64 as usize`: {}", narrowing("u64", "usize", true)),
             format!("`3i64 as f64`: {}", narrowing("i64", "f64", false)),
             "`1.5 as i32`: `{float}` can't be cast to `i32` with `as`".to_owned(),
+            "`a as? u8`: `as?` doesn't convert numbers: `u8::try_from(v)` or `v.try_into()` \
+             gives a `Result`"
+                .to_owned(),
             "`2.0f64 as? char`: `f64` can't be cast to `char` with `as?`".to_owned(),
-            "`truncate`: `f64` doesn't implement `Integer`, which `T` requires here".to_owned(),
+            "`2.0f64.truncate_into()`: `u8` doesn't implement `TruncateFrom(f64)`, which `U` requires here"
+                .to_owned(),
+            "`5u8.into()`: `bool` doesn't implement `From(u8)`, which `U` requires here".to_owned(),
+            "`a.into()`: `u8` doesn't implement `From(usize)`, which `U` requires here".to_owned(),
         ]
     );
 }

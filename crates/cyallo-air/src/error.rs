@@ -833,6 +833,15 @@ pub enum AirError {
         /// The target type.
         to: Prim,
     },
+    /// `as?` between numbers, which convert with `TryFrom` (Q47).
+    CheckedNumberCast {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The target type.
+        to: Prim,
+    },
     /// `as?` between types it doesn't convert.
     BadCheckedCast {
         /// The file.

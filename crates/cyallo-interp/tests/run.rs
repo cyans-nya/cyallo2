@@ -151,14 +151,14 @@ fn arithmetic_traps_as_the_type_says() {
 }
 
 #[test]
-/// `as` widens, `truncate` keeps the low bits, and `as?` gives `None`
-/// where the value isn't exactly one of the target's (Q47).
-fn casts_widen_truncate_and_check() {
-    let source = "fn to_u8(x: i64) -> u8 { truncate(x) }
-                  fn to_i8(x: u32) -> i8 { truncate(x) }
-                  fn to_i32(x: f64) -> i32 { match x as? i32 { Some(v) => v, None => -1 } }
+/// `as` widens, `truncate_into` keeps the low bits, and `try_from` gives
+/// `Err` where the value isn't exactly one of the target's (Q47).
+fn conversions_widen_truncate_and_check() {
+    let source = "fn to_u8(x: i64) -> u8 { x.truncate_into() }
+                  fn to_i8(x: u32) -> i8 { x.truncate_into() }
+                  fn to_i32(x: f64) -> i32 { match i32::try_from(x) { Ok(v) => v, Err(_) => -1 } }
                   fn to_u8_checked(x: i64) -> i32 {
-                      match x as? u8 { Some(v) => v as i32, None => -1 }
+                      match u8::try_from(x) { Ok(v) => v as i32, Err(_) => -1 }
                   }
                   fn to_f64(x: i32) -> f64 { x as f64 }
                   fn widen(x: i8) -> i64 { x as i64 }";
@@ -424,18 +424,18 @@ fn slices_carry_their_length() {
                   }
                   fn fill(xs: &mut []i64, v: i64) {
                       let mut i: usize = 0;
-                      while i < xs.len() { xs[i] = v + truncate(i); i = i + 1; }
+                      while i < xs.len() { xs[i] = v + i.truncate_into(); i = i + 1; }
                   }
                   fn second(xs: &[]i64) -> i64 {
                       match xs.get(1) { Option::Some(x) => x.*, Option::None => -1 }
                   }
                   fn last(bs: &[]u8) -> u8 { bs[bs.len() - 1] }
-                  fn rows(rs: &[][2]i64) -> i64 { rs[1][0] * 10 + truncate(rs.len()) }
+                  fn rows(rs: &[][2]i64) -> i64 { rs[1][0] * 10 + rs.len().truncate_into() }
                   fn at(xs: &[]i64, i: usize) -> i64 { xs[i] }
                   fn sums() -> i64 {
                       let mut xs: [4]i64 = [0; 4];
                       fill(&mut xs, 1);
-                      total(&xs) * 10 + truncate(xs.len())
+                      total(&xs) * 10 + xs.len().truncate_into()
                   }
                   fn seconds() -> i64 {
                       let xs: [2]i64 = [5, 6];
@@ -505,7 +505,7 @@ fn slice_references_move_as_two_words() {
     let source = "fn S('a) -> type { record { xs: &'a []i64, k: i64 } }
                   fn scaled(v: S('_)) -> i64 { v.xs[1] * v.k }
                   fn head(o: Option(&[]i64)) -> i64 {
-                      match o { Option::Some(xs) => xs[0] + truncate(xs.len()), Option::None => 0 }
+                      match o { Option::Some(xs) => xs[0] + xs.len().truncate_into(), Option::None => 0 }
                   }
                   fn pass(xs: &[]i64) -> &[]i64 { xs }
                   fn in_record() -> i64 {

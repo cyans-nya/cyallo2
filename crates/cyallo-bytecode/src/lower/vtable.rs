@@ -130,17 +130,6 @@ impl BodyLowerer<'_, '_> {
         operand: &Operand,
     ) -> Result<(), Unlowered> {
         let source = operand_ty(self.types, &self.tys, operand);
-        // Between numbers (Q47).
-        if let CTy::Prim(p) = source
-            && let Some(from) = Scalar::of(p)
-        {
-            let to = match self.some_of(ty) {
-                Some(CTy::Prim(to)) => Scalar::of(to),
-                _ => None,
-            };
-            let to = to.ok_or(Unlowered::Rvalue(Built::CheckedCast))?;
-            return self.checked_number(dest, operand, from, to);
-        }
         let CTy::Ref { inner: object, .. } = &source else {
             return Err(Unlowered::Rvalue(Built::CheckedCast));
         };

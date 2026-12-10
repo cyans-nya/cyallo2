@@ -317,14 +317,15 @@ For these sources, a view can list the field without `?`, and the access needs n
 
 A conversion that can't fail is implicit. One that needs a runtime check is written with `as?` and gives an `Option`. This is the same rule as for `gc` → `weak gc`, and as Kotlin's upcasts and `as?`.
 
-Numbers follow it too ([Q47](./open_questions.md#q47-numeric-conversions)). `as` only widens, to a type that holds every value of the source on every target, `usize` counted as 32 to 64 bits. A narrowing is `v as? T`, an `Option(T)` that is `None` where the value isn't exactly one of `T`'s, or `truncate(v)` between integers, which keeps the low bits.
+Numbers convert with `as` and with traits instead ([Q47](./open_questions.md#q47-numeric-conversions)). `as` only widens, to a type that holds every value of the source on every target, `usize` counted as 32 to 64 bits. Every other conversion is a trait, as in Rust: `From` and `Into` widen, `TryFrom` and `TryInto` give a `Result` where a value may not fit, and `TruncateFrom` and `TruncateInto` keep an integer's low bits.
 
 ```rust
 let n: usize = 300;
-let a = n as u64;             // ✅ widens
-let b = n as u8;              // ❌ narrows: write `as?` or `truncate`
-let c = n as? u8;             // `None`: 300 isn't a `u8`
-let d: u8 = truncate(n);      // 44, the low eight bits
+let a = n as u64;                // ✅ widens
+let b: u64 = n.into();           // ✅ the same, through `From`
+let c = n as u8;                 // ❌ narrows: use `try_from` or `truncate_from`
+let d = u8::try_from(n);         // `Err`: 300 isn't a `u8`
+let e: u8 = n.truncate_into();   // 44, the low eight bits
 ```
 
 | Conversion | Checked | Written |

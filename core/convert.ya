@@ -1,4 +1,15 @@
-//! Conversions.
+//! Conversions (Q47).
+//!
+//! `From` and `Into` convert without failing: every type to itself, and a
+//! number, `bool` or `char` to each type `as` widens it to. `TryFrom` and
+//! `TryInto` convert between numbers where a value may not fit, giving a
+//! `Result`. `TruncateFrom` and `TruncateInto` keep an integer's low bits.
+//! Implementing the `From` side gives the `Into` side.
+
+use crate::option::Option;
+use crate::option::Option::{None, Some};
+use crate::result::Result;
+use crate::result::Result::{Err, Ok};
 
 /// A type that can be made from a `T`, without failing.
 ///
@@ -10,8 +21,154 @@ pub fn From(const T: type) -> constraint {
     }
 }
 
-/// A fixed-width integer type: what `truncate` converts between.
+/// A type that converts into a `T`, without failing: what `T`'s `From`
+/// gives, the other way round, so `let wide: u64 = n.into();`.
+pub fn Into(const T: type) -> constraint {
+    trait {
+        fn into(self) -> T;
+    }
+}
+
+impl[T, U: From(T)] Into(U) for T {
+    fn into(self) -> U {
+        U::from(self)
+    }
+}
+
+/// Every type converts to itself, so `?` works when the error types
+/// already match.
+impl[T] From(T) for T {
+    fn from(value: T) -> T {
+        value
+    }
+}
+
+// Each number, `bool` and `char` from those `as` widens to it: every value
+// fits, on every target (`usize` and `isize` being 32 to 64 bits).
+impl From(u8) for u16 { fn from(value: u8) -> u16 { value as u16 } }
+impl From(u8) for u32 { fn from(value: u8) -> u32 { value as u32 } }
+impl From(u8) for u64 { fn from(value: u8) -> u64 { value as u64 } }
+impl From(u8) for usize { fn from(value: u8) -> usize { value as usize } }
+impl From(u8) for i16 { fn from(value: u8) -> i16 { value as i16 } }
+impl From(u8) for i32 { fn from(value: u8) -> i32 { value as i32 } }
+impl From(u8) for i64 { fn from(value: u8) -> i64 { value as i64 } }
+impl From(u8) for isize { fn from(value: u8) -> isize { value as isize } }
+impl From(u8) for f32 { fn from(value: u8) -> f32 { value as f32 } }
+impl From(u8) for f64 { fn from(value: u8) -> f64 { value as f64 } }
+impl From(u8) for char { fn from(value: u8) -> char { value as char } }
+impl From(u16) for u32 { fn from(value: u16) -> u32 { value as u32 } }
+impl From(u16) for u64 { fn from(value: u16) -> u64 { value as u64 } }
+impl From(u16) for usize { fn from(value: u16) -> usize { value as usize } }
+impl From(u16) for i32 { fn from(value: u16) -> i32 { value as i32 } }
+impl From(u16) for i64 { fn from(value: u16) -> i64 { value as i64 } }
+impl From(u16) for isize { fn from(value: u16) -> isize { value as isize } }
+impl From(u16) for f32 { fn from(value: u16) -> f32 { value as f32 } }
+impl From(u16) for f64 { fn from(value: u16) -> f64 { value as f64 } }
+impl From(u32) for u64 { fn from(value: u32) -> u64 { value as u64 } }
+impl From(u32) for usize { fn from(value: u32) -> usize { value as usize } }
+impl From(u32) for i64 { fn from(value: u32) -> i64 { value as i64 } }
+impl From(u32) for f64 { fn from(value: u32) -> f64 { value as f64 } }
+impl From(usize) for u64 { fn from(value: usize) -> u64 { value as u64 } }
+impl From(i8) for i16 { fn from(value: i8) -> i16 { value as i16 } }
+impl From(i8) for i32 { fn from(value: i8) -> i32 { value as i32 } }
+impl From(i8) for i64 { fn from(value: i8) -> i64 { value as i64 } }
+impl From(i8) for isize { fn from(value: i8) -> isize { value as isize } }
+impl From(i8) for f32 { fn from(value: i8) -> f32 { value as f32 } }
+impl From(i8) for f64 { fn from(value: i8) -> f64 { value as f64 } }
+impl From(i16) for i32 { fn from(value: i16) -> i32 { value as i32 } }
+impl From(i16) for i64 { fn from(value: i16) -> i64 { value as i64 } }
+impl From(i16) for isize { fn from(value: i16) -> isize { value as isize } }
+impl From(i16) for f32 { fn from(value: i16) -> f32 { value as f32 } }
+impl From(i16) for f64 { fn from(value: i16) -> f64 { value as f64 } }
+impl From(i32) for i64 { fn from(value: i32) -> i64 { value as i64 } }
+impl From(i32) for isize { fn from(value: i32) -> isize { value as isize } }
+impl From(i32) for f64 { fn from(value: i32) -> f64 { value as f64 } }
+impl From(isize) for i64 { fn from(value: isize) -> i64 { value as i64 } }
+impl From(f32) for f64 { fn from(value: f32) -> f64 { value as f64 } }
+impl From(bool) for u8 { fn from(value: bool) -> u8 { value as u8 } }
+impl From(bool) for u16 { fn from(value: bool) -> u16 { value as u16 } }
+impl From(bool) for u32 { fn from(value: bool) -> u32 { value as u32 } }
+impl From(bool) for u64 { fn from(value: bool) -> u64 { value as u64 } }
+impl From(bool) for usize { fn from(value: bool) -> usize { value as usize } }
+impl From(bool) for i8 { fn from(value: bool) -> i8 { value as i8 } }
+impl From(bool) for i16 { fn from(value: bool) -> i16 { value as i16 } }
+impl From(bool) for i32 { fn from(value: bool) -> i32 { value as i32 } }
+impl From(bool) for i64 { fn from(value: bool) -> i64 { value as i64 } }
+impl From(bool) for isize { fn from(value: bool) -> isize { value as isize } }
+impl From(char) for u32 { fn from(value: char) -> u32 { value as u32 } }
+impl From(char) for u64 { fn from(value: char) -> u64 { value as u64 } }
+impl From(char) for usize { fn from(value: char) -> usize { value as usize } }
+impl From(char) for i32 { fn from(value: char) -> i32 { value as i32 } }
+impl From(char) for i64 { fn from(value: char) -> i64 { value as i64 } }
+impl From(char) for isize { fn from(value: char) -> isize { value as isize } }
+
+/// A type that can be made from a `T`, or not: `Err` with why, where the
+/// value has no equal among `Self`'s.
+pub fn TryFrom(const T: type) -> constraint {
+    trait {
+        /// Why a conversion failed.
+        const Error: type;
+        fn try_from(value: T) -> Result(Self, Self::Error);
+    }
+}
+
+/// A type that converts into a `T`, or not: what `T`'s `TryFrom` gives,
+/// the other way round, so `let byte: u8 = n.try_into()?;`.
+pub fn TryInto(const T: type) -> constraint {
+    trait {
+        /// Why a conversion failed.
+        const Error: type;
+        fn try_into(self) -> Result(T, Self::Error);
+    }
+}
+
+impl[T, U: TryFrom(T)] TryInto(U) for T {
+    const Error = U::Error;
+    fn try_into(self) -> Result(U, U::Error) {
+        U::try_from(self)
+    }
+}
+
+/// Why a number didn't convert: the value has no equal in the target type,
+/// as 300 in a `u8`, -1 in a `u16`, 2.5 or a NaN in an `i32`.
+pub const TryFromNumberError = record {};
+
+/// A fixed-width integer or float type: what `TryFrom` converts to.
+pub const Number = trait {};
+
+/// A type whose values are numbers, a `Number` or a `char`, whose value is
+/// its code: what `TryFrom` converts from.
+pub const Numeric = trait {};
+
+/// A fixed-width integer type: what `TruncateFrom` converts between.
 pub const Integer = trait {};
+
+impl Number for u8 {}
+impl Number for u16 {}
+impl Number for u32 {}
+impl Number for u64 {}
+impl Number for usize {}
+impl Number for i8 {}
+impl Number for i16 {}
+impl Number for i32 {}
+impl Number for i64 {}
+impl Number for isize {}
+impl Number for f32 {}
+impl Number for f64 {}
+
+impl Numeric for u8 {}
+impl Numeric for u16 {}
+impl Numeric for u32 {}
+impl Numeric for u64 {}
+impl Numeric for usize {}
+impl Numeric for i8 {}
+impl Numeric for i16 {}
+impl Numeric for i32 {}
+impl Numeric for i64 {}
+impl Numeric for isize {}
+impl Numeric for f32 {}
+impl Numeric for f64 {}
+impl Numeric for char {}
 
 impl Integer for u8 {}
 impl Integer for u16 {}
@@ -24,18 +181,55 @@ impl Integer for i32 {}
 impl Integer for i64 {}
 impl Integer for isize {}
 
-/// The low bits of `value`, as many as a `U` holds, read as a `U`: the
-/// conversion `as` doesn't make, since a `U` can't hold every `T` (Q47).
-/// A signed `U` reads its top bit as the sign: `let low: u8 =
-/// truncate(0x1234u16);` is `0x34`.
+/// `value` as a `U`, where a `U` equals it exactly: the conversion
+/// `TryFrom` makes between numbers. Lowering writes it for each pair.
+#[lang = "exact"]
+#[cyallo::runtime]
+fn exact[T, U](value: T) -> Option(U);
+
+impl[T: Numeric, U: Number] TryFrom(T) for U {
+    const Error = TryFromNumberError;
+    fn try_from(value: T) -> Result(U, TryFromNumberError) {
+        match exact::[T, U](value) {
+            Some(v) => Ok(v),
+            None => Err(TryFromNumberError {}),
+        }
+    }
+}
+
+/// An integer type made from another's low bits, as many as it holds, read
+/// as its own: the conversion `as` doesn't make, since not every value
+/// fits. A signed type reads its top bit as the sign, so
+/// `i8::truncate_from(200u8)` is -56.
+pub fn TruncateFrom(const T: type) -> constraint {
+    trait {
+        fn truncate_from(value: T) -> Self;
+    }
+}
+
+/// An integer that converts into another integer type `T` by keeping its
+/// low bits, as `TruncateFrom` does the other way round, so
+/// `let low: u8 = code.truncate_into();`.
+pub fn TruncateInto(const T: type) -> constraint {
+    trait {
+        fn truncate_into(self) -> T;
+    }
+}
+
+/// `value`'s low bits as a `U`: what `TruncateFrom` does. Lowering writes
+/// it for each pair.
 #[lang = "truncate"]
 #[cyallo::runtime]
-pub fn truncate[T: Integer, U: Integer](value: T) -> U;
+fn truncate[T, U](value: T) -> U;
 
-/// Every type converts to itself, so `?` works when the error types
-/// already match.
-impl[T] From(T) for T {
-    fn from(value: T) -> T {
-        value
+impl[T: Integer, U: Integer] TruncateFrom(T) for U {
+    fn truncate_from(value: T) -> U {
+        truncate::[T, U](value)
+    }
+}
+
+impl[T, U: TruncateFrom(T)] TruncateInto(U) for T {
+    fn truncate_into(self) -> U {
+        U::truncate_from(self)
     }
 }

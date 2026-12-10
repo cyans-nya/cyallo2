@@ -655,23 +655,23 @@ fn a_value_a_type_computes_from_parameters_is_evaluated_for_each_call() {
     );
 }
 
-/// `truncate` keeps the low bits and `as?` checks, of a `const` as of a
-/// variable, when the program runs and while checking: each reads the
-/// `const` as its own type, not the result's (Q47).
+/// `truncate_into` keeps the low bits and `try_from` checks, of a `const`
+/// as of a variable, when the program runs and while checking: each reads
+/// the `const` as its own type, not the result's (Q47).
 #[test]
 fn conversions_of_a_const_read_it_as_its_own_type() {
     assert_eq!(
         printed(
             "const N: usize = 1270;
-            const M: u8 = truncate(N);
+            const M: u8 = N.truncate_into();
             fn Low(const N: usize) -> type {
-                record { arr: [truncate::[usize, u8](N) as usize]u8 }
+                record { arr: [u8::truncate_from(N) as usize]u8 }
             }
             fn Fits(const N: usize) -> type {
-                record { arr: [match N as? u8 { Some(b) => b as usize, None => 0 }]u8 }
+                record { arr: [match u8::try_from(N) { Ok(b) => b as usize, Err(_) => 0 }]u8 }
             }
             proc main() {
-                let y: u8 = truncate(N);
+                let y: u8 = N.truncate_into();
                 debug::print(&y);
                 debug::print(&M);
                 let a: Low(1270) = .{ arr: [42; 246] };

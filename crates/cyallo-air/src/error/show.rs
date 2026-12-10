@@ -112,6 +112,7 @@ impl AirError {
             | Self::BadCast { file, span, .. }
             | Self::NarrowingCast { file, span, .. }
             | Self::BadCheckedCast { file, span, .. }
+            | Self::CheckedNumberCast { file, span, .. }
             | Self::TypeNeeded { file, span }
             | Self::NoVariant { file, span, .. }
             | Self::NoAssociated { file, span, .. }
@@ -574,14 +575,19 @@ impl fmt::Display for Shown<'_, AirError> {
             AirError::NarrowingCast { from, to, .. } => {
                 write!(
                     f,
-                    "`as` only widens, and not every `{from}` fits in `{to}`: write `as? {to}` \
-                     for an `Option({to})`"
+                    "`as` only widens, and not every `{from}` fits in `{to}`: `{to}::try_from(v)` \
+                     gives a `Result`"
                 )?;
                 if from.is_int() && to.is_int() {
-                    f.write_str(", or `truncate` to keep the low bits")?;
+                    write!(f, ", and `{to}::truncate_from(v)` keeps the low bits")?;
                 }
                 Ok(())
             }
+            AirError::CheckedNumberCast { to, .. } => write!(
+                f,
+                "`as?` doesn't convert numbers: `{to}::try_from(v)` or `v.try_into()` gives a \
+                 `Result`"
+            ),
             AirError::BadCheckedCast { from, to, .. } => {
                 write!(f, "`{from}` can't be cast to `{to}` with `as?`")
             }
