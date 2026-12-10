@@ -79,6 +79,66 @@ impl Checker<'_, '_, '_> {
         out
     }
 
+    /// Reports, at `at`, each bound of the `impl` `def`'s own generic
+    /// parameters, with `inst` put in, that the type inferred for it
+    /// doesn't meet. Checked once inference is done: a parameter only the
+    /// trait's arguments name, as `U` in `impl[T, U: From(T)] Into(U) for
+    /// T`, is known only then, so `let b: bool = 5u8.into();` is reported
+    /// here, since `bool` has no `From(u8)`.
+    pub(in crate::types::check) fn report_unmet_impl_bounds(
+        &mut self,
+        at: cyallo_hir::ExprId,
+        def: DefId,
+        inst: &Inst,
+    ) {
+        let hir = &self.b.program.file(def.file).hir;
+        let ItemKind::Impl { generics, .. } = hir.item(def.item).kind else {
+            return;
+        };
+        let params = hir.list(generics);
+        for (i, p) in params.iter().enumerate() {
+            let cyallo_hir::hir::GenericParamKind::Type {
+                bound: Some(bound),
+                name,
+                ..
+            } = p.kind
+            else {
+                continue;
+            };
+            let Some(&var) = inst.params.get(&(def, crate::program::to_index(i))) else {
+                continue;
+            };
+            let ty = self.shallow(var);
+            // Not inferred, or a literal not fixed yet: its own check
+            // reports it.
+            if !matches!(self.known(ty), crate::types::check::known::Known::Is(_))
+                || matches!(self.kind(ty), TyKind::Var(_))
+            {
+                continue;
+            }
+            let bound = self.b.ty(def.file, bound);
+            let bound = self.inst(bound, inst);
+            let bound = self.resolve(bound);
+            for trait_ty in self.bound_traits(bound).iter().copied() {
+                if self.implementing(ty, trait_ty, 0).is_some() {
+                    continue;
+                }
+                let shown = self.resolve(ty);
+                if self.has_error(shown) {
+                    continue;
+                }
+                let span = self.span(at);
+                self.b.errors.push(crate::error::AirError::BoundNotMet {
+                    file: self.file,
+                    span,
+                    ty: shown,
+                    bound: trait_ty,
+                    param: name.name,
+                });
+            }
+        }
+    }
+
     /// The `impl` that meets the trait `trait_ty` for the parameter
     /// `index`, bound to `var`, if one does.
     fn choose_for(
@@ -152,7 +212,10 @@ impl Checker<'_, '_, '_> {
             let Some(&var) = inst.params.get(&(def, crate::program::to_index(i))) else {
                 continue;
             };
+            // The bound with what is matched put in: `From(T)` asks about
+            // the type matched for `T`.
             let bound = self.b.ty(def.file, bound);
+            let bound = self.inst(bound, inst);
             for &trait_ty in self.bound_traits(bound).iter() {
                 let t = self.shallow(var);
                 // A variable not yet known meets any bound for now.
@@ -259,13 +322,17 @@ impl Checker<'_, '_, '_> {
                 if !c.match_impl(&entry, ty, &mut inst, depth) {
                     return false;
                 }
-                match entry.trait_ty {
+                let args = match entry.trait_ty {
                     Some(written) => {
                         let mine = c.inst(written, &inst);
                         c.unify(mine, trait_ty)
                     }
                     None => true,
-                }
+                };
+                // Again, now the trait's arguments bind what only they
+                // name, as `T` in `impl[T: Integer, U: Integer]
+                // TruncateFrom(T) for U`.
+                args && c.bounds_hold(entry.def, &inst, depth)
             });
             if found {
                 let nested = self.chosen_for(entry.def, &inst, depth);

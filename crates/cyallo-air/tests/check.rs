@@ -856,3 +856,25 @@ fn without_gives_up_a_marker() {
         ]
     );
 }
+
+/// A blanket `impl` whose generic parameter only the trait's arguments
+/// name, as `U` in `impl[T, U: Make(T)] Into2(U) for T`: a path through
+/// `U` finds `U`'s member, and `U`'s bound is checked once inference fixes
+/// `U`, so a call no `impl` backs is reported.
+#[test]
+fn an_impl_parameter_only_the_trait_names_is_found_and_checked() {
+    let (program, analysis) = check(
+        "fn Make(const T: type) -> constraint { trait { fn make(value: T) -> Self; } }
+         fn Into2(const T: type) -> constraint { trait { fn into2(self) -> T; } }
+         impl[T, U: Make(T)] Into2(U) for T { fn into2(self) -> U { U::make(self) } }
+         impl Make(u8) for u16 { fn make(value: u8) -> u16 { value as u16 } }
+         proc main() {
+             let ok: u16 = 7u8.into2();
+             let bad: bool = 7u8.into2();
+         }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        ["`7u8.into2()`: `bool` doesn't implement `Make(u8)`, which `U` requires here"]
+    );
+}

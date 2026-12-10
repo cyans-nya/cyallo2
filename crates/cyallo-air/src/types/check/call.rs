@@ -345,6 +345,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 Wanted::Bound { bound, param } => (bound, param),
                 Wanted::Known { index, inst } => {
                     let def = self.b.impls.all[index].def;
+                    self.report_unmet_impl_bounds(check.expr, def, &inst);
                     let nested = self.chosen_for(def, &inst, 0);
                     self.record_chosen(check.expr, check.of, def, nested);
                     continue;

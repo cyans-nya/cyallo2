@@ -479,7 +479,7 @@ fn bare_impl_selves(program: &Program) -> HashSet<(FileId, TypeId)> {
 }
 
 /// The generic parameters of a routine or `impl`.
-fn generics_of(hir: &Hir, item: ItemId) -> List<cyallo_hir::hir::GenericParam> {
+pub(crate) fn generics_of(hir: &Hir, item: ItemId) -> List<cyallo_hir::hir::GenericParam> {
     match hir.item(item).kind {
         ItemKind::Routine(routine) => routine.generics,
         ItemKind::Impl { generics, .. } => generics,

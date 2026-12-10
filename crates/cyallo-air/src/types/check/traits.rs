@@ -386,20 +386,18 @@ impl Checker<'_, '_, '_> {
                 if let Some(&p) = self.b.primitives.get(&sym) {
                     self.prim(p)
                 } else {
-                    // A generic parameter of this routine.
-                    let def = self.def;
-                    let generics = match self.b.program.file(def.file).hir.item(def.item).kind {
-                        ItemKind::Routine(r) => r.generics,
-                        _ => return None,
-                    };
-                    let index = self
-                        .b
-                        .program
-                        .file(def.file)
-                        .hir
-                        .list(generics)
-                        .iter()
-                        .position(|g| matches!(g.kind, cyallo_hir::hir::GenericParamKind::Type { name, .. } if name.name == sym))?;
+                    // A generic parameter of the routine being checked, or
+                    // of the `impl` it is in, as `U` in `impl[T, U:
+                    // From(T)] Into(U) for T`. An `impl`'s `const` written
+                    // as `I::Item` names a type, which trait lookup reads.
+                    let hir = &self.b.program.file(self.def.file).hir;
+                    if !matches!(hir.item(self.def.item).kind, ItemKind::Routine(_)) {
+                        return None;
+                    }
+                    let (def, index) = [Some(self.def), self.enclosing_impl()]
+                        .into_iter()
+                        .flatten()
+                        .find_map(|def| Some((def, self.type_generic_named(def, sym)?)))?;
                     self.intern(TyKind::Param {
                         def,
                         index: crate::program::to_index(index),
@@ -409,6 +407,29 @@ impl Checker<'_, '_, '_> {
             _ => return None,
         };
         Some((base, name))
+    }
+
+    /// The position of the type parameter `name` among the generic
+    /// parameters of the routine or `impl` `def`.
+    fn type_generic_named(&self, def: DefId, name: Symbol) -> Option<usize> {
+        let hir = &self.b.program.file(def.file).hir;
+        hir.list(crate::types::generics_of(hir, def.item))
+            .iter()
+            .position(|g| {
+                matches!(g.kind, cyallo_hir::hir::GenericParamKind::Type { name: n, .. } if n.name == name)
+            })
+    }
+
+    /// The `impl` the routine being checked is a member of, if it is one.
+    fn enclosing_impl(&self) -> Option<DefId> {
+        let file = self.def.file;
+        let hir = &self.b.program.file(file).hir;
+        hir.item_ids().find_map(|item| match hir.item(item).kind {
+            ItemKind::Impl { items, .. } if hir.list(items).contains(&self.def.item) => {
+                Some(DefId { file, item })
+            }
+            _ => None,
+        })
     }
 
     /// For a callee that is a trait member, named by a lang item (as the
