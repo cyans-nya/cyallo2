@@ -283,8 +283,8 @@ impl Printer<'_> {
         match callee {
             Callee::Routine(def) => self.path(*def),
             Callee::Value(op) => self.operand(op),
-            Callee::Operator { trait_name, method } => {
-                format!("{}::{method}", self.lang(trait_name))
+            Callee::Operator(op) => {
+                format!("{}::{}", self.lang(op.trait_name()), op.method_name())
             }
             Callee::Prop {
                 object,

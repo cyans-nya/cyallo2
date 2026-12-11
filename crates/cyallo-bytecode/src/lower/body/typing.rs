@@ -349,9 +349,9 @@ pub(in crate::lower) fn resolve(
 ) -> Result<Resolved, Unlowered> {
     let def = match callee {
         Callee::Routine(def) => *def,
-        Callee::Operator { trait_name, method } => driver
+        Callee::Operator(op) => driver
             .index
-            .operator(driver.types, trait_name, method)
+            .operator(driver.types, op.trait_name(), op.method_name())
             .ok_or(Unlowered::Callee(CallKind::OperatorMethod))?,
         Callee::Value(_) => return Err(Unlowered::Callee(CallKind::RoutineValue)),
         Callee::Prop { .. } => return Err(Unlowered::Callee(CallKind::PropertyMethod)),

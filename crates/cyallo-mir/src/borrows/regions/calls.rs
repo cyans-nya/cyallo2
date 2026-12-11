@@ -2,7 +2,7 @@
 
 use super::{
     BodyId, Builder, Callee, Capture, CaptureCx, Chosen, ChosenFor, HashMap, Key, LocalName, Lt,
-    Mode, Operand, Place, RTy, SELF, Slot, Symbol, TyId, Unify, Universal, Var, Variance, by_value,
+    Mode, Operand, Place, RTy, Receiver, SELF, Slot, Symbol, TyId, Unify, Universal, Var, Variance,
     chosen, peel_refs, sig,
 };
 
@@ -195,13 +195,13 @@ impl Builder<'_, '_, '_> {
                 all.push(self.operand(object));
                 self.worst(&all, &d);
             }
-            Callee::Operator { trait_name, .. } => {
+            Callee::Operator(operator) => {
                 self.worst(&args, &d);
                 // B4.6: an operator's `impl` is chosen for its receiver's
                 // type, taken by value or behind a reference.
                 // As for an argument, the value may be seen at a subtype.
                 if let Some(receiver) = args.first() {
-                    let receiver = if by_value(trait_name) {
+                    let receiver = if operator.receiver() == Receiver::Value {
                         receiver.clone()
                     } else {
                         peel_refs(receiver)

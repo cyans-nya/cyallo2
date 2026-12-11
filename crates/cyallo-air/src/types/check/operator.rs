@@ -198,11 +198,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     if !self.unify(left, right) {
                         self.mismatch(term.operand, left, right);
                     }
-                    let trait_name = if matches!(term.op, BinaryOp::Eq | BinaryOp::Ne) {
-                        "PartialEq"
-                    } else {
-                        "PartialOrd"
-                    };
+                    let trait_name = operator_trait_name(term.op);
                     self.comparable(span, term.op, left, trait_name);
                     let peeled = self.peel_refs(left);
                     self.want_operator(term.operand, trait_name, peeled, Some(peeled));

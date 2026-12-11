@@ -8,12 +8,12 @@ use cyallo_air::LangTarget;
 use cyallo_air::prim::Prim;
 use cyallo_air::res::{Local, Res};
 use cyallo_air::types::{Chosen, DynCoercion, ParamSig, TyId, TyKind};
-use cyallo_hir::ExprId;
 use cyallo_hir::hir::ExprKind;
 use cyallo_hir::hir::{
     AssignOp, BinaryOp, FieldInit, FieldName, IfArm, ItemKind, List, LitKind, PathRef, SegmentName,
     SelfMode, UnaryOp,
 };
+use cyallo_hir::{ExprId, Operator};
 use cyallo_lexer::value::text_value;
 use cyallo_lexer::{Span, Symbol};
 
@@ -182,18 +182,10 @@ impl<'a> Builder<'a, '_> {
                     self.assign(dest, Rvalue::Unary(op, value), span);
                 } else {
                     let value = self.as_operand(operand);
-                    let (trait_name, method) = match op {
-                        UnaryOp::Neg => ("Neg", "neg"),
-                        _ => ("Not", "not"),
-                    };
+                    let operator =
+                        Operator::unary(op).expect("a built-in prefix operator has no method");
                     let chosen = self.chosen_at(expr);
-                    self.call_chosen(
-                        dest,
-                        Callee::Operator { trait_name, method },
-                        vec![value],
-                        chosen,
-                        span,
-                    );
+                    self.call_chosen(dest, Callee::Operator(operator), vec![value], chosen, span);
                 }
             }
             _ => {
@@ -508,13 +500,13 @@ impl<'a> Builder<'a, '_> {
                     None => self.as_place_value(left),
                 };
                 let b = self.as_place_value(term.operand);
-                let (trait_name, method) = comparison(term.op);
+                let operator = Operator::binary(term.op).expect("a comparison has a method");
                 let ra = self.borrow(a, span);
                 let rb = self.borrow(b, span);
                 let chosen = self.chosen_at(term.operand);
                 self.call_chosen(
                     target.clone(),
-                    Callee::Operator { trait_name, method },
+                    Callee::Operator(operator),
                     vec![ra, rb],
                     chosen,
                     span,
@@ -525,11 +517,12 @@ impl<'a> Builder<'a, '_> {
                     None => self.as_operand(left),
                 };
                 let b = self.as_operand(term.operand);
-                let (trait_name, method) = arithmetic(term.op);
+                let operator =
+                    Operator::binary(term.op).expect("an operator on a value has a method");
                 let chosen = self.chosen_at(term.operand);
                 self.call_chosen(
                     target.clone(),
-                    Callee::Operator { trait_name, method },
+                    Callee::Operator(operator),
                     vec![a, b],
                     chosen,
                     span,
@@ -589,7 +582,7 @@ impl<'a> Builder<'a, '_> {
             return;
         }
         let ty = self.cx.ty(place);
-        let binary = binary_of(op);
+        let binary = Operator::applied(op).expect("plain `=` is not a compound assignment");
         match self.target_of(place, false) {
             Access::Place(target) if self.cx.types.is_primitive(ty) => {
                 let b = self.as_operand(value);
@@ -609,12 +602,12 @@ impl<'a> Builder<'a, '_> {
                     span,
                 );
                 let b = self.as_operand(value);
-                let (trait_name, method) = compound(op);
+                let operator = Operator::assign(op).expect("a compound assignment has a method");
                 let unit = self.temp(TyId::NONE, span);
                 let chosen = self.chosen_at(expr);
                 self.call_chosen(
                     Place::local(unit),
-                    Callee::Operator { trait_name, method },
+                    Callee::Operator(operator),
                     vec![Operand::Move(Place::local(temp)), b],
                     chosen,
                     span,
@@ -907,64 +900,5 @@ impl<'a> Builder<'a, '_> {
                 );
             }
         }
-    }
-}
-
-fn binary_of(op: AssignOp) -> BinaryOp {
-    match op {
-        AssignOp::Assign | AssignOp::Add => BinaryOp::Add,
-        AssignOp::Sub => BinaryOp::Sub,
-        AssignOp::Mul => BinaryOp::Mul,
-        AssignOp::Div => BinaryOp::Div,
-        AssignOp::Rem => BinaryOp::Rem,
-        AssignOp::BitXor => BinaryOp::BitXor,
-        AssignOp::BitAnd => BinaryOp::BitAnd,
-        AssignOp::BitOr => BinaryOp::BitOr,
-        AssignOp::Shl => BinaryOp::Shl,
-        AssignOp::Shr => BinaryOp::Shr,
-    }
-}
-
-/// The trait and method of an arithmetic or bit operator.
-fn arithmetic(op: BinaryOp) -> (&'static str, &'static str) {
-    match op {
-        BinaryOp::Add => ("Add", "add"),
-        BinaryOp::Sub => ("Sub", "sub"),
-        BinaryOp::Mul => ("Mul", "mul"),
-        BinaryOp::Div => ("Div", "div"),
-        BinaryOp::Rem => ("Rem", "rem"),
-        BinaryOp::BitAnd => ("BitAnd", "bitand"),
-        BinaryOp::BitOr => ("BitOr", "bitor"),
-        BinaryOp::BitXor => ("BitXor", "bitxor"),
-        BinaryOp::Shl => ("Shl", "shl"),
-        _ => ("Shr", "shr"),
-    }
-}
-
-/// The trait and method of a comparison.
-fn comparison(op: BinaryOp) -> (&'static str, &'static str) {
-    match op {
-        BinaryOp::Eq => ("PartialEq", "eq"),
-        BinaryOp::Ne => ("PartialEq", "ne"),
-        BinaryOp::Lt => ("PartialOrd", "lt"),
-        BinaryOp::Le => ("PartialOrd", "le"),
-        BinaryOp::Gt => ("PartialOrd", "gt"),
-        _ => ("PartialOrd", "ge"),
-    }
-}
-
-/// The trait and method of a compound assignment.
-fn compound(op: AssignOp) -> (&'static str, &'static str) {
-    match op {
-        AssignOp::Sub => ("SubAssign", "sub_assign"),
-        AssignOp::Mul => ("MulAssign", "mul_assign"),
-        AssignOp::Div => ("DivAssign", "div_assign"),
-        AssignOp::Rem => ("RemAssign", "rem_assign"),
-        AssignOp::BitXor => ("BitXorAssign", "bitxor_assign"),
-        AssignOp::BitAnd => ("BitAndAssign", "bitand_assign"),
-        AssignOp::BitOr => ("BitOrAssign", "bitor_assign"),
-        AssignOp::Shl => ("ShlAssign", "shl_assign"),
-        AssignOp::Shr => ("ShrAssign", "shr_assign"),
-        _ => ("AddAssign", "add_assign"),
     }
 }

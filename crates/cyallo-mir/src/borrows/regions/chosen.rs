@@ -136,16 +136,6 @@ pub(super) fn key(def: DefId, of: ChosenFor) -> Key {
     }
 }
 
-/// True if the operator trait `trait_name`'s method takes `self` by value:
-/// the arithmetic ones and `Neg`, `Not`. The comparisons, `Index` and the
-/// compound assignments take it behind a reference.
-pub(super) fn by_value(trait_name: &str) -> bool {
-    !matches!(trait_name, "PartialEq" | "PartialOrd" | "Index") && !trait_name.ends_with(ASSIGN)
-}
-
-/// The suffix of a compound assignment's trait: `AddAssign`.
-const ASSIGN: &str = "Assign";
-
 /// `rty` with the references around it taken off.
 pub(super) fn peel_refs(rty: &RTy) -> RTy {
     match rty {

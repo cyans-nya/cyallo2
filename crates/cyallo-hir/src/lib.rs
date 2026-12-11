@@ -36,6 +36,7 @@ pub mod error;
 pub mod hir;
 pub mod lang;
 mod lower;
+pub mod operator;
 pub mod print;
 
 use cyallo_parser::ast;
@@ -43,6 +44,7 @@ use cyallo_parser::ast;
 pub use error::LowerError;
 pub use hir::{ExprId, File, GenLocal, Hir, ItemId, PatId, PathRef, StmtId, TypeId};
 pub use lang::{Desugaring, LangField, LangItem};
+pub use operator::{Operator, Receiver};
 
 use crate::lower::Lowerer;
 

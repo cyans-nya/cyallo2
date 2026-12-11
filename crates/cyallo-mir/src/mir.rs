@@ -9,8 +9,8 @@
 use cyallo_air::DefId;
 use cyallo_air::program::FileId;
 use cyallo_air::types::{Chosen, TyId};
-use cyallo_hir::ExprId;
 use cyallo_hir::hir::{AllocKind, BinaryOp, CaptureMode, CastKind, LitKind, UnaryOp};
+use cyallo_hir::{ExprId, Operator};
 use cyallo_lexer::{Span, Symbol};
 
 /// Declares a typed index.
@@ -496,14 +496,8 @@ pub enum Callee {
     Routine(DefId),
     /// A routine value: a closure, or a parameter of routine type.
     Value(Operand),
-    /// A method of an operator's trait, by the trait's lang name and the
-    /// method's: `Add::add`.
-    Operator {
-        /// The trait, as `#[lang]` names it.
-        trait_name: &'static str,
-        /// The method.
-        method: &'static str,
-    },
+    /// A method of an operator's trait: `Add::add`.
+    Operator(Operator),
     /// A method of an `object` or `dynamic` value, looked up through its
     /// shape.
     Prop {

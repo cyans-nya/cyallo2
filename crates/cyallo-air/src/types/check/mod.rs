@@ -27,7 +27,7 @@ use cyallo_hir::hir::{
     AllocKind, BinaryOp, BindingName, CastKind, ExprKind, FieldName, ItemKind, LitKind, ParamKind,
     PatKind, PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
 };
-use cyallo_hir::{ExprId, PatId};
+use cyallo_hir::{ExprId, Operator, PatId};
 use cyallo_lexer::number::{IntLiteral, split_suffix};
 use cyallo_lexer::{Span, Symbol};
 use dashu_int::IBig;
@@ -832,56 +832,24 @@ fn op_text(op: BinaryOp) -> &'static str {
     }
 }
 
-/// The trait a binary operator goes through (Q35.1).
+/// The trait a binary operator goes through (Q35.1). `&&` and `||` go
+/// through none, so a caller must have handled them.
 fn operator_trait_name(op: BinaryOp) -> &'static str {
-    match op {
-        BinaryOp::Add => "Add",
-        BinaryOp::Sub => "Sub",
-        BinaryOp::Mul => "Mul",
-        BinaryOp::Div => "Div",
-        BinaryOp::Rem => "Rem",
-        BinaryOp::BitAnd => "BitAnd",
-        BinaryOp::BitOr => "BitOr",
-        BinaryOp::BitXor => "BitXor",
-        BinaryOp::Shl => "Shl",
-        BinaryOp::Shr => "Shr",
-        BinaryOp::Eq | BinaryOp::Ne => "PartialEq",
-        _ => "PartialOrd",
-    }
+    Operator::binary(op)
+        .expect("`&&` and `||` are handled before an operator trait is asked for")
+        .trait_name()
 }
 
-/// The trait of a compound assignment, as MIR calls it.
+/// The trait of a compound assignment, as MIR calls it. Plain `=` has none.
 fn compound_trait_name(op: cyallo_hir::hir::AssignOp) -> &'static str {
-    use cyallo_hir::hir::AssignOp as A;
-    match op {
-        A::Sub => "SubAssign",
-        A::Mul => "MulAssign",
-        A::Div => "DivAssign",
-        A::Rem => "RemAssign",
-        A::BitXor => "BitXorAssign",
-        A::BitAnd => "BitAndAssign",
-        A::BitOr => "BitOrAssign",
-        A::Shl => "ShlAssign",
-        A::Shr => "ShrAssign",
-        _ => "AddAssign",
-    }
+    Operator::assign(op)
+        .expect("plain `=` is not a compound assignment")
+        .trait_name()
 }
 
 /// The binary operator a compound assignment applies.
 fn assign_op(op: cyallo_hir::hir::AssignOp) -> BinaryOp {
-    use cyallo_hir::hir::AssignOp as A;
-    match op {
-        A::Assign | A::Add => BinaryOp::Add,
-        A::Sub => BinaryOp::Sub,
-        A::Mul => BinaryOp::Mul,
-        A::Div => BinaryOp::Div,
-        A::Rem => BinaryOp::Rem,
-        A::BitAnd => BinaryOp::BitAnd,
-        A::BitOr => BinaryOp::BitOr,
-        A::BitXor => BinaryOp::BitXor,
-        A::Shl => BinaryOp::Shl,
-        A::Shr => BinaryOp::Shr,
-    }
+    Operator::applied(op).expect("plain `=` is not a compound assignment")
 }
 
 /// A literal's text, borrowed from the source. Literals are ASCII.

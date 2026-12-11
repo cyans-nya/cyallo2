@@ -38,7 +38,8 @@ use crate::ty::place_ty;
 mod calls;
 mod chosen;
 
-use chosen::{by_value, peel_refs};
+use chosen::peel_refs;
+use cyallo_hir::Receiver;
 
 pub(super) use super::rty::Var;
 

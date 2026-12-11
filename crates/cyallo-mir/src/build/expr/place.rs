@@ -1,7 +1,7 @@
 //! Places: where an expression's value lives, and reaching it through pointers.
 
 use super::{
-    Access, Builder, Callee, Constant, ExprId, ExprKind, FieldAccess, LocalName, Operand,
+    Access, Builder, Callee, Constant, ExprId, ExprKind, FieldAccess, LocalName, Operand, Operator,
     PathValue, Place, Projection, Rvalue, Span, TyId, UnaryOp,
 };
 
@@ -118,10 +118,7 @@ impl<'a> Builder<'a, '_> {
                     let chosen = self.chosen_at(expr);
                     self.call_chosen(
                         Place::local(result),
-                        Callee::Operator {
-                            trait_name: "Index",
-                            method: "index",
-                        },
+                        Callee::Operator(Operator::Index),
                         vec![Operand::Move(Place::local(borrowed)), at],
                         chosen,
                         span,
