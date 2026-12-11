@@ -760,9 +760,10 @@ impl<'a> Builder<'a> {
     /// A lifetime's name, quote included.
     pub(super) fn region_name(&mut self, file: FileId, span: Span) -> Symbol {
         let text = span_text(self.program, file, span);
+        // A name the full interner can't take is an anonymous lifetime.
         self.program
             .intern(&text)
-            .unwrap_or_else(|| self.program.intern("'_").unwrap_or(Symbol(0)))
+            .unwrap_or_else(|| self.program.anonymous_region())
     }
 }
 

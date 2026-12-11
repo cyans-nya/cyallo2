@@ -535,7 +535,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn field_name(&self, name: FieldName) -> Symbol {
         match name {
             FieldName::Ident(ident) => ident.name,
-            FieldName::Lang(field) => self.b.program.intern(field.name()).unwrap_or(Symbol(0)),
+            FieldName::Lang(field) => self.b.program.lang_field(field),
         }
     }
 

@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 
 use cyallo_hir::hir::{self, ItemKind};
-use cyallo_hir::{Hir, ItemId, LowerError, lower_file};
+use cyallo_hir::{Hir, ItemId, LangField, LowerError, lower_file};
 use cyallo_lexer::{Interner, LexError, SourceBuffer, Span, Symbol, lex};
 use cyallo_parser::{ParseError, ParseOptions, parse_file_with};
 
@@ -104,6 +104,36 @@ pub struct Program {
     builtins: Vec<(&'static str, ComponentId)>,
     /// How to load and analyse.
     options: Options,
+    /// The names the compiler itself writes, interned once.
+    well_known: WellKnown,
+}
+
+/// The names generated code uses, interned when the program is made, so
+/// asking for one can't fail the way interning a new name can.
+#[derive(Clone, Copy, Debug)]
+struct WellKnown {
+    /// `'_`, the anonymous lifetime.
+    anonymous_region: Symbol,
+    /// The fields of the range types, by [`LangField`].
+    start: Symbol,
+    end: Symbol,
+    last: Symbol,
+}
+
+impl WellKnown {
+    fn new(interner: &Interner) -> Self {
+        let intern = |name: &str| {
+            interner
+                .intern(name)
+                .expect("a new interner has room for a few names")
+        };
+        Self {
+            anonymous_region: intern("'_"),
+            start: intern(LangField::Start.name()),
+            end: intern(LangField::End.name()),
+            last: intern(LangField::Last.name()),
+        }
+    }
 }
 
 impl Default for Program {
@@ -126,9 +156,12 @@ impl Program {
 
     /// No components yet. Loading and analysis follow `options`.
     pub fn new(options: Options) -> Self {
+        let interner = Interner::new();
+        let well_known = WellKnown::new(&interner);
         Self {
             options,
-            interner: Interner::new(),
+            interner,
+            well_known,
             files: Vec::new(),
             modules: Vec::new(),
             components: Vec::new(),
@@ -189,6 +222,20 @@ impl Program {
     /// nothing.
     pub fn name_str(&self, name: Symbol) -> Option<std::sync::Arc<str>> {
         self.interner.resolve(name)
+    }
+
+    /// The name of a range type's field.
+    pub fn lang_field(&self, field: LangField) -> Symbol {
+        match field {
+            LangField::Start => self.well_known.start,
+            LangField::End => self.well_known.end,
+            LangField::Last => self.well_known.last,
+        }
+    }
+
+    /// The anonymous lifetime, `'_`.
+    pub fn anonymous_region(&self) -> Symbol {
+        self.well_known.anonymous_region
     }
 
     /// Interns `name`. The interner only fails when it is full.
@@ -468,4 +515,22 @@ fn parse_all(
 /// than `u32::MAX` files or modules; saturating keeps this from panicking.
 pub(crate) fn to_index(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_range_field_is_its_own_name() {
+        let program = Program::default();
+        let mut seen = Vec::new();
+        for field in [LangField::Start, LangField::End, LangField::Last] {
+            let symbol = program.lang_field(field);
+            assert_eq!(program.name(symbol), field.name(), "{field:?}");
+            assert!(!seen.contains(&symbol), "{field:?} shares a symbol");
+            seen.push(symbol);
+        }
+        assert_eq!(program.name(program.anonymous_region()), "'_");
+    }
 }
