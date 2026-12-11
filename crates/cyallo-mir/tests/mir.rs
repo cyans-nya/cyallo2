@@ -394,6 +394,31 @@ fn matches_that_cover_everything_pass() {
 }
 
 #[test]
+fn negative_literals_in_patterns_count_toward_coverage() {
+    assert_eq!(
+        mir_errors(
+            "fn signed(n: i8) -> i32 { match n { -128..=-1 => 0, 0 => 1, 1..=127 => 2 } }
+             fn lone(n: i8) -> i32 { match n { -128 => 0, -127..=127 => 1 } }
+             fn wide(n: i128) -> i32 {
+                 match n { -170141183460469231731687303715884105728..=-1 => 0, 0.. => 1 }
+             }
+             fn gap(n: i8) -> i32 { match n { -128..=-2 => 0, 0..=127 => 1 } }"
+        ),
+        ["`n`: this `match` doesn't cover pattern `-1`"]
+    );
+}
+
+#[test]
+fn a_variant_payload_partly_moved_out_drops_the_rest() {
+    let source = "const Noisy = record { id: i64 };
+                  impl core::ops::Drop for Noisy { proc drop(&mut self) {} }
+                  const E = enum { A: Noisy, B: (Noisy, Noisy) };
+                  proc f(e: E) { match e { E::B((a, _)) => {}, _ => {} } }";
+    let text = body(source, "f");
+    assert!(text.contains("drop((_1 as #1).1)"), "{text}");
+}
+
+#[test]
 fn a_let_pattern_must_match_every_value() {
     assert_eq!(
         mir_errors(

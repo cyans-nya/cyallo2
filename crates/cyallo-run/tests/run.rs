@@ -463,6 +463,36 @@ fn each_element_of_an_array_is_dropped() {
 }
 
 #[test]
+fn what_a_pattern_leaves_in_a_variant_is_dropped() {
+    let source = r#"
+        const Noisy = record { id: i64 };
+        impl core::ops::Drop for Noisy {
+            proc drop(&mut self) { debug::print(&self.id); }
+        }
+        const E = enum { A: Noisy, B: (Noisy, Noisy), C };
+        proc go(n: i64) {
+            let e = if n == 0 { E::B((Noisy { id: 1 }, Noisy { id: 2 })) }
+                    else if n == 1 { E::A(Noisy { id: 3 }) } else { E::C };
+            match e { E::B((a, _)) => { debug::print("m"); } _ => {} }
+            debug::print("-");
+        }
+        proc main() { go(0); go(1); go(2); }"#;
+    assert_eq!(printed(source), "m1-2-3-");
+}
+
+#[test]
+fn the_smallest_signed_literal_is_a_value() {
+    let source = "const C: i32 = -2147483648;
+                  proc main() -> i64 {
+                      let a: i8 = -128;
+                      let b: i64 = -9223372036854775808;
+                      let m = match a { -128 => 1i64, _ => 0 };
+                      m + b / 1000000000000 + C as i64 / 1000000000
+                  }";
+    assert_eq!(returned(source), value("-9223373"));
+}
+
+#[test]
 fn pipes_pass_a_value_along() {
     assert_eq!(
         returned("proc main() -> i64 { 3 |> $ * 2 |> $ + 1 }"),

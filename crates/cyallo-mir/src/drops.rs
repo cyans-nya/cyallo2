@@ -9,6 +9,8 @@
 //!   where it is moved.
 //! - A record or tuple some of whose fields were moved out is dropped
 //!   field by field, each field as above.
+//! - An enum some of whose payload was moved out is dropped by switching
+//!   on its variant, each variant's payload as above.
 //!
 //! [`forget_inert`] then removes, after the borrow checks, the drops that
 //! do nothing.
@@ -133,6 +135,20 @@ enum Step {
     Drop(Place),
     /// Drops the place if the drop flag of the path says it is there.
     Flagged(Place, PathId),
+    /// Switches on the variant of the enum at the place, and runs the steps
+    /// of the variant's arm; a variant with no arm has nothing to drop.
+    Enum(Place, Vec<(u32, Vec<Step>)>),
+}
+
+/// Calls `f` on the move path of each flagged step, nested ones too.
+fn for_flagged(steps: &[Step], f: &mut impl FnMut(PathId)) {
+    for step in steps {
+        match step {
+            Step::Flagged(_, path) => f(*path),
+            Step::Enum(_, arms) => arms.iter().for_each(|(_, s)| for_flagged(s, f)),
+            Step::Drop(_) => {}
+        }
+    }
 }
 
 /// Elaborates every `drop` in `body`.
@@ -168,10 +184,8 @@ pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) 
     }
     let mut flags: HashMap<PathId, LocalId> = HashMap::new();
     for (_, steps, _) in &plans {
-        for step in steps {
-            if let Step::Flagged(_, path) = step
-                && !flags.contains_key(path)
-            {
+        for_flagged(steps, &mut |path| {
+            flags.entry(path).or_insert_with(|| {
                 let local = LocalId(body.locals.len() as u32);
                 body.locals.push(LocalDecl {
                     kind: LocalKind::DropFlag,
@@ -181,45 +195,96 @@ pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) 
                     copy: true,
                     span: body.span,
                 });
-                flags.insert(*path, local);
-            }
-        }
+                local
+            });
+        });
     }
     if !flags.is_empty() {
         maintain_flags(body, &flow, &flags);
     }
     for (block, steps, target) in plans {
         let span = body.block(block).terminator.span;
-        let mut next = target;
-        for step in steps.into_iter().rev() {
-            let (place, flag) = match step {
-                Step::Drop(place) => (place, None),
-                Step::Flagged(place, path) => (place, flags.get(&path).copied()),
-            };
-            let drop = push_block(
+        let next = chain(body, steps, target, &flags, span);
+        body.blocks[block.index()].terminator.kind = TerminatorKind::Goto(next);
+    }
+    prune(body);
+}
+
+/// Blocks that run `steps` in order and then go to `target`; the first.
+fn chain(
+    body: &mut Body,
+    steps: Vec<Step>,
+    target: BlockId,
+    flags: &HashMap<PathId, LocalId>,
+    span: cyallo_lexer::Span,
+) -> BlockId {
+    let mut next = target;
+    for step in steps.into_iter().rev() {
+        next = match step {
+            Step::Drop(place) => push_block(
                 body,
                 TerminatorKind::Drop {
                     place,
                     target: next,
                 },
                 span,
-            );
-            next = match flag {
-                Some(flag) => push_block(
+            ),
+            Step::Flagged(place, path) => {
+                let drop = push_block(
                     body,
-                    TerminatorKind::Switch {
-                        discr: Operand::Copy(Place::local(flag)),
-                        targets: vec![(0, next)],
-                        otherwise: drop,
+                    TerminatorKind::Drop {
+                        place,
+                        target: next,
                     },
                     span,
-                ),
-                None => drop,
-            };
-        }
-        body.blocks[block.index()].terminator.kind = TerminatorKind::Goto(next);
+                );
+                match flags.get(&path).copied() {
+                    Some(flag) => push_block(
+                        body,
+                        TerminatorKind::Switch {
+                            discr: Operand::Copy(Place::local(flag)),
+                            targets: vec![(0, next)],
+                            otherwise: drop,
+                        },
+                        span,
+                    ),
+                    None => drop,
+                }
+            }
+            Step::Enum(place, arms) => {
+                let targets: Vec<(u128, BlockId)> = arms
+                    .into_iter()
+                    .map(|(index, steps)| {
+                        (u128::from(index), chain(body, steps, next, flags, span))
+                    })
+                    .collect();
+                let tag = LocalId(body.locals.len() as u32);
+                body.locals.push(LocalDecl {
+                    kind: LocalKind::Temp,
+                    ty: TyId::NONE,
+                    name: None,
+                    mutable: true,
+                    copy: true,
+                    span,
+                });
+                let switch = push_block(
+                    body,
+                    TerminatorKind::Switch {
+                        discr: Operand::Copy(Place::local(tag)),
+                        targets,
+                        otherwise: next,
+                    },
+                    span,
+                );
+                body.blocks[switch.index()].statements.push(Statement {
+                    kind: StatementKind::Assign(Place::local(tag), Rvalue::Discriminant(place)),
+                    span,
+                });
+                switch
+            }
+        };
     }
-    prune(body);
+    next
 }
 
 fn push_block(body: &mut Body, kind: TerminatorKind, span: cyallo_lexer::Span) -> BlockId {
@@ -256,7 +321,38 @@ fn plan(
         .iter()
         .all(|&p| (init(p), uninit(p)) == (init(path), uninit(path)));
     let fields = fields(types, body, place);
-    if uniform || fields.is_none() {
+    if uniform {
+        out.extend([Step::Flagged(place.clone(), path)]);
+        return;
+    }
+    if let Some(variants) = types.variants(place_ty(types, body, place))
+        && !types.is_dynamic(place_ty(types, body, place))
+    {
+        let mut arms = Vec::new();
+        for (index, (_, payload)) in variants.iter().enumerate() {
+            let Some(payload) = *payload else { continue };
+            if types.is_copy(payload) {
+                continue;
+            }
+            let index = index as u32;
+            let variant = place.project(Projection::Downcast { index, name: None });
+            let mut steps = Vec::new();
+            match paths.lookup(&variant) {
+                Some(l) if l.exact && l.path != path => {
+                    plan(types, body, flow, state, &variant, l.path, &mut steps);
+                }
+                _ if !uninit(path) => steps.push(Step::Drop(variant)),
+                _ if init(path) => steps.push(Step::Flagged(variant, path)),
+                _ => {}
+            }
+            if !steps.is_empty() {
+                arms.push((index, steps));
+            }
+        }
+        out.extend([Step::Enum(place.clone(), arms)]);
+        return;
+    }
+    if fields.is_none() {
         out.extend([Step::Flagged(place.clone(), path)]);
         return;
     }

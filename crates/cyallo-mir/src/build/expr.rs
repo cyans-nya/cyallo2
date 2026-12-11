@@ -161,6 +161,24 @@ impl<'a> Builder<'a, '_> {
                 let ty = self.cx.ty(operand);
                 if self.cx.types.is_primitive(ty) {
                     let value = self.as_operand(operand);
+                    // `-128i8` is one literal: negating `128`, which an
+                    // `i8` can't hold, would overflow.
+                    if op == UnaryOp::Neg
+                        && let Operand::Constant(Constant::Lit {
+                            kind: kind @ (LitKind::Int | LitKind::Float),
+                            text,
+                            ty,
+                        }) = &value
+                        && !text.starts_with('-')
+                    {
+                        let negated = Constant::Lit {
+                            kind: *kind,
+                            text: format!("-{text}").into(),
+                            ty: *ty,
+                        };
+                        self.assign(dest, Rvalue::Use(Operand::Constant(negated)), span);
+                        return;
+                    }
                     self.assign(dest, Rvalue::Unary(op, value), span);
                 } else {
                     let value = self.as_operand(operand);

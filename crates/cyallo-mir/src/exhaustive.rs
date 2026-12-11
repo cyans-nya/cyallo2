@@ -294,18 +294,24 @@ impl<'a> Checker<'a> {
 
     /// The value of an integer, byte or `char` literal.
     fn value(&self, text: &str, negative: bool, kind: LitKind) -> Option<i128> {
+        // A pattern's span may or may not take in its `-`.
+        let (dashed, text) = match text.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, text),
+        };
+        let negative = negative || dashed;
         let value = match kind {
-            LitKind::Int => int_value(text)?,
-            LitKind::Char => char_value(text.strip_prefix('\'')?.strip_suffix('\'')?)?,
-            LitKind::Byte => char_value(text.strip_prefix("b'")?.strip_suffix('\'')?)?,
+            LitKind::Int => IntLiteral::new(text).magnitude()?,
+            LitKind::Char => char_value(text.strip_prefix('\'')?.strip_suffix('\'')?)? as u128,
+            LitKind::Byte => char_value(text.strip_prefix("b'")?.strip_suffix('\'')?)? as u128,
             _ => return None,
         };
-        // A pattern's span may or may not take in its `-`.
-        Some(if negative && !text.starts_with('-') {
-            -value
+        if negative {
+            // `i128::MIN`'s magnitude is one more than `i128::MAX`.
+            0i128.checked_sub_unsigned(value)
         } else {
-            value
-        })
+            i128::try_from(value).ok()
+        }
     }
 
     /// The smallest and largest value of an integer or `char` type.
@@ -701,11 +707,6 @@ fn specialize(rows: &[Vec<Pat>], ctor: &Ctor, arity: usize) -> Vec<Vec<Pat>> {
             Some(out)
         })
         .collect()
-}
-
-/// The value of an integer literal, with its prefix, `_`s and suffix.
-fn int_value(text: &str) -> Option<i128> {
-    i128::try_from(IntLiteral::new(text).magnitude()?).ok()
 }
 
 /// The value of the inside of a `char` or byte literal.

@@ -5,8 +5,9 @@
 //! A **move path** is a place that can be moved out of or set on its own:
 //! a local, or a field or tuple element of one, never through a reference
 //! or pointer (`p.*`) or an index (`a[i]`), out of which nothing moves. A
-//! variant's payload counts as the whole enum value, so moving out of
-//! `(x as Some).0` moves `x`.
+//! variant's payload is a path of its own, `x as Some`, so moving out of
+//! `(x as Some).0` leaves the rest of `x` set, and drop elaboration drops
+//! what is left by switching on the variant.
 //!
 //! For each path the analysis knows, at each point, whether it **may be
 //! set**, whether it **may not be set**, and whether it **may have been
@@ -68,10 +69,10 @@ impl MovePaths {
         let mut prefix = Place::local(place.local);
         for step in &place.projection {
             match step {
-                Projection::Field(_) | Projection::TupleField(_) => {}
+                Projection::Field(_) | Projection::TupleField(_) | Projection::Downcast { .. } => {}
                 _ => break,
             }
-            prefix = prefix.project(step.clone());
+            prefix = prefix.project(path_step(step));
             current = match self.by_place.get(&prefix) {
                 Some(&p) => p,
                 None => {
@@ -113,8 +114,8 @@ impl MovePaths {
         let mut prefix = Place::local(place.local);
         for (i, step) in place.projection.iter().enumerate() {
             match step {
-                Projection::Field(_) | Projection::TupleField(_) => {
-                    prefix = prefix.project(step.clone());
+                Projection::Field(_) | Projection::TupleField(_) | Projection::Downcast { .. } => {
+                    prefix = prefix.project(path_step(step));
                     match self.by_place.get(&prefix) {
                         Some(&p) => path = p,
                         None => {
@@ -125,17 +126,6 @@ impl MovePaths {
                             });
                         }
                     }
-                }
-                Projection::Downcast { .. } => {
-                    let through = place.projection[i..]
-                        .iter()
-                        .position(|s| matches!(s, Projection::Deref | Projection::Index(_)))
-                        .map(|p| p + i);
-                    return Some(Lookup {
-                        path,
-                        exact: false,
-                        through,
-                    });
                 }
                 Projection::Deref | Projection::Index(_) => {
                     return Some(Lookup {
@@ -174,6 +164,18 @@ impl MovePaths {
             p = self.paths[q].parent;
         }
         false
+    }
+}
+
+/// A projection step as a move path keys it: a variant's name is only
+/// for printing, so it is left out.
+fn path_step(step: &Projection) -> Projection {
+    match step {
+        Projection::Downcast { index, .. } => Projection::Downcast {
+            index: *index,
+            name: None,
+        },
+        other => other.clone(),
     }
 }
 
