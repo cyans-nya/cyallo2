@@ -19,7 +19,15 @@ impl Lowerer<'_> {
                 name: BindingName::Ident(name),
                 sub: self.opt_pat(sub),
             },
-            A::Lit { negative, kind } => PatKind::Lit { negative, kind },
+            A::Lit {
+                negative,
+                kind,
+                lit,
+            } => PatKind::Lit {
+                negative,
+                kind,
+                lit,
+            },
             A::Range { kind, start, end } => PatKind::Range {
                 kind,
                 start: self.opt_pat(start),

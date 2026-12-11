@@ -897,7 +897,6 @@ fn int_fits(text: &str, negative: bool, ty: Prim) -> bool {
     if !ty.is_int() {
         return true;
     }
-    // A pattern's span may take in its `-`, which `negative` already says.
     let Some(value) = IntLiteral::new(text).magnitude() else {
         return false;
     };

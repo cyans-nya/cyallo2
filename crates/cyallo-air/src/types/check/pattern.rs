@@ -119,7 +119,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.pattern(sub, ty);
                 }
             }
-            PatKind::Lit { negative, kind } => {
+            PatKind::Lit {
+                negative,
+                kind,
+                lit,
+            } => {
                 let span = node.span;
                 let lit_ty = match kind {
                     LitKind::Int => self.fresh(VarKind::Int),
@@ -131,7 +135,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     LitKind::ByteStr => return,
                 };
                 if kind == LitKind::Int {
-                    self.literals.push((span, lit_ty, negative));
+                    self.literals.push((lit, lit_ty, negative));
                 }
                 self.coerce(lit_ty, ty, span);
             }

@@ -579,11 +579,15 @@ impl<'a> Builder<'a, '_> {
                     });
                 }
             }
-            PatKind::Lit { negative, kind } => {
+            PatKind::Lit {
+                negative,
+                kind,
+                lit,
+            } => {
                 let (place, _) = self.under_refs(place, ty);
                 let kind = match kind {
                     LitKind::Bool(b) => TestKind::Bool(b),
-                    _ => TestKind::Eq(self.literal(span, negative, kind)),
+                    _ => TestKind::Eq(self.literal(lit, negative, kind)),
                 };
                 self.add_test(out, Test { place, kind, span });
             }
@@ -773,7 +777,7 @@ impl<'a> Builder<'a, '_> {
 
     fn literal(&self, span: Span, negative: bool, kind: LitKind) -> Constant {
         let text = self.cx.text(span);
-        let text = if negative && !text.starts_with('-') {
+        let text = if negative {
             format!("-{text}")
         } else {
             text.to_owned()
@@ -789,7 +793,11 @@ impl<'a> Builder<'a, '_> {
     fn endpoint(&self, pat: PatId) -> Constant {
         let node = *self.cx.hir.pat(pat);
         match node.kind {
-            PatKind::Lit { negative, kind } => self.literal(node.span, negative, kind),
+            PatKind::Lit {
+                negative,
+                kind,
+                lit,
+            } => self.literal(lit, negative, kind),
             _ => match self.cx.analysis.resolution.pats.get(&(self.cx.file, pat)) {
                 Some(Res::Def(def)) => Constant::Const(*def),
                 _ => Constant::Error,

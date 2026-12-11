@@ -544,6 +544,30 @@ fn an_associated_type_forwarded_through_any_number_of_impls_resolves() {
 }
 
 #[test]
+fn a_negative_literal_pattern_is_the_same_however_it_is_spaced() {
+    // The `-` may be followed by blanks or a comment, and the literal may
+    // be written in any base, with `_`s or a suffix, as a lone pattern or
+    // as either end of a range.
+    let source = "
+        proc f(n: i8) -> i64 {
+            match n {
+                - 1 => 1,
+                -/* c */128..=- 2 => 2,
+                -0x7F ..= -0b11 => 3,
+                0 => 4,
+                1..=127 => 5,
+            }
+        }
+        proc g(n: i16) -> i64 {
+            match n { -1_0i16 => 1, - 32768i16..=-11 => 2, -9..=32767 => 3 }
+        }
+        proc main() -> i64 {
+            f(-1) * 10000 + f(-5) * 1000 + f(0) * 100 + f(7) * 10 + g(-10) + g(-20) * 100000
+        }";
+    assert_eq!(returned(source), value("212451"));
+}
+
+#[test]
 fn pipes_pass_a_value_along() {
     assert_eq!(
         returned("proc main() -> i64 { 3 |> $ * 2 |> $ + 1 }"),

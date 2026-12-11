@@ -35,8 +35,11 @@ pub enum PatKind {
     Lit {
         /// True if a `-` came first.
         negative: bool,
-        /// The literal's kind; its text is the source at the span.
+        /// The literal's kind.
         kind: LitKind,
+        /// The literal's own token, after any `-` and what lies between,
+        /// so its text is the number or character alone.
+        lit: Span,
     },
     /// `a..b`, `a..=b`, `a..`, `..=b` or `..b`. The ends are literal or
     /// path patterns.

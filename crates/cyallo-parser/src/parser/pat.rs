@@ -112,13 +112,17 @@ impl Parser<'_> {
         let negative = self.eat(TokenKind::Minus);
         match lit_kind(self.kind()) {
             Some(kind) => {
-                self.bump();
+                let lit = self.bump().span;
                 if negative && !matches!(kind, LitKind::Int | LitKind::Float) {
                     let span = self.span_from(start);
                     self.diagnostics.push(ParseError::NegatedPattern { span });
                     return PatKind::Error;
                 }
-                PatKind::Lit { negative, kind }
+                PatKind::Lit {
+                    negative,
+                    kind,
+                    lit,
+                }
             }
             None => {
                 self.expected(Expected::RangePatternEnd);

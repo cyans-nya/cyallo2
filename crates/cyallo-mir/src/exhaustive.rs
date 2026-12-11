@@ -131,16 +131,21 @@ impl<'a> Checker<'a> {
                     .map(|&a| self.lower(a, ty))
                     .collect(),
             ),
-            PatKind::Lit { negative, kind } => self.literal(node.span, negative, kind, ty),
+            PatKind::Lit {
+                negative,
+                kind,
+                lit,
+            } => self.literal(lit, negative, kind, ty),
             PatKind::Range { kind, start, end } => {
                 let bound = |p: Option<PatId>| -> Option<Option<i128>> {
                     match p {
                         None => Some(None),
                         Some(p) => match self.cx.hir.pat(p).kind {
-                            PatKind::Lit { negative, kind } => {
-                                let span = self.cx.hir.pat(p).span;
-                                self.value(self.cx.text(span), negative, kind).map(Some)
-                            }
+                            PatKind::Lit {
+                                negative,
+                                kind,
+                                lit,
+                            } => self.value(self.cx.text(lit), negative, kind).map(Some),
                             _ => None,
                         },
                     }
@@ -295,12 +300,6 @@ impl<'a> Checker<'a> {
 
     /// The value of an integer, byte or `char` literal.
     fn value(&self, text: &str, negative: bool, kind: LitKind) -> Option<i128> {
-        // A pattern's span may or may not take in its `-`.
-        let (dashed, text) = match text.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, text),
-        };
-        let negative = negative || dashed;
         let value = match kind {
             LitKind::Int => IntLiteral::new(text).magnitude()?,
             LitKind::Char | LitKind::Byte => u128::from(char_value(text)?),
