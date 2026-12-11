@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use super::{
-    Candidates, Checker, DefId, ImplEntry, Inst, ItemKind, MAX_BOUND_DEPTH, Prim, PrimClass, TyId,
-    TyKind, head,
+    Candidates, Checker, DefId, ImplEntry, Inst, ItemKind, MAX_BOUND_DEPTH, MAX_GOAL_DEPTH, Prim,
+    PrimClass, Selected, TyId, TyKind, head,
 };
 
 impl Checker<'_, '_, '_> {
@@ -45,9 +45,6 @@ impl Checker<'_, '_, '_> {
         depth: u32,
     ) -> Vec<crate::types::Chosen> {
         let mut out = Vec::new();
-        if depth >= MAX_BOUND_DEPTH {
-            return out;
-        }
         let hir = &self.b.program.file(def.file).hir;
         let ItemKind::Impl { generics, .. } = hir.item(def.item).kind else {
             return out;
@@ -193,8 +190,9 @@ impl Checker<'_, '_, '_> {
 
     /// True if every generic parameter of `def` meets its trait bounds.
     pub(super) fn bounds_hold(&mut self, def: DefId, inst: &Inst, depth: u32) -> bool {
-        if depth >= MAX_BOUND_DEPTH {
-            return true;
+        if depth >= MAX_GOAL_DEPTH {
+            self.b.goal_cuts += 1;
+            return false;
         }
         let hir = &self.b.program.file(def.file).hir;
         let generics = match hir.item(def.item).kind {
@@ -290,7 +288,7 @@ impl Checker<'_, '_, '_> {
         ty: TyId,
         trait_ty: TyId,
         depth: u32,
-    ) -> Option<Option<(DefId, Vec<crate::types::Chosen>)>> {
+    ) -> Selected {
         let Some(trait_def) = self.trait_def_of(trait_ty) else {
             return Some(None);
         };
@@ -312,6 +310,28 @@ impl Checker<'_, '_, '_> {
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return Some(None),
             _ => {}
         }
+        let key = (ty, trait_ty);
+        let ground = !self.b.table.has_var(ty) && !self.b.table.has_var(trait_ty);
+        if ground && let Some(known) = self.b.goal_cache.get(&key) {
+            return known.clone();
+        }
+        // A goal that needs itself is not proved by itself.
+        if self.goals.contains(&(ty, trait_def)) {
+            self.b.goal_cuts += 1;
+            return None;
+        }
+        let cuts = self.b.goal_cuts;
+        self.goals.push((ty, trait_def));
+        let found = self.select_impl(ty, trait_def, trait_ty, depth);
+        self.goals.pop();
+        if ground && self.b.goal_cuts == cuts {
+            self.b.goal_cache.insert(key, found.clone());
+        }
+        found
+    }
+
+    /// The `impl` of `trait_def` for `ty` (see [`Self::implementing`]).
+    fn select_impl(&mut self, ty: TyId, trait_def: DefId, trait_ty: TyId, depth: u32) -> Selected {
         for index in self.candidates(ty).iter() {
             let entry = self.b.impls.all[index].clone();
             if entry.trait_def != Some(trait_def) {

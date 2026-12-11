@@ -524,6 +524,8 @@ pub fn build<'a>(
         unit_id: TyId(0),
         impls: check::Impls::default(),
         bound_traits: HashMap::default(),
+        goal_cache: HashMap::default(),
+        goal_cuts: 0,
         supertraits: HashMap::default(),
         trait_parts: HashMap::default(),
         trait_calls: HashMap::default(),
@@ -677,6 +679,14 @@ struct Builder<'a> {
     impls: check::Impls,
     /// The traits each bound names, worked out once per bound.
     bound_traits: HashMap<TyId, std::rc::Rc<[TyId]>>,
+    /// How a type with no inference variable implements a trait, by the
+    /// type and the trait as written: found once, as long as the answer
+    /// leaned on no goal still being worked out.
+    goal_cache: HashMap<(TyId, TyId), check::Selected>,
+    /// How many times a search stopped on a goal that needs itself, or
+    /// ran out of depth. An answer is cached only if this didn't move
+    /// while it was found.
+    goal_cuts: u32,
     /// Each trait's supertraits, and theirs, worked out once per trait.
     supertraits: HashMap<TyId, std::rc::Rc<[TyId]>>,
     /// Each trait's members and the traits it requires, read once.

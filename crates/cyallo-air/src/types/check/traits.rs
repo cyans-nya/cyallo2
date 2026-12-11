@@ -41,6 +41,17 @@ use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind};
 /// How deeply bounds are checked inside bounds.
 const MAX_BOUND_DEPTH: u32 = 4;
 
+/// How a type implements a trait: `Some(Some(impl))` by an `impl` item,
+/// with the `impl`s that met its own bounds, `Some(None)` by a bound, a
+/// built-in rule or a type not known yet, and `None` if it doesn't.
+pub(in crate::types) type Selected = Option<Option<(DefId, Vec<crate::types::Chosen>)>>;
+
+/// How many `impl`s deep a bound may lean on another `impl`'s bounds
+/// before the search gives up. A goal that is its own subgoal is found
+/// by the goal stack, so this only stops a chain of distinct goals that
+/// keeps growing; running out means the bound does not hold.
+const MAX_GOAL_DEPTH: u32 = 64;
+
 /// The traits an operator calls (Q35), whose methods may be `proc`s on
 /// data that isn't plain (Q35.4).
 const OPERATOR_TRAITS: [&str; 30] = [

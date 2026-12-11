@@ -65,7 +65,7 @@ mod view;
 pub(super) use marker::{Marker, Marking};
 pub(super) use purity::Purity;
 
-pub(super) use traits::{Impls, TraitParts};
+pub(super) use traits::{Impls, Selected, TraitParts};
 
 /// What kind of value an inference variable may become.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -350,6 +350,7 @@ struct Checker<'c, 'b, 'a> {
     purity_notes: Vec<purity::Note>,
     /// The argument types `check_args` last found.
     arg_types: Vec<TyId>,
+    goals: Vec<(TyId, DefId)>,
     /// What each initializer passes its trait's routine: the array of a
     /// `::[..]`, by the initializer.
     inits: Vec<(ExprId, TyId)>,
@@ -429,6 +430,7 @@ pub(in crate::types) struct Buffers {
     closure_pats: rustc_hash::FxHashSet<PatId>,
     purity_notes: Vec<purity::Note>,
     arg_types: Vec<TyId>,
+    goals: Vec<(TyId, DefId)>,
     inits: Vec<(ExprId, TyId)>,
     records: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
@@ -455,6 +457,7 @@ impl Buffers {
         self.closure_pats.clear();
         self.purity_notes.clear();
         self.arg_types.clear();
+        self.goals.clear();
         self.inits.clear();
         self.records.clear();
         self.pending_sites.clear();
@@ -482,6 +485,7 @@ impl Drop for Checker<'_, '_, '_> {
             closure_pats: std::mem::take(&mut self.closure_pats),
             purity_notes: std::mem::take(&mut self.purity_notes),
             arg_types: std::mem::take(&mut self.arg_types),
+            goals: std::mem::take(&mut self.goals),
             inits: std::mem::take(&mut self.inits),
             records: std::mem::take(&mut self.records),
             pending_sites: std::mem::take(&mut self.pending_sites),
@@ -534,6 +538,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             closure_pats: buffers.closure_pats,
             purity_notes: buffers.purity_notes,
             arg_types: buffers.arg_types,
+            goals: buffers.goals,
             inits: buffers.inits,
             records: buffers.records,
             unsafe_depth: 0,

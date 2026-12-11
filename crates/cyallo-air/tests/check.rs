@@ -786,6 +786,67 @@ fn a_compound_assignment_uses_its_own_trait() {
     );
 }
 
+/// A chain of `impl[T: M{n-1}] M{n} for T`, `links` long, ending in
+/// `proc main() { 1i64.m{links}() }`. `M0` is implemented by `i64` only
+/// when `rooted`.
+fn bound_chain(links: usize, rooted: bool) -> String {
+    let mut source = String::from("const M0 = trait { fn m0(&self) -> i64; };\n");
+    if rooted {
+        source.push_str("impl M0 for i64 { fn m0(&self) -> i64 { 0 } }\n");
+    }
+    for n in 1..=links {
+        let before = n - 1;
+        source.push_str(&format!(
+            "const M{n} = trait {{ fn m{n}(&self) -> i64; }};\n\
+             impl[T: M{before}] M{n} for T {{ fn m{n}(&self) -> i64 {{ 1 }} }}\n"
+        ));
+    }
+    source.push_str(&format!(
+        "proc main() -> i64 {{ let v: i64 = 5; v.m{links}() }}"
+    ));
+    source
+}
+
+#[test]
+fn a_bound_chain_of_any_length_is_decided_by_its_root() {
+    // The chain's length must not change the answer: the cut-off used to
+    // make every bound past the fourth hold.
+    for links in [1, 3, 4, 5, 6, 12, 40] {
+        let (program, analysis) = check(&bound_chain(links, true));
+        assert_eq!(
+            errors(&program, &analysis),
+            Vec::<String>::new(),
+            "{links} links, rooted"
+        );
+        let (program, analysis) = check(&bound_chain(links, false));
+        assert_eq!(
+            errors(&program, &analysis),
+            [format!("`v.m{links}()`: `i64` has no method `m{links}`")],
+            "{links} links, unrooted"
+        );
+    }
+}
+
+#[test]
+fn bounds_that_need_each_other_prove_nothing() {
+    let (program, analysis) = check(
+        "const A = trait { fn a(&self) -> i64; };
+         const B = trait { fn b(&self) -> i64; };
+         impl[T: A] B for T { fn b(&self) -> i64 { 1 } }
+         impl[T: B] A for T { fn a(&self) -> i64 { 1 } }
+         impl[T: S2] S2 for T { fn s(&self) -> i64 { 1 } }
+         const S2 = trait { fn s(&self) -> i64; };
+         proc main() -> i64 { let v: i64 = 5; v.a() + v.s() }",
+    );
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`v.a()`: `i64` has no method `a`",
+            "`v.s()`: `i64` has no method `s`"
+        ]
+    );
+}
+
 #[test]
 fn a_view_never_holds_a_borrow() {
     // Q45.6: a `dynamic` value holds no borrowed lifetime, since `as?`
