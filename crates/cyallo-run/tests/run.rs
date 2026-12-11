@@ -493,6 +493,33 @@ fn the_smallest_signed_literal_is_a_value() {
 }
 
 #[test]
+fn char_and_byte_literals_run_with_every_escape() {
+    // Each literal is matched against its own value, so a wrong decode
+    // takes the `_` arm and the sum falls short.
+    let source = r"
+        proc code(c: char) -> i64 {
+            match c {
+                '\0' => 0,
+                '\n' => 1,
+                '\x41' => 2,
+                '\u{41}' => 3,
+                '\u{e9}' => 4,
+                '\u{D7FF}' => 5,
+                '\u{E000}'..='\u{10FFFF}' => 6,
+                _ => 7,
+            }
+        }
+        proc byte(b: u8) -> i64 {
+            match b { b'\n' => 1, b'\x41' => 2, b'\xFF' => 3, b'a'..=b'z' => 4, _ => 5 }
+        }
+        proc main() -> i64 {
+            let same = if '\u{41}' == 'A' && b'\x41' == b'A' { 100 } else { 0 };
+            same + code('\u{10FFFF}') * 10 + code('\u{e9}') + byte(b'\xFF') * 1000
+        }";
+    assert_eq!(returned(source), value("3164"));
+}
+
+#[test]
 fn pipes_pass_a_value_along() {
     assert_eq!(
         returned("proc main() -> i64 { 3 |> $ * 2 |> $ + 1 }"),

@@ -3,6 +3,7 @@
 use cyallo_air::types::Value;
 use cyallo_hir::hir::{BinaryOp, LitKind, UnaryOp};
 use cyallo_lexer::number::{IntLiteral, split_suffix};
+use cyallo_lexer::value::char_value;
 
 use super::layout::Scalar;
 use crate::encode::{Arg, Assembler};
@@ -302,9 +303,6 @@ pub(super) fn f64_to_int(to: Scalar) -> Option<Op> {
 }
 
 /// A literal's value as a register of type `scalar` holds it.
-/// The letter before a byte literal's quote, `b'0'`.
-const BYTE_PREFIX: char = 'b';
-
 pub(super) fn literal(kind: LitKind, text: &str, scalar: Scalar) -> Option<u64> {
     let (negative, text) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
@@ -312,11 +310,9 @@ pub(super) fn literal(kind: LitKind, text: &str, scalar: Scalar) -> Option<u64> 
     };
     match kind {
         LitKind::Bool(b) => Some(u64::from(b)),
-        // `b'0'`: the byte a one-character literal stands for.
-        LitKind::Byte if text.starts_with(BYTE_PREFIX) => {
-            char_literal(&text[BYTE_PREFIX.len_utf8()..]).map(u64::from)
-        }
-        LitKind::Int | LitKind::Byte if !scalar.float() => {
+        // `b'0'` is the byte, `'0'` the code point, a literal stands for.
+        LitKind::Char | LitKind::Byte => char_value(text).map(u64::from),
+        LitKind::Int if !scalar.float() => {
             let value = i128::try_from(IntLiteral::new(text).magnitude()?).ok()?;
             let value = if negative {
                 value.wrapping_neg()
@@ -344,7 +340,6 @@ pub(super) fn literal(kind: LitKind, text: &str, scalar: Scalar) -> Option<u64> 
                 _ => value.to_bits(),
             })
         }
-        LitKind::Char => char_literal(text).map(u64::from),
         _ => None,
     }
 }
@@ -372,26 +367,6 @@ pub(super) fn const_bits(value: &Value, scalar: Scalar) -> Option<u64> {
         }
         _ => return None,
     })
-}
-
-/// A character literal's code point: `'a'`, or a simple escape.
-fn char_literal(text: &str) -> Option<u32> {
-    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
-    let mut chars = inner.chars();
-    let c = match chars.next()? {
-        '\\' => match chars.next()? {
-            'n' => '\n',
-            't' => '\t',
-            'r' => '\r',
-            '0' => '\0',
-            '\\' => '\\',
-            '\'' => '\'',
-            '"' => '"',
-            _ => return None,
-        },
-        c => c,
-    };
-    chars.next().is_none().then_some(u32::from(c))
 }
 
 /// A count as the `u32` the format uses.

@@ -20,6 +20,7 @@ use cyallo_air::types::{TyId, TyKind};
 use cyallo_hir::PatId;
 use cyallo_hir::hir::{LitKind, PatKind, PathRef, RangeKind, SegmentName};
 use cyallo_lexer::number::IntLiteral;
+use cyallo_lexer::value::char_value;
 
 use crate::build::Cx;
 
@@ -302,8 +303,7 @@ impl<'a> Checker<'a> {
         let negative = negative || dashed;
         let value = match kind {
             LitKind::Int => IntLiteral::new(text).magnitude()?,
-            LitKind::Char => char_value(text.strip_prefix('\'')?.strip_suffix('\'')?)? as u128,
-            LitKind::Byte => char_value(text.strip_prefix("b'")?.strip_suffix('\'')?)? as u128,
+            LitKind::Char | LitKind::Byte => u128::from(char_value(text)?),
             _ => return None,
         };
         if negative {
@@ -707,31 +707,4 @@ fn specialize(rows: &[Vec<Pat>], ctor: &Ctor, arity: usize) -> Vec<Vec<Pat>> {
             Some(out)
         })
         .collect()
-}
-
-/// The value of the inside of a `char` or byte literal.
-fn char_value(inner: &str) -> Option<i128> {
-    let mut chars = inner.chars();
-    let first = chars.next()?;
-    if first != '\\' {
-        return chars.next().is_none().then_some(first as i128);
-    }
-    let escaped = chars.as_str();
-    let value = match escaped {
-        "n" => '\n' as i128,
-        "r" => '\r' as i128,
-        "t" => '\t' as i128,
-        "0" => 0,
-        "\\" => '\\' as i128,
-        "'" => '\'' as i128,
-        "\"" => '"' as i128,
-        _ => {
-            let hex = escaped
-                .strip_prefix("u{")
-                .and_then(|h| h.strip_suffix('}'))
-                .or_else(|| escaped.strip_prefix('x'))?;
-            i128::from_str_radix(&hex.replace('_', ""), 16).ok()?
-        }
-    };
-    Some(value)
 }

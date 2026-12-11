@@ -15,6 +15,58 @@ const HASH: char = '#';
 
 use crate::number::HEX_RADIX;
 
+/// The letter before a byte literal's quote, `b'0'`.
+const BYTE_PREFIX: char = 'b';
+
+/// The quote around a `char` or byte literal.
+const CHAR_QUOTE: char = '\'';
+
+/// The character an escape stands for, read after its `\`: `n`, `x41`,
+/// `u{1F600}`. The one rule for string, `char` and byte literals.
+fn escape(chars: &mut impl Iterator<Item = char>) -> Option<char> {
+    Some(match chars.next()? {
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        '0' => '\0',
+        '\\' => '\\',
+        '\'' => '\'',
+        '"' => '"',
+        'x' => {
+            let high = chars.next()?.to_digit(HEX_RADIX)?;
+            let low = chars.next()?.to_digit(HEX_RADIX)?;
+            char::from_u32(high * HEX_RADIX + low)?
+        }
+        'u' => {
+            if chars.next()? != '{' {
+                return None;
+            }
+            let mut value = 0_u32;
+            loop {
+                match chars.next()? {
+                    '}' => break,
+                    d => value = value.checked_mul(HEX_RADIX)? + d.to_digit(HEX_RADIX)?,
+                }
+            }
+            char::from_u32(value)?
+        }
+        _ => return None,
+    })
+}
+
+/// The code point a `char` literal, `'a'` or `'\u{e9}'`, or a byte literal,
+/// `b'a'` or `b'\xFF'`, stands for. A byte's value is at most `0xFF`.
+pub fn char_value(literal: &str) -> Option<u32> {
+    let body = literal.strip_prefix(BYTE_PREFIX).unwrap_or(literal);
+    let body = body.strip_prefix(CHAR_QUOTE)?.strip_suffix(CHAR_QUOTE)?;
+    let mut chars = body.chars();
+    let c = match chars.next()? {
+        '\\' => escape(&mut chars)?,
+        c => c,
+    };
+    chars.next().is_none().then_some(u32::from(c))
+}
+
 /// The text a text literal, `"a\tb"` or `r#"a"b"#`, stands for.
 pub fn text_value(literal: &str) -> Option<String> {
     if let Some(raw) = literal.strip_prefix(RAW) {
@@ -29,38 +81,12 @@ pub fn text_value(literal: &str) -> Option<String> {
     while let Some(c) = chars.next() {
         if c != '\\' {
             out.push(c);
-            continue;
-        }
-        match chars.next()? {
-            'n' => out.push('\n'),
-            'r' => out.push('\r'),
-            't' => out.push('\t'),
-            '0' => out.push('\0'),
-            '\\' => out.push('\\'),
-            '\'' => out.push('\''),
-            '"' => out.push('"'),
-            'x' => {
-                let high = chars.next()?.to_digit(HEX_RADIX)?;
-                let low = chars.next()?.to_digit(HEX_RADIX)?;
-                out.push(char::from_u32(high * HEX_RADIX + low)?);
-            }
-            'u' => {
-                if chars.next()? != '{' {
-                    return None;
-                }
-                let mut value = 0_u32;
-                loop {
-                    match chars.next()? {
-                        '}' => break,
-                        d => value = value.checked_mul(HEX_RADIX)? + d.to_digit(HEX_RADIX)?,
-                    }
-                }
-                out.push(char::from_u32(value)?);
-            }
+        } else if chars.next_if(|c| matches!(c, '\n' | '\r')).is_some() {
             // A line continuation: the line break and the next line's
             // leading whitespace are dropped, as in Rust.
-            '\n' | '\r' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
-            _ => return None,
+            while chars.next_if(|c| c.is_whitespace()).is_some() {}
+        } else {
+            out.push(escape(&mut chars)?);
         }
     }
     Some(out)
@@ -68,7 +94,7 @@ pub fn text_value(literal: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::text_value;
+    use super::{char_value, text_value};
 
     #[test]
     fn escapes_raw_strings_and_continuations() {
@@ -86,5 +112,54 @@ mod tests {
         assert_eq!(text_value("\"héllo\"").as_deref(), Some("héllo"));
         assert_eq!(text_value(r#""\q""#), None);
         assert_eq!(text_value("b\"x\""), None);
+    }
+
+    #[test]
+    fn char_and_byte_literals_decode_every_escape() {
+        let cases = [
+            ("'a'", 0x61),
+            ("'é'", 0xE9),
+            ("'\\n'", 0x0A),
+            ("'\\r'", 0x0D),
+            ("'\\t'", 0x09),
+            ("'\\0'", 0),
+            ("'\\\\'", 0x5C),
+            ("'\\''", 0x27),
+            ("'\\\"'", 0x22),
+            ("'\\x41'", 0x41),
+            ("'\\x7F'", 0x7F),
+            ("'\\u{41}'", 0x41),
+            ("'\\u{D7FF}'", 0xD7FF),
+            ("'\\u{E000}'", 0xE000),
+            ("'\\u{10FFFF}'", 0x10_FFFF),
+            ("b'a'", 0x61),
+            ("b'\\n'", 0x0A),
+            ("b'\\x41'", 0x41),
+            ("b'\\xFF'", 0xFF),
+            ("b'\\x80'", 0x80),
+        ];
+        for (text, value) in cases {
+            assert_eq!(char_value(text), Some(value), "{text}");
+        }
+    }
+
+    #[test]
+    fn char_and_byte_literals_that_are_not_one_character_have_no_value() {
+        for text in [
+            "''",
+            "'ab'",
+            "'\\q'",
+            "'\\u{D800}'",
+            "'\\u{110000}'",
+            "'\\u41'",
+            "'\\xZZ'",
+            "'\\x4'",
+            "a",
+            "'a",
+            "b",
+            "b'",
+        ] {
+            assert_eq!(char_value(text), None, "{text}");
+        }
     }
 }
