@@ -38,9 +38,6 @@ use crate::program::FileId;
 use crate::res::{DefId, Res};
 use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind};
 
-/// How deeply bounds are checked inside bounds.
-const MAX_BOUND_DEPTH: u32 = 4;
-
 /// How a type implements a trait: `Some(Some(impl))` by an `impl` item,
 /// with the `impl`s that met its own bounds, `Some(None)` by a bound, a
 /// built-in rule or a type not known yet, and `None` if it doesn't.

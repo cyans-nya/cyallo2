@@ -324,7 +324,7 @@ struct Checker<'c, 'b, 'a> {
     /// The trait a default method is in.
     trait_def: Option<DefId>,
     /// How deeply associated `const`s are being looked up.
-    projecting: u32,
+    projections: Vec<(TyId, Symbol)>,
     /// What the last conversion to a view found, to report.
     view_notes: Vec<view::ViewNote>,
     /// The traits in scope for the method or associated item being looked
@@ -431,6 +431,7 @@ pub(in crate::types) struct Buffers {
     purity_notes: Vec<purity::Note>,
     arg_types: Vec<TyId>,
     goals: Vec<(TyId, DefId)>,
+    projections: Vec<(TyId, Symbol)>,
     inits: Vec<(ExprId, TyId)>,
     records: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
@@ -458,6 +459,7 @@ impl Buffers {
         self.purity_notes.clear();
         self.arg_types.clear();
         self.goals.clear();
+        self.projections.clear();
         self.inits.clear();
         self.records.clear();
         self.pending_sites.clear();
@@ -486,6 +488,7 @@ impl Drop for Checker<'_, '_, '_> {
             purity_notes: std::mem::take(&mut self.purity_notes),
             arg_types: std::mem::take(&mut self.arg_types),
             goals: std::mem::take(&mut self.goals),
+            projections: std::mem::take(&mut self.projections),
             inits: std::mem::take(&mut self.inits),
             records: std::mem::take(&mut self.records),
             pending_sites: std::mem::take(&mut self.pending_sites),
@@ -526,7 +529,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             incomplete: false,
             obligations: buffers.obligations,
             trait_def: None,
-            projecting: 0,
+            projections: buffers.projections,
             view_notes: buffers.view_notes,
             scope: None,
             ambiguous: buffers.ambiguous,

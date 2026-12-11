@@ -520,6 +520,30 @@ fn char_and_byte_literals_run_with_every_escape() {
 }
 
 #[test]
+fn an_associated_type_forwarded_through_any_number_of_impls_resolves() {
+    for links in [1, 3, 8, 20] {
+        let mut source = String::from(
+            "const P0 = trait { const Out: type; fn g0(&self) -> Self::Out; };
+             impl P0 for i64 { const Out = u8; fn g0(&self) -> u8 { 7 } }\n",
+        );
+        for n in 1..=links {
+            let before = n - 1;
+            source.push_str(&format!(
+                "const P{n} = trait {{ const Out: type; fn g{n}(&self) -> Self::Out; }};
+                 impl[T: P{before}] P{n} for T {{
+                     const Out = T::Out;
+                     fn g{n}(&self) -> T::Out {{ self.g{before}() }}
+                 }}\n"
+            ));
+        }
+        source.push_str(&format!(
+            "proc main() -> u8 {{ let v: i64 = 3; v.g{links}() }}"
+        ));
+        assert_eq!(returned(&source), value("7"), "{links} links");
+    }
+}
+
+#[test]
 fn pipes_pass_a_value_along() {
     assert_eq!(
         returned("proc main() -> i64 { 3 |> $ * 2 |> $ + 1 }"),

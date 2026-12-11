@@ -1,8 +1,8 @@
 //! Instantiating a generic item's signature, and projecting associated types.
 
 use super::{
-    Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, MAX_BOUND_DEPTH,
-    SegmentName, Symbol, TyId, TyKind, TypeId, TypeKind, VarKind,
+    Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, SegmentName, Symbol, TyId,
+    TyKind, TypeId, TypeKind, VarKind,
 };
 
 impl Checker<'_, '_, '_> {
@@ -149,12 +149,13 @@ impl Checker<'_, '_, '_> {
         trait_def: Option<DefId>,
     ) -> Option<TyId> {
         // `Item = I::Item` in a blanket `impl` would look for itself.
-        if self.projecting >= MAX_BOUND_DEPTH {
+        let base = self.shallow(base);
+        if self.projections.contains(&(base, name)) {
             return None;
         }
-        self.projecting += 1;
+        self.projections.push((base, name));
         let found = self.project_inner(base, name, trait_def);
-        self.projecting -= 1;
+        self.projections.pop();
         found
     }
 
