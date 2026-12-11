@@ -511,11 +511,7 @@ fn parse_all(
     })
 }
 
-/// Converts an arena length to a `u32` index. Programs are far smaller
-/// than `u32::MAX` files or modules; saturating keeps this from panicking.
-pub(crate) fn to_index(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
+pub(crate) use cyallo_lexer::error::to_offset as to_index;
 
 #[cfg(test)]
 mod tests {

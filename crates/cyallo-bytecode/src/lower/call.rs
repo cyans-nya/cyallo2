@@ -433,7 +433,7 @@ impl BodyLowerer<'_, '_> {
                 self.emit_binary(lt, BinaryOp::Lt, scalar, a, b)?;
                 self.emit_binary(gt, BinaryOp::Lt, scalar, b, a)?;
                 self.asm.load(out.first, u64::from(equal));
-                let tag = Scalar::of(Prim::U64).unwrap_or(TAG);
+                let tag = TAG;
                 self.emit_binary(out.first, BinaryOp::Add, tag, out.first, gt)?;
                 self.emit_binary(out.first, BinaryOp::Sub, tag, out.first, lt)?;
             }

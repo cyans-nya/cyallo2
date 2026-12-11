@@ -369,7 +369,4 @@ pub(super) fn const_bits(value: &Value, scalar: Scalar) -> Option<u64> {
     })
 }
 
-/// A count as the `u32` the format uses.
-pub(super) fn to_u32(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
+pub(super) use cyallo_lexer::error::to_offset as to_u32;

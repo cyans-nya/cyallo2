@@ -101,14 +101,14 @@ pub fn verify(module: &Module) -> Result<(), VerifyError> {
     for (index, vtable) in module.vtables.iter().enumerate() {
         if vtable.iter().any(|&f| f as usize >= module.functions.len()) {
             return Err(VerifyError {
-                function: u32::try_from(index).unwrap_or(u32::MAX),
+                function: cyallo_lexer::error::to_offset(index),
                 offset: 0,
                 kind: VerifyErrorKind::Vtable,
             });
         }
     }
     for (index, function) in module.functions.iter().enumerate() {
-        let index = u32::try_from(index).unwrap_or(u32::MAX);
+        let index = cyallo_lexer::error::to_offset(index);
         verify_function(module, index, function)?;
     }
     Ok(())
@@ -117,7 +117,7 @@ pub fn verify(module: &Module) -> Result<(), VerifyError> {
 fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(), VerifyError> {
     let fail = |offset: usize, kind| VerifyError {
         function: index,
-        offset: u32::try_from(offset).unwrap_or(u32::MAX),
+        offset: cyallo_lexer::error::to_offset(offset),
         kind,
     };
     if u64::from(function.returns) + u64::from(function.params) > u64::from(function.registers) {

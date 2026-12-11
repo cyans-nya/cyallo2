@@ -60,7 +60,7 @@ pub fn lex_with<C: Classify>(src: &SourceBuffer, interner: &Interner) -> Lexed {
         let count = src.bytes()[first..].iter().filter(|&&b| b == b'\r').count();
         lexer.diagnostics.push(LexError::CarriageReturn {
             span: Span::new(first, first + 1),
-            count: u32::try_from(count).unwrap_or(u32::MAX),
+            count: crate::error::to_offset(count),
         });
     }
     Lexed {

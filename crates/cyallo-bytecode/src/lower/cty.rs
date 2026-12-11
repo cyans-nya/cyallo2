@@ -921,7 +921,4 @@ impl Types<'_> {
     }
 }
 
-/// A count as `u32`.
-fn to_u32(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
+use cyallo_lexer::error::to_offset as to_u32;

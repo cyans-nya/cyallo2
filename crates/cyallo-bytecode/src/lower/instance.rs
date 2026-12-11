@@ -676,6 +676,4 @@ fn unsizes(actual: &CTy, slice: &CTy) -> bool {
     matches!((actual, slice), (CTy::Array { elem, .. }, CTy::Slice(e)) if elem == e)
 }
 
-fn to_u32(n: usize) -> u32 {
-    u32::try_from(n).unwrap_or(u32::MAX)
-}
+use cyallo_lexer::error::to_offset as to_u32;

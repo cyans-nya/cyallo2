@@ -242,7 +242,7 @@ impl Assembler {
     /// A new label, bound later with [`Self::bind`].
     pub fn label(&mut self) -> Label {
         self.labels.push(None);
-        Label(u32::try_from(self.labels.len() - 1).unwrap_or(u32::MAX))
+        Label(cyallo_lexer::error::to_offset(self.labels.len() - 1))
     }
 
     /// Binds `label` to the next instruction emitted.
@@ -301,7 +301,7 @@ impl Assembler {
             return index;
         }
         self.constants.push(bits);
-        let index = u32::try_from(self.constants.len() - 1).unwrap_or(u32::MAX);
+        let index = cyallo_lexer::error::to_offset(self.constants.len() - 1);
         self.pool.insert(bits, index);
         index
     }
@@ -310,7 +310,7 @@ impl Assembler {
     pub fn table(&mut self, mut cases: Vec<(u64, Label)>, otherwise: Label) -> u32 {
         cases.sort_by_key(|&(value, _)| value);
         self.tables.push((cases, otherwise));
-        u32::try_from(self.tables.len() - 1).unwrap_or(u32::MAX)
+        cyallo_lexer::error::to_offset(self.tables.len() - 1)
     }
 
     /// Emits `dst = value`, as an immediate if it fits in 32 bits and from
@@ -462,7 +462,4 @@ fn arg_fits(kind: OperandKind, arg: Arg) -> bool {
     )
 }
 
-/// An offset as the `u32` the tables keep; code is never 4 GiB long.
-fn to_u32(value: usize) -> u32 {
-    u32::try_from(value).unwrap_or(u32::MAX)
-}
+use cyallo_lexer::error::to_offset as to_u32;

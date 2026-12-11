@@ -120,7 +120,7 @@ impl Cursor {
 
 /// Length of one character in UTF-16 code units (1 or 2).
 fn utf16_len_of_char(c: char) -> u32 {
-    u32::try_from(c.len_utf16()).unwrap_or(u32::MAX)
+    cyallo_lexer::error::to_offset(c.len_utf16())
 }
 
 /// Length of `text` in UTF-16 code units.

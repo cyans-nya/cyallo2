@@ -483,9 +483,7 @@ impl BodyLowerer<'_, '_> {
             .or_else(|| self.operand_scalars(right))
             .unwrap_or_else(|| {
                 if is_comparison(op) {
-                    self.types
-                        .layouts
-                        .list(&[Scalar::of(Prim::I64).unwrap_or(Scalar::I64)])
+                    self.types.layouts.list(&[Scalar::I64])
                 } else {
                     dest.scalars.clone()
                 }

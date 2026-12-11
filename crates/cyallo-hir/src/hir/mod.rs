@@ -47,14 +47,7 @@ pub use ty::{AssocConstraint, ConstArg, ShapeField, Type, TypeKind};
 
 use crate::lang::LangItem;
 
-/// Converts an arena length to a `u32` index.
-///
-/// HIR nodes are bounded by a small multiple of the AST's, which are
-/// bounded by the tokens, so this only saturates on inputs far larger than
-/// memory allows. It saturates instead of panicking, as the AST does.
-fn to_index(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
+use cyallo_lexer::error::to_offset as to_index;
 
 /// Declares a typed index into one of the [`Hir`] arenas.
 macro_rules! node_id {

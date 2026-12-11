@@ -42,14 +42,7 @@ pub use ty::{
     AssocConstraint, ConstArg, PointerKind, RoutineKind, ShapeField, ShapeKind, Type, TypeKind,
 };
 
-/// Converts an arena length to a `u32` index.
-///
-/// Nodes are bounded by a small multiple of the tokens, and a source is at
-/// most `u32::MAX` bytes, so this only saturates on inputs far larger than
-/// memory allows. It saturates instead of panicking, as `Span::new` does.
-fn to_index(len: usize) -> u32 {
-    u32::try_from(len).unwrap_or(u32::MAX)
-}
+use cyallo_lexer::error::to_offset as to_index;
 
 /// Index of an expression in an [`Ast`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

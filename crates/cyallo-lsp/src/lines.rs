@@ -31,8 +31,8 @@ impl<'a> LineIndex<'a> {
         let before = &self.text[self.starts[line]..offset];
         let character = String::from_utf8_lossy(before).encode_utf16().count();
         Position {
-            line: u32::try_from(line).unwrap_or(u32::MAX),
-            character: u32::try_from(character).unwrap_or(u32::MAX),
+            line: cyallo_lexer::error::to_offset(line),
+            character: cyallo_lexer::error::to_offset(character),
         }
     }
 
@@ -62,7 +62,7 @@ impl<'a> LineIndex<'a> {
     /// is the end of the line, and a line past the end is the end of text.
     pub fn offset(&self, position: Position) -> u32 {
         let Some(&start) = self.starts.get(position.line as usize) else {
-            return u32::try_from(self.text.len()).unwrap_or(u32::MAX);
+            return cyallo_lexer::error::to_offset(self.text.len());
         };
         let end = self
             .starts
@@ -82,6 +82,6 @@ impl<'a> LineIndex<'a> {
         } else {
             byte = (position.character as usize).min(line.len());
         }
-        u32::try_from(start + byte).unwrap_or(u32::MAX)
+        cyallo_lexer::error::to_offset(start + byte)
     }
 }
