@@ -827,6 +827,73 @@ fn a_bound_chain_of_any_length_is_decided_by_its_root() {
     }
 }
 
+/// `trait S{links}: S{links-1}: .. : S0`, each with one method `s{n}`.
+fn supertrait_chain(links: usize) -> String {
+    let mut source = String::from("const S0 = trait { fn s0(&self) -> i64; };\n");
+    for n in 1..=links {
+        source.push_str(&format!(
+            "const S{n} = trait: S{} {{ fn s{n}(&self) -> i64; }};\n",
+            n - 1
+        ));
+    }
+    source
+}
+
+#[test]
+fn a_supertrait_is_seen_at_any_depth() {
+    for links in [1, 4, 5, 9, 30] {
+        let mut source = supertrait_chain(links);
+        // Through the bound's own members, and through a call that needs
+        // the root trait of what the bound names.
+        source.push_str(&format!(
+            "fn need0[T: S0](x: &T) -> i64 {{ x.s0() }}
+             fn deep[T: S{links}](x: &T) -> i64 {{ x.s0() + x.s{links}() + need0(x) }}
+             proc main() {{}}"
+        ));
+        let (program, analysis) = check(&source);
+        assert_eq!(
+            errors(&program, &analysis),
+            Vec::<String>::new(),
+            "{links} links"
+        );
+    }
+}
+
+#[test]
+fn a_supertrait_chain_does_not_give_what_it_does_not_name() {
+    let mut source = supertrait_chain(8);
+    source.push_str(
+        "const Other = trait { fn other(&self) -> i64; };
+         fn deep[T: S8](x: &T) -> i64 { x.other() }
+         fn need_other[T: Other](x: &T) -> i64 { 0 }
+         fn pass[T: S8](x: &T) -> i64 { need_other(x) }
+         proc main() {}",
+    );
+    let (program, analysis) = check(&source);
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            "`x.other()`: `T` has no method `other`",
+            "`need_other`: `T` doesn't implement `Other`, which `T` requires here"
+        ]
+    );
+}
+
+#[test]
+fn supertraits_that_name_each_other_end() {
+    let (program, analysis) = check(
+        "const A = trait: B { fn a(&self) -> i64; };
+         const B = trait: A { fn b(&self) -> i64; };
+         fn f[T: A](x: &T) -> i64 { x.b() }
+         proc main() {}",
+    );
+    let found = errors(&program, &analysis);
+    assert!(
+        found.iter().all(|e| !e.contains("has no method")),
+        "{found:?}"
+    );
+}
+
 #[test]
 fn bounds_that_need_each_other_prove_nothing() {
     let (program, analysis) = check(

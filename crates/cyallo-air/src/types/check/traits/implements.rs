@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use super::{
-    Candidates, Checker, DefId, ImplEntry, Inst, ItemKind, MAX_BOUND_DEPTH, MAX_GOAL_DEPTH, Prim,
-    PrimClass, Selected, TyId, TyKind, head,
+    Candidates, Checker, DefId, ImplEntry, Inst, ItemKind, MAX_GOAL_DEPTH, Prim, PrimClass,
+    Selected, TyId, TyKind, head,
 };
 
 impl Checker<'_, '_, '_> {
@@ -166,9 +166,6 @@ impl Checker<'_, '_, '_> {
         let mut next = 0;
         let mut t = trait_ty;
         loop {
-            if out.len() > MAX_BOUND_DEPTH as usize {
-                break;
-            }
             if let Some(def) = self.trait_def_of(t) {
                 let (_, supers) = self.b.trait_parts(def);
                 for &s in supers.iter() {
@@ -304,7 +301,7 @@ impl Checker<'_, '_, '_> {
                 return self
                     .bounds_of(def, index)
                     .into_iter()
-                    .any(|b| self.trait_includes(b, trait_def, 0))
+                    .any(|b| self.trait_includes(b, trait_def))
                     .then_some(None);
             }
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return Some(None),
@@ -362,27 +359,17 @@ impl Checker<'_, '_, '_> {
         None
     }
 
-    /// True if the bound `bound` is the trait `want`, or requires it.
-    pub(in crate::types::check) fn trait_includes(
-        &mut self,
-        bound: TyId,
-        want: DefId,
-        depth: u32,
-    ) -> bool {
-        if depth > MAX_BOUND_DEPTH {
-            return false;
-        }
+    /// True if the bound `bound` is the trait `want`, or requires it,
+    /// through supertraits of any depth.
+    pub(in crate::types::check) fn trait_includes(&mut self, bound: TyId, want: DefId) -> bool {
         for &t in self.bound_traits(bound).iter() {
-            let Some(def) = self.trait_def_of(t) else {
-                continue;
-            };
-            if def == want {
+            if self.trait_def_of(t) == Some(want) {
                 return true;
             }
-            let (_, supers) = self.b.trait_parts(def);
-            if supers
+            if self
+                .supertraits(t)
                 .iter()
-                .any(|&s| self.trait_includes(s, want, depth + 1))
+                .any(|&s| self.trait_def_of(s) == Some(want))
             {
                 return true;
             }

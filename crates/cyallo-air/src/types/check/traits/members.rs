@@ -1,8 +1,8 @@
 //! Finding a trait member for a call, and settling which `impl` answers it.
 
 use super::{
-    Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, MAX_BOUND_DEPTH,
-    ParamSig, Symbol, TraitCall, TyArg, TyId, TyKind, VarKind,
+    Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, ParamSig, Symbol,
+    TraitCall, TyArg, TyId, TyKind, VarKind,
 };
 use crate::AirError;
 use crate::types::Span;
@@ -156,7 +156,7 @@ impl Checker<'_, '_, '_> {
                 let Some(trait_def) = self.trait_def_of(t) else {
                     continue;
                 };
-                if let Some(found) = self.member_in_trait(trait_def, t, ty, name, 0) {
+                if let Some(found) = self.member_in_trait(trait_def, t, ty, name) {
                     return Some(found);
                 }
             }
@@ -164,38 +164,35 @@ impl Checker<'_, '_, '_> {
         None
     }
 
+    /// The member `name` of the trait `trait_def`, written as `trait_ty`,
+    /// or of a supertrait of it at any depth.
     pub(super) fn member_in_trait(
         &mut self,
         trait_def: DefId,
         trait_ty: TyId,
         ty: TyId,
         name: Symbol,
-        depth: u32,
     ) -> Option<Found> {
-        if depth > MAX_BOUND_DEPTH {
-            return None;
-        }
-        if let Some(def) = self.trait_member(trait_def, name) {
-            let mut inst = Inst {
-                self_ty: Some(ty),
-                trait_def: Some(trait_def),
-                ..Inst::default()
-            };
-            self.bind_trait_args(trait_ty, trait_def, &mut inst);
-            return Some(Found { def, inst });
-        }
-        let (_, supers) = self.b.trait_parts(trait_def);
-        for s in supers.iter().copied() {
-            for t in self.bound_traits(s).iter().copied() {
-                let Some(d) = self.trait_def_of(t) else {
-                    continue;
+        let mut at = (trait_def, trait_ty);
+        let supers = self.supertraits(trait_ty);
+        let mut rest = supers.iter().copied();
+        loop {
+            if let Some(def) = self.trait_member(at.0, name) {
+                let mut inst = Inst {
+                    self_ty: Some(ty),
+                    trait_def: Some(at.0),
+                    ..Inst::default()
                 };
-                if let Some(found) = self.member_in_trait(d, t, ty, name, depth + 1) {
-                    return Some(found);
-                }
+                self.bind_trait_args(at.1, at.0, &mut inst);
+                return Some(Found { def, inst });
             }
+            at = loop {
+                let t = rest.next()?;
+                if let Some(d) = self.trait_def_of(t) {
+                    break (d, t);
+                }
+            };
         }
-        None
     }
 
     /// The routine member `name` of the trait `def`.

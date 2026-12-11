@@ -276,7 +276,7 @@ impl Checker<'_, '_, '_> {
         let Some(&want) = self.cx.lang.decls.get(m.name()) else {
             return true;
         };
-        if self.trait_includes(bound, want, 0) {
+        if self.trait_includes(bound, want) {
             return true;
         }
         m == Marker::Plain
@@ -285,7 +285,7 @@ impl Checker<'_, '_, '_> {
                 .lang
                 .decls
                 .get("Copy")
-                .is_some_and(|&copy| self.trait_includes(bound, copy, 0))
+                .is_some_and(|&copy| self.trait_includes(bound, copy))
     }
 
     /// True if an `impl` of `trait_def` matches `ty`. Nothing stays bound.

@@ -511,7 +511,7 @@ impl Checker<'_, '_, '_> {
         // A generic parameter: through its bounds.
         if let TyKind::Param { def, index } = self.kind(left) {
             if let Some(b) = self.bounds_of(def, index)
-                && self.trait_includes(b, trait_def, 0)
+                && self.trait_includes(b, trait_def)
             {
                 return Some(match self.project(left, output, Some(trait_def)) {
                     Some(t) => t,
