@@ -103,7 +103,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if depth > crate::types::MAX_NESTING {
             return ty;
         }
-        if self.kind(ty) == TyKind::SelfTy {
+        if matches!(self.kind(ty), TyKind::SelfTy(_)) {
             return self_ty;
         }
         self.map(ty, &mut |c, t| Some(c.replace_self(t, self_ty, depth + 1)))

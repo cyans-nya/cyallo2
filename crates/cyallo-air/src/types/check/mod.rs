@@ -232,8 +232,7 @@ impl Builder<'_> {
         let impl_self = on_demand.impl_self.get(&(def.file, def.item)).copied();
         match impl_self {
             Some((f, t)) => Some(self.ty(f, t)),
-            None if trait_def.is_some() => Some(self.table.intern(TyKind::SelfTy)),
-            None => None,
+            None => trait_def.map(|t| self.table.intern(TyKind::SelfTy(Some(t)))),
         }
     }
 

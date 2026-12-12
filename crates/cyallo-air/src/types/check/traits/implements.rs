@@ -334,7 +334,7 @@ impl Checker<'_, '_, '_> {
                 return Some(None);
             }
             // So does `Self` in a trait's default method.
-            TyKind::SelfTy
+            TyKind::SelfTy(_)
                 if let Some(own) = self.trait_def
                     && {
                         let own = self.intern(TyKind::Named(own));

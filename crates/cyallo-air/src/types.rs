@@ -283,8 +283,9 @@ pub enum TyKind {
         /// Its position among the parameters.
         index: u32,
     },
-    /// `Self`.
-    SelfTy,
+    /// `Self`: with a trait, as that trait's default methods see it, which
+    /// has its supertraits; without, as written in a signature.
+    SelfTy(Option<DefId>),
     /// A path that goes on through a type, `T::Item`, as written.
     Deferred(FileId, TypeId),
     /// A bound with constraints on associated `const`s:

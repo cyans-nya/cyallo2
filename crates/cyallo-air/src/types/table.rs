@@ -198,7 +198,8 @@ impl TypeTable {
             return false;
         }
         let kind = self.kind(ty);
-        *kind == TyKind::SelfTy || eval_children(kind).any(|t| self.mentions_self(t, depth + 1))
+        matches!(kind, TyKind::SelfTy(_))
+            || eval_children(kind).any(|t| self.mentions_self(t, depth + 1))
     }
 
     /// The id of the built-in type `prim`, if the program has made it.

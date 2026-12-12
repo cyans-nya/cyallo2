@@ -249,7 +249,7 @@ impl<'a> Types<'a> {
                 Some(CArg::Type(t)) => go(*t),
                 _ => CTy::Unknown,
             },
-            TyKind::SelfTy => subst.self_ty.clone().unwrap_or(CTy::Unknown),
+            TyKind::SelfTy(_) => subst.self_ty.clone().unwrap_or(CTy::Unknown),
             TyKind::Deferred(file, written) => self.projection(*file, *written, subst),
             TyKind::Constrained { base, .. } => go(*base),
             TyKind::Shape { kind, fields, .. } => {
@@ -622,7 +622,7 @@ impl<'a> Types<'a> {
                     true
                 }
             },
-            (TyKind::SelfTy, _) => match &subst.self_ty {
+            (TyKind::SelfTy(_), _) => match &subst.self_ty {
                 Some(known) => known == actual,
                 None => {
                     subst.self_ty = Some(actual.clone());

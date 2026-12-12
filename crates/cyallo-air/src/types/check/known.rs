@@ -85,7 +85,7 @@ impl Checker<'_, '_, '_> {
             | TyKind::Named(_)
             | TyKind::Param { .. }
             | TyKind::ConstParam { .. }
-            | TyKind::SelfTy
+            | TyKind::SelfTy(_)
             | TyKind::Constrained { .. }
             | TyKind::Shape { .. }
             | TyKind::Enum(..)

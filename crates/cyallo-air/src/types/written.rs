@@ -206,7 +206,7 @@ impl<'a> Builder<'a> {
                 }
                 TyKind::ConstParam { def, index }
             }
-            Res::SelfType => TyKind::SelfTy,
+            Res::SelfType => TyKind::SelfTy(None),
             Res::Deferred { .. } => TyKind::Deferred(file, id),
             // Desugared code names lang items; no type does.
             Res::Lang(_) => return None,

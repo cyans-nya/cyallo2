@@ -224,7 +224,7 @@ impl<'a> Layouts<'a> {
             }
             TyKind::Param { def, index } => cx.param(g, Key::Param(*def, *index)),
             TyKind::ConstParam { def, index } => cx.param(g, Key::ConstParam(*def, *index)),
-            TyKind::SelfTy => cx.param(g, Key::SelfTy),
+            TyKind::SelfTy(_) => cx.param(g, Key::SelfTy),
             // A trait object holds no region of its own: what it was made
             // from outlives the reference to it (B4.6), as Rust's default
             // `&'a (dyn Trait + 'a)`.
@@ -435,7 +435,7 @@ impl<'a> Layouts<'a> {
         match types.kind(ty) {
             TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Named(_) | TyKind::Param { .. } => {}
             TyKind::ConstParam { def: d, index } if *d == def => mark(*index as usize, out),
-            TyKind::ConstParam { .. } | TyKind::SelfTy => {}
+            TyKind::ConstParam { .. } | TyKind::SelfTy(_) => {}
             TyKind::Ref {
                 region: r,
                 mutable,

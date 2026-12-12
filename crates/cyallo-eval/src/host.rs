@@ -89,7 +89,7 @@ impl<'a> Host<'a> {
         let here = match kind {
             TyKind::Param { .. }
             | TyKind::ConstParam { .. }
-            | TyKind::SelfTy
+            | TyKind::SelfTy(_)
             | TyKind::Var(_)
             | TyKind::Deferred(..)
             | TyKind::Inline(..)

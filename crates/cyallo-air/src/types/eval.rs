@@ -676,7 +676,7 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
         | TyKind::Const(_)
         | TyKind::Param { .. }
         | TyKind::ConstParam { .. }
-        | TyKind::SelfTy
+        | TyKind::SelfTy(_)
         | TyKind::Deferred(..)
         | TyKind::Inline(..)
         | TyKind::Var(_)

@@ -436,7 +436,7 @@ impl<'a, 'm> Builder<'a, 'm> {
     /// body's own types already have; a signature's bare `Self` gives way
     /// to the body's.
     fn self_in(&self, _def: DefId, ty: TyId) -> TyId {
-        if matches!(self.cx.types.kind(ty), TyKind::SelfTy) {
+        if matches!(self.cx.types.kind(ty), TyKind::SelfTy(_)) {
             TyId::NONE
         } else {
             ty

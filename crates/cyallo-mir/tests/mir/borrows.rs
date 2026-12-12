@@ -269,3 +269,33 @@ fn borrows_end_at_their_last_use() {
         "proc f(mut o: Option(i64)) { match &mut o { Option::Some(ref mut n) => { n.* = 1; } Option::None => {} } }",
     );
 }
+
+#[test]
+fn a_type_a_body_cant_see_into_is_copy_only_by_a_bound() {
+    const R: &str = "const R = record { n: i64 };\n\
+         impl core::ops::Drop for R { fn drop(&mut self) {} }\n";
+    for moved in [
+        // `Self` in a default method.
+        "const T = trait { fn dup(self) -> (Self, Self) { (self, self) } };",
+        "const T = trait { fn dup(&self) -> (Self, Self) { (self.*, self.*) } };",
+        // An associated type, of a parameter and of `Self`.
+        "const It = trait { const Item: type; fn item(&self) -> Self::Item; };\n\
+         fn twice[I: It](i: &I) -> (I::Item, I::Item) { let x = i.item(); (x, x) }",
+        "const It = trait { const Item: type; fn item(&self) -> Self::Item;\n\
+         fn twice(&self) -> (Self::Item, Self::Item) { let x = self.item(); (x, x) } };",
+    ] {
+        let source = format!("{R}{moved}");
+        assert!(!problems(&source).is_empty(), "{source}");
+    }
+    for copied in [
+        "const T = trait: Copy { fn dup(self) -> (Self, Self) { (self, self) } };",
+        "const T = trait: Copy {};\n\
+         const U = trait: T { fn dup(self) -> (Self, Self) { (self, self) } };",
+        "const It = trait { const Item: Copy; fn item(&self) -> Self::Item; };\n\
+         fn twice[I: It](i: &I) -> (I::Item, I::Item) { let x = i.item(); (x, x) }",
+        "const It = trait { const Item: Copy; fn item(&self) -> Self::Item;\n\
+         fn twice(&self) -> (Self::Item, Self::Item) { let x = self.item(); (x, x) } };",
+    ] {
+        accepts(copied);
+    }
+}

@@ -19,7 +19,7 @@ impl Checker<'_, '_, '_> {
                 let bounds = self.bounds_of(def, index);
                 return self.lookup_in_bounds(bounds.as_slice(), ty, name);
             }
-            TyKind::SelfTy => {
+            TyKind::SelfTy(_) => {
                 // Inside a trait's default method: the trait's members.
                 let trait_def = self.trait_def?;
                 let bound = self.intern(TyKind::Named(trait_def));

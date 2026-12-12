@@ -12,7 +12,9 @@
 //! `impl`. A recursive type has a marker unless something in it takes it
 //! away, as Rust's auto traits are coinductive.
 
+use cyallo_hir::TypeId;
 use cyallo_hir::hir::{ItemKind, ShapeKind};
+use cyallo_hir::hir::{SegmentName, TypeKind};
 use rustc_hash::FxHashMap as HashMap;
 
 use super::traits::Head;
@@ -170,14 +172,76 @@ impl Checker<'_, '_, '_> {
             TyKind::ConstParam { def, index } if m == M::Sized => self
                 .const_bound_of(def, index)
                 .is_none_or(|b| !self.lifts_sized(b)),
+            // What a body can't see into has only what a declared bound
+            // gives it.
             TyKind::Param { def, index } => {
                 let bounds = self.bounds_of(def, index);
                 bounds.into_iter().any(|b| self.bound_gives(b, m))
             }
+            TyKind::ConstParam { def, index } => self
+                .const_bound_of(def, index)
+                .is_some_and(|b| self.bound_gives(b, m)),
+            // `Self` in a default method is `Sized`, and has what the
+            // trait requires.
+            TyKind::SelfTy(of) => {
+                let bound = of.map(|t| self.intern(TyKind::Named(t)));
+                m == M::Sized || bound.is_some_and(|b| self.bound_gives(b, m))
+            }
+            TyKind::Deferred(file, written) => m == M::Sized || self.assoc_gives(file, written, m),
             TyKind::Dyn(_) if m == M::Sized => false,
             TyKind::Dyn(bounds) => bounds.iter().copied().any(|b| self.bound_gives(b, m)),
-            _ => true,
+            // Not known yet, or in error: it is asked again, or reported.
+            // A literal is a number.
+            TyKind::Literal(_)
+            | TyKind::Var(_)
+            | TyKind::Unknown
+            | TyKind::Error
+            | TyKind::Const(_)
+            | TyKind::Inline(..) => true,
+            // Bounds, not types of values.
+            TyKind::Bounds(_) | TyKind::Maybe(_) | TyKind::Constrained { .. } => true,
         }
+    }
+
+    /// True if the associated type written at `written`, `Self::Item` or
+    /// `I::Item`, has `m` by the bound its trait declares for it.
+    fn assoc_gives(&mut self, file: FileId, written: TypeId, m: Marker) -> bool {
+        let hir = &self.b.program.file(file).hir;
+        let TypeKind::Path { path, .. } = hir.ty(written).kind else {
+            return false;
+        };
+        let [first, .., last] = hir.list(path.segments) else {
+            return false;
+        };
+        let SegmentName::Ident(name) = last.name else {
+            return false;
+        };
+        let bound = match first.name {
+            SegmentName::SelfType => self.trait_def.map(|t| self.intern(TyKind::Named(t))),
+            SegmentName::Ident(param) => {
+                let def = self.def;
+                (0..)
+                    .map_while(|i| self.generic_name(def, i).map(|n| (i, n)))
+                    .find(|&(_, n)| n == param)
+                    .and_then(|(i, _)| self.bounds_of(def, i))
+            }
+            _ => None,
+        };
+        let Some(bound) = bound else {
+            return false;
+        };
+        let mut traits = Vec::new();
+        for &t in self.bound_traits(bound).iter() {
+            traits.push(t);
+            traits.extend(self.supertraits(t).iter().copied());
+        }
+        traits.into_iter().any(|t| {
+            let Some(def) = self.trait_def_of(t) else {
+                return false;
+            };
+            self.declared_bound(def, name)
+                .is_some_and(|b| self.bound_gives(b, m))
+        })
     }
 
     /// Checks one type given to a type-building `fn`.
@@ -259,15 +323,20 @@ impl Checker<'_, '_, '_> {
             if self.cx.lang.decls.get(m.name()) == Some(d))
     }
 
-    /// True if `ty` is a generic parameter bounded by `?Plain`: one a `fn`
+    /// True if `ty` is `Self` or a generic parameter bounded by `?Plain`: one a `fn`
     /// may take `&mut` to as if it were plain, the call becoming impure
     /// where it is given data that isn't (Q36.8).
     pub(super) fn is_maybe_plain(&mut self, ty: TyId) -> bool {
-        let TyKind::Param { def, index } = self.kind(ty) else {
-            return false;
-        };
-        let bounds = self.bounds_of(def, index);
-        bounds.into_iter().any(|b| self.lifts(b, Marker::Plain))
+        match self.kind(ty) {
+            TyKind::Param { def, index } => {
+                let bounds = self.bounds_of(def, index);
+                bounds.into_iter().any(|b| self.lifts(b, Marker::Plain))
+            }
+            // Whether `Self` is plain is each `impl`'s to say: a member of
+            // one for data that isn't is a `proc` (Q29, Q36.8).
+            TyKind::SelfTy(_) => true,
+            _ => false,
+        }
     }
 
     /// True if the bound `bound` is the marker `m`, requires it, or is

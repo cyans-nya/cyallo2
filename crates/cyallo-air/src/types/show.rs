@@ -186,7 +186,7 @@ impl Show<'_> {
             }
             TyKind::Param { def, index } => out.push_str(&self.generic_name(*def, *index)),
             TyKind::ConstParam { def, index } => out.push_str(&self.param_name(*def, *index)),
-            TyKind::SelfTy => out.push_str("Self"),
+            TyKind::SelfTy(_) => out.push_str("Self"),
             TyKind::Deferred(file, ty) => out.push_str(&self.text(*file, *ty)),
             TyKind::Inline(file, ty) => out.push_str(&self.text(*file, *ty)),
             TyKind::Constrained { base, constraints } => {

@@ -54,7 +54,7 @@ impl Checker<'_, '_, '_> {
             return ty;
         }
         match self.kind(ty) {
-            TyKind::SelfTy => return inst.self_ty.unwrap_or(ty),
+            TyKind::SelfTy(_) => return inst.self_ty.unwrap_or(ty),
             TyKind::Param { def, index } => {
                 if let Some(&t) = inst.params.get(&(def, index)) {
                     return t;
@@ -127,7 +127,7 @@ impl Checker<'_, '_, '_> {
         self.project(base, name, inst.trait_def)
     }
 
-    pub(super) fn generic_name(&self, def: DefId, index: u32) -> Option<Symbol> {
+    pub(in crate::types::check) fn generic_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let hir = &self.b.program.file(def.file).hir;
         let generics = match hir.item(def.item).kind {
             ItemKind::Impl { generics, .. } => generics,
