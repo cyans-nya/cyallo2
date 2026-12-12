@@ -248,12 +248,12 @@ impl Builder<'_> {
                 let (TyKind::Named(d) | TyKind::Apply { def: d, .. }) = self.table.kind(t) else {
                     continue;
                 };
-                let d = *d;
+                let (d, t) = (*d, t);
                 let marker = super::marker::Marker::ALL
                     .into_iter()
                     .any(|m| self.lang.decls.get(m.name()) == Some(&d));
                 if !marker {
-                    required.push((index, d));
+                    required.push((index, t));
                 }
             }
         }

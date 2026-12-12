@@ -183,7 +183,7 @@ impl Checker<'_, '_, '_> {
             if let Some(def) = self.trait_def_of(t) {
                 let (_, supers) = self.b.trait_parts(def);
                 // `From(T)`'s supertraits are for the `T` asked about.
-                let args = match self.b.table.kind(t) {
+                let args = match self.b.table.kind(self.unconstrained(t)) {
                     TyKind::Apply { args, .. } => Some(args.clone()),
                     _ => None,
                 };
@@ -312,11 +312,11 @@ impl Checker<'_, '_, '_> {
                 return self
                     .bounds_of(def, index)
                     .into_iter()
-                    .any(|b| self.trait_includes(b, trait_def))
+                    .any(|b| self.bound_offers(b, trait_ty))
                     .then_some(None);
             }
             // A `dyn` type implements the traits it names (and theirs).
-            TyKind::Dyn(bounds) if bounds.iter().any(|&b| self.trait_includes(b, trait_def)) => {
+            TyKind::Dyn(bounds) if bounds.iter().any(|&b| self.bound_offers(b, trait_ty)) => {
                 return Some(None);
             }
             // So does `Self` in a trait's default method.
@@ -324,7 +324,7 @@ impl Checker<'_, '_, '_> {
                 if let Some(own) = self.trait_def
                     && {
                         let own = self.intern(TyKind::Named(own));
-                        self.trait_includes(own, trait_def)
+                        self.bound_offers(own, trait_ty)
                     } =>
             {
                 return Some(None);
@@ -385,6 +385,42 @@ impl Checker<'_, '_, '_> {
             }
         }
         false
+    }
+
+    /// True if the bound `bound` gives the trait `wanted`, itself or as a
+    /// supertrait, and for the same arguments where `wanted` has some.
+    fn bound_offers(&mut self, bound: TyId, wanted: TyId) -> bool {
+        let wanted = self.unconstrained(wanted);
+        let Some(want) = self.trait_def_of(wanted) else {
+            return false;
+        };
+        for &t in self.bound_traits(bound).iter() {
+            let supers = self.supertraits(t);
+            for offered in std::iter::once(t).chain(supers.iter().copied()) {
+                if self.trait_def_of(offered) != Some(want) {
+                    continue;
+                }
+                let offered = self.unconstrained(offered);
+                let applied = |c: &Self, ty| matches!(c.b.table.kind(ty), TyKind::Apply { .. });
+                // A trait named alone asks for any arguments.
+                if !applied(self, wanted) {
+                    return true;
+                }
+                if self.probe(|c| c.unify(offered, wanted)) {
+                    // Keeps what matching them says of a variable.
+                    return self.unify(offered, wanted);
+                }
+            }
+        }
+        false
+    }
+
+    /// The trait itself of `A[Item = T]`.
+    fn unconstrained(&self, trait_ty: TyId) -> TyId {
+        match self.b.table.kind(trait_ty) {
+            TyKind::Constrained { base, .. } => *base,
+            _ => trait_ty,
+        }
     }
 
     /// The bounds of the generic parameter `index` of `def`.

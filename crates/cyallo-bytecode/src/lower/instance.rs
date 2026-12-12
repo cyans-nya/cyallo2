@@ -412,14 +412,8 @@ impl Index {
             }
             // The trait's arguments, as `Option(never)` in
             // `FromResidual(Option(never))`, against the call's.
-            let args_match = match entry.trait_ty.map(|t| types.analysis.types.kind(t)) {
-                Some(TyKind::Apply { args, .. }) => args.iter().enumerate().all(|(i, a)| {
-                    // One the call doesn't give says nothing.
-                    let given = call.consts.get(&(trait_def, to_u32(i)));
-                    given.is_none_or(|actual| types.bind_arg(a, actual, &mut s))
-                }),
-                _ => true,
-            };
+            let given = |i: u32| call.consts.get(&(trait_def, i)).cloned();
+            let args_match = types.trait_args_match(entry, given, &mut s);
             if args_match {
                 found.push((entry, s));
             }

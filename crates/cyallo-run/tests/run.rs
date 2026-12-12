@@ -1058,3 +1058,23 @@ fn an_associated_type_of_a_generic_parameter_is_the_impl_s_own() {
         assert_eq!(returned(&source), value("42"), "{routines}");
     }
 }
+
+#[test]
+fn blanket_impls_are_told_apart_by_their_bounds_arguments() {
+    for (first, second) in [("i64", "bool"), ("bool", "i64")] {
+        let source = format!(
+            "fn Base(const X: type) -> constraint {{ trait {{ fn b(&self) -> X; }} }}
+             const Y = trait {{ fn y(&self) -> i64; }};
+             const R = record {{}};
+             const S = record {{}};
+             impl Base(i64) for R {{ fn b(&self) -> i64 {{ 1 }} }}
+             impl Base(bool) for S {{ fn b(&self) -> bool {{ true }} }}
+             impl[T: Base({first})] Y for T {{ fn y(&self) -> i64 {{ {} }} }}
+             impl[T: Base({second})] Y for T {{ fn y(&self) -> i64 {{ {} }} }}
+             proc main() -> i64 {{ let r = R{{}}; let s = S{{}}; r.y() * 10 + s.y() }}",
+            if first == "i64" { 1 } else { 2 },
+            if second == "i64" { 1 } else { 2 },
+        );
+        assert_eq!(returned(&source), value("12"), "{first} first");
+    }
+}

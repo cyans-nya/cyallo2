@@ -223,11 +223,7 @@ impl<'a> Types<'a> {
                 // no layout takes: never an argument dropped in silence.
                 let args: Option<Vec<CArg>> = args
                     .iter()
-                    .map(|a| match a {
-                        TyArg::Ty(t) => Some(CArg::Ty(go(*t))),
-                        TyArg::Value(w) => self.written_value(*w, subst).map(CArg::Const),
-                        TyArg::Region(_) => Some(CArg::Region),
-                    })
+                    .map(|a| self.concrete_arg(a, subst, depth))
                     .collect();
                 match args {
                     Some(args) => self.call(*def, args.into(), depth),
@@ -373,6 +369,16 @@ impl<'a> Types<'a> {
         table.values.get(&Written::Applied(id)).cloned()
     }
 
+    /// The argument `arg` of a type call or a trait, with `subst` put in;
+    /// `None` if it is a value not known here.
+    fn concrete_arg(&self, arg: &TyArg, subst: &Subst, depth: u32) -> Option<CArg> {
+        match arg {
+            TyArg::Ty(t) => Some(CArg::Ty(self.concrete_at(*t, subst, depth + 1))),
+            TyArg::Value(w) => self.written_value(*w, subst).map(CArg::Const),
+            TyArg::Region(_) => Some(CArg::Region),
+        }
+    }
+
     /// `Self::Item` or `T::Item`, written at `ty` in `file`.
     fn projection(&self, file: FileId, ty: TypeId, subst: &Subst) -> CTy {
         let hir = self.hir(file);
@@ -492,20 +498,48 @@ impl<'a> Types<'a> {
         let Some(required) = self.analysis.types.impl_requirements.get(&entry.def) else {
             return true;
         };
-        required.iter().all(|&(index, trait_def)| {
+        required.iter().all(|&(index, trait_ty)| {
+            let (trait_def, args) = match self.kind(trait_ty) {
+                TyKind::Named(d) => (*d, Vec::new()),
+                TyKind::Apply { def, args } => {
+                    // One not known here says nothing about the choice.
+                    let args: Vec<_> = args
+                        .iter()
+                        .map(|a| self.concrete_arg(a, subst, 0))
+                        .collect();
+                    (*def, args)
+                }
+                _ => return true,
+            };
             // One the self type doesn't name is proven by the checker.
             subst
                 .params
                 .get(&(entry.def, index))
-                .is_none_or(|arg| self.implements(impls, arg, trait_def, asked))
+                .is_none_or(|ty| self.implements(impls, ty, (trait_def, &args), asked))
         })
+    }
+
+    /// True if `entry`'s trait arguments can be `given`, filling `subst`;
+    /// one not given says nothing.
+    pub fn trait_args_match(
+        &self,
+        entry: &ImplEntry,
+        given: impl Fn(u32) -> Option<CArg>,
+        subst: &mut Subst,
+    ) -> bool {
+        let Some(TyKind::Apply { args, .. }) = entry.trait_ty.map(|t| self.kind(t)) else {
+            return true;
+        };
+        (0..)
+            .zip(args.iter())
+            .all(|(i, pat)| given(i).is_none_or(|actual| self.bind_arg(pat, &actual, subst)))
     }
 
     fn implements(
         &self,
         impls: &[ImplEntry],
         ty: &CTy,
-        trait_def: DefId,
+        (trait_def, args): (DefId, &[Option<CArg>]),
         asked: &mut Vec<(CTy, DefId)>,
     ) -> bool {
         match ty {
@@ -524,7 +558,15 @@ impl<'a> Types<'a> {
         let found = impls
             .iter()
             .filter(|e| e.trait_def == Some(trait_def))
-            .any(|e| self.applies_within(impls, e, ty, &mut Subst::default(), asked));
+            .any(|e| {
+                let mut subst = Subst::default();
+                self.applies_within(impls, e, ty, &mut subst, asked)
+                    && self.trait_args_match(
+                        e,
+                        |i| args.get(i as usize).cloned().flatten(),
+                        &mut subst,
+                    )
+            });
         asked.pop();
         found
     }

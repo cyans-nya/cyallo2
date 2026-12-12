@@ -26,8 +26,9 @@ pub struct TypeTable {
     /// Each routine's signature.
     pub routines: HashMap<DefId, RoutineSig>,
     /// For each `impl`, the traits its generic parameters must implement,
-    /// by parameter index. Markers aren't here: the checker decides them.
-    pub impl_requirements: HashMap<DefId, Box<[(u32, DefId)]>>,
+    /// as written with their arguments, by parameter index. Markers aren't
+    /// here: the checker decides them.
+    pub impl_requirements: HashMap<DefId, Box<[(u32, TyId)]>>,
     /// The traits primitives have by built-in rules, with no `impl`.
     pub builtin_impls: HashSet<(DefId, Prim)>,
     /// What each call of a type-building `fn` expands to (stage 2).

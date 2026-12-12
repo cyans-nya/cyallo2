@@ -264,3 +264,28 @@ fn a_copy_type_s_every_part_is_copy() {
         }
     }
 }
+
+#[test]
+fn a_bound_gives_its_trait_for_its_own_arguments_only() {
+    const DECLS: &str = "fn Base(const X: type) -> constraint { trait { fn b(&self) -> X; } }
+         fn Sub(const X: type) -> constraint { trait: Base(X) { const Item: type; } }
+         fn need[U: Base(i64)](u: &U) {}";
+    // By the bound itself, through a supertrait, and under a constraint.
+    for (bound, right) in [("Base", "i64"), ("Sub", "i64")] {
+        for constraint in ["", "[Item = bool]"] {
+            if bound == "Base" && !constraint.is_empty() {
+                continue;
+            }
+            for held in [right, "bool", "i32", "(i64,)"] {
+                let source = format!(
+                    "{DECLS} fn f[T: {bound}({held}){constraint}](t: &T) {{ need(t) }} proc main() {{}}"
+                );
+                if held == right {
+                    accepts(&source);
+                } else {
+                    assert_eq!(reports(&source).len(), 1, "{source}");
+                }
+            }
+        }
+    }
+}
