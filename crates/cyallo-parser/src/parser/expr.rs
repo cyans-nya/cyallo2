@@ -46,7 +46,7 @@ impl Parser<'_> {
             }
             let op_span = self.span();
             // Looser than `&&`: `||`, a range or an assignment.
-            if prec < Prec::And && r.allow_let && self.holds_let(lhs) {
+            if prec < Prec::And && r.allow_let && self.ast.holds_let(lhs) {
                 self.error(ParseError::LetNotUnderAnd { span: op_span });
             }
             lhs = match op {
@@ -171,20 +171,6 @@ impl Parser<'_> {
         match self.ast.expr(id).kind {
             ExprKind::Path(_) | ExprKind::Specialize { .. } | ExprKind::Closure(_) => true,
             ExprKind::Paren(inner) => self.is_callee(inner),
-            _ => false,
-        }
-    }
-
-    /// True if `id` is a `let`, or a `&&` run with one in it.
-    fn holds_let(&self, id: ExprId) -> bool {
-        match self.ast.expr(id).kind {
-            ExprKind::Let { .. } => true,
-            ExprKind::Binary { first, rest } => {
-                let terms = self.ast.list(rest);
-                terms.first().is_some_and(|term| term.op == BinaryOp::And)
-                    && (self.holds_let(first)
-                        || terms.iter().any(|term| self.holds_let(term.operand)))
-            }
             _ => false,
         }
     }

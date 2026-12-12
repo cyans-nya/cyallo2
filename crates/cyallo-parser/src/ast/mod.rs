@@ -390,6 +390,22 @@ impl Ast {
         self.items.get(id.0 as usize).unwrap_or(&FOREIGN_ITEM)
     }
 
+    /// True if `id` is a `let`, or a run of `&&` with one among its
+    /// operands: a condition that binds names.
+    pub fn holds_let(&self, id: ExprId) -> bool {
+        match self.expr(id).kind {
+            ExprKind::Let { .. } => true,
+            ExprKind::Binary { first, rest } => {
+                let terms = self.list(rest);
+                // A run's operators share a level, so the first one tells.
+                terms.first().is_some_and(|term| term.op == BinaryOp::And)
+                    && (self.holds_let(first)
+                        || terms.iter().any(|term| self.holds_let(term.operand)))
+            }
+            _ => false,
+        }
+    }
+
     /// The items of `list`.
     pub fn list<T: ListItem>(&self, list: List<T>) -> &[T] {
         let start = list.start as usize;

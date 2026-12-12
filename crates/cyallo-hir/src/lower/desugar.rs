@@ -20,7 +20,7 @@
 //!   and the `return` point at the `?` token.
 
 use cyallo_lexer::Span;
-use cyallo_parser::ast::{self, BinaryOp, ExprKind as A};
+use cyallo_parser::ast;
 
 use super::{JumpScope, Lowerer};
 use crate::hir::{
@@ -182,7 +182,7 @@ impl Lowerer<'_> {
         cond: ast::ExprId,
         body: ast::ExprId,
     ) -> ExprId {
-        let mark = if self.has_let(cond) {
+        let mark = if self.ast.holds_let(cond) {
             Desugaring::WhileLet
         } else {
             Desugaring::WhileLoop
@@ -428,20 +428,6 @@ impl Lowerer<'_> {
             span,
             mark,
         )
-    }
-
-    /// True if the condition `id` has a `let`, alone or in a `&&` chain.
-    fn has_let(&self, id: ast::ExprId) -> bool {
-        match self.ast.expr(id).kind {
-            A::Let { .. } => true,
-            A::Binary { first, rest } => {
-                let terms = self.ast.list(rest);
-                // A run's operators share a level, so the first one tells.
-                terms.first().is_some_and(|term| term.op == BinaryOp::And)
-                    && (self.has_let(first) || terms.iter().any(|term| self.has_let(term.operand)))
-            }
-            _ => false,
-        }
     }
 
     /// A generated call of a lang routine with one argument.
