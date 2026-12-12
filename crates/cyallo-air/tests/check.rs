@@ -1046,3 +1046,29 @@ fn one_trait_reached_twice_is_not_ambiguous() {
         assert_eq!(errors(&program, &analysis), Vec::<String>::new(), "{user}");
     }
 }
+
+#[test]
+fn an_impls_bounds_are_checked_once_its_trait_arguments_are_known() {
+    // `E` is named only by the trait, and `F`'s bound asks about it: the
+    // argument fixes `E` first, so the bound doesn't pick an `E` itself.
+    let traits = "fn G(const R: type) -> constraint { trait { fn take(r: R) -> i64; } }\n\
+                  fn W(const T: type) -> type { record { x: T } }\n\
+                  impl[E, F: From(E)] G(E) for W(F) { fn take(r: E) -> i64 { 1 } }\n\
+                  fn g[S: G(i32)]() -> i64 { 0 }\n";
+    for (ty, holds) in [
+        ("W(i32)", true),
+        ("W(i64)", true),
+        ("W(i16)", false),
+        ("W(bool)", false),
+    ] {
+        let source = format!("{traits}proc main() -> i64 {{ g::[{ty}]() }}");
+        let (program, analysis) = check(&source);
+        let errors = errors(&program, &analysis);
+        assert_eq!(errors.is_empty(), holds, "{ty}: {errors:?}");
+    }
+    let source = "use core::ops::FromResidual;\n\
+                  fn g[S: FromResidual(Result(never, i32))]() -> i64 { 0 }\n\
+                  proc main() -> i64 { g::[Result(i32, i64)]() + g::[Result(u8, i32)]() }";
+    let (program, analysis) = check(source);
+    assert_eq!(errors(&program, &analysis), Vec::<String>::new());
+}

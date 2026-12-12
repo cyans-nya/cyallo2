@@ -318,18 +318,7 @@ impl Checker<'_, '_, '_> {
                 impl_index: Some(index),
                 ..Inst::default()
             };
-            let ok = self.probe(|c| {
-                if !c.match_impl(&entry, ty, &mut inst, 0) {
-                    return false;
-                }
-                match (entry.trait_ty, want) {
-                    (Some(written), Some(want)) => {
-                        let mine = c.inst(written, &inst);
-                        c.unify(mine, want)
-                    }
-                    _ => true,
-                }
-            });
+            let ok = self.probe(|c| c.match_impl(&entry, ty, want, &mut inst, 0));
             if ok {
                 inst.self_ty = Some(ty);
                 return Some((index, inst));

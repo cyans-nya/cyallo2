@@ -193,7 +193,7 @@ impl Checker<'_, '_, '_> {
                 impl_index: Some(index),
                 ..Inst::default()
             };
-            let matched = self.probe(|c| c.match_impl(&entry, base, &mut inst, 0));
+            let matched = self.probe(|c| c.match_impl(&entry, base, None, &mut inst, 0));
             if matched {
                 inst.self_ty = Some(base);
                 return self.impl_const(index, name, &inst);

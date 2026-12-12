@@ -62,7 +62,7 @@ impl Checker<'_, '_, '_> {
                     trait_def: entry.trait_def,
                     ..Inst::default()
                 };
-                if !self.probe(|c| c.match_impl(&entry, ty, &mut inst, 0)) {
+                if !self.probe(|c| c.match_impl(&entry, ty, None, &mut inst, 0)) {
                     continue;
                 }
                 inst.self_ty = Some(ty);
@@ -113,7 +113,7 @@ impl Checker<'_, '_, '_> {
             let mut matched = false;
             self.probe(|c| {
                 let mut inst = Inst::default();
-                matched = c.match_impl(&entry, ty, &mut inst, 0);
+                matched = c.match_impl(&entry, ty, None, &mut inst, 0);
                 false
             });
             if !matched {

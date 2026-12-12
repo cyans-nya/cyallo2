@@ -19,12 +19,16 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// Unifies `entry`'s self type with `ty`, with fresh variables for its
-    /// generic parameters in `inst`, and checks their bounds.
+    /// Unifies `entry`'s self type with `ty`, and its trait with `wanted`
+    /// when the trait's arguments are known, with fresh variables for its
+    /// generic parameters in `inst`, then checks their bounds. The bounds
+    /// come last: one may ask about a parameter only the trait names, as
+    /// `E` in `impl[E, F: From(E)] G(E) for W(F)`.
     pub(super) fn match_impl(
         &mut self,
         entry: &ImplEntry,
         ty: TyId,
+        wanted: Option<TyId>,
         inst: &mut Inst,
         depth: u32,
     ) -> bool {
@@ -32,6 +36,12 @@ impl Checker<'_, '_, '_> {
         let self_ty = self.inst(entry.self_ty, inst);
         if !self.unify(self_ty, ty) {
             return false;
+        }
+        if let (Some(written), Some(wanted)) = (entry.trait_ty, wanted) {
+            let mine = self.inst(written, inst);
+            if !self.unify(mine, wanted) {
+                return false;
+            }
         }
         self.bounds_hold(entry.def, inst, depth)
     }
@@ -335,22 +345,7 @@ impl Checker<'_, '_, '_> {
                 continue;
             }
             let mut inst = Inst::default();
-            let found = self.probe(|c| {
-                if !c.match_impl(&entry, ty, &mut inst, depth) {
-                    return false;
-                }
-                let args = match entry.trait_ty {
-                    Some(written) => {
-                        let mine = c.inst(written, &inst);
-                        c.unify(mine, trait_ty)
-                    }
-                    None => true,
-                };
-                // Again, now the trait's arguments bind what only they
-                // name, as `T` in `impl[T: Integer, U: Integer]
-                // TruncateFrom(T) for U`.
-                args && c.bounds_hold(entry.def, &inst, depth)
-            });
+            let found = self.probe(|c| c.match_impl(&entry, ty, Some(trait_ty), &mut inst, depth));
             if found {
                 let nested = self.chosen_for(entry.def, &inst, depth);
                 return Some(Some((entry.def, nested)));
