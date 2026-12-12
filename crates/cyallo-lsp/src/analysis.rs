@@ -16,12 +16,14 @@ use cyallo_air::describe::{self, NameAt};
 use cyallo_air::{AirError, Analysis, ComponentId, FileId, Options, Program, ThreadError};
 use cyallo_eval::analyze;
 use cyallo_lexer::Span;
-use cyallo_manifest::{ComponentRoot, Files, load, locate};
+use cyallo_manifest::{ComponentRoot, Files, ManifestProblem, load, locate};
 use cyallo_parser::error::Fix;
 
 /// Which part of the compiler found a problem.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    /// Reading `cyallo.toml`.
+    Manifest,
     /// The lexer.
     Lexer,
     /// The parser.
@@ -36,6 +38,7 @@ impl Stage {
     /// The name shown as the problem's source in the editor.
     pub fn name(self) -> &'static str {
         match self {
+            Self::Manifest => "cyallo manifest",
             Self::Lexer => "cyallo lexer",
             Self::Parser => "cyallo parser",
             Self::Hir => "cyallo hir",
@@ -92,6 +95,8 @@ pub struct DocumentAnalysis {
     program: Program,
     analysis: Analysis,
     file: FileId,
+    /// The manifests that couldn't be used to load it.
+    manifests: Vec<ManifestProblem>,
 }
 
 impl DocumentAnalysis {
@@ -108,7 +113,9 @@ impl DocumentAnalysis {
             return Ok(None);
         }
         let files = EditorFiles { open };
-        // A manifest that can't be read leaves the document on its own.
+        // A manifest that can't be read leaves the document on its own,
+        // and is reported on it.
+        let mut manifests = Vec::new();
         let alone = || ComponentRoot {
             dir: path.parent().unwrap_or(Path::new(".")).to_path_buf(),
             entry: path
@@ -118,11 +125,15 @@ impl DocumentAnalysis {
                 .to_owned(),
             manifest: None,
         };
-        let root = locate(path, &files).unwrap_or_else(|_| alone());
-        if let Some(found) = Self::load(&root, path, &files, options)? {
-            return Ok(Some(found));
-        }
-        Self::load(&alone(), path, &files, options)
+        let root = locate(path, &files).unwrap_or_else(|problem| {
+            manifests.push(problem);
+            alone()
+        });
+        let found = match Self::load(&root, path, &files, options, &mut manifests)? {
+            Some(found) => Some(found),
+            None => Self::load(&alone(), path, &files, options, &mut manifests)?,
+        };
+        Ok(found.map(|found| Self { manifests, ..found }))
     }
 
     /// Loads the component at `root`, and analyses it, if its module tree
@@ -132,8 +143,10 @@ impl DocumentAnalysis {
         path: &Path,
         files: &EditorFiles<'_>,
         options: Options,
+        manifests: &mut impl Extend<ManifestProblem>,
     ) -> Result<Option<Self>, ThreadError> {
         let loaded = load(root, files, options);
+        manifests.extend(loaded.problems);
         let Some(component) = loaded.component else {
             return Ok(None);
         };
@@ -151,6 +164,7 @@ impl DocumentAnalysis {
             program,
             analysis,
             file,
+            manifests: Vec::new(),
         }))
     }
 
@@ -168,6 +182,17 @@ impl DocumentAnalysis {
                     warning,
                 });
             };
+        for problem in &self.manifests {
+            // It is about another file: shown at the document's start.
+            let message = format!("{}: {}", problem.path.display(), problem.error);
+            add(
+                Span { start: 0, end: 0 },
+                message,
+                Stage::Manifest,
+                None,
+                false,
+            );
+        }
         for e in &file.lex_errors {
             add(e.span(), e.to_string(), Stage::Lexer, None, false);
         }

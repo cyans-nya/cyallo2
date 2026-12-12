@@ -394,3 +394,24 @@ fn a_fix_is_offered_as_a_quick_fix() {
     );
     finished(client, handle);
 }
+
+#[test]
+fn a_manifest_that_can_t_be_used_is_reported() {
+    let (client, handle, _) = started();
+    let manifest = "file:///nonexistent-cyallo-broken/cyallo.toml";
+    let entry = "file:///nonexistent-cyallo-broken/main.ya";
+    // Not TOML, an unknown key, and an import of a folder with none.
+    for text in [
+        "[component\n",
+        "[component]\nname = \"t\"\nnope = 1\n",
+        "[component]\nname = \"t\"\n[import]\nother = { path = \"missing\" }\n",
+    ] {
+        open_at(&client, manifest, text);
+        client.diagnostics(manifest);
+        open_at(&client, entry, "proc main() {}\n");
+        let found = client.diagnostics(entry);
+        assert_eq!(found.len(), 1, "{text}: {found:?}");
+        assert!(found[0].contains("cyallo.toml"), "{found:?}");
+    }
+    finished(client, handle);
+}
