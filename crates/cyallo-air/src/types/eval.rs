@@ -93,6 +93,32 @@ impl Builder<'_> {
             .collect();
         // The map's order is arbitrary; expand in source order.
         work.sort_by_key(|&(id, file, span)| (std::cmp::Reverse((file, span.start)), id));
+        self.expand_queue(work);
+    }
+
+    /// Expands every call that checking made and nothing has looked into,
+    /// as an inferred `B(&i64)`, and the calls inside those, so that every
+    /// type later stages meet has its structure. A call with an inference
+    /// variable in it stays: no body keeps one.
+    pub(super) fn expand_reached(&mut self) {
+        let work: Vec<(TyId, FileId, Span)> = self
+            .table
+            .ids()
+            .filter(|&ty| !self.table.has_var(ty) && !self.table.expansions.contains_key(&ty))
+            .filter_map(|ty| match self.table.kind(ty) {
+                TyKind::Apply { def, .. } => {
+                    let span = self.hir(def.file).item(def.item).span;
+                    Some((ty, def.file, span))
+                }
+                _ => None,
+            })
+            .collect();
+        self.expand_queue(work);
+    }
+
+    /// Expands the calls in `work`, last first, each with where to report
+    /// what goes wrong with it, and then those their bodies contain.
+    fn expand_queue(&mut self, mut work: Vec<(TyId, FileId, Span)>) {
         let mut fuel = FUEL;
         let mut depth = HashMap::default();
         while let Some((ty, file, span)) = work.pop() {

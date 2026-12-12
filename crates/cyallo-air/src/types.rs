@@ -591,6 +591,7 @@ pub fn build<'a>(
     builder.check_impure_calls(&cx);
     builder.check_impl_members(&cx);
     builder.check_markers(&cx);
+    builder.expand_reached();
     builder.record_sized(&cx);
     builder.check_type_args(&cx);
     // Last, so every type checking made is in the table.

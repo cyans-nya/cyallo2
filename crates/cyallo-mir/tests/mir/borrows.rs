@@ -149,6 +149,22 @@ fn a_destructor_uses_what_it_holds() {
 }
 
 #[test]
+fn an_inferred_types_parts_are_known_however_deep() {
+    // B3.2: nothing writes `B(&i64)` or the `A(&i64)` inside it, and the
+    // destructor is two types down.
+    let types = "use core::boxed::Box;
+         fn Guard(const T: type) -> type { record { r: T } }
+         impl[T] core::ops::Drop for Guard(T) { proc drop(&mut self) {} }
+         fn A(const T: type) -> type { record { g: Option(Guard(T)) } }
+         fn M(const T: type) -> type { record { a: Option(Box(A(T))) } }
+         fn B(const T: type) -> type { record { m: Option(Box(M(T))), r: T } }";
+    rejects(
+        &format!("{types}\n proc f() {{ let b; let x = 1i64; b = B {{ m: None, r: &x }}; }}"),
+        &["`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+}
+
+#[test]
 fn two_phase_borrows() {
     // B2.6: an automatic `&mut self` is only reserved while the arguments
     // are read.
