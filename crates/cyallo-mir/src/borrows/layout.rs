@@ -51,15 +51,28 @@ impl Binder {
     }
 }
 
+/// A type-building `fn` whose variance is being solved.
+struct Solving {
+    def: DefId,
+    /// What it builds.
+    body: TyId,
+    /// Its lifetime parameters, with their positions.
+    lifetimes: Vec<(usize, Symbol)>,
+    /// The variance of the uses of each parameter seen so far.
+    uses: Vec<Option<Variance>>,
+}
+
 /// Builds layouts, and answers what they need of built types: their
 /// variance and fields.
 pub(super) struct Layouts<'a> {
     pub types: Types<'a>,
     /// The body's [`Universal::Owned`] region.
     pub owned: Var,
-    /// Each built type's variance in its parameters; `None` while it is
-    /// being computed.
-    variance: HashMap<DefId, Option<Vec<Variance>>>,
+    /// Each built type's variance in its parameters, once solved.
+    variance: HashMap<DefId, Vec<Variance>>,
+    /// The types whose variance is being solved together: those one of
+    /// them reaches that aren't solved yet.
+    solving: Vec<Solving>,
 }
 
 impl<'a> Layouts<'a> {
@@ -68,6 +81,7 @@ impl<'a> Layouts<'a> {
             types,
             owned,
             variance: HashMap::new(),
+            solving: Vec::new(),
         }
     }
 
@@ -309,10 +323,22 @@ impl<'a> Layouts<'a> {
     /// body uses them. A parameter used nowhere, or where structure isn't
     /// known, is invariant; so is every parameter of a native type.
     pub fn variance(&mut self, def: DefId) -> Vec<Variance> {
-        if let Some(known) = self.variance.get(&def) {
-            // While it is computed, a use of it inside itself adds
-            // nothing.
-            return known.clone().unwrap_or_default();
+        if !self.variance.contains_key(&def) {
+            self.estimate(def);
+            self.solve();
+        }
+        self.variance.get(&def).cloned().unwrap_or_default()
+    }
+
+    /// `def`'s variance as far as it is known: `None` for a parameter no
+    /// use has been seen of yet. A type not seen before joins the group
+    /// being solved.
+    fn estimate(&mut self, def: DefId) -> Vec<Option<Variance>> {
+        if let Some(solved) = self.variance.get(&def) {
+            return solved.iter().copied().map(Some).collect();
+        }
+        if let Some(member) = self.solving.iter().find(|m| m.def == def) {
+            return member.uses.clone();
         }
         let count = self
             .types
@@ -321,27 +347,66 @@ impl<'a> Layouts<'a> {
             .get(&def)
             .map_or(0, |s| s.params.len());
         let Some(body) = self.symbolic(def) else {
-            let all = vec![Variance::Inv; count];
-            self.variance.insert(def, Some(all.clone()));
-            return all;
+            self.variance.insert(def, vec![Variance::Inv; count]);
+            return vec![Some(Variance::Inv); count];
         };
-        self.variance.insert(def, None);
-        let lifetimes = self.lifetime_params(def);
-        let mut uses: Vec<Option<Variance>> = vec![None; count];
-        let start = match self.types.kind(body) {
-            TyKind::Shape {
-                kind: ShapeKind::Object | ShapeKind::Dynamic,
-                ..
-            } => Variance::Inv,
-            _ => Variance::Co,
-        };
-        self.uses(def, &lifetimes, body, start, &mut uses);
-        let out: Vec<Variance> = uses
-            .into_iter()
-            .map(|u| u.unwrap_or(Variance::Inv))
-            .collect();
-        self.variance.insert(def, Some(out.clone()));
-        out
+        self.solving.push(Solving {
+            def,
+            body,
+            lifetimes: self.lifetime_params(def),
+            uses: vec![None; count],
+        });
+        vec![None; count]
+    }
+
+    /// Solves the group of types that reach each other, as a fixed point:
+    /// a use of one inside another counts what is known of it so far, until
+    /// nothing changes. What is then still unused is invariant, and the
+    /// group is solved again so that its users see that.
+    fn solve(&mut self) {
+        self.settle_group();
+        for member in &mut self.solving {
+            for slot in &mut member.uses {
+                slot.get_or_insert(Variance::Inv);
+            }
+        }
+        self.settle_group();
+        for member in std::mem::take(&mut self.solving) {
+            let solved = member
+                .uses
+                .into_iter()
+                .map(|u| u.unwrap_or(Variance::Inv))
+                .collect();
+            self.variance.insert(member.def, solved);
+        }
+    }
+
+    /// Recomputes every member's uses until none changes. Each parameter
+    /// only goes from unused to one variance to invariant, so this ends.
+    fn settle_group(&mut self) {
+        let mut changed = true;
+        while changed {
+            changed = false;
+            let mut at = 0;
+            // Reaching a new type adds it to the group.
+            while let Some(member) = self.solving.get(at) {
+                let (def, body, lifetimes) = (member.def, member.body, member.lifetimes.clone());
+                let mut uses = member.uses.clone();
+                let start = match self.types.kind(body) {
+                    TyKind::Shape {
+                        kind: ShapeKind::Object | ShapeKind::Dynamic,
+                        ..
+                    } => Variance::Inv,
+                    _ => Variance::Co,
+                };
+                self.uses(def, &lifetimes, body, start, &mut uses);
+                if uses != self.solving[at].uses {
+                    self.solving[at].uses = uses;
+                    changed = true;
+                }
+                at += 1;
+            }
+        }
     }
 
     /// Records the variance of each use of `def`'s parameters in `ty`.
@@ -401,9 +466,12 @@ impl<'a> Layouts<'a> {
                 self.uses(def, lifetimes, *elem, v, out);
             }
             TyKind::Apply { def: inner, args } => {
-                let inner_v = self.variance(*inner);
+                let inner_v = self.estimate(*inner);
                 for (i, arg) in args.iter().enumerate() {
-                    let Some(&av) = inner_v.get(i) else { continue };
+                    // Not used yet: it says nothing until it is.
+                    let Some(&Some(av)) = inner_v.get(i) else {
+                        continue;
+                    };
                     match arg {
                         TyArg::Region(r) => {
                             if let Region::Named(name) = r

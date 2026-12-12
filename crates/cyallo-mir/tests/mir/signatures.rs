@@ -276,3 +276,31 @@ fn a_generic_routine_made_a_value_proves_the_impls_it_was_given() {
         "{FLUSH}proc good['l, 's: 'l](out: &'l mut Vec(&'l i64), x: &'s i64) {{ let p: Pair('l, 's) = .{{ out: out, val: x }}; let f = run; f(p) }}"
     ));
 }
+
+#[test]
+fn a_recursive_types_variance_counts_its_own_uses() {
+    // B4.7: `'a` reaches itself under `&mut`, so it is invariant however
+    // the recursion goes: directly, through another type, or through two.
+    let direct =
+        "fn N('a, 'b) -> type { record { val: &'a i64, kid: Option(&'b mut N('a, 'b)) } }\n";
+    let mutual = "fn N('a, 'b) -> type { record { val: &'a i64, kid: Option(M('a, 'b)) } }\n\
+                  fn M('a, 'b) -> type { record { back: Option(&'b mut N('a, 'b)) } }\n";
+    let three = "fn N('a, 'b) -> type { record { val: &'a i64, kid: Option(M('a, 'b)) } }\n\
+                 fn M('a, 'b) -> type { record { next: Option(L('a, 'b)) } }\n\
+                 fn L('a, 'b) -> type { record { back: Option(&'b mut N('a, 'b)) } }\n";
+    for types in [direct, mutual, three] {
+        rejects(
+            &format!("{types}fn f['x, 'y: 'x, 'b](n: N('y, 'b)) -> N('x, 'b) {{ n }}"),
+            &["`n`: lifetime may not live long enough: `'x` must outlive `'y`"],
+        );
+    }
+    // Through `&`, or by value, it stays covariant.
+    let shared = "fn N('a, 'b) -> type { record { val: &'a i64, kid: Option(&'b N('a, 'b)) } }\n";
+    let held = "fn N('a, 'b) -> type { record { val: &'a i64, kid: Option(M('a, 'b)) } }\n\
+                fn M('a, 'b) -> type { record { back: Option(&'b N('a, 'b)) } }\n";
+    for types in [shared, held] {
+        accepts(&format!(
+            "{types}fn f['x, 'y: 'x, 'b](n: N('y, 'b)) -> N('x, 'b) {{ n }}"
+        ));
+    }
+}
