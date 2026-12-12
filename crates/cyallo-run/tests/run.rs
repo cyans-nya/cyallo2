@@ -883,3 +883,32 @@ fn parentheses_around_a_negated_literal_change_nothing() {
         }";
     assert_eq!(returned(source), value("-33023"));
 }
+
+#[test]
+fn a_reference_receiver_takes_the_referents_method_first() {
+    // Q35.6, Rust's order: for `r: &T` a method of `T` taking `&self` (or
+    // `&mut self` through `&mut`) comes before one of an `impl` for `&T`,
+    // which is still found when `T` has none of that name.
+    let source = "
+        const A = trait { fn m(&self) -> i64; };
+        const B = trait { fn only_ref(&self) -> i64; };
+        impl A for i64 { fn m(&self) -> i64 { 1 } }
+        impl[T: A] A for &T { fn m(&self) -> i64 { 2 } }
+        impl[T: A] B for &T { fn only_ref(&self) -> i64 { 3 } }
+        const C = trait {
+            fn get(&self) -> i64;
+            fn twice(&self) -> i64 { self.get() * 2 }
+        };
+        impl C for i64 { fn get(&self) -> i64 { 4 } }
+        impl[T: C] C for &T { fn get(&self) -> i64 { 0 } }
+        fn generic[T: PartialEq](a: &T, b: &T) -> bool { a.eq(b) }
+        proc main() -> i64 {
+            let x = 5i64;
+            let r = &x;
+            let rr = &r;
+            let same = if generic(r, r) { 1 } else { 0 };
+            x.m() + r.m() * 10 + rr.m() * 100 + r.only_ref() * 1000 + r.twice() * 10000
+                + same * 100000
+        }";
+    assert_eq!(returned(source), value("183211"));
+}

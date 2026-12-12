@@ -4,7 +4,7 @@ use super::known::Known;
 use super::obligation::Wait;
 use super::{
     AirError, Arc, BoundCheck, Checker, DefId, ExprId, ItemKind, ParamSig, PointerKind, Prim, Res,
-    RoutineKind, Symbol, TyId, TyKind, VarKind, Wanted, marker, traits,
+    RoutineKind, SelfMode, Symbol, TyId, TyKind, VarKind, Wanted, marker, traits,
 };
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
@@ -256,6 +256,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let mut derefs = 0;
         self.scope = self.member_scope(expr);
         for _ in 0..crate::types::MAX_NESTING {
+            if let Some((inner, f)) = self.lookup_through_ref(step, name) {
+                (step, found) = (inner, Some(f));
+                derefs += 1;
+                break;
+            }
             if let Some(f) = self.lookup(step, name) {
                 found = Some(f);
                 break;
@@ -323,6 +328,47 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.note_call(expr, None, kind, Some(found.def), &typed);
         }
         ret
+    }
+
+    /// Rust's first choice for a receiver of type `&T` (Q35.6): a method of
+    /// `T` taking `&self` has exactly that receiver type, so it comes before
+    /// any `impl` for the reference itself. The same for `&mut T` and `&mut
+    /// self`. Gives `T` with the method.
+    fn lookup_through_ref(&mut self, step: TyId, name: Symbol) -> Option<(TyId, traits::Found)> {
+        let TyKind::Ref { mutable, inner, .. } = self.kind(step) else {
+            return None;
+        };
+        let inner = self.shallow(inner);
+        if let Some(found) = self.lookup(inner, name)
+            && self.takes_self_by_ref(found.def, mutable)
+        {
+            return Some((inner, found));
+        }
+        // What that lookup saw is not what the call names.
+        self.ambiguous.clear();
+        None
+    }
+
+    /// True if the method `def` takes `&self`, or `&mut self` when `mutable`.
+    fn takes_self_by_ref(&mut self, def: DefId, mutable: bool) -> bool {
+        let wanted = if mutable {
+            SelfMode::RefMut
+        } else {
+            SelfMode::Ref
+        };
+        let first = self
+            .b
+            .table
+            .routines
+            .get(&def)
+            .and_then(|s| s.params.first());
+        match first {
+            Some(&ParamSig::SelfShort(mode)) => mode == wanted,
+            Some(&ParamSig::SelfTyped(ty)) => {
+                matches!(self.kind(ty), TyKind::Ref { mutable: m, .. } if m == mutable)
+            }
+            _ => false,
+        }
     }
 
     /// Reports a call of an `unsafe proc` outside an `unsafe { .. }` block
