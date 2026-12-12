@@ -57,7 +57,7 @@ fn copy_is_opted_into_with_no_header() {
          impl[T] Copy for One(T) {}
          impl Copy for Two(i32) {}
          impl Copy for (i32, i32) {}
-         impl Show for Pair {}
+         impl Show for Pair { fn show(&self) -> i32 { 0 } }
          fn take[T: Copy](x: T) {}
          fn bounded[T: Copy](p: Pair(T)) { take(p); }
          fn unbounded[T](p: Pair(T)) { take(p); }

@@ -25,11 +25,13 @@ mod implements;
 mod instantiate;
 mod members;
 
+use crate::types::{GenericSig, Region};
+use cyallo_hir::hir::SelfMode;
 use cyallo_hir::hir::{
     ExprKind, GenericParam, GenericParamKind, ItemKind, List, SegmentName, TypeKind,
 };
-use cyallo_hir::{ExprId, ItemId, TypeId};
-use cyallo_lexer::Symbol;
+use cyallo_hir::{ExprId, Hir, ItemId, TypeId};
+use cyallo_lexer::{Span, Symbol};
 use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
@@ -101,6 +103,7 @@ impl Builder<'_> {
             let def = self.impls.all[index].def;
             let mut checker = Checker::new(self, cx, def, None);
             checker.check_member_kinds(index);
+            checker.check_obligations(index);
         }
     }
 }
@@ -744,5 +747,246 @@ impl Checker<'_, '_, '_> {
 
     fn intern_symbol(&self, text: &str) -> Option<Symbol> {
         self.b.program.intern(text)
+    }
+}
+
+impl Checker<'_, '_, '_> {
+    /// The bound the trait `def` declares for its associated `const`
+    /// `name`, as `Display` in `const Item: Display;`.
+    pub(super) fn declared_bound(&mut self, def: DefId, name: Symbol) -> Option<TyId> {
+        let (members, _) = self.b.trait_parts(def);
+        let hir = &self.b.program.file(def.file).hir;
+        let ty = members.iter().find_map(|&m| match hir.item(m).kind {
+            ItemKind::Const { name: n, ty, .. } if n.name == name => ty,
+            _ => None,
+        })?;
+        Some(self.b.ty(def.file, ty))
+    }
+
+    /// Checks that the trait `impl` at `index` gives what its trait asks:
+    /// every member with no default and no other, its supertraits, and the
+    /// bound of each associated `const`.
+    pub(super) fn check_obligations(&mut self, index: usize) {
+        let entry = self.b.impls.all[index].clone();
+        let (Some(trait_def), Some(trait_ty)) = (entry.trait_def, entry.trait_ty) else {
+            return;
+        };
+        // A marker's `impl` is checked by the marker's own rule.
+        if self.marker_of(trait_def).is_some() {
+            return;
+        }
+        let file = entry.def.file;
+        let program = self.b.program;
+        let hir = &program.file(file).hir;
+        let span = match hir.item(entry.def.item).kind {
+            ItemKind::Impl { self_ty, .. } => hir.ty(self_ty).span,
+            _ => return,
+        };
+        let inst = Inst {
+            self_ty: Some(entry.self_ty),
+            impl_index: Some(index),
+            trait_def: Some(trait_def),
+            ..Inst::default()
+        };
+        for supertrait in self.supertraits(trait_ty).iter().copied() {
+            let wanted = self.inst(supertrait, &inst);
+            self.require_impl(entry.self_ty, wanted, span);
+        }
+        let (declared, _) = self.b.trait_parts(trait_def);
+        let trait_hir = &program.file(trait_def.file).hir;
+        for &member in declared.iter() {
+            let (name, required) = match trait_hir.item(member).kind {
+                ItemKind::Routine(r) => (r.name.name, r.body.is_none()),
+                ItemKind::Const { name, value, .. } => (name.name, value.is_none()),
+                _ => continue,
+            };
+            if required
+                && !entry
+                    .members
+                    .iter()
+                    .any(|&m| item_name(hir, m) == Some(name))
+            {
+                self.b
+                    .errors
+                    .push(AirError::MissingMember { file, span, name });
+            }
+        }
+        for &member in &entry.members {
+            let Some(name) = item_name(hir, member) else {
+                continue;
+            };
+            if !declared
+                .iter()
+                .any(|&m| item_name(trait_hir, m) == Some(name))
+            {
+                self.b.errors.push(AirError::NotAMember {
+                    file,
+                    span: hir.item(member).span,
+                    name,
+                    trait_ty,
+                });
+                continue;
+            }
+            if let ItemKind::Routine(_) = hir.item(member).kind {
+                let mine = DefId { file, item: member };
+                if let Some(theirs) = self.trait_member(trait_def, name)
+                    && !self.signature_matches(mine, theirs, trait_ty, &inst)
+                {
+                    self.b.errors.push(AirError::MemberSignature {
+                        file,
+                        span: hir.item(member).span,
+                        name,
+                        trait_ty,
+                    });
+                }
+                continue;
+            }
+            let Some(bound) = self.declared_bound(trait_def, name) else {
+                continue;
+            };
+            let Some(given) = self.impl_const(index, name, &inst) else {
+                continue;
+            };
+            let bound = self.inst(bound, &inst);
+            for wanted in self.bound_traits(bound).iter().copied() {
+                self.require_impl(given, wanted, hir.item(member).span);
+            }
+        }
+    }
+
+    /// True if the `impl`'s `mine` takes and gives what the trait's
+    /// `theirs` says, once `inst` puts the `impl` in. Lifetimes are the
+    /// borrow checker's.
+    fn signature_matches(
+        &mut self,
+        mine: DefId,
+        theirs: DefId,
+        trait_ty: TyId,
+        inst: &Inst,
+    ) -> bool {
+        let routines = &self.b.table.routines;
+        let (Some(mine_sig), Some(their_sig)) = (routines.get(&mine), routines.get(&theirs)) else {
+            return true;
+        };
+        let (mine_sig, their_sig) = (mine_sig.clone(), their_sig.clone());
+        let Some(self_ty) = inst.self_ty else {
+            return true;
+        };
+        let mut inst = inst.clone();
+        if let Some(trait_def) = inst.trait_def {
+            self.bind_trait_args(trait_ty, trait_def, &mut inst);
+        }
+        // A generic parameter of theirs is mine at the same position.
+        let types = |g: &&GenericSig| matches!(g, GenericSig::Type { .. });
+        if mine_sig.generics.iter().filter(types).count()
+            != their_sig.generics.iter().filter(types).count()
+        {
+            return false;
+        }
+        for (i, g) in their_sig.generics.iter().enumerate() {
+            if types(&g) {
+                let index = crate::program::to_index(i);
+                let param = self.intern(TyKind::Param { def: mine, index });
+                inst.params.insert((theirs, index), param);
+            }
+        }
+        let not_lifetime = |p: &&ParamSig| !matches!(p, ParamSig::Lifetime(_));
+        let mine_params = mine_sig
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| not_lifetime(p));
+        let their_params = their_sig
+            .params
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| not_lifetime(p));
+        if mine_params.clone().count() != their_params.clone().count() {
+            return false;
+        }
+        for ((i, _), (j, p)) in mine_params.clone().zip(their_params.clone()) {
+            if matches!(p, ParamSig::Const { .. }) {
+                let at = crate::program::to_index(i);
+                let param = self.intern(TyKind::ConstParam {
+                    def: mine,
+                    index: at,
+                });
+                inst.const_params
+                    .insert((theirs, crate::program::to_index(j)), param);
+            }
+        }
+        let own = Inst {
+            self_ty: Some(self_ty),
+            impl_index: inst.impl_index,
+            ..Inst::default()
+        };
+        let mut pairs = Vec::new();
+        for ((_, a), (_, b)) in mine_params.zip(their_params) {
+            let kinds_agree = matches!(a, ParamSig::Const { .. })
+                == matches!(b, ParamSig::Const { .. })
+                && matches!(a, ParamSig::Value(_)) == matches!(b, ParamSig::Value(_));
+            let (Some(a), Some(b)) = (self.param_type(a, self_ty), self.param_type(b, self_ty))
+            else {
+                return false;
+            };
+            if !kinds_agree {
+                return false;
+            }
+            pairs.push((a, b));
+        }
+        pairs.push((mine_sig.ret, their_sig.ret));
+        self.renamed = Some((theirs, mine));
+        let matches = pairs.into_iter().all(|(a, b)| {
+            let a = self.inst(a, &own);
+            let b = self.inst(b, &inst);
+            self.probe(|c| c.unify(a, b))
+        });
+        self.renamed = None;
+        matches
+    }
+
+    /// The type a parameter takes, a `self` written short being `self_ty`
+    /// or a reference to it.
+    pub(super) fn param_type(&mut self, param: &ParamSig, self_ty: TyId) -> Option<TyId> {
+        match *param {
+            ParamSig::Value(ty) | ParamSig::Const { ty, .. } | ParamSig::SelfTyped(ty) => Some(ty),
+            ParamSig::SelfShort(mode) => Some(self.receiver_type(mode, self_ty)),
+            ParamSig::Lifetime(_) => None,
+        }
+    }
+
+    /// The type of `self`, written short as `mode`, for the self type
+    /// `self_ty`.
+    pub(super) fn receiver_type(&mut self, mode: SelfMode, self_ty: TyId) -> TyId {
+        match mode {
+            SelfMode::Value => self_ty,
+            SelfMode::Ref | SelfMode::RefMut => self.intern(TyKind::Ref {
+                region: Region::Elided,
+                mutable: mode == SelfMode::RefMut,
+                inner: self_ty,
+            }),
+        }
+    }
+
+    /// Reports at `span` that `ty` doesn't implement `wanted`.
+    fn require_impl(&mut self, ty: TyId, wanted: TyId, span: Span) {
+        if self.implementing(ty, wanted, 0).is_some() || self.has_error(ty) {
+            return;
+        }
+        self.b.errors.push(AirError::NotImplemented {
+            file: self.file,
+            span,
+            ty,
+            bound: wanted,
+        });
+    }
+}
+
+/// The name `item` declares.
+fn item_name(hir: &Hir, item: ItemId) -> Option<Symbol> {
+    match hir.item(item).kind {
+        ItemKind::Routine(r) => Some(r.name.name),
+        ItemKind::Const { name, .. } => Some(name.name),
+        _ => None,
     }
 }

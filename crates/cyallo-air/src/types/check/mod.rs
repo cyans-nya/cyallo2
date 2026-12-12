@@ -322,6 +322,9 @@ struct Checker<'c, 'b, 'a> {
     obligations: Vec<obligation::Obligation>,
     /// The trait a default method is in.
     trait_def: Option<DefId>,
+    /// While a trait member's signature is compared with its `impl`'s:
+    /// the two items, whose generic parameters are one.
+    renamed: Option<(DefId, DefId)>,
     /// How deeply associated `const`s are being looked up.
     projections: Vec<(TyId, Symbol)>,
     /// What the last conversion to a view found, to report.
@@ -534,6 +537,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             incomplete: false,
             obligations: buffers.obligations,
             trait_def: None,
+            renamed: None,
             projections: buffers.projections,
             view_notes: buffers.view_notes,
             scope: None,

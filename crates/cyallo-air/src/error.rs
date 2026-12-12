@@ -529,6 +529,37 @@ pub enum AirError {
         /// The trait.
         bound: TyId,
     },
+    /// A trait `impl` without a member its trait has no default for.
+    MissingMember {
+        /// The file.
+        file: FileId,
+        /// The `impl`'s self type.
+        span: Span,
+        /// The member.
+        name: Symbol,
+    },
+    /// A member whose parameters or result aren't what its trait declares.
+    MemberSignature {
+        /// The file.
+        file: FileId,
+        /// The member.
+        span: Span,
+        /// Its name.
+        name: Symbol,
+        /// The trait.
+        trait_ty: TyId,
+    },
+    /// A member of a trait `impl` that its trait doesn't declare.
+    NotAMember {
+        /// The file.
+        file: FileId,
+        /// The member.
+        span: Span,
+        /// Its name.
+        name: Symbol,
+        /// The trait.
+        trait_ty: TyId,
+    },
     /// A type that isn't `Sized` given for a parameter that needs it: every
     /// generic parameter does unless its bound says `?Sized` (Q41.3).
     NotSized {

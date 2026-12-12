@@ -362,16 +362,34 @@ impl Builder<'_> {
     /// same rather than adding a second error. OPEN: a value against a
     /// parameter counts as the same until generic value parameters are
     /// inferred, as array lengths do.
-    pub(super) fn same_arg(&mut self, a: Written, b: Written, expected: TyId) -> bool {
+    ///
+    /// `renamed` reads one item's generic parameters as another's, at the
+    /// same positions: a trait member's as its `impl`'s member's, which
+    /// then stand for themselves, no value.
+    pub(super) fn same_arg(
+        &mut self,
+        a: Written,
+        b: Written,
+        expected: TyId,
+        renamed: Option<(DefId, DefId)>,
+    ) -> bool {
         if a == b {
             return true;
         }
-        match (self.arg_value(a, expected), self.arg_value(b, expected)) {
+        let rename = |value| match (value, renamed) {
+            (ArgValue::Param(d, i), Some((from, to))) if d == from => ArgValue::Param(to, i),
+            (value, _) => value,
+        };
+        let a = rename(self.arg_value(a, expected));
+        let b = rename(self.arg_value(b, expected));
+        match (a, b) {
             (ArgValue::Known(x), ArgValue::Known(y)) => x == y,
             (ArgValue::Param(d, i), ArgValue::Param(e, j)) => (d, i) == (e, j),
             (ArgValue::Unknown, _) | (_, ArgValue::Unknown) => true,
-            (ArgValue::Known(_), ArgValue::Param(..))
-            | (ArgValue::Param(..), ArgValue::Known(_)) => true,
+            (ArgValue::Known(_), ArgValue::Param(d, _))
+            | (ArgValue::Param(d, _), ArgValue::Known(_)) => {
+                renamed.is_none_or(|(_, own)| d != own)
+            }
         }
     }
 

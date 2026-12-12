@@ -337,12 +337,15 @@ fn a_use_imports_only_what_is_there() {
 fn what_core_adds_is_there_to_use() {
     let (program, _, analysis) = check(&[(
         "main.ya",
-        "use core::cmp::{Ord, Ordering};
+        "use core::cmp::{Eq, Ord, Ordering, PartialEq, PartialOrd};
          use core::convert::From;
          use core::option::Option;
          use core::result::Result;
          const Id = record { n: i32 };
          impl From(i32) for Id { fn from(value: i32) -> Self { Self{ n: value } } }
+         impl PartialEq for Id { fn eq(&self, other: &Self) -> bool { true } }
+         impl Eq for Id {}
+         impl PartialOrd for Id { fn partial_cmp(&self, other: &Self) -> Option(Ordering) { None } }
          impl Ord for Id { fn cmp(&self, other: &Self) -> Ordering { Ordering::Equal } }
          proc main() {
              let id = Id::from(1);

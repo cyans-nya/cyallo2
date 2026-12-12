@@ -1,6 +1,7 @@
 //! Whether a type implements a trait: candidate `impl`s, bounds and built-in
 //! rules.
 
+use crate::types::eval::Subst;
 use std::rc::Rc;
 
 use super::{
@@ -182,7 +183,17 @@ impl Checker<'_, '_, '_> {
         loop {
             if let Some(def) = self.trait_def_of(t) {
                 let (_, supers) = self.b.trait_parts(def);
+                // `From(T)`'s supertraits are for the `T` asked about.
+                let args = match self.b.table.kind(t) {
+                    TyKind::Apply { args, .. } => Some(args.clone()),
+                    _ => None,
+                };
+                let subst = args.map(|args| Subst::new(self.b, def, &args));
                 for &s in supers.iter() {
+                    let s = match &subst {
+                        Some(subst) => self.b.subst(subst, s),
+                        None => s,
+                    };
                     for &s in self.bound_traits(s).iter() {
                         if !out.contains(&s) {
                             out.push(s);

@@ -315,14 +315,7 @@ impl Checker<'_, '_, '_> {
             match p {
                 ParamSig::SelfShort(mode) => {
                     let s = self_ty.unwrap_or_else(|| self.fresh(VarKind::Any));
-                    receiver = Some(match mode {
-                        cyallo_hir::hir::SelfMode::Value => s,
-                        mode => self.intern(TyKind::Ref {
-                            region: crate::types::Region::Elided,
-                            mutable: *mode == cyallo_hir::hir::SelfMode::RefMut,
-                            inner: s,
-                        }),
-                    });
+                    receiver = Some(self.receiver_type(*mode, s));
                 }
                 ParamSig::SelfTyped(t) => receiver = Some(self.inst(*t, &inst)),
                 ParamSig::Value(t) => params.push(self.inst(*t, &inst)),

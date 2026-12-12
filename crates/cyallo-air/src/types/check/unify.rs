@@ -153,7 +153,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         m: crate::types::Written,
     ) -> bool {
         let usize_ty = self.prim(Prim::Usize);
-        self.b.same_arg(n, m, usize_ty)
+        self.b.same_arg(n, m, usize_ty, self.renamed)
     }
 
     /// Unifies the `index`-th arguments of two calls of the type-building
@@ -178,7 +178,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             (TyArg::Ty(p), TyArg::Ty(q)) => self.unify(*p, *q),
             (TyArg::Value(p), TyArg::Value(q)) => {
                 let ty = self.b.arg_ty(def, index);
-                self.b.same_arg(*p, *q, ty)
+                self.b.same_arg(*p, *q, ty, self.renamed)
             }
             (TyArg::Ty(t), TyArg::Value(w)) | (TyArg::Value(w), TyArg::Ty(t)) => {
                 let ty = self.b.arg_ty(def, index);

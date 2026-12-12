@@ -84,6 +84,9 @@ impl AirError {
             | Self::BoundNotMet { file, span, .. }
             | Self::NotSized { file, span, .. }
             | Self::NotImplemented { file, span, .. }
+            | Self::MissingMember { file, span, .. }
+            | Self::NotAMember { file, span, .. }
+            | Self::MemberSignature { file, span, .. }
             | Self::UnconstrainedParam { file, span, .. }
             | Self::MaybeNotSized { file, span }
             | Self::BuildsOtherKind { file, span, .. }
@@ -389,6 +392,20 @@ impl fmt::Display for Shown<'_, AirError> {
                     f,
                     "nothing here names `{name}`: an `impl`'s parameter is named by its self type or its trait"
                 )
+            }
+            AirError::MissingMember { name, .. } => {
+                let name = words.name(*name);
+                write!(f, "this `impl` lacks `{name}`, which its trait has no default for")
+            }
+            AirError::NotAMember { name, trait_ty, .. } => {
+                let name = words.name(*name);
+                let trait_ty = words.ty(*trait_ty);
+                write!(f, "`{trait_ty}` has no member `{name}`")
+            }
+            AirError::MemberSignature { name, trait_ty, .. } => {
+                let name = words.name(*name);
+                let trait_ty = words.ty(*trait_ty);
+                write!(f, "`{name}` doesn't have the signature `{trait_ty}` declares")
             }
             AirError::NotImplemented { ty, bound, .. } => {
                 let ty = words.ty(*ty);

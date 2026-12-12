@@ -3,8 +3,8 @@
 use super::known::Known;
 use super::{
     AirError, Arc, BoundCheck, Checker, ConstClass, DefId, ExprId, HashMap, ItemKind, LangTarget,
-    LitTy, Local, ParamSig, PathRef, Prim, Region, Res, RoutineKind, SelfMode, Span, TyArg, TyId,
-    TyKind, Value, VarKind, Wanted,
+    LitTy, Local, ParamSig, PathRef, Prim, Res, RoutineKind, Span, TyArg, TyId, TyKind, Value,
+    VarKind, Wanted,
 };
 use cyallo_hir::hir::ConstArg;
 
@@ -109,12 +109,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         };
         let sig = self.b.table.routines.get(&self.def).cloned();
         match sig.and_then(|s| s.params.first().cloned()) {
-            Some(ParamSig::SelfShort(SelfMode::Value)) => self_ty,
-            Some(ParamSig::SelfShort(mode)) => self.intern(TyKind::Ref {
-                region: Region::Elided,
-                mutable: mode == SelfMode::RefMut,
-                inner: self_ty,
-            }),
+            Some(ParamSig::SelfShort(mode)) => self.receiver_type(mode, self_ty),
             Some(ParamSig::SelfTyped(ty)) => self.self_in(ty),
             // A routine without a `self` parameter: reported by resolution.
             _ => self.reported(),

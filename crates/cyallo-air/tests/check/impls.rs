@@ -11,6 +11,142 @@ fn accepts(source: &str) {
     assert_eq!(reports(source), Vec::<String>::new(), "{source}");
 }
 
+/// The messages alone, without what each is reported at.
+fn messages(source: &str) -> Vec<String> {
+    reports(source)
+        .iter()
+        .map(|r| {
+            r.rsplit_once("`: ")
+                .map_or(r.as_str(), |(_, m)| m)
+                .to_owned()
+        })
+        .collect()
+}
+
+const TRAIT: &str = "const A = trait { const I: type; \
+     fn a(&self, x: i64) -> i64; \
+     fn b[U](self, u: U) -> (Self::I, U); \
+     fn d(&self) {} }; \
+     const R = record {};";
+
+fn implementing(members: &str) -> String {
+    format!("{TRAIT} impl A for R {{ {members} }} proc main() {{}}")
+}
+
+const I: &str = "const I = i64;";
+const A: &str = "fn a(&self, x: i64) -> i64 { x }";
+const B: &str = "fn b[V](self, v: V) -> (i64, V) { (0, v) }";
+
+#[test]
+fn an_impl_has_each_member_with_no_default_and_no_other() {
+    accepts(&implementing(&format!("{I} {A} {B}")));
+    accepts(&implementing(&format!("{I} {A} {B} fn d(&self) {{}}")));
+    for (members, lacking) in [(&[A, B], "I"), (&[I, B], "a"), (&[I, A], "b")] {
+        assert_eq!(
+            messages(&implementing(&members.join(" "))),
+            [format!(
+                "this `impl` lacks `{lacking}`, which its trait has no default for"
+            )]
+        );
+    }
+    for extra in ["fn e(&self) {}", "const J = i64;"] {
+        let name = if extra.starts_with("fn") { "e" } else { "J" };
+        assert_eq!(
+            messages(&implementing(&format!("{I} {A} {B} {extra}"))),
+            [format!("`A` has no member `{name}`")]
+        );
+    }
+}
+
+#[test]
+fn a_member_takes_and_gives_what_the_trait_declares() {
+    for wrong in [
+        "fn a(&self, x: i64) -> bool { true }",
+        "fn a(&self, x: u8) -> i64 { 0 }",
+        "fn a(&self) -> i64 { 0 }",
+        "fn a(&self, x: i64, y: i64) -> i64 { 0 }",
+        "fn a(self, x: i64) -> i64 { x }",
+        "fn a(&mut self, x: i64) -> i64 { x }",
+        "fn a[U](&self, x: i64) -> i64 { x }",
+    ] {
+        assert_eq!(
+            messages(&implementing(&format!("{I} {wrong} {B}"))),
+            ["`a` doesn't have the signature `A` declares"],
+            "{wrong}"
+        );
+    }
+    // The same written another way.
+    for same in [
+        "fn a(self: &Self, y: i64) -> i64 { y }",
+        "fn a(self: &R, y: i64) -> i64 { y }",
+    ] {
+        accepts(&implementing(&format!("{I} {same} {B}")));
+    }
+}
+
+#[test]
+fn a_members_own_parameters_are_matched_by_position() {
+    let taking = |member: &str| {
+        format!(
+            "const A = trait {{ fn a[N: usize, K: usize](&self, x: [N]u8, y: [K]u8); }}; \
+             const R = record {{}}; impl A for R {{ {member} }} proc main() {{}}"
+        )
+    };
+    accepts(&taking(
+        "fn a[M: usize, L: usize](&self, x: [M]u8, y: [L]u8) {}",
+    ));
+    for wrong in [
+        "fn a[N: usize, K: usize](&self, x: [K]u8, y: [N]u8) {}",
+        "fn a[N: usize, K: usize](&self, x: [3]u8, y: [K]u8) {}",
+        "fn a[N: usize, K: usize](&self, x: [N]u8, y: [N]u8) {}",
+    ] {
+        assert_eq!(reports(&taking(wrong)).len(), 1, "{wrong}");
+    }
+}
+
+#[test]
+fn an_impl_meets_its_traits_supertraits_and_item_bounds() {
+    const BASE: &str = "const A = trait {}; const R = record {}; const S = record {};";
+    for (traits, unmet) in [
+        ("const B = trait: A {}; impl B for R {}", "A"),
+        ("const B = trait: Copy {}; impl B for R {}", "Copy"),
+        (
+            "const B = trait: A {}; const C = trait: B {}; impl B for R {} impl C for R {}",
+            "A",
+        ),
+        (
+            "const It = trait { const Item: A; }; impl It for S { const Item = R; }",
+            "A",
+        ),
+        (
+            "const It = trait { const Item: Copy; }; impl It for S { const Item = R; }",
+            "Copy",
+        ),
+        (
+            "fn G(const T: type) -> constraint { trait { fn g(x: T); } } \
+             fn H(const T: type) -> constraint { trait: G(T) {} } \
+             impl G(u8) for R { fn g(x: u8) {} } impl H(i64) for R {}",
+            "G(i64)",
+        ),
+    ] {
+        let source = format!("{BASE} {traits} proc main() {{}}");
+        let found = messages(&source);
+        let wanted = format!("`R` doesn't implement `{unmet}`");
+        assert!(!found.is_empty(), "{source}");
+        assert!(found.iter().all(|m| *m == wanted), "{source}: {found:?}");
+    }
+    for met in [
+        "const B = trait: A {}; impl A for R {} impl B for R {}",
+        "const It = trait { const Item: A; }; impl A for R {} impl It for S { const Item = R; }",
+        "const It = trait { const Item: Copy; }; impl It for S { const Item = i64; }",
+        "fn G(const T: type) -> constraint { trait { fn g(x: T); } } \
+         fn H(const T: type) -> constraint { trait: G(T) {} } \
+         impl G(i64) for R { fn g(x: i64) {} } impl H(i64) for R {}",
+    ] {
+        accepts(&format!("{BASE} {met} proc main() {{}}"));
+    }
+}
+
 #[test]
 fn an_associated_type_built_with_a_lifetime_is_that_type() {
     // A value can't write `'a`; it is elided, and the type still meets the
