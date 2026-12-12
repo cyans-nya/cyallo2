@@ -414,6 +414,11 @@ impl Checker<'_, '_, '_> {
                     let span = self.span(arg);
                     self.coercing = Some(arg);
                     self.coerce(found, p, span);
+                    // A reported argument says nothing about its type, so
+                    // nothing waiting on it is reported again.
+                    if self.holds_problem(found) {
+                        self.poison_vars(p);
+                    }
                     typed.push((arg, found, p));
                 }
                 None => {
@@ -432,6 +437,10 @@ impl Checker<'_, '_, '_> {
         }
         let ret = call.ret;
         self.trait_call_finish(trait_def, member, &call);
+        // What a reported `Self` gives, as its `Self::Item`, is reported too.
+        if self.holds_problem(call.self_var) {
+            self.poison_vars(ret);
+        }
         ret
     }
 
@@ -443,7 +452,7 @@ impl Checker<'_, '_, '_> {
             expr,
             of: crate::types::ChosenFor::SelfType,
             ty: call.self_var,
-            wanted: crate::types::check::Wanted::Impl {
+            wanted: crate::types::check::Wanted::Called {
                 trait_def,
                 asked: call.inst.clone(),
             },
@@ -584,7 +593,11 @@ impl Checker<'_, '_, '_> {
 
     /// The trait as this call asks for it: `FromResidual(R)` with `R` the
     /// call's variable.
-    pub(super) fn trait_as_asked(&mut self, trait_def: DefId, inst: &Inst) -> Option<TyId> {
+    pub(in crate::types::check) fn trait_as_asked(
+        &mut self,
+        trait_def: DefId,
+        inst: &Inst,
+    ) -> Option<TyId> {
         match self
             .b
             .program

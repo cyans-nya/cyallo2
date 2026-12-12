@@ -499,6 +499,18 @@ pub enum AirError {
         /// The parameter.
         param: Symbol,
     },
+    /// A trait member used, as `Trait::m(x)`, `for` or `?` do, on a type
+    /// that doesn't implement the trait.
+    NotImplemented {
+        /// The file.
+        file: FileId,
+        /// The call.
+        span: Span,
+        /// The type it is used on.
+        ty: TyId,
+        /// The trait.
+        bound: TyId,
+    },
     /// A type that isn't `Sized` given for a parameter that needs it: every
     /// generic parameter does unless its bound says `?Sized` (Q41.3).
     NotSized {

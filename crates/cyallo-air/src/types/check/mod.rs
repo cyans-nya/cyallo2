@@ -15,11 +15,10 @@
 //! references, `gc` and `rc` allocation, casts, assignment, and operators
 //! on primitive types.
 //!
-//! Not yet (stage 3b): method calls, operators on other types (through
-//! their traits), indexing anything but arrays and slices, closures,
-//! initializers, `delete`, and the desugared `for` and `?`, which call
-//! trait members. Such an expression gets an unknown type, which is never
-//! reported, so nothing here complains about what 3b will accept.
+//! Method calls, operators and indexing through traits, closures, and the
+//! trait members `for` and `?` desugar to are checked too. A question about
+//! a type not known yet waits for it; one that holds a problem already
+//! reported, or that only evaluation tells, is left alone.
 
 use crate::types::Value;
 use crate::types::comptime::ArgValue;
@@ -395,8 +394,14 @@ enum Wanted {
     /// the implicit `Sized` is checked.
     Bound { bound: Option<TyId>, param: Symbol },
     /// The `impl` of `trait_def` for `Self`, asked as `asked` says, only
-    /// recorded: what doesn't meet it is reported where it is used.
+    /// recorded: an operator reports for itself what it doesn't apply to.
     Impl {
+        trait_def: DefId,
+        asked: traits::Inst,
+    },
+    /// The same for a call of a trait member, which nothing else checks:
+    /// reported if `Self` doesn't implement the trait.
+    Called {
         trait_def: DefId,
         asked: traits::Inst,
     },

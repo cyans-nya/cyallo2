@@ -314,6 +314,20 @@ impl Checker<'_, '_, '_> {
                     .any(|b| self.trait_includes(b, trait_def))
                     .then_some(None);
             }
+            // A `dyn` type implements the traits it names (and theirs).
+            TyKind::Dyn(bounds) if bounds.iter().any(|&b| self.trait_includes(b, trait_def)) => {
+                return Some(None);
+            }
+            // So does `Self` in a trait's default method.
+            TyKind::SelfTy
+                if let Some(own) = self.trait_def
+                    && {
+                        let own = self.intern(TyKind::Named(own));
+                        self.trait_includes(own, trait_def)
+                    } =>
+            {
+                return Some(None);
+            }
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return Some(None),
             _ => {}
         }

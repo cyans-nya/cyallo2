@@ -1048,6 +1048,55 @@ fn one_trait_reached_twice_is_not_ambiguous() {
 }
 
 #[test]
+fn a_trait_call_with_no_impl_is_an_error() {
+    // `Trait::m(x)`, written or desugared from `for` and `?`, needs an
+    // `impl` for `Self` just as a method call does.
+    let traits = "const A = trait { fn m(&self) -> i64; };\n\
+                  const Make = trait { fn make() -> Self; };\n\
+                  const R = record { x: i64 };\n";
+    for (body, ty, bound) in [
+        ("let v = 5i64; A::m(&v)", "i64", "A"),
+        ("let v = R { x: 1 }; A::m(&v)", "R", "A"),
+        ("let v = (1i64, true); A::m(&v)", "(i64, bool)", "A"),
+        ("let v: bool = Make::make(); 0", "bool", "Make"),
+        ("for k in 5i64 {} 0", "i64", "IntoIterator"),
+        ("let v = R { x: 1 }; for k in v {} 0", "R", "IntoIterator"),
+        ("let a = 1i64; let b = a?; 0", "i64", "Try"),
+        ("let a = true; a?; 0", "bool", "Try"),
+    ] {
+        let (program, analysis) = check(&format!("{traits}proc main() -> i64 {{ {body} }}"));
+        let errors = errors(&program, &analysis);
+        let wanted = format!("`{ty}` doesn't implement `{bound}");
+        assert!(
+            errors.iter().any(|e| e.contains(&wanted)),
+            "{body}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn a_trait_call_the_bounds_or_an_impl_allow_is_accepted() {
+    let traits = "const A = trait { fn m(&self) -> i64; };\n\
+                  const B = trait: A { fn b(&self) -> i64; };\n\
+                  impl A for i64 { fn m(&self) -> i64 { 1 } }\n";
+    for user in [
+        "fn f() -> i64 { let v = 5i64; A::m(&v) }",
+        "fn f[T: A](t: &T) -> i64 { A::m(t) }",
+        "fn f[T: B](t: &T) -> i64 { A::m(t) }",
+        "fn f(t: &dyn A) -> i64 { A::m(t) }",
+        "fn g[T: A + ?Sized](t: &T) -> i64 { t.m() } fn f(t: &dyn A) -> i64 { g(t) }",
+        "fn g[T: A + ?Sized](t: &T) -> i64 { t.m() } fn f(t: &dyn B) -> i64 { g(t) }",
+        "const C = trait: A { fn n(&self) -> i64 { A::m(self) } };",
+        "fn g[T: A + ?Sized](t: &T) -> i64 { t.m() } \
+         const C = trait: A { fn n(&self) -> i64 { g(self) } };",
+        "proc f() { for k in [1i64, 2].iter() {} for k in 0i64..3 {} }",
+    ] {
+        let (program, analysis) = check(&format!("{traits}{user}\nproc main() {{}}"));
+        assert_eq!(errors(&program, &analysis), Vec::<String>::new(), "{user}");
+    }
+}
+
+#[test]
 fn an_impls_bounds_are_checked_once_its_trait_arguments_are_known() {
     // `E` is named only by the trait, and `F`'s bound asks about it: the
     // argument fixes `E` first, so the bound doesn't pick an `E` itself.

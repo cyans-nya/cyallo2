@@ -177,13 +177,20 @@ fn every_operator_proves_its_impl() {
 
 #[test]
 fn a_question_mark_proves_its_impl() {
-    // B4.6: `p?` chooses `Try`'s `impl` for `p`'s type.
-    needs_fact(
-        "use core::ops::{Try, ControlFlow};\n\
-         impl['a, 'b: 'a] Try for Pair('a, 'b) { const Output = i64; const Residual = i64; fn branch(self) -> ControlFlow(i64, i64) { ControlFlow::Continue(0i64) } }\n",
-        "let n = p?;",
-        "p?",
+    // B4.6: `p?` chooses `Try`'s `impl` for `p`'s type. The routine gives
+    // an `Option`, which is what the residual goes back into.
+    let items = "use core::ops::{Try, ControlFlow};\n\
+         impl['a, 'b: 'a] Try for Pair('a, 'b) { const Output = i64; const Residual = Option(never); fn branch(self) -> ControlFlow(Option(never), i64) { ControlFlow::Continue(0i64) } }\n";
+    let make = "let p: Pair('l, 's) = .{ out: out, val: x };";
+    let body = format!("{make} let n = p?; Some(())");
+    let params = "(out: &'l mut Vec(&'l i64), x: &'s i64) -> Option(())";
+    rejects(
+        &format!("{PAIR}{items}proc bad['l, 's]{params} {{ {body} }}"),
+        &["`p?`: lifetime may not live long enough: `'s` must outlive `'l`"],
     );
+    accepts(&format!(
+        "{PAIR}{items}proc good['l, 's: 'l]{params} {{ {body} }}"
+    ));
 }
 
 #[test]

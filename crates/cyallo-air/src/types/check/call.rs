@@ -401,31 +401,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     continue;
                 }
                 Wanted::Impl { trait_def, asked } => {
-                    let ty = self.shallow(check.ty);
-                    if let Some((index, inst)) = self.impl_for(ty, trait_def, &asked) {
-                        let def = self.b.impls.all[index].def;
-                        let nested = self.chosen_for(def, &inst, 0);
-                        self.record_chosen(check.expr, check.of, def, nested);
+                    self.record_impl(check.expr, check.of, check.ty, trait_def, &asked);
+                    continue;
+                }
+                Wanted::Called { trait_def, asked } => {
+                    if !self.record_impl(check.expr, check.of, check.ty, trait_def, &asked) {
+                        let ty = self.shallow(check.ty);
+                        self.check_implemented(check.expr, ty, trait_def, &asked, &mut needed);
                     }
                     continue;
                 }
             };
             let ty = self.shallow(check.ty);
-            match self.known(ty) {
-                Known::Is(_) => {}
-                // Nothing fixed the parameter, so its bounds can't be
-                // checked: its type must be written. Once per variable.
-                Known::Unbound(var) => {
-                    if !needed.contains(&var) {
-                        needed.push(var);
-                        self.b.errors.push(AirError::TypeNeeded {
-                            file: self.file,
-                            span: self.span(check.expr),
-                        });
-                    }
-                    continue;
-                }
-                Known::Pending | Known::Reported => continue,
+            if !self.is_fixed(check.expr, ty, &mut needed) {
+                continue;
             }
             // A literal's variable is checked where its type is fixed.
             if matches!(self.kind(ty), TyKind::Var(_)) {
@@ -471,6 +460,78 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     param,
                 });
             }
+        }
+    }
+
+    /// Records the `impl` of `trait_def` chosen for `ty` at `at`, if one
+    /// covers it.
+    fn record_impl(
+        &mut self,
+        at: ExprId,
+        of: crate::types::ChosenFor,
+        ty: TyId,
+        trait_def: DefId,
+        asked: &traits::Inst,
+    ) -> bool {
+        let ty = self.shallow(ty);
+        let Some((index, inst)) = self.impl_for(ty, trait_def, asked) else {
+            return false;
+        };
+        let def = self.b.impls.all[index].def;
+        let nested = self.chosen_for(def, &inst, 0);
+        self.record_chosen(at, of, def, nested);
+        true
+    }
+
+    /// True if `ty`, which bounds are about to be checked on, is known.
+    /// Nothing fixing it is reported at `at`, once per variable in
+    /// `needed`, since its type must then be written.
+    fn is_fixed(&mut self, at: ExprId, ty: TyId, needed: &mut Vec<TyId>) -> bool {
+        match self.known(ty) {
+            Known::Is(_) => true,
+            Known::Unbound(var) => {
+                if !needed.contains(&var) {
+                    needed.push(var);
+                    self.b.errors.push(AirError::TypeNeeded {
+                        file: self.file,
+                        span: self.span(at),
+                    });
+                }
+                false
+            }
+            Known::Pending | Known::Reported => false,
+        }
+    }
+
+    /// Reports a trait member used on a type that no `impl` covers, when
+    /// nothing else (a bound, a `dyn` type, a built-in rule) gives it the
+    /// trait either.
+    fn check_implemented(
+        &mut self,
+        at: ExprId,
+        ty: TyId,
+        trait_def: DefId,
+        asked: &traits::Inst,
+        needed: &mut Vec<TyId>,
+    ) {
+        if !self.is_fixed(at, ty, needed) || matches!(self.kind(ty), TyKind::Var(_)) {
+            return;
+        }
+        let Some(wanted) = self.trait_as_asked(trait_def, asked) else {
+            return;
+        };
+        if self.implementing(ty, wanted, 0).is_some() {
+            return;
+        }
+        let shown = self.resolve(ty);
+        if !self.has_error(shown) {
+            let bound = self.resolve(wanted);
+            self.b.errors.push(AirError::NotImplemented {
+                file: self.file,
+                span: self.span(at),
+                ty: shown,
+                bound,
+            });
         }
     }
 

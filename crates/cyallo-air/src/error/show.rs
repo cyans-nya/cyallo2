@@ -82,6 +82,7 @@ impl AirError {
             | Self::MatchNeedsCatchAll { file, span, .. }
             | Self::BoundNotMet { file, span, .. }
             | Self::NotSized { file, span, .. }
+            | Self::NotImplemented { file, span, .. }
             | Self::MaybeNotSized { file, span }
             | Self::BuildsOtherKind { file, span, .. }
             | Self::UnnamedFieldLifetime { file, span }
@@ -377,6 +378,11 @@ impl fmt::Display for Shown<'_, AirError> {
                 f,
                 "`{ty}` doesn't implement `{bound}`, which `{param}` requires here"
             )
+            }
+            AirError::NotImplemented { ty, bound, .. } => {
+                let ty = words.ty(*ty);
+                let bound = words.ty(*bound);
+                write!(f, "`{ty}` doesn't implement `{bound}`")
             }
             AirError::NotSized { ty, param, .. } => {
                 let ty = words.ty(*ty);

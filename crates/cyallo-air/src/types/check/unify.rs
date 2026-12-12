@@ -277,7 +277,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// Binds each unbound variable in `ty` to the error type.
-    fn poison_vars(&mut self, ty: TyId) {
+    pub(super) fn poison_vars(&mut self, ty: TyId) {
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Var(x) => {
