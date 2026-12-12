@@ -204,3 +204,37 @@ fn a_generic_call_gives_an_associated_type_its_argument_s() {
         assert_eq!(reports(&source).len(), 1, "{source}");
     }
 }
+
+#[test]
+fn a_literal_nothing_fixes_is_held_to_bounds_as_its_default() {
+    // By a routine's bound and an `impl`'s own, at any depth.
+    const DECLS: &str = "const Show = trait { fn show(&self) -> i64; };
+         fn Wrap(const T: type) -> type { record { v: T } }
+         const Foo = trait { fn foo(&self) -> i64; };
+         impl[T: Show] Foo for Wrap(T) { fn foo(&self) -> i64 { self.v.show() } }
+         fn need[U: Foo](u: &U) {}
+         fn show[U: Show](u: U) {}
+         fn wrap[T](x: T) -> Wrap(T) { .{ v: x } }";
+    let uses = [
+        "show(5);",
+        "let n = 5; need(&wrap(n));",
+        "need(&wrap(wrap(5)));",
+        "let w = wrap(5); w.foo();",
+        "Wrap{ v: 5 }.foo();",
+    ];
+    for (literal, shown) in [("5", "i64"), ("1.5", "f64")] {
+        for used in uses {
+            let used = used.replace('5', literal);
+            let good = format!(
+                "{DECLS} impl Show for {shown} {{ fn show(&self) -> i64 {{ 1 }} }} \
+                 impl[T: Show] Show for Wrap(T) {{ fn show(&self) -> i64 {{ 2 }} }} \
+                 proc main() {{ {used} }}"
+            );
+            accepts(&good);
+            let bad = format!(
+                "{DECLS} impl Show for bool {{ fn show(&self) -> i64 {{ 1 }} }} proc main() {{ {used} }}"
+            );
+            assert!(!reports(&bad).is_empty(), "{bad}");
+        }
+    }
+}

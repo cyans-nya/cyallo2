@@ -120,9 +120,8 @@ impl Checker<'_, '_, '_> {
             let Some(&var) = inst.params.get(&(def, crate::program::to_index(i))) else {
                 continue;
             };
-            let ty = self.shallow(var);
-            // Not inferred, or a literal not fixed yet: its own check
-            // reports it.
+            let ty = self.defaulted(var);
+            // Not inferred: its own check reports it.
             if !matches!(self.known(ty), crate::types::check::known::Known::Is(_))
                 || matches!(self.kind(ty), TyKind::Var(_))
             {
@@ -237,8 +236,9 @@ impl Checker<'_, '_, '_> {
             let bound = self.b.ty(def.file, bound);
             let bound = self.inst(bound, inst);
             for &trait_ty in self.bound_traits(bound).iter() {
-                let t = self.shallow(var);
-                // A variable not yet known meets any bound for now.
+                let t = self.defaulted(var);
+                // A variable not yet known meets any bound for now:
+                // `check_bounds` asks again once inference is over.
                 if matches!(self.kind(t), TyKind::Var(_)) {
                     continue;
                 }

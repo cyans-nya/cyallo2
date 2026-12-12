@@ -386,6 +386,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// inferred for it doesn't meet. A type not inferred meets any.
     /// `needed` are the variables already reported as needing their type.
     pub(super) fn check_bounds(&mut self, mut needed: Vec<TyId>) {
+        self.closed = true;
         for check in std::mem::take(&mut self.bound_checks) {
             let (bound, param) = match check.wanted {
                 Wanted::Bound { bound, param } => (bound, param),
@@ -406,17 +407,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 Wanted::Called { trait_def, asked } => {
                     if !self.record_impl(check.expr, check.of, check.ty, trait_def, &asked) {
-                        let ty = self.shallow(check.ty);
+                        let ty = self.defaulted(check.ty);
                         self.check_implemented(check.expr, ty, trait_def, &asked, &mut needed);
                     }
                     continue;
                 }
             };
-            let ty = self.shallow(check.ty);
+            let ty = self.defaulted(check.ty);
             if !self.is_fixed(check.expr, ty, &mut needed) {
                 continue;
             }
-            // A literal's variable is checked where its type is fixed.
             if matches!(self.kind(ty), TyKind::Var(_)) {
                 continue;
             }
@@ -460,6 +460,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     param,
                 });
             }
+        }
+    }
+
+    /// `ty`, a literal nothing fixed taken for its default type once
+    /// inference is over: what bounds are judged on then.
+    pub(super) fn defaulted(&mut self, ty: TyId) -> TyId {
+        let ty = self.shallow(ty);
+        let TyKind::Var(id) = self.kind(ty) else {
+            return ty;
+        };
+        match self.var(id).map(|i| self.vars[i].kind) {
+            Some(VarKind::Int) if self.closed => self.prim(Prim::I64),
+            Some(VarKind::Float) if self.closed => self.prim(Prim::F64),
+            _ => ty,
         }
     }
 

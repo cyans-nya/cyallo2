@@ -579,6 +579,8 @@ The same comparison is missing for the arguments of a bound's *supertraits*, as 
 
 With one generic trait implemented twice for a type, as `impl G(bool) for u8` and `impl G(i64) for u8`, or bounded twice, as `T: From(i32) + From(u8)`, a method call takes the first and checks its arguments against that, so `a.take(5i64)` is rejected with "expected `bool`, found `i64`". Rust picks by the argument's type and reports an ambiguity if several fit.
 
+The receiver is chosen the same way: with only `impl Each for i32`, Rust takes the `1` of `Each::each(1)` for an `i32`, where here the literal stays `i64` and the call is rejected.
+
 *Suggestion, not decided:* keep the candidates until the call's arguments are typed, then take the one they fit. It changes when a method is selected, which also decides what type the arguments are checked against (a literal gets its type from the parameter), so it needs a rule for a literal that fits several.
 
 ### Q52. Lifetime names in inferred types

@@ -329,6 +329,8 @@ struct Checker<'c, 'b, 'a> {
     /// While a trait member's signature is compared with its `impl`'s:
     /// the two items, whose generic parameters are one.
     renamed: Option<(DefId, DefId)>,
+    /// True once the body's inference is over and its bounds are judged.
+    closed: bool,
     /// How deeply associated `const`s are being looked up.
     projections: Vec<(TyId, Symbol)>,
     /// What the last conversion to a view found, to report.
@@ -546,6 +548,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             awaited: buffers.awaited,
             trait_def: None,
             renamed: None,
+            closed: false,
             projections: buffers.projections,
             view_notes: buffers.view_notes,
             scope: None,

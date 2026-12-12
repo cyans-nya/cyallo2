@@ -713,7 +713,7 @@ fn the_review_findings_stay_fixed() {
          impl Each for i32 { fn each(self, f: proc(i32)) { f(self); } }
          const Handler = record { run: proc(i32) };
          fn bound[T: Each](t: T) { t.each(proc [] |x| { log(x) }); }
-         fn path() { Each::each(1, proc [] |x| { log(x) }); }
+         fn path() { Each::each(1i32, proc [] |x| { log(x) }); }
          fn handed[T: Each](t: T, f: proc(i32)) { t.each(f); }
          fn alias(f: proc(i32)) { let g = f; g(1); }
          fn call_run(h: Handler) { (h.run)(1); }
@@ -726,7 +726,7 @@ fn the_review_findings_stay_fixed() {
         errors(&program, &analysis),
         [
             "`t.each(proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
-            "`Each::each(1, proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
+            "`Each::each(1i32, proc [] |x| { log(x) })`: a `fn` can't make this call, which runs the `proc` given as its argument 2",
             "`call_run(Handler{ run: proc [] |x| { log(x) } })`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
             "`Huge`: evaluating this while checking takes more than 8388608 bytes of memory",
         ]
