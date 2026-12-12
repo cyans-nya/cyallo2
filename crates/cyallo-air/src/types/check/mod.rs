@@ -20,6 +20,7 @@
 //! a type not known yet waits for it; one that holds a problem already
 //! reported, or that only evaluation tells, is left alone.
 
+use super::eval::{TypeFold, fold_kind};
 use crate::types::Value;
 use crate::types::comptime::ArgValue;
 use cyallo_hir::hir::{
@@ -704,72 +705,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `ty` with `f` applied to each type directly inside it.
     fn map(&mut self, ty: TyId, f: &mut dyn FnMut(&mut Self, TyId) -> Option<TyId>) -> TyId {
         let kind = self.kind(ty);
-        let mut go = |c: &mut Self, t: TyId| f(c, t).unwrap_or(t);
-        let new = match kind {
-            TyKind::Tuple(items) => TyKind::Tuple(items.iter().map(|&t| go(self, t)).collect()),
-            TyKind::Array { elem, len } => TyKind::Array {
-                elem: go(self, elem),
-                len,
-            },
-            TyKind::Slice(elem) => TyKind::Slice(go(self, elem)),
-            TyKind::Ref {
-                region,
-                mutable,
-                inner,
-            } => TyKind::Ref {
-                region,
-                mutable,
-                inner: go(self, inner),
-            },
-            TyKind::Pointer { kind, inner } => TyKind::Pointer {
-                kind,
-                inner: go(self, inner),
-            },
-            TyKind::Apply { def, args } => TyKind::Apply {
-                def,
-                args: args
-                    .iter()
-                    .map(|a| match *a {
-                        TyArg::Ty(t) => TyArg::Ty(go(self, t)),
-                        ref other => other.clone(),
-                    })
-                    .collect(),
-            },
-            TyKind::Shape {
-                kind,
-                site,
-                fields,
-                open,
-                given_up,
-            } => TyKind::Shape {
-                kind,
-                site,
-                given_up,
-                fields: fields
-                    .iter()
-                    .map(|f| FieldTy {
-                        ty: go(self, f.ty),
-                        ..f.clone()
-                    })
-                    .collect(),
-                open,
-            },
-            TyKind::Enum(variants, given_up, site) => TyKind::Enum(
-                variants
-                    .iter()
-                    .map(|&(n, p)| (n, p.map(|p| go(self, p))))
-                    .collect(),
-                given_up,
-                site,
-            ),
-            TyKind::Routine { kind, params, ret } => TyKind::Routine {
-                kind,
-                params: params.iter().map(|&t| go(self, t)).collect(),
-                ret: go(self, ret),
-            },
-            _ => return ty,
-        };
-        self.intern(new)
+        let mut mapped = Mapped { checker: self, f };
+        match fold_kind(kind, &mut mapped) {
+            Some(new) => self.intern(new),
+            None => ty,
+        }
     }
 
     // ---- Bodies ----
@@ -777,6 +717,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     // ---- Expressions ----
 
     // ---- Closures ----
+}
+
+/// A [`Checker::map`] walk: `f`'s answer for each part, or the part.
+struct Mapped<'m, 'c, 'b, 'a> {
+    checker: &'m mut Checker<'c, 'b, 'a>,
+    f: &'m mut dyn FnMut(&mut Checker<'c, 'b, 'a>, TyId) -> Option<TyId>,
+}
+
+impl TypeFold for Mapped<'_, '_, '_, '_> {
+    fn ty(&mut self, ty: TyId) -> TyId {
+        (self.f)(self.checker, ty).unwrap_or(ty)
+    }
 }
 
 fn is_rest(c: &Checker<'_, '_, '_>, pat: PatId) -> bool {

@@ -110,11 +110,12 @@ impl Checker<'_, '_, '_> {
                 }),
                 Some(None) => {}
                 None => {
+                    let name = self.resolve(trait_ty);
                     self.b.errors.push(AirError::DynNotImplemented {
                         file: self.file,
                         span,
                         ty: shown,
-                        name: trait_ty,
+                        name,
                     });
                     ok = false;
                 }

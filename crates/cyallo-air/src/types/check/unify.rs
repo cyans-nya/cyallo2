@@ -77,6 +77,28 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         .enumerate()
                         .all(|(i, (p, q))| self.same_type_arg(def, i, p, q))
             }
+            // A trait object's traits, and a bound's, are the same trait by
+            // trait, so their arguments are inferred through them.
+            (TyKind::Dyn(x), TyKind::Dyn(y)) | (TyKind::Bounds(x), TyKind::Bounds(y)) => {
+                x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| self.unify(*p, *q))
+            }
+            (TyKind::Maybe(x), TyKind::Maybe(y)) => self.unify(*x, *y),
+            (
+                TyKind::Constrained {
+                    base: x,
+                    constraints: m,
+                },
+                TyKind::Constrained {
+                    base: y,
+                    constraints: n,
+                },
+            ) => {
+                self.unify(*x, *y)
+                    && m.len() == n.len()
+                    && m.iter()
+                        .zip(n.iter())
+                        .all(|(p, q)| p.0 == q.0 && self.unify(p.1, q.1))
+            }
             // A record is the expression that wrote it, its fields filled
             // in; an anonymous record, an object and a view are their
             // fields.

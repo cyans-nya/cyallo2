@@ -1258,3 +1258,33 @@ fn only_a_trait_is_named_where_a_trait_goes() {
         assert!(found.is_empty(), "`{use_of}`: {found:?}");
     }
 }
+
+#[test]
+fn a_trait_objects_arguments_are_substituted_and_inferred() {
+    // A parameter inside `dyn` is the call's, wherever in the arguments it
+    // is, and is inferred from either side.
+    const GET: &str = "fn Get(const X: type) -> constraint { trait { fn get(&self) -> X; } } \
+         const P = record {}; impl Get((i64, u8)) for P { fn get(&self) -> (i64, u8) { (1, 2) } }";
+    for body in [
+        "fn f[T](x: &dyn Get(T)) -> T { x.get() } \
+         proc main() { let p = P{}; let v: (i64, u8) = f(&p); }",
+        "fn f[T, U](x: &dyn Get((T, U))) -> (U, T) { let (a, b) = x.get(); (b, a) } \
+         proc main() { let p = P{}; let v: (u8, i64) = f(&p); }",
+        "fn f[T](x: &dyn Get((T, T))) {} \
+         fn g(x: &dyn Get((i64, i64))) { f(x) } proc main() {}",
+        "fn f[T](x: &dyn Get(T)) -> T { x.get() } \
+         fn g[U](x: &dyn Get(U)) -> U { f(x) } proc main() {}",
+    ] {
+        let (program, analysis) = check(&format!("{GET} {body}"));
+        assert_eq!(errors(&program, &analysis), Vec::<String>::new(), "{body}");
+    }
+    for body in [
+        "fn f[T](x: &dyn Get(T)) -> T { x.get() } \
+         proc main() { let p = P{}; let v: (i64, i64) = f(&p); }",
+        "fn f[T](x: &dyn Get((T, T))) {} \
+         fn g(x: &dyn Get((i64, u8))) { f(x) } proc main() {}",
+    ] {
+        let (program, analysis) = check(&format!("{GET} {body}"));
+        assert_eq!(errors(&program, &analysis).len(), 1, "{body}");
+    }
+}

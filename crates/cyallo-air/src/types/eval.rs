@@ -433,90 +433,22 @@ impl Builder<'_> {
     /// replaced by its arguments.
     pub(super) fn subst(&mut self, subst: &Subst, ty: TyId) -> TyId {
         let kind = self.table.kind(ty).clone();
-        let new = match kind {
-            TyKind::ConstParam { def, index } if def == subst.def => {
-                return match subst.args.get(index as usize) {
-                    Some(TyArg::Ty(arg)) => *arg,
-                    _ => ty,
-                };
-            }
-            TyKind::Tuple(items) => TyKind::Tuple(self.subst_all(subst, &items)),
-            TyKind::Array { elem, len } => TyKind::Array {
-                elem: self.subst(subst, elem),
-                len: self.subst_value(subst, len),
-            },
-            TyKind::Slice(elem) => TyKind::Slice(self.subst(subst, elem)),
-            TyKind::Ref {
-                region,
-                mutable,
-                inner,
-            } => TyKind::Ref {
-                region: subst.region(region),
-                mutable,
-                inner: self.subst(subst, inner),
-            },
-            TyKind::Pointer { kind, inner } => TyKind::Pointer {
-                kind,
-                inner: self.subst(subst, inner),
-            },
-            TyKind::Apply { def, args } => TyKind::Apply {
-                def,
-                args: args
-                    .iter()
-                    .cloned()
-                    .map(|arg| self.subst_arg(subst, arg))
-                    .collect(),
-            },
-            TyKind::Constrained { base, constraints } => TyKind::Constrained {
-                base: self.subst(subst, base),
-                constraints: constraints
-                    .iter()
-                    .cloned()
-                    .map(|(name, t)| (name, self.subst(subst, t)))
-                    .collect(),
-            },
-            TyKind::Shape {
-                kind,
-                site,
-                fields,
-                open,
-                given_up,
-            } => TyKind::Shape {
-                kind,
-                site,
-                given_up,
-                fields: fields
-                    .iter()
-                    .map(|f| FieldTy {
-                        ty: self.subst(subst, f.ty),
-                        ..f.clone()
-                    })
-                    .collect(),
-                open,
-            },
-            TyKind::Enum(variants, given_up, site) => TyKind::Enum(
-                variants
-                    .iter()
-                    .cloned()
-                    .map(|(name, payload)| (name, payload.map(|p| self.subst(subst, p))))
-                    .collect(),
-                given_up,
-                site,
-            ),
-            TyKind::Dyn(bounds) => TyKind::Dyn(self.subst_all(subst, &bounds)),
-            TyKind::Bounds(bounds) => TyKind::Bounds(self.subst_all(subst, &bounds)),
-            TyKind::Routine { kind, params, ret } => TyKind::Routine {
-                kind,
-                params: self.subst_all(subst, &params),
-                ret: self.subst(subst, ret),
-            },
-            _ => return ty,
+        if let TyKind::ConstParam { def, index } = kind
+            && def == subst.def
+        {
+            return match subst.args.get(index as usize) {
+                Some(TyArg::Ty(arg)) => *arg,
+                _ => ty,
+            };
+        }
+        let mut with = With {
+            builder: self,
+            subst,
         };
-        self.table.intern(new)
-    }
-
-    fn subst_all(&mut self, subst: &Subst, items: &[TyId]) -> Arc<[TyId]> {
-        items.iter().map(|&t| self.subst(subst, t)).collect()
+        match fold_kind(kind, &mut with) {
+            Some(new) => self.table.intern(new),
+            None => ty,
+        }
     }
 
     /// One argument of a call inside the body.
@@ -693,4 +625,133 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
         .chain(constraints.iter().map(|&(_, t)| t))
         .chain(fields.iter().map(|f| f.ty))
         .chain(variants.iter().filter_map(|&(_, p)| p))
+}
+
+/// Puts new parts into a type: what every walk that rebuilds types says
+/// about the parts, so that [`fold_kind`] alone knows where they are.
+pub(super) trait TypeFold {
+    fn ty(&mut self, ty: TyId) -> TyId;
+
+    fn arg(&mut self, arg: &TyArg) -> TyArg {
+        match arg {
+            TyArg::Ty(t) => TyArg::Ty(self.ty(*t)),
+            TyArg::Value(_) | TyArg::Region(_) => arg.clone(),
+        }
+    }
+
+    fn length(&mut self, len: Written) -> Written {
+        len
+    }
+
+    fn region(&mut self, region: Region) -> Region {
+        region
+    }
+}
+
+/// `kind` with each of its parts put through `fold`; `None` for a kind
+/// that has no parts.
+pub(super) fn fold_kind(kind: TyKind, fold: &mut impl TypeFold) -> Option<TyKind> {
+    let all = |fold: &mut dyn FnMut(TyId) -> TyId, items: &[TyId]| -> Arc<[TyId]> {
+        items.iter().map(|&t| fold(t)).collect()
+    };
+    Some(match kind {
+        TyKind::Tuple(items) => TyKind::Tuple(all(&mut |t| fold.ty(t), &items)),
+        TyKind::Dyn(bounds) => TyKind::Dyn(all(&mut |t| fold.ty(t), &bounds)),
+        TyKind::Bounds(bounds) => TyKind::Bounds(all(&mut |t| fold.ty(t), &bounds)),
+        TyKind::Maybe(inner) => TyKind::Maybe(fold.ty(inner)),
+        TyKind::Array { elem, len } => TyKind::Array {
+            elem: fold.ty(elem),
+            len: fold.length(len),
+        },
+        TyKind::Slice(elem) => TyKind::Slice(fold.ty(elem)),
+        TyKind::Ref {
+            region,
+            mutable,
+            inner,
+        } => TyKind::Ref {
+            region: fold.region(region),
+            mutable,
+            inner: fold.ty(inner),
+        },
+        TyKind::Pointer { kind, inner } => TyKind::Pointer {
+            kind,
+            inner: fold.ty(inner),
+        },
+        TyKind::Apply { def, args } => TyKind::Apply {
+            def,
+            args: args.iter().map(|a| fold.arg(a)).collect(),
+        },
+        TyKind::Constrained { base, constraints } => TyKind::Constrained {
+            base: fold.ty(base),
+            constraints: constraints.iter().map(|&(n, t)| (n, fold.ty(t))).collect(),
+        },
+        TyKind::Shape {
+            kind,
+            site,
+            fields,
+            open,
+            given_up,
+        } => TyKind::Shape {
+            kind,
+            site,
+            given_up,
+            fields: fields
+                .iter()
+                .map(|f| FieldTy {
+                    ty: fold.ty(f.ty),
+                    ..f.clone()
+                })
+                .collect(),
+            open,
+        },
+        TyKind::Enum(variants, given_up, site) => TyKind::Enum(
+            variants
+                .iter()
+                .map(|&(n, payload)| (n, payload.map(|p| fold.ty(p))))
+                .collect(),
+            given_up,
+            site,
+        ),
+        TyKind::Routine { kind, params, ret } => TyKind::Routine {
+            kind,
+            params: all(&mut |t| fold.ty(t), &params),
+            ret: fold.ty(ret),
+        },
+        TyKind::Error
+        | TyKind::Prim(_)
+        | TyKind::Named(_)
+        | TyKind::Const(_)
+        | TyKind::Param { .. }
+        | TyKind::ConstParam { .. }
+        | TyKind::SelfTy(_)
+        | TyKind::Deferred(..)
+        | TyKind::Inline(..)
+        | TyKind::Var(_)
+        | TyKind::Literal(_)
+        | TyKind::Unknown => return None,
+    })
+}
+
+/// A call's arguments put into its body's types.
+struct With<'a, 'b> {
+    builder: &'a mut Builder<'b>,
+    subst: &'a Subst,
+}
+
+impl TypeFold for With<'_, '_> {
+    fn ty(&mut self, ty: TyId) -> TyId {
+        self.builder.subst(self.subst, ty)
+    }
+
+    fn arg(&mut self, arg: &TyArg) -> TyArg {
+        self.builder.subst_arg(self.subst, arg.clone())
+    }
+
+    fn length(&mut self, len: Written) -> Written {
+        self.builder.subst_value(self.subst, len)
+    }
+
+    fn region(&mut self, region: Region) -> Region {
+        self.subst.region(region)
+    }
 }
