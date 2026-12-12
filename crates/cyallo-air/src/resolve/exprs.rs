@@ -182,7 +182,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             match arg {
                 ConstArg::Type(ty) => self.ty(ty),
                 ConstArg::Expr(expr) => self.expr(expr),
-                ConstArg::Lifetime(_) => {}
+                ConstArg::Lifetime(lifetime) => self.use_lifetime(lifetime),
             }
         }
     }

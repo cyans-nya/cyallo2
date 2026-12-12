@@ -26,8 +26,8 @@ use std::collections::{HashMap, HashSet};
 
 use cyallo_hir::hir::{
     BindingMode, BindingName, CaptureTarget, Closure, ConstArg, ExprKind, FieldName, GenericParam,
-    GenericParamKind, ItemKind, LiteralRest, ParamKind, PatKind, PathRef, PathSegment, Routine,
-    SegmentName, StmtKind, TypeKind,
+    GenericParamKind, ItemKind, Lifetime, LiteralRest, ParamKind, PatKind, PathRef, PathSegment,
+    Routine, SegmentName, StmtKind, TypeKind,
 };
 use cyallo_hir::{ExprId, Hir, ItemId, LangItem, PatId, StmtId, TypeId};
 use cyallo_lexer::{Span, Symbol};
@@ -317,6 +317,10 @@ struct Walker<'a, E: Extend<AirError>> {
     /// The item whose references are being collected.
     owner: DefId,
     locals: Vec<Vec<(Symbol, Entry)>>,
+    /// The lifetimes declared around what is being walked, as written.
+    lifetimes: Vec<&'a [u8]>,
+    /// For each scope, how many lifetimes were declared outside it.
+    lifetime_marks: Vec<usize>,
     /// The innermost `proc` closure around what is being walked.
     barrier: Option<Barrier>,
     /// Whether the routine being walked has a `self` parameter.
@@ -347,6 +351,8 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             module,
             owner,
             locals: Vec::new(),
+            lifetimes: Vec::new(),
+            lifetime_marks: Vec::new(),
             barrier: None,
             has_self: false,
             member_at: None,
@@ -357,10 +363,39 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
 
     fn push(&mut self) {
         self.locals.push(Vec::new());
+        self.lifetime_marks.push(self.lifetimes.len());
     }
 
     fn pop(&mut self) {
         self.locals.pop();
+        if let Some(outside) = self.lifetime_marks.pop() {
+            self.lifetimes.truncate(outside);
+        }
+    }
+
+    fn lifetime_text(&self, lifetime: Lifetime) -> &'a [u8] {
+        let span = lifetime.span;
+        let bytes = self.program.file(self.file).source.bytes();
+        bytes
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or_default()
+    }
+
+    fn declare_lifetime(&mut self, lifetime: Lifetime) {
+        let name = self.lifetime_text(lifetime);
+        self.lifetimes.push(name);
+    }
+
+    /// Reports a lifetime that is used but not declared (Q33): `'_` names
+    /// none, and there is no `'static`.
+    fn use_lifetime(&mut self, lifetime: Lifetime) {
+        let name = self.lifetime_text(lifetime);
+        if name != b"'_" && !self.lifetimes.contains(&name) {
+            self.errors.extend([AirError::UndeclaredLifetime {
+                file: self.file,
+                span: lifetime.span,
+            }]);
+        }
     }
 
     fn bind(&mut self, name: Symbol, entry: Entry) {
@@ -753,10 +788,17 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                     self.ty(constraint.ty);
                 }
             }
+            TypeKind::Ref {
+                lifetime, inner, ..
+            } => {
+                if let Some(lifetime) = lifetime {
+                    self.use_lifetime(lifetime);
+                }
+                self.ty(inner);
+            }
             TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
             | TypeKind::Maybe(inner)
-            | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => self.ty(inner),
             TypeKind::Tuple(list) | TypeKind::Bounds(list) => self.types(list),
             TypeKind::Array { elem, len } => {

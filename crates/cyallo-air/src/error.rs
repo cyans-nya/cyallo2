@@ -533,6 +533,13 @@ pub enum AirError {
         /// The parameter.
         param: Symbol,
     },
+    /// A lifetime that nothing around it declares (Q33).
+    UndeclaredLifetime {
+        /// The file.
+        file: FileId,
+        /// The lifetime.
+        span: Span,
+    },
     /// A reference in a field whose lifetime is elided or `'_`: elision
     /// applies only to signatures (Q33.3).
     UnnamedFieldLifetime {

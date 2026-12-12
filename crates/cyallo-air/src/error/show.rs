@@ -87,6 +87,7 @@ impl AirError {
             | Self::MaybeNotSized { file, span }
             | Self::BuildsOtherKind { file, span, .. }
             | Self::UnnamedFieldLifetime { file, span }
+            | Self::UndeclaredLifetime { file, span }
             | Self::MarkerImpl { file, span, .. }
             | Self::BadCopy { file, span, .. }
             | Self::CopyHeader { file, span }
@@ -400,6 +401,9 @@ impl fmt::Display for Shown<'_, AirError> {
                 "`{ty}` has no fixed size, so it can't fill `{param}`, which is `Sized` unless its bound says `?Sized`"
             )
             }
+            AirError::UndeclaredLifetime { .. } => f.write_str(
+                "this lifetime isn't declared: name it in the brackets, as in `fn f['a](x: &'a T)`; there is no `'static`",
+            ),
             AirError::UnnamedFieldLifetime { .. } => f.write_str(
                 "a reference in a field needs a named lifetime: give the type one, as `fn S('a) -> type { record { r: &'a T } }`",
             ),

@@ -1155,3 +1155,45 @@ fn an_impl_type_parameter_nothing_names_is_an_error() {
         assert_eq!(reported, !named, "{header}: {errors:?}");
     }
 }
+
+#[test]
+fn a_lifetime_is_declared_before_it_is_used() {
+    // Q33: in brackets, or for a type-building `fn` in its parentheses.
+    for source in [
+        "fn f(x: &i64) -> i64 { let y: &'zz i64 = x; y.* }",
+        "fn f(x: &'zz i64) {}",
+        "fn f(x: &i64) -> &'zz i64 { x }",
+        "fn f[T](x: &'zz T) {}",
+        "fn f['a: 'zz](x: &'a i64) {}",
+        "const S = record { r: &'zz i64 };",
+        "const S = record { r: &'static i64 };",
+        "fn S(const T: type) -> type { record { r: &'zz T } }",
+        "fn S('a) -> type { record { r: &'a i64 } }\n fn f(s: S('zz)) {}",
+        "const P = record {};\n impl P { fn f(&self, x: &'zz i64) {} }",
+        "const Tr = trait { fn f(x: &'zz i64); };",
+        "fn f(g: fn(&'zz i64)) {}",
+        "fn f['a](x: &'a i64) {}\n fn g(x: &'a i64) {}",
+    ] {
+        let (program, analysis) = check(source);
+        let found = errors(&program, &analysis);
+        assert!(
+            found.iter().any(|e| e.contains("isn't declared")),
+            "{source}: {found:?}"
+        );
+    }
+    for source in [
+        "fn f(x: &'_ i64) {}",
+        "fn f['a, 'b: 'a](x: &'b i64) -> &'a i64 { let y: &'a i64 = x; y }",
+        "fn S('a) -> type { record { r: &'a i64 } }\n fn f['b](s: S('b)) {}",
+        "fn S('a) -> type { record { r: &'a i64 } }\n impl['c] S('c) { fn f['d](&self, x: &'d i64) -> &'c i64 { self.r } }",
+        "fn Get('a) -> constraint { trait { fn get(&self) -> &'a i64; } }",
+        "fn f['a](x: &'a i64) { let g = fn |y: &'a i64| y.*; }",
+    ] {
+        let (program, analysis) = check(source);
+        assert_eq!(
+            errors(&program, &analysis),
+            Vec::<String>::new(),
+            "{source}"
+        );
+    }
+}

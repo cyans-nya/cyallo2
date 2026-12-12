@@ -84,7 +84,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             item: def_item,
         };
         let params = self.hir.list(generics);
-        // Lifetimes are checked with the borrow rules (Q32), not here.
+        // Every one first: one may be bounded by a later one.
+        for param in params {
+            if let GenericParamKind::Lifetime { lifetime, .. } = param.kind {
+                self.declare_lifetime(lifetime);
+            }
+        }
         for (index, param) in params.iter().enumerate() {
             let GenericParamKind::Type { name, .. } = param.kind else {
                 continue;
@@ -99,8 +104,13 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             );
         }
         for param in params {
-            if let GenericParamKind::Type { bound, .. } = param.kind {
-                self.opt_ty(bound);
+            match param.kind {
+                GenericParamKind::Type { bound, .. } => self.opt_ty(bound),
+                GenericParamKind::Lifetime { outlives, .. } => {
+                    for &lifetime in self.hir.list(outlives) {
+                        self.use_lifetime(lifetime);
+                    }
+                }
             }
         }
     }
@@ -113,8 +123,14 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
         self.push();
         // The names of all the parameters, which may not repeat.
         let mut taken = HashSet::new();
-        self.generics(id, routine.generics, &mut taken);
         let params = self.hir.list(routine.params);
+        // A type-building `fn` declares these in its parentheses.
+        for param in params {
+            if let ParamKind::Lifetime(lifetime) = param.kind {
+                self.declare_lifetime(lifetime);
+            }
+        }
+        self.generics(id, routine.generics, &mut taken);
         let around = self.has_self;
         self.has_self = params
             .iter()
@@ -136,7 +152,6 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                         }),
                     );
                 }
-                // Lifetimes are checked with the borrow rules (Q32).
                 ParamKind::SelfShort(_) | ParamKind::Lifetime(_) => {}
                 ParamKind::SelfTyped(ty) => self.ty(ty),
             }
