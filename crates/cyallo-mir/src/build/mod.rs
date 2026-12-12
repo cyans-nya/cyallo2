@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::res::DefId;
-use cyallo_air::types::{ConstClass, ParamSig, TyId, TyKind};
+use cyallo_air::types::{ConstClass, TyId, TyKind};
 use cyallo_air::{AnalysisRef, LangItems};
 use cyallo_hir::hir::{
     BindingMode, BindingName, ExprKind, ItemKind, Label, ParamKind, PatKind, StmtKind,
@@ -361,20 +361,11 @@ impl<'a, 'm> Builder<'a, 'm> {
             names: 0,
         });
         let mut patterns = Vec::new();
-        let sig = self.cx.analysis.types.routines.get(&def).cloned();
-        for (i, param) in self.cx.hir.list(params).iter().enumerate() {
+        for param in self.cx.hir.list(params) {
             let span = param.span;
             match param.kind {
                 ParamKind::Value { pat, .. } => {
-                    let ty = match sig.as_ref().and_then(|s| s.params.get(i)) {
-                        Some(ParamSig::Value(_)) | None => self.cx.local_ty(pat),
-                        _ => TyId::NONE,
-                    };
-                    let ty = if ty == TyId::NONE {
-                        self.cx.local_ty(pat)
-                    } else {
-                        ty
-                    };
+                    let ty = self.cx.local_ty(pat);
                     let simple = self.simple_binding(pat);
                     let name = simple.map(LocalName::Ident);
                     let local = self.new_local(LocalKind::Arg, ty, name, span);
