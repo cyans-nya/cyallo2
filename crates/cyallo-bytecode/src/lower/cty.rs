@@ -558,10 +558,11 @@ impl<'a> Types<'a> {
     /// in `fn first[N: usize](a: [N]T)`, is filled with it. False if they
     /// can't match.
     fn bind_len(&self, len: Written, actual: Option<u64>, subst: &mut Subst) -> bool {
-        let (Written::Expr(file, expr), Some(n)) = (len, actual) else {
+        // A length not known here matches any.
+        let Some(n) = actual else {
             return true;
         };
-        match self.analysis.resolution.exprs.get(&(file, expr)) {
+        match self.param_of(len) {
             Some(&Res::Local(Local::ConstParam { def, index })) => {
                 match subst.consts.get(&(def, index)) {
                     Some(CArg::Const(known)) => known.number() == Some(n),
@@ -576,7 +577,17 @@ impl<'a> Types<'a> {
             Some(&Res::Local(Local::GenericParam { def, index })) => {
                 *subst.values.entry((def, index)).or_insert(n) == n
             }
-            _ => true,
+            // A literal, a `const` or arithmetic: the count it comes to.
+            _ => self.written(len, subst).is_none_or(|known| known == n),
+        }
+    }
+
+    /// What the path written as `value` names, if it is a path.
+    fn param_of(&self, value: Written) -> Option<&Res> {
+        match value {
+            Written::Expr(file, expr) => self.analysis.resolution.exprs.get(&(file, expr)),
+            Written::Path(file, ty) => self.analysis.resolution.types.get(&(file, ty)),
+            Written::Count(_) | Written::Applied(_) => None,
         }
     }
 

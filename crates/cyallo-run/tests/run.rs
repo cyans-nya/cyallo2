@@ -950,3 +950,31 @@ fn a_reference_receiver_takes_the_referents_method_first() {
         }";
     assert_eq!(returned(source), value("183211"));
 }
+
+#[test]
+fn an_impl_for_one_array_length_is_not_taken_for_another() {
+    // However the lengths are written, a generic call runs the `impl` for
+    // the value's own.
+    for (two, three) in [
+        ("2", "3"),
+        ("2", "THREE"),
+        ("TWO", "3"),
+        ("TWO", "THREE"),
+        ("1 + 1", "1 + 2"),
+    ] {
+        let source = format!(
+            "const TWO = 2usize;
+             const THREE = 3usize;
+             const T = trait {{ fn n(&self) -> i64; }};
+             impl T for [{two}]u8 {{ fn n(&self) -> i64 {{ 20 }} }}
+             impl T for [{three}]u8 {{ fn n(&self) -> i64 {{ 30 }} }}
+             fn ask[X: T](x: &X) -> i64 {{ x.n() }}
+             proc main() {{
+                 let b: [2]u8 = [0, 0];
+                 let c: [3]u8 = [0, 0, 0];
+                 debug::println(&(ask(&c) * 100 + ask(&b)));
+             }}"
+        );
+        assert_eq!(printed(&source), "3020\n", "{two}, {three}");
+    }
+}
