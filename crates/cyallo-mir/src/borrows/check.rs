@@ -164,18 +164,26 @@ fn operands<'a>(at: &At<'a>) -> impl Iterator<Item = &'a Operand> {
                 StatementKind::SetProp { object, value, .. } => {
                     ([Some(object), Some(value)], None, &[])
                 }
-                _ => ([None, None], None, &[]),
+                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {
+                    ([None, None], None, &[])
+                }
             },
             At::Terminator(term) => match &term.kind {
                 TerminatorKind::Switch { discr, .. } => ([Some(discr), None], None, &[]),
                 TerminatorKind::Call { callee, args, .. } => {
                     let callee = match callee {
                         Callee::Value(op) | Callee::Prop { object: op, .. } => Some(op),
-                        _ => None,
+                        Callee::Routine(_)
+                        | Callee::Operator(_)
+                        | Callee::Init { .. }
+                        | Callee::Path(..) => None,
                     };
                     ([callee, None], None, args)
                 }
-                _ => ([None, None], None, &[]),
+                TerminatorKind::Goto(_)
+                | TerminatorKind::Drop { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable => ([None, None], None, &[]),
             },
         };
     pair.into_iter()
@@ -289,11 +297,18 @@ impl<'a> Checker<'a, '_, '_> {
             At::Statement(stmt) => match &stmt.kind {
                 StatementKind::Assign(dest, _) if dest.projection.is_empty() => Some(dest.local),
                 StatementKind::StorageDead(l) => Some(*l),
-                _ => None,
+                StatementKind::Assign(..)
+                | StatementKind::StorageLive(_)
+                | StatementKind::SetProp { .. } => None,
             },
             At::Terminator(term) => match &term.kind {
                 TerminatorKind::Call { dest, .. } if dest.projection.is_empty() => Some(dest.local),
-                _ => None,
+                TerminatorKind::Call { .. }
+                | TerminatorKind::Goto(_)
+                | TerminatorKind::Switch { .. }
+                | TerminatorKind::Drop { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable => None,
             },
         };
         if let Some(local) = set {
@@ -319,7 +334,7 @@ impl<'a> Checker<'a, '_, '_> {
             if let Some(place) = operand_place(op) {
                 let (kind, access) = match op {
                     Operand::Move(_) => (Kind::Write, Access::Move),
-                    _ => (Kind::Read, Access::Use),
+                    Operand::Copy(_) | Operand::Constant(_) => (Kind::Read, Access::Use),
                 };
                 self.index_reads(place, out);
                 out.extend([Touch {
@@ -380,7 +395,19 @@ impl<'a> Checker<'a, '_, '_> {
                                 activates: None,
                             }]);
                         }
-                        _ => {}
+                        // What these read are operands, taken above.
+                        Rvalue::Use(_)
+                        | Rvalue::Binary(..)
+                        | Rvalue::Unary(..)
+                        | Rvalue::Cast { .. }
+                        | Rvalue::ToDyn { .. }
+                        | Rvalue::Aggregate(..)
+                        | Rvalue::Repeat(..)
+                        | Rvalue::Alloc(..)
+                        | Rvalue::GetProp { .. }
+                        | Rvalue::DeleteProp { .. }
+                        | Rvalue::Closure { .. }
+                        | Rvalue::Specialize(_) => {}
                     }
                     self.index_reads(dest, out);
                     out.extend([Touch {
@@ -398,7 +425,7 @@ impl<'a> Checker<'a, '_, '_> {
                     access: Access::StorageEnd,
                     activates: None,
                 }]),
-                _ => {}
+                StatementKind::StorageLive(_) | StatementKind::SetProp { .. } => {}
             },
             At::Terminator(term) => match &term.kind {
                 TerminatorKind::Call { dest, .. } => {
@@ -422,7 +449,11 @@ impl<'a> Checker<'a, '_, '_> {
                         activates: None,
                     }]);
                 }
-                _ => {}
+                TerminatorKind::Drop { .. }
+                | TerminatorKind::Goto(_)
+                | TerminatorKind::Switch { .. }
+                | TerminatorKind::Return
+                | TerminatorKind::Unreachable => {}
             },
         }
     }
