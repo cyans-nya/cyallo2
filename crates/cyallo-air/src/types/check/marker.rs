@@ -633,14 +633,22 @@ impl Checker<'_, '_, '_> {
         {
             return Some(NotCopy::HasDrop);
         }
-        let fields = self.fields_of(ty).unwrap_or_default();
-        for field in fields.iter() {
+        // A record's fields, or an enum's payloads: it has one or neither.
+        for field in self.fields_of(ty).iter().flat_map(|fields| fields.iter()) {
             if !self.has_marker(field.ty, Marker::Copy) {
                 let shown = self.resolve(field.ty);
                 return Some(NotCopy::Field {
                     name: field.name,
                     ty: shown,
                 });
+            }
+        }
+        for &(name, payload) in self.variants_of(ty).iter().flat_map(|v| v.iter()) {
+            if let Some(payload) = payload
+                && !self.has_marker(payload, Marker::Copy)
+            {
+                let shown = self.resolve(payload);
+                return Some(NotCopy::Variant { name, ty: shown });
             }
         }
         None

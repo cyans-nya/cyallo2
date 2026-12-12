@@ -238,3 +238,29 @@ fn a_literal_nothing_fixes_is_held_to_bounds_as_its_default() {
         }
     }
 }
+
+#[test]
+fn a_copy_type_s_every_part_is_copy() {
+    // A record's fields and an enum's payloads, named or built by a call.
+    const DECLS: &str = "const Own = record { n: i64 };
+         const Ok = record { n: i64 };
+         impl Copy for Ok {}";
+    for shape in [
+        "record { a: X }",
+        "enum { A: X, B }",
+        "enum { A, B: (bool, X) }",
+    ] {
+        for part in ["X", "(i64, X)", "[2]X", "(bool, [1](X, i8))"] {
+            for (held, copy) in [("Own", false), ("Ok", true)] {
+                let shape = shape.replace('X', &part.replace('X', held));
+                let source =
+                    format!("{DECLS} const E = {shape}; impl Copy for E {{}} proc main() {{}}");
+                if copy {
+                    accepts(&source);
+                } else {
+                    assert_eq!(reports(&source).len(), 1, "{source}");
+                }
+            }
+        }
+    }
+}

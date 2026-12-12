@@ -140,6 +140,11 @@ impl fmt::Display for Shown<'_, Impurity> {
 pub enum NotCopy {
     NotPlain,
     HasDrop,
+    /// A variant whose payload isn't `Copy`.
+    Variant {
+        name: Symbol,
+        ty: TyId,
+    },
     /// A field whose type isn't `Copy`.
     Field {
         name: Symbol,
@@ -152,6 +157,12 @@ impl fmt::Display for Shown<'_, NotCopy> {
         match self.what {
             NotCopy::NotPlain => f.write_str("it isn't plain data"),
             NotCopy::HasDrop => f.write_str("it has a destructor (`Drop`)"),
+            NotCopy::Variant { name, ty } => write!(
+                f,
+                "its variant `{}` holds a `{}`, which isn't `Copy`",
+                self.words.name(*name),
+                self.words.ty(*ty)
+            ),
             NotCopy::Field { name, ty } => write!(
                 f,
                 "its field `{}` is a `{}`, which isn't `Copy`",
