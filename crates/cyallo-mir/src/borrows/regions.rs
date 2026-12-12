@@ -137,6 +137,13 @@ pub(super) fn solve(
     builder.shapes(signature);
     builder.constraints(points);
     let liveness = liveness(body, points, builder.facts, &builder.locals);
+    // What a closure's body needs of the lifetimes it names is proven
+    // where the closure is made, as for its captures' (B4.8).
+    if matches!(body.owner, BodyOwner::Closure { .. }) {
+        for (&name, &var) in &builder.names {
+            builder.slots.insert(var, Slot::Lifetime(name));
+        }
+    }
 
     let g = builder.g;
     let count = points.count();
@@ -262,8 +269,9 @@ impl<E: Extend<MirError>> Extend<MirError> for NotesElision<'_, E> {
     }
 }
 
-/// A body's own local: its lifetimes are fresh, those its signature
-/// names are the signature's.
+/// A body's own local: its lifetimes are fresh, but those its routine
+/// declares are the routine's. A type may carry a name from another
+/// declaration, as a callee's, which means nothing here.
 struct LocalCx<'n> {
     names: &'n HashMap<Symbol, Var>,
 }
@@ -399,9 +407,18 @@ impl Builder<'_, '_, '_> {
                         (inst.params, inst.ret)
                     }
                     None => {
-                        let args = sig::from_types(&mut self.layouts, &mut self.g, &arg_types);
-                        let ret =
-                            sig::from_types(&mut self.layouts, &mut self.g, &[body.locals[0].ty]);
+                        let args = sig::from_types(
+                            &mut self.layouts,
+                            &mut self.g,
+                            &arg_types,
+                            &mut self.names,
+                        );
+                        let ret = sig::from_types(
+                            &mut self.layouts,
+                            &mut self.g,
+                            &[body.locals[0].ty],
+                            &mut self.names,
+                        );
                         (args, ret.into_iter().next().unwrap_or(RTy::None))
                     }
                 }
@@ -414,6 +431,14 @@ impl Builder<'_, '_, '_> {
                 (Vec::new(), ret)
             }
             BodyOwner::Closure { .. } => {
+                // The lifetimes of the routine around it, each a region
+                // from outside (B4.8).
+                if let Some(routine) = self.closures.routine_of(self.id) {
+                    for name in sig::declared_lifetimes(&self.layouts, routine) {
+                        let var = self.g.universal(Universal::Named(name));
+                        self.names.insert(name, var);
+                    }
+                }
                 // `_1` is the closure; its captures get regions as they
                 // are reached (`project`). Its result is an ordinary
                 // local: what it holds is bounded where it is called.
@@ -422,6 +447,7 @@ impl Builder<'_, '_, '_> {
                     &mut self.layouts,
                     &mut self.g,
                     &arg_types[1..],
+                    &mut self.names,
                 ));
                 let ret = self.local_layout(body.locals[0].ty);
                 (args, ret)

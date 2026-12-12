@@ -33,7 +33,7 @@ impl Builder<'_, '_, '_> {
         };
         let vars = rty.vars();
         for (index, &var) in vars.iter().enumerate() {
-            self.slots.entry(var).or_insert(Slot {
+            self.slots.entry(var).or_insert(Slot::Capture {
                 name,
                 index,
                 of: vars.len(),
@@ -74,17 +74,30 @@ impl Builder<'_, '_, '_> {
                 other => self.g.relate(&src, other, Variance::Co),
             }
         }
+        let names = &self.names;
         let at = |slot: &Slot| -> Vec<Var> {
-            let vars = held.get(&slot.name).map_or(&[][..], Vec::as_slice);
-            if vars.len() == slot.of {
-                vec![vars[slot.index]]
-            } else {
-                vars.to_vec()
+            match *slot {
+                Slot::Capture { name, index, of } => {
+                    let vars = held.get(&name).map_or(&[][..], Vec::as_slice);
+                    if vars.len() == of {
+                        vec![vars[index]]
+                    } else {
+                        vars.to_vec()
+                    }
+                }
+                // A closure inside a closure knows it too, from the same
+                // routine, and passes the need on.
+                Slot::Lifetime(name) => names.get(&name).copied().into_iter().collect(),
             }
         };
-        for need in self.closures.needs(body) {
-            let subs = at(&need.shorter);
-            for sup in at(&need.longer) {
+        let facts: Vec<(Vec<Var>, Vec<Var>)> = self
+            .closures
+            .needs(body)
+            .iter()
+            .map(|need| (at(&need.longer), at(&need.shorter)))
+            .collect();
+        for (sups, subs) in facts {
+            for &sup in &sups {
                 for &sub in &subs {
                     self.g.outlives(sup, sub);
                 }

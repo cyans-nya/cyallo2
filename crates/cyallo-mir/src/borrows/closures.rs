@@ -3,17 +3,18 @@
 //! closure's body needs of its captures, proven there.
 //!
 //! A closure's body is checked before the body it is written in. Inside,
-//! each region of a capture is a universal region of its own; one that
-//! must outlive another, both captured, is a need: `(a, i)` must outlive
+//! each region of a capture, and each lifetime of the routine around it
+//! that the body names, is a universal region of its own; one that must
+//! outlive another, both from outside, is a need: `(a, i)` must outlive
 //! `(b, j)`, where `i` is a region's position in `a`'s layout. Where the
 //! closure is made, its captures' layouts are known, and each need is
 //! proven between the regions at those positions.
 
 use std::collections::HashMap;
 
-use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_air::types::TyId;
+use cyallo_air::{AnalysisRef, DefId};
 use cyallo_hir::hir::CaptureMode;
 use cyallo_lexer::Symbol;
 
@@ -35,13 +36,19 @@ pub(super) struct Captured {
     pub by_ref: Option<bool>,
 }
 
-/// A region of a capture: its position among its layout's regions, and
-/// how many there are.
+/// A region of a closure's body that is one of the body it is written
+/// in, as needs name it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Slot {
-    pub name: Symbol,
-    pub index: usize,
-    pub of: usize,
+pub(super) enum Slot {
+    /// A region of a capture: its position among its layout's regions,
+    /// and how many there are.
+    Capture {
+        name: Symbol,
+        index: usize,
+        of: usize,
+    },
+    /// A lifetime of the routine around the closure, by name.
+    Lifetime(Symbol),
 }
 
 /// What a closure's body needs: `longer` outlives `shorter`.
@@ -56,6 +63,8 @@ pub(super) struct Need {
 pub struct Closures {
     captured: HashMap<BodyId, HashMap<Symbol, Captured>>,
     needs: HashMap<BodyId, Vec<Need>>,
+    /// The routine each closure is written in, however deep.
+    routines: HashMap<BodyId, DefId>,
 }
 
 impl Closures {
@@ -69,6 +78,14 @@ impl Closures {
         let mut out = Self::default();
         for (index, body) in bodies.iter().enumerate() {
             let id = BodyId(index as u32);
+            // A body comes before the closures written in it.
+            if let BodyOwner::Closure { parent, .. } = body.owner {
+                let routine = match bodies.get(parent.0 as usize).map(|b| b.owner) {
+                    Some(BodyOwner::Routine(def)) => Some(def),
+                    _ => out.routines.get(&parent).copied(),
+                };
+                out.routines.extend(routine.map(|def| (id, def)));
+            }
             for block in &body.blocks {
                 for stmt in &block.statements {
                     let StatementKind::Assign(
@@ -108,6 +125,11 @@ impl Closures {
             }
         }
         out
+    }
+
+    /// The routine the closure whose body is `body` is written in.
+    pub(super) fn routine_of(&self, body: BodyId) -> Option<DefId> {
+        self.routines.get(&body).copied()
     }
 
     /// The capture `name` of the closure whose body is `body`.

@@ -381,6 +381,18 @@ fn written_facts(layouts: &Layouts<'_>, def: DefId, sig: &RoutineSig) -> (Writte
     (own, header)
 }
 
+/// Every lifetime the routine `def` and its `impl` declare.
+pub(super) fn declared_lifetimes(layouts: &Layouts<'_>, def: DefId) -> Vec<Symbol> {
+    let Some(sig) = layouts.types.table.routines.get(&def) else {
+        return Vec::new();
+    };
+    let (own, header) = written_facts(layouts, def, sig);
+    own.into_iter()
+        .chain(header)
+        .map(|(name, _)| name)
+        .collect()
+}
+
 /// The lifetimes written in the brackets of the `impl` item `def`.
 fn impl_written(layouts: &Layouts<'_>, def: DefId) -> Written {
     let mut out = Vec::new();
@@ -535,12 +547,20 @@ fn impl_of(layouts: &Layouts<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> 
 
 /// A body's parameters from their types alone, as universal regions
 /// (B4.1): a closure's, or a routine's whose signature isn't known.
-pub(super) fn from_types(layouts: &mut Layouts<'_>, g: &mut Graph, params: &[TyId]) -> Vec<RTy> {
+pub(super) fn from_types(
+    layouts: &mut Layouts<'_>,
+    g: &mut Graph,
+    params: &[TyId],
+    names: &mut HashMap<Symbol, Var>,
+) -> Vec<RTy> {
     let mut cx = SigCx::new(Mode::Body, layouts.owned);
-    params
+    cx.names = std::mem::take(names);
+    let layouts = params
         .iter()
         .map(|&ty| layouts.layout(g, ty, &mut cx))
-        .collect()
+        .collect();
+    *names = cx.names;
+    layouts
 }
 
 /// For a member of a trait `impl`, the trait's member it implements:

@@ -3,6 +3,7 @@
 //! the rest must be accepted.
 
 use super::borrows::{accepts, rejects};
+use crate::common::{errors, load};
 
 /// cve-rs's function, after Rust's #25860: it may assume `'b: 'a`,
 /// which its first parameter implies.
@@ -302,5 +303,32 @@ fn a_recursive_types_variance_counts_its_own_uses() {
         accepts(&format!(
             "{types}fn f['x, 'y: 'x, 'b](n: N('y, 'b)) -> N('x, 'b) {{ n }}"
         ));
+    }
+}
+
+#[test]
+fn a_closures_body_knows_the_lifetimes_around_it() {
+    // B4.8: `'a` in a closure is the routine's, however it is mentioned
+    // and however deep the closure.
+    let short = |body: &str| format!("fn f['a](r: &'a i64) -> &'a i64 {{ {body} }}");
+    // The closure's own parameter isn't known to live that long.
+    for body in [
+        "let g = fn |v: &i64| { let y: &'a i64 = v; y }; let x = 1i64; g(&x)",
+        "let g = fn |v: &i64| -> &'a i64 { v }; let x = 1i64; g(&x)",
+        "let h = fn |u: &i64| { let g = fn |v: &i64| -> &'a i64 { v }; g(u) }; let x = 1i64; h(&x)",
+    ] {
+        let (program, _, mir) = load(&short(body));
+        assert!(
+            !errors(&program, &mir).is_empty(),
+            "a reference to `x` escapes: {body}"
+        );
+    }
+    // What it captures, or takes as `&'a`, does.
+    for body in [
+        "let g = fn || { let y: &'a i64 = r; y }; g()",
+        "let g = fn |v: &'a i64| -> &'a i64 { v }; g(r)",
+        "let h = fn || { let g = fn || -> &'a i64 { r }; g() }; h()",
+    ] {
+        accepts(&short(body));
     }
 }
