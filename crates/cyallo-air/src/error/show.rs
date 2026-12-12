@@ -387,7 +387,7 @@ impl fmt::Display for Shown<'_, AirError> {
                 let name = words.name(*name);
                 write!(
                     f,
-                    "nothing here names `{name}`: an `impl`'s type parameter is named by its self type or its trait"
+                    "nothing here names `{name}`: an `impl`'s parameter is named by its self type or its trait"
                 )
             }
             AirError::NotImplemented { ty, bound, .. } => {

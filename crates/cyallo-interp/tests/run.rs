@@ -927,3 +927,20 @@ impl Runtime for Adder {
         Ok(())
     }
 }
+
+#[test]
+fn an_impls_value_parameter_is_found_from_the_length() {
+    let source = "const T = trait { fn n(&self) -> usize; fn twice(&self) -> usize; };
+                  impl[N: usize] T for [N]u8 {
+                      fn n(&self) -> usize { N }
+                      fn twice(&self) -> usize { self.n() * 2 }
+                  }
+                  fn ask[X: T](x: &X) -> usize { x.n() + x.twice() }
+                  fn lengths() -> usize {
+                      let none: [0]u8 = [];
+                      let one: [1]u8 = [0];
+                      let many: [7]u8 = [0; 7];
+                      ask(&none) * 10000 + ask(&one) * 100 + many.twice()
+                  }";
+    assert_eq!(run(source, "lengths", &[]), Ok(vec![314]));
+}

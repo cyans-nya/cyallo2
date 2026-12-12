@@ -210,7 +210,7 @@ impl Index {
             return true;
         }
         if let Some(&imp) = self.impl_of.get(&def)
-            && !type_generics(types, imp).is_empty()
+            && (!type_generics(types, imp).is_empty() || !value_generics(types, imp).is_empty())
         {
             return true;
         }
@@ -463,10 +463,17 @@ impl Index {
         }
         let owners = std::iter::once(def).chain(self.impl_of.get(&def).copied());
         for owner in owners {
-            for index in type_generics(types, owner) {
-                if !subst.params.contains_key(&(owner, index)) {
-                    return Err(Unlowered::Generic);
-                }
+            let typed = type_generics(types, owner)
+                .into_iter()
+                .all(|i| subst.params.contains_key(&(owner, i)));
+            // A routine's own values are found in its body, where it
+            // isn't run without one.
+            let valued = self.impl_of.get(&def) != Some(&owner)
+                || value_generics(types, owner)
+                    .into_iter()
+                    .all(|i| subst.values.contains_key(&(owner, i)));
+            if !(typed && valued) {
+                return Err(Unlowered::Generic);
             }
         }
         let ret = types.concrete(signature_ret(types, def), &subst);
@@ -538,45 +545,42 @@ pub(super) fn const_positions(types: Types<'_>, def: DefId) -> Vec<(usize, u32)>
 
 /// The positions of the type parameters of the routine or `impl` `def`.
 pub(super) fn type_generics(types: Types<'_>, def: DefId) -> Vec<u32> {
-    if let Some(sig) = types.analysis.types.routines.get(&def) {
+    generics(types, def, true)
+}
+
+/// The positions of the routine or `impl` `def`'s generic parameters that
+/// are values, as `N` in `[N: usize]`.
+pub(super) fn value_generics(types: Types<'_>, def: DefId) -> Vec<u32> {
+    generics(types, def, false)
+}
+
+/// The positions of `def`'s generic parameters that stand for types, if
+/// `types_wanted`, or for values.
+fn generics(types: Types<'_>, def: DefId, types_wanted: bool) -> Vec<u32> {
+    let table = types.analysis.types;
+    if let Some(sig) = table.routines.get(&def) {
         return sig
             .generics
             .iter()
             .enumerate()
-            .filter(|(_, g)| matches!(g, GenericSig::Type { is_type: true, .. }))
+            .filter(
+                |(_, g)| matches!(g, GenericSig::Type { is_type, .. } if *is_type == types_wanted),
+            )
             .map(|(i, _)| to_u32(i))
             .collect();
     }
     let hir = &types.program.file(def.file).hir;
-    match hir.item(def.item).kind {
-        ItemKind::Impl { generics, .. } => hir
-            .list(generics)
-            .iter()
-            .enumerate()
-            .filter(|(_, g)| matches!(g.kind, GenericParamKind::Type { .. }))
-            .map(|(i, _)| to_u32(i))
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-/// The positions of the routine `def`'s generic parameters that are
-/// values, as `N` in `[N: usize]`.
-pub(super) fn value_generics(types: Types<'_>, def: DefId) -> Vec<u32> {
-    types
-        .analysis
-        .types
-        .routines
-        .get(&def)
-        .map(|sig| {
-            sig.generics
-                .iter()
-                .enumerate()
-                .filter(|(_, g)| matches!(g, GenericSig::Type { is_type: false, .. }))
-                .map(|(i, _)| to_u32(i))
-                .collect()
+    let ItemKind::Impl { generics, .. } = hir.item(def.item).kind else {
+        return Vec::new();
+    };
+    (0..)
+        .zip(hir.list(generics))
+        .filter(|(i, g)| {
+            matches!(g.kind, GenericParamKind::Type { .. })
+                && table.impl_values.contains(&(def, *i)) != types_wanted
         })
-        .unwrap_or_default()
+        .map(|(i, _)| i)
+        .collect()
 }
 
 /// One parameter in parentheses, as a signature gives it.

@@ -36,9 +36,9 @@ use std::rc::Rc;
 use super::{AirError, Checker, VarKind};
 use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
-use crate::res::{DefId, Res};
+use crate::res::{DefId, Local, Res};
 use crate::types::eval::children;
-use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind};
+use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind, Written};
 
 /// How a type implements a trait: `Some(Some(impl))` by an `impl` item,
 /// with the `impl`s that met its own bounds, `Some(None)` by a bound, a
@@ -85,6 +85,13 @@ const OPERATOR_TRAITS: [&str; 30] = [
     "Deref",
     "DerefMut",
 ];
+
+/// A parameter in the brackets of an `impl`.
+#[derive(Clone, Copy)]
+struct ImplParam {
+    def: DefId,
+    index: u32,
+}
 
 impl Builder<'_> {
     /// Checks every trait `impl`'s members against the trait's `fn` or
@@ -210,11 +217,11 @@ impl Builder<'_> {
         self.impls = impls;
     }
 
-    /// Reports a type parameter of the `impl` `def` that neither its self
-    /// type nor its trait names, so no use could say what it is (Rust's
-    /// E0207). A constraint in a bound, as `I: Iterator[Item = T]`, names
-    /// one too. A `const` parameter may be named by a length, which is not
-    /// read here, so those are left alone.
+    /// Reports a parameter of the `impl` `def` that neither its self type
+    /// nor its trait names, so no use could say what it is (Rust's E0207).
+    /// A type is named wherever it is written; a value only as a whole
+    /// length or argument, for `N + 1` doesn't say what `N` is. A
+    /// constraint in a bound, as `I: Iterator[Item = T]`, names one too.
     fn check_constrained(
         &mut self,
         def: DefId,
@@ -228,8 +235,11 @@ impl Builder<'_> {
             let GenericParamKind::Type { name, .. } = param.kind else {
                 continue;
             };
-            let wanted = TyKind::Param { def, index };
-            if self.names(self_ty, &wanted) || trait_ty.is_some_and(|t| self.names(t, &wanted)) {
+            if !self.generic_is_type(def, index) {
+                self.table.impl_values.insert((def, index));
+            }
+            let wanted = ImplParam { def, index };
+            if self.names(self_ty, wanted) || trait_ty.is_some_and(|t| self.names(t, wanted)) {
                 continue;
             }
             let constrained = params.iter().any(|other| {
@@ -240,7 +250,7 @@ impl Builder<'_> {
                     return false;
                 };
                 let bound = self.ty(def.file, bound);
-                self.constraint_names(bound, &wanted)
+                self.constraint_names(bound, wanted)
             });
             if !constrained {
                 self.errors.push(AirError::UnconstrainedParam {
@@ -254,16 +264,39 @@ impl Builder<'_> {
 
     /// True if `ty` may name `wanted`: it does, or it holds a part that
     /// can't be read here (still as written, or already in error).
-    fn names(&self, ty: TyId, wanted: &TyKind) -> bool {
+    fn names(&self, ty: TyId, wanted: ImplParam) -> bool {
+        let value = |w: &Written| self.value_names(*w, wanted);
         match self.table.kind(ty) {
-            kind if kind == wanted => true,
+            TyKind::Param { def, index } => *def == wanted.def && *index == wanted.index,
             TyKind::Deferred(..) | TyKind::Unknown | TyKind::Error => true,
+            TyKind::Array { elem, len } => value(len) || self.names(*elem, wanted),
+            kind @ TyKind::Apply { args, .. } => {
+                args.iter()
+                    .any(|a| matches!(a, TyArg::Value(w) if value(w)))
+                    || children(kind).any(|t| self.names(t, wanted))
+            }
             kind => children(kind).any(|t| self.names(t, wanted)),
         }
     }
 
+    /// True if the value written as `value` is `wanted` and nothing else.
+    fn value_names(&self, value: Written, wanted: ImplParam) -> bool {
+        let res = match value {
+            // Only a path resolves; an expression computed from one, as
+            // `N + 1`, doesn't.
+            Written::Expr(file, expr) => self.resolution.exprs.get(&(file, expr)),
+            Written::Path(file, ty) => self.resolution.types.get(&(file, ty)),
+            Written::Count(_) | Written::Applied(_) => None,
+        };
+        matches!(
+            res,
+            Some(&Res::Local(Local::GenericParam { def, index }))
+                if def == wanted.def && index == wanted.index
+        )
+    }
+
     /// True if a constraint in the bound `ty` names `wanted`.
-    fn constraint_names(&self, ty: TyId, wanted: &TyKind) -> bool {
+    fn constraint_names(&self, ty: TyId, wanted: ImplParam) -> bool {
         match self.table.kind(ty) {
             TyKind::Constrained { constraints, .. } => {
                 constraints.iter().any(|&(_, t)| self.names(t, wanted))

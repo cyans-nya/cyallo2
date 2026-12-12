@@ -507,8 +507,8 @@ pub enum AirError {
         /// The parameter.
         param: Symbol,
     },
-    /// A type parameter of an `impl` that neither its self type nor its
-    /// trait names.
+    /// A parameter of an `impl` that neither its self type nor its trait
+    /// names.
     UnconstrainedParam {
         /// The file.
         file: FileId,

@@ -1141,6 +1141,13 @@ fn an_impl_type_parameter_nothing_names_is_an_error() {
         ("impl[T] G(T) for u8", true),
         ("impl[T] G(W(T)) for u8", true),
         ("impl[T, I: Iterator[Item = T]] Tr for W(I)", true),
+        // A value is named by a whole length or argument, not by what is
+        // computed from it.
+        ("impl[N: usize] Tr for u8", false),
+        ("impl[N: usize] Tr for [N + 1]u8", false),
+        ("impl[N: usize] Tr for [N]u8", true),
+        ("impl[N: usize] Tr for &[2][N]u8", true),
+        ("impl[N: usize] G([N]u8) for u8", true),
     ] {
         // Only the header is under test, so the body may be left out.
         let body = if header.contains(" G(") {

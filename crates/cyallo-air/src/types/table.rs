@@ -41,6 +41,10 @@ pub struct TypeTable {
     /// routine that holds it, as `N as usize` in `[N as usize]u8`, with
     /// that routine; a parameter alone is not one (Q44.10).
     pub reads_params: HashMap<Written, DefId>,
+    /// Each parameter in an `impl`'s brackets that is a value, as `N` in
+    /// `[N: usize]`, by the `impl` and its position. A routine's are in
+    /// its signature.
+    pub impl_values: HashSet<(DefId, u32)>,
     /// Each expression of [`TypeTable::reads_params`] in a type-building
     /// `fn`, with the arguments of a call that expanded it.
     applied: Vec<Applied>,
