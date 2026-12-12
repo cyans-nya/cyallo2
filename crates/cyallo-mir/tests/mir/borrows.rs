@@ -165,6 +165,42 @@ fn an_inferred_types_parts_are_known_however_deep() {
 }
 
 #[test]
+fn a_destructor_is_found_through_a_recursive_type() {
+    // B3.2: `B` holds a `Guard` only through `A`, which holds `B`. Which
+    // of the two is asked about first must not change the answer.
+    let types = "use core::boxed::Box;
+         fn Guard(const T: type) -> type { record { r: T } }
+         impl[T] core::ops::Drop for Guard(T) { proc drop(&mut self) {} }
+         fn A(const T: type) -> type { record { b: Option(Box(B(T))), g: Option(Guard(T)) } }
+         fn B(const T: type) -> type { record { a: Option(Box(A(T))), r: T } }";
+    let dangles =
+        "`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope";
+    // Each value alone, then with one of the other type, which borrows
+    // nothing, declared on either side of it.
+    let a = "a = A { b: None, g: Some(Guard { r: &x }) };";
+    let b = "b = B { a: None, r: &x };";
+    let other_a = "other = A { b: None, g: None };";
+    let other_b = "other = B { a: None, r: &y };";
+    for body in [
+        format!("let a; let x = 1i64; {a}"),
+        format!("let b; let x = 1i64; {b}"),
+        format!("let other; let b; let x = 1i64; {other_a} {b}"),
+        format!("let b; let other; let x = 1i64; {b} {other_a}"),
+        format!("let other; let a; let x = 1i64; {other_b} {a}"),
+        format!("let a; let other; let x = 1i64; {a} {other_b}"),
+        // `A` asked about first, and its `false` for `B` on the way.
+        format!(
+            "let b; let x = 1i64; {b} let other = A {{ b: None, g: Some(Guard {{ r: &y }}) }};"
+        ),
+    ] {
+        rejects(
+            &format!("{types}\n proc f() {{ let y = 0i64; {body} }}"),
+            &[dangles],
+        );
+    }
+}
+
+#[test]
 fn two_phase_borrows() {
     // B2.6: an automatic `&mut self` is only reserved while the arguments
     // are read.

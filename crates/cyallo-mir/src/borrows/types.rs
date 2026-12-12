@@ -100,16 +100,35 @@ impl<'a> TypeFacts<'a> {
 
     /// True if `ty` has a destructor anywhere inside it (B3.2): a `Drop`
     /// impl on it, on a field, on an item it owns.
+    ///
+    /// Only finished searches are remembered: while a type that reaches
+    /// itself is being walked, nothing is known about the types on the
+    /// way, so a `false` among them is not an answer yet.
     pub fn has_destructor(&mut self, ty: TyId) -> bool {
+        let mut seen = HashSet::new();
+        let found = self.reaches_destructor(ty, &mut seen);
+        if found {
+            self.destructor.insert(ty, true);
+        } else {
+            // Nothing within reach of any type the search entered.
+            self.destructor.extend(seen.into_iter().map(|t| (t, false)));
+        }
+        found
+    }
+
+    /// Searches what `ty` holds, entering each type once.
+    fn reaches_destructor(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> bool {
         if ty == TyId::NONE {
             return true;
         }
         if let Some(&known) = self.destructor.get(&ty) {
             return known;
         }
-        self.destructor.insert(ty, false);
+        if !seen.insert(ty) {
+            return false;
+        }
         let types = self.types;
-        let answer = match types.kind(ty) {
+        match types.kind(ty) {
             TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Ref { .. } => false,
             // A `proc` value may be a closure owning what it captured; a
             // `fn` closure only copies plain data.
@@ -119,23 +138,20 @@ impl<'a> TypeFacts<'a> {
                 kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc,
                 ..
             } => false,
-            TyKind::Pointer { inner, .. } => self.has_destructor(*inner),
-            TyKind::Tuple(items) => items.iter().any(|&t| self.has_destructor(t)),
-            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.has_destructor(*elem),
+            TyKind::Pointer { inner, .. } => self.reaches_destructor(*inner, seen),
+            TyKind::Tuple(items) => items.iter().any(|&t| self.reaches_destructor(t, seen)),
+            TyKind::Array { elem, .. } | TyKind::Slice(elem) => {
+                self.reaches_destructor(*elem, seen)
+            }
             TyKind::Named(def) => {
-                self.destructors.heads.contains(def)
-                    || self.parts(ty, Self::has_destructor).unwrap_or(false)
+                self.destructors.heads.contains(def) || self.parts(ty, seen).unwrap_or(false)
             }
             TyKind::Apply { def, args } => {
-                self.destructors.heads.contains(def) || self.applied(ty, args, Self::has_destructor)
+                self.destructors.heads.contains(def) || self.applied(ty, args, seen)
             }
-            TyKind::Shape { .. } | TyKind::Enum(..) => {
-                self.parts(ty, Self::has_destructor).unwrap_or(false)
-            }
+            TyKind::Shape { .. } | TyKind::Enum(..) => self.parts(ty, seen).unwrap_or(false),
             _ => true,
-        };
-        self.destructor.insert(ty, answer);
-        answer
+        }
     }
 
     /// True if dropping a value of type `ty` does nothing (B3.1): it is
@@ -157,30 +173,30 @@ impl<'a> TypeFacts<'a> {
         }
     }
 
-    /// True if `test` holds for a field or variant payload of `ty`;
+    /// True if a field or variant payload of `ty` reaches a destructor;
     /// `None` if its parts aren't known, as for a native type.
-    fn parts(&mut self, ty: TyId, test: fn(&mut Self, TyId) -> bool) -> Option<bool> {
+    fn parts(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> Option<bool> {
         let types = self.types;
         if let Some(fields) = types.fields(ty) {
-            return Some(fields.iter().any(|f| test(self, f.ty)));
+            return Some(fields.iter().any(|f| self.reaches_destructor(f.ty, seen)));
         }
         let variants = types.variants(ty)?;
         Some(
             variants
                 .iter()
                 .filter_map(|(_, payload)| *payload)
-                .any(|t| test(self, t)),
+                .any(|t| self.reaches_destructor(t, seen)),
         )
     }
 
-    /// For a type a call builds: `test` on its parts if they are known,
-    /// or else on its type arguments, as for `Vec(T)`.
-    fn applied(&mut self, ty: TyId, args: &[TyArg], test: fn(&mut Self, TyId) -> bool) -> bool {
-        if let Some(answer) = self.parts(ty, test) {
+    /// For a type a call builds: its parts if they are known, or else its
+    /// type arguments, as for `Vec(T)`.
+    fn applied(&mut self, ty: TyId, args: &[TyArg], seen: &mut HashSet<TyId>) -> bool {
+        if let Some(answer) = self.parts(ty, seen) {
             return answer;
         }
         args.iter()
-            .any(|a| matches!(a, TyArg::Ty(t) if test(self, *t)))
+            .any(|a| matches!(a, TyArg::Ty(t) if self.reaches_destructor(*t, seen)))
     }
 
     /// True if `ty` is a reference: `Some(mutable)`.
