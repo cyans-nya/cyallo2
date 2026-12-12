@@ -369,8 +369,7 @@ impl Types<'_> {
             _ if is_fat_ref(ty) => {
                 sequence(FAT_REF.map(Mem::scalar), &mut Vec::new()).ok_or_else(unlaid)?
             }
-            _ if self.owned_words(ty).is_some() => {
-                let words = self.owned_words(ty).unwrap_or_default();
+            _ if let Some(words) = self.owned_words(ty) => {
                 sequence(words.iter().map(|&w| Mem::scalar(w)), &mut Vec::new())
                     .ok_or_else(unlaid)?
             }

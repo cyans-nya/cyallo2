@@ -276,6 +276,40 @@ fn constant_ty(types: Types<'_>, constant: &Constant) -> CTy {
     }
 }
 
+/// The type checking gave a constant that nothing around it fixes: a
+/// literal's default, as `i64` or, while checking, `core::Int`, and `type`
+/// for a type. Unknown for any other operand.
+pub(super) fn default_ty(types: Types<'_>, operand: &Operand) -> CTy {
+    let table = types.analysis.types;
+    let Operand::Constant(constant) = operand else {
+        return CTy::Unknown;
+    };
+    let checked = match constant {
+        Constant::Lit { ty, .. } => Some(*ty),
+        Constant::Const(def) => table.const_types.get(def).copied(),
+        Constant::ConstArg(file, expr) => table.expr_type(*file, *expr),
+        Constant::Param { def, index, .. } => {
+            match table
+                .routines
+                .get(def)
+                .and_then(|sig| sig.params.get(*index as usize))
+            {
+                Some(&cyallo_air::types::ParamSig::Const { is_type: true, .. }) => {
+                    return CTy::Prim(Prim::Type);
+                }
+                Some(&cyallo_air::types::ParamSig::Const { ty, .. }) => Some(ty),
+                _ => None,
+            }
+        }
+        Constant::Type(_) => return CTy::Prim(Prim::Type),
+        _ => None,
+    };
+    match checked {
+        Some(ty) if ty != cyallo_air::types::TyId::NONE => types.concrete(ty, &Subst::default()),
+        _ => CTy::Unknown,
+    }
+}
+
 /// The type a literal's kind or suffix gives it: unknown for an integer
 /// or float written without a suffix.
 fn lit_ty(kind: LitKind, text: &str) -> CTy {

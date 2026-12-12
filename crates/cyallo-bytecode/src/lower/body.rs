@@ -375,6 +375,15 @@ impl BodyLowerer<'_, '_> {
         self.types.layout(&ty).ok()
     }
 
+    /// The layout of a constant nothing around it types.
+    fn default_scalars(&self, operand: &Operand) -> Option<Scalars> {
+        let ty = typing::default_ty(self.types, operand);
+        if has_unknown(&ty) {
+            return None;
+        }
+        self.types.layout(&ty).ok()
+    }
+
     // ---- Values ----
 
     fn rvalue(&mut self, dest: &Regs, ty: &CTy, rvalue: &Rvalue) -> Result<(), Unlowered> {
@@ -477,17 +486,15 @@ impl BodyLowerer<'_, '_> {
         left: &Operand,
         right: &Operand,
     ) -> Result<(), Unlowered> {
-        // The operands' type: from whichever has one, else the result's.
+        // The operands' type: from whichever has one; else, for one whose
+        // result is of that type, the result's; else their default.
         let like = self
             .operand_scalars(left)
             .or_else(|| self.operand_scalars(right))
-            .unwrap_or_else(|| {
-                if is_comparison(op) {
-                    self.types.layouts.list(&[Scalar::I64])
-                } else {
-                    dest.scalars.clone()
-                }
-            });
+            .or_else(|| (!is_comparison(op)).then(|| dest.scalars.clone()))
+            .or_else(|| self.default_scalars(left))
+            .or_else(|| self.default_scalars(right))
+            .ok_or(Unlowered::Rvalue(Built::UntypedOperand))?;
         let [scalar] = like[..] else {
             return Err(Unlowered::Rvalue(Built::CompoundOperator));
         };
@@ -539,7 +546,8 @@ impl BodyLowerer<'_, '_> {
         let to = dest.scalar().ok_or(Unlowered::Cast)?;
         let from_scalars = self
             .operand_scalars(operand)
-            .unwrap_or_else(|| dest.scalars.clone());
+            .or_else(|| self.default_scalars(operand))
+            .ok_or(Unlowered::Rvalue(Built::UntypedOperand))?;
         let a = self.operand(operand, &from_scalars)?;
         let from = a.scalar().ok_or(Unlowered::Cast)?;
         emit_convert(&mut self.asm, dest.first, a.first, from, to).ok_or(Unlowered::Cast)
@@ -663,7 +671,8 @@ impl BodyLowerer<'_, '_> {
     ) -> Result<(), Unlowered> {
         let like = self
             .operand_scalars(discr)
-            .unwrap_or_else(|| self.types.layouts.list(&[Scalar::I64]));
+            .or_else(|| self.default_scalars(discr))
+            .ok_or(Unlowered::Rvalue(Built::UntypedOperand))?;
         let value = self.operand(discr, &like)?;
         let scalar = value
             .scalar()

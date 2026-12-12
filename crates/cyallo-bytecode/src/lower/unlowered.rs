@@ -25,6 +25,8 @@ pub enum Built {
     CompoundMatch,
     /// An operator on a compound value.
     CompoundOperator,
+    /// An operand whose type lowering couldn't work out, so has no width.
+    UntypedOperand,
     /// A `const` argument here.
     ConstArgHere,
     /// A `const` argument of this kind.
@@ -78,6 +80,7 @@ impl fmt::Display for Built {
             Self::CompoundLiteral => "a literal of a compound type",
             Self::CompoundMatch => "a `match` on a compound value",
             Self::CompoundOperator => "an operator on a compound value",
+            Self::UntypedOperand => "a value whose type isn't known here",
             Self::ConstArgHere => "a `const` argument here",
             Self::ConstArgKind => "a `const` argument of this kind",
             Self::ConstParamOfType => "a `const` parameter of this type",

@@ -1078,3 +1078,32 @@ fn blanket_impls_are_told_apart_by_their_bounds_arguments() {
         assert_eq!(returned(&source), value("12"), "{first} first");
     }
 }
+
+#[test]
+fn integers_nothing_types_are_compared_whole_while_checking() {
+    // Both sides untyped, within a word, past one and past two.
+    for big in [
+        "7",
+        "9223372036854775808",
+        "18446744073709551616",
+        "340282366920938463463374607431768211456",
+    ] {
+        for (test, holds) in [
+            ("A > 6", true),
+            ("A < 6", false),
+            ("A == A", true),
+            ("A != A", false),
+            ("6 >= A", false),
+        ] {
+            let source = format!(
+                "const A = {big};
+                 fn T() -> type {{ if {test} {{ i64 }} else {{ bool }} }}
+                 const C: T() = {};
+                 proc main() -> i64 {{ let c = C; {} }}",
+                if holds { "1" } else { "true" },
+                if holds { "c" } else { "if c { 1 } else { 0 }" },
+            );
+            assert_eq!(returned(&source), value("1"), "{big}: {test}");
+        }
+    }
+}
