@@ -196,13 +196,12 @@ impl<'a> Types<'a> {
                 // type that fills it decides.
                 let sized = match self.analysis.types.kind(*inner) {
                     TyKind::Param { .. } => !is_run(&target),
-                    _ => self
-                        .analysis
-                        .types
-                        .sized
-                        .get(inner)
-                        .copied()
-                        .unwrap_or(false),
+                    _ => match self.analysis.types.sized.get(inner) {
+                        Some(&sized) => sized,
+                        // No answer, so no layout: not a thin pointer by
+                        // guess, nor a fat one.
+                        None => return CTy::Unknown,
+                    },
                 };
                 CTy::Ref {
                     mutable: *mutable,

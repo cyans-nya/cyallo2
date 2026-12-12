@@ -68,7 +68,13 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
         CTy::Array { elem, .. } => inner(elem),
         CTy::Tuple(items) => items.iter().any(inner),
         CTy::Prim(_) | CTy::Ref { .. } | CTy::Pointer { .. } => false,
-        _ => match types.expand(ty) {
+        // Unsized, so never held by value.
+        CTy::Slice(_) | CTy::Dyn(_) => false,
+        // A `fn` item holds nothing, and closures aren't lowered yet.
+        CTy::Routine { .. } => false,
+        // Reported where the type is laid out.
+        CTy::Unknown => false,
+        CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => match types.expand(ty) {
             Some(CTy::Shape(_, fields)) => fields.iter().any(|(_, t)| inner(t)),
             Some(CTy::Enum(variants)) => {
                 variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
