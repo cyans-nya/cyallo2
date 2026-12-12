@@ -18,9 +18,8 @@
 //! An associated `const` of a trait, as `Self::Item` in a signature, is the
 //! value the matching `impl` gives it.
 //!
-//! Not yet: whether a trait is in scope where its method is called (every
-//! `impl` is considered), and choosing between two traits that give one
-//! name (the first found is used).
+//! A method is looked for in inherent `impl`s, then in the traits in scope
+//! (Q35.5); a name two traits give is an error.
 
 mod implements;
 mod instantiate;

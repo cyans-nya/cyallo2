@@ -144,55 +144,46 @@ impl Checker<'_, '_, '_> {
     }
 
     /// A member of a generic parameter's bound, or of a `dyn` type's
-    /// traits, with `Self` the type at hand.
+    /// traits, with `Self` the type at hand. A bound's supertraits count,
+    /// and two traits declaring the name is ambiguous, as for a concrete
+    /// type (Q35.5): the traits are left in `ambiguous` to be reported.
     pub(super) fn lookup_in_bounds(
         &mut self,
         bounds: &[TyId],
         ty: TyId,
         name: Symbol,
     ) -> Option<Found> {
+        let mut found = None;
         for &bound in bounds {
-            for t in self.bound_traits(bound).iter().copied() {
-                let Some(trait_def) = self.trait_def_of(t) else {
-                    continue;
-                };
-                if let Some(found) = self.member_in_trait(trait_def, t, ty, name) {
-                    return Some(found);
+            for &written in self.bound_traits(bound).iter() {
+                let supers = self.supertraits(written);
+                for at in std::iter::once(written).chain(supers.iter().copied()) {
+                    let Some(trait_def) = self.trait_def_of(at) else {
+                        continue;
+                    };
+                    if self.ambiguous.contains(&trait_def) {
+                        continue;
+                    }
+                    let Some(def) = self.trait_member(trait_def, name) else {
+                        continue;
+                    };
+                    self.ambiguous.push(trait_def);
+                    if found.is_none() {
+                        let mut inst = Inst {
+                            self_ty: Some(ty),
+                            trait_def: Some(trait_def),
+                            ..Inst::default()
+                        };
+                        self.bind_trait_args(at, trait_def, &mut inst);
+                        found = Some(Found { def, inst });
+                    }
                 }
             }
         }
-        None
-    }
-
-    /// The member `name` of the trait `trait_def`, written as `trait_ty`,
-    /// or of a supertrait of it at any depth.
-    pub(super) fn member_in_trait(
-        &mut self,
-        trait_def: DefId,
-        trait_ty: TyId,
-        ty: TyId,
-        name: Symbol,
-    ) -> Option<Found> {
-        let mut at = (trait_def, trait_ty);
-        let supers = self.supertraits(trait_ty);
-        let mut rest = supers.iter().copied();
-        loop {
-            if let Some(def) = self.trait_member(at.0, name) {
-                let mut inst = Inst {
-                    self_ty: Some(ty),
-                    trait_def: Some(at.0),
-                    ..Inst::default()
-                };
-                self.bind_trait_args(at.1, at.0, &mut inst);
-                return Some(Found { def, inst });
-            }
-            at = loop {
-                let t = rest.next()?;
-                if let Some(d) = self.trait_def_of(t) {
-                    break (d, t);
-                }
-            };
+        if self.ambiguous.len() < 2 {
+            self.ambiguous.clear();
         }
+        found
     }
 
     /// The routine member `name` of the trait `def`.

@@ -1006,3 +1006,43 @@ fn an_impl_parameter_only_the_trait_names_is_found_and_checked() {
         ["`7u8.into2()`: `bool` doesn't implement `Make(u8)`, which `U` requires here"]
     );
 }
+
+#[test]
+fn a_name_two_bounds_give_is_ambiguous_however_it_is_reached() {
+    // The same rule as for a concrete type (Q35.5): a method call, the
+    // path form, a `dyn` value, a trait's own default method, and a trait
+    // whose supertrait declares the name too.
+    let traits = "const A = trait { fn m(&self) -> i64; };\n\
+                  const B = trait { fn m(&self) -> i64; };\n\
+                  const Sub = trait: A { fn m(&self) -> i64; };\n";
+    for user in [
+        "fn f[T: A + B](t: T) -> i64 { t.m() }",
+        "fn f[T: A + B](t: &T) -> i64 { T::m(t) }",
+        "fn f(t: &dyn A + B) -> i64 { t.m() }",
+        "fn f[T: Sub](t: T) -> i64 { t.m() }",
+        "const C = trait: A + B { fn n(&self) -> i64 { self.m() } };",
+    ] {
+        let (program, analysis) = check(&format!("{traits}{user}\nproc main() {{}}"));
+        let errors = errors(&program, &analysis);
+        assert!(
+            errors.len() == 1 && errors[0].contains("`m` is given by more than one trait"),
+            "{user}: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn one_trait_reached_twice_is_not_ambiguous() {
+    let traits = "const A = trait { fn m(&self) -> i64; };\n\
+                  const B = trait: A { fn b(&self) -> i64; };\n\
+                  const C = trait: A { fn c(&self) -> i64; };\n";
+    for user in [
+        "fn f[T: A + A](t: T) -> i64 { t.m() }",
+        "fn f[T: A + B](t: T) -> i64 { t.m() }",
+        "fn f[T: B + C](t: T) -> i64 { t.m() + t.b() + t.c() }",
+        "const D = trait: B + C { fn n(&self) -> i64 { self.m() } };",
+    ] {
+        let (program, analysis) = check(&format!("{traits}{user}\nproc main() {{}}"));
+        assert_eq!(errors(&program, &analysis), Vec::<String>::new(), "{user}");
+    }
+}
