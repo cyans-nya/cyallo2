@@ -85,7 +85,6 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 },
             },
             ExprKind::Underscore => self.fresh(VarKind::Any),
-            ExprKind::Paren(inner) => self.expr(inner, expected),
             ExprKind::Tuple(items) => {
                 let items = self.list(items);
                 let hints = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {

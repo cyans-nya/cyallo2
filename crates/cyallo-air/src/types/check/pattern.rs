@@ -144,7 +144,6 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.pattern(p, ty);
                 }
             }
-            PatKind::Paren(inner) => self.pattern(inner, ty),
             PatKind::Or(alts) => {
                 for alt in self
                     .b

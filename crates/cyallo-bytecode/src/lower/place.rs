@@ -94,11 +94,11 @@ fn load_op(scalar: Scalar) -> Op {
 
 /// The instruction that writes a scalar to memory.
 fn store_op(scalar: Scalar) -> Op {
-    match scalar.bytes() {
-        1 => Op::MemStoreI8,
-        2 => Op::MemStoreI16,
-        4 => Op::MemStoreI32,
-        _ => Op::MemStoreI64,
+    match scalar {
+        Scalar::I8 | Scalar::U8 | Scalar::Bool => Op::MemStoreI8,
+        Scalar::I16 | Scalar::U16 => Op::MemStoreI16,
+        Scalar::I32 | Scalar::U32 | Scalar::Char | Scalar::F32 => Op::MemStoreI32,
+        Scalar::I64 | Scalar::U64 | Scalar::F64 | Scalar::Word | Scalar::Int => Op::MemStoreI64,
     }
 }
 

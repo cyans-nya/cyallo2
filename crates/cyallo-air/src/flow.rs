@@ -195,8 +195,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                     w.ty(constraint.ty);
                 }
             }
-            TypeKind::Paren(inner)
-            | TypeKind::Slice(inner)
+            TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
             | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }
@@ -268,7 +267,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             | ExprKind::Path(_)
             | ExprKind::Generated(_)
             | ExprKind::Underscore => {}
-            ExprKind::Paren(inner) | ExprKind::Delete(inner) => self.expr(inner),
+            ExprKind::Delete(inner) => self.expr(inner),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Alloc { value, .. } => self.expr(value),
             ExprKind::Tuple(list) | ExprKind::Array(list) => self.exprs(list),

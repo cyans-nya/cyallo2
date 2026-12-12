@@ -130,8 +130,7 @@ impl<E: Extend<AirError>> Walk<'_, E> {
                     self.ty(constraint.ty);
                 }
             }
-            TypeKind::Paren(inner)
-            | TypeKind::Slice(inner)
+            TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => self.ty(inner),

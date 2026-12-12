@@ -39,7 +39,6 @@ impl Checker<'_, '_, '_> {
     pub(super) fn gather_targets(&mut self, target: ExprId, destructures: bool) {
         let hir = &self.b.program.file(self.file).hir;
         match hir.expr(target).kind {
-            ExprKind::Paren(inner) => self.gather_targets(inner, destructures),
             ExprKind::Underscore if destructures => {}
             ExprKind::Tuple(items) if destructures => {
                 for &item in hir.list(items) {
@@ -148,7 +147,6 @@ impl Checker<'_, '_, '_> {
         match hir.expr(target).kind {
             // Already reported.
             ExprKind::Error => None,
-            ExprKind::Paren(inner) => self.unassignable(inner),
             ExprKind::Generated(_)
             | ExprKind::Unary {
                 op: UnaryOp::Deref, ..

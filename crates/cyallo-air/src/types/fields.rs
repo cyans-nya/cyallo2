@@ -68,8 +68,7 @@ fn in_field(program: &Program, file: FileId, ty: TypeId, out: &mut impl Extend<A
                 }
             }
         }
-        TypeKind::Paren(inner)
-        | TypeKind::Slice(inner)
+        TypeKind::Slice(inner)
         | TypeKind::Array { elem: inner, .. }
         | TypeKind::Pointer { inner, .. } => in_field(program, file, inner, out),
         TypeKind::Tuple(items) => {

@@ -444,11 +444,10 @@ impl<'a, 'm> Builder<'a, 'm> {
     }
 
     /// The name a pattern binds, if it is just `x` or `mut x`.
-    /// True if `pat` is `mut name`, through parentheses.
+    /// True if `pat` is `mut name`.
     fn is_mut(&self, pat: PatId) -> bool {
         match self.cx.hir.pat(pat).kind {
             PatKind::Binding { mode, .. } => mode == BindingMode::ValueMut,
-            PatKind::Paren(inner) => self.is_mut(inner),
             _ => false,
         }
     }
@@ -469,7 +468,6 @@ impl<'a, 'm> Builder<'a, 'm> {
                 name: BindingName::Ident(ident),
                 sub: None,
             } => Some(ident.name),
-            PatKind::Paren(inner) => self.simple_binding(inner),
             _ => None,
         }
     }
@@ -602,7 +600,7 @@ impl<'a, 'm> Builder<'a, 'm> {
                 },
                 mode == BindingMode::ValueMut,
             ),
-            _ => (LocalName::Generated(0), false),
+            _ => unreachable!("only a binding pattern declares a local"),
         };
         let ty = self.cx.local_ty(pat);
         let local = self.new_local(LocalKind::User, ty, Some(name), node.span);
@@ -746,7 +744,6 @@ impl<'a, 'm> Builder<'a, 'm> {
             ExprKind::Assign { op, place, value } => {
                 self.assign_expr(expr, (op, place, value), node.span);
             }
-            ExprKind::Paren(inner) => self.effect(inner),
             _ => {
                 let temp = self.discard(self.cx.ty(expr), node.span);
                 self.into(Place::local(temp), expr);
@@ -790,7 +787,6 @@ impl<'a, 'm> Builder<'a, 'm> {
     fn pattern_ty(&self, pat: PatId) -> TyId {
         match self.cx.hir.pat(pat).kind {
             PatKind::Binding { .. } => self.cx.local_ty(pat),
-            PatKind::Paren(inner) => self.pattern_ty(inner),
             _ => TyId::NONE,
         }
     }

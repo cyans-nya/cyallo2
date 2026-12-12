@@ -37,8 +37,6 @@ pub enum ExprKind {
     Generated(GenLocal),
     /// `_`, as on the left of a destructuring assignment.
     Underscore,
-    /// `(e)`, kept as the AST keeps it.
-    Paren(ExprId),
     /// `()`, `(a,)` or `(a, b)`.
     Tuple(List<ExprId>),
     /// `[a, b]`.

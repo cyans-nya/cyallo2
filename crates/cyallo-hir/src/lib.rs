@@ -20,7 +20,8 @@
 //!   <lang ControlFlow::Break>(<_2>) =>
 //!   return <lang FromResidual::from_residual>(<_2>), }`.
 //!
-//! Everything else is carried over one to one. `if let` and `let` chains
+//! Everything else is carried over one to one, except parentheses, which
+//! group and mean nothing more and are dropped. `if let` and `let` chains
 //! are not desugared: they stay an `if` whose condition has a `let`, as in
 //! rustc's HIR. Generated code names core
 //! items as [`LangItem`]s, never by path, and binds [`GenLocal`]s, which

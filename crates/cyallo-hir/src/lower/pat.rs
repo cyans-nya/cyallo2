@@ -35,7 +35,9 @@ impl Lowerer<'_> {
             },
             A::Path(path) => PatKind::Path(PathRef::Written(self.path(path))),
             A::Tuple(elems) => PatKind::Tuple(self.pats(elems)),
-            A::Paren(inner) => PatKind::Paren(self.pat(inner)),
+            // Parentheses group and mean nothing more, so no later stage
+            // sees them.
+            A::Paren(inner) => return self.pat(inner),
             A::TupleStruct { path, elems } => PatKind::TupleStruct {
                 path: PathRef::Written(self.path(path)),
                 elems: self.pats(elems),

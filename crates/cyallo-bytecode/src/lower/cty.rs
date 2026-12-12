@@ -470,7 +470,6 @@ impl<'a> Types<'a> {
                 Some(ty) => self.concrete_at(ty, subst, depth + 1),
                 None => CTy::Unknown,
             },
-            ExprKind::Paren(inner) => self.denoted_at(file, inner, subst, depth + 1),
             ExprKind::Tuple(items) => CTy::Tuple(
                 hir.list(items)
                     .iter()

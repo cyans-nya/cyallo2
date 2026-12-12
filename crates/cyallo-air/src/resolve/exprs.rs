@@ -29,7 +29,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                     self.out.exprs.insert((self.file, id), res);
                 }
             }
-            ExprKind::Paren(inner) | ExprKind::Delete(inner) => self.expr(inner),
+            ExprKind::Delete(inner) => self.expr(inner),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Alloc { value, .. } => self.expr(value),
             ExprKind::Tuple(list) | ExprKind::Array(list) => self.exprs(list),

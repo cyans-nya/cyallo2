@@ -1,5 +1,5 @@
 //! Everything that is not desugared is carried over one to one, so its HIR
-//! print is the same as its AST print.
+//! print is the same as its AST print, less the parentheses.
 
 use cyallo_hir::{lower_expr, lower_file, print};
 use cyallo_lexer::{Interner, lex};
@@ -37,12 +37,70 @@ pub fn both_prints(text: &str) -> [(String, String); 3] {
     [file, block, expr]
 }
 
+/// An AST print with each `(paren x)` as `x`, since the HIR keeps no
+/// parentheses. Brackets inside a text or character literal are left alone.
+pub fn without_parens(printed: &str) -> String {
+    const HEAD: &str = "(paren ";
+    let mut out = String::with_capacity(printed.len());
+    // For each open bracket, whether it was a `paren`, so its pair goes too.
+    let mut open = Vec::new();
+    let mut quote = None;
+    let mut chars = printed.char_indices();
+    while let Some((at, c)) = chars.next() {
+        if let Some(end) = quote {
+            out.push(c);
+            if c == '\\' {
+                out.extend(chars.next().map(|(_, escaped)| escaped));
+            } else if c == end {
+                quote = None;
+            }
+            continue;
+        }
+        match c {
+            '(' if printed[at..].starts_with(HEAD) => {
+                open.push(true);
+                chars.nth(HEAD.len() - 2);
+            }
+            '(' => {
+                open.push(false);
+                out.push(c);
+            }
+            ')' => {
+                if !open.pop().unwrap_or(false) {
+                    out.push(c);
+                }
+            }
+            _ => {
+                // A `'` also starts a lifetime, which has no closing one.
+                let rest = &printed[at + c.len_utf8()..];
+                let char_literal =
+                    c == '\'' && (rest.starts_with('\\') || rest.chars().nth(1) == Some('\''));
+                if c == '"' || char_literal {
+                    quote = Some(c);
+                }
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn only_parentheses_are_taken_out_of_a_print() {
+    assert_eq!(without_parens("(paren (paren x))"), "x");
+    assert_eq!(without_parens("(+ (paren (* a b)) 'a)"), "(+ (* a b) 'a)");
+    assert_eq!(
+        without_parens("(f \"(paren )\" ')' '\\'')"),
+        "(f \"(paren )\" ')' '\\'')"
+    );
+}
+
 /// Checks that every input prints the same before and after lowering.
 fn check_same(inputs: &[&str]) {
     let mut failures = String::new();
     for input in inputs {
         for (ast, hir) in both_prints(input) {
-            if ast != hir {
+            if without_parens(&ast) != hir {
                 failures.push_str(&format!("\ninput: {input}\nast:   {ast}\nhir:   {hir}\n"));
             }
         }

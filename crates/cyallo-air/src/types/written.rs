@@ -57,10 +57,6 @@ impl<'a> Builder<'a> {
                     .collect();
                 TyKind::Constrained { base, constraints }
             }
-            TypeKind::Paren(inner) => {
-                let inner = self.ty(file, inner);
-                return Some(self.table.kind(inner).clone());
-            }
             TypeKind::Tuple(items) => TyKind::Tuple(self.types(file, items)),
             TypeKind::Array { elem, len } => {
                 let len = Written::Expr(file, len);
@@ -457,7 +453,6 @@ impl<'a> Builder<'a> {
     pub(super) fn ranges_over_types(&mut self, file: FileId, ty: TypeId) -> bool {
         match self.hir(file).ty(ty).kind {
             TypeKind::Bounds(_) | TypeKind::Maybe(_) => true,
-            TypeKind::Paren(inner) => self.ranges_over_types(file, inner),
             TypeKind::Path { .. } => match self.resolution.types.get(&(file, ty)).copied() {
                 Some(Res::Primitive(name)) => self.primitives.get(&name) == Some(&Prim::Type),
                 Some(Res::Def(def)) => match self.hir(def.file).item(def.item).kind {

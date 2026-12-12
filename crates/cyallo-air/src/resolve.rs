@@ -753,8 +753,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                     self.ty(constraint.ty);
                 }
             }
-            TypeKind::Paren(inner)
-            | TypeKind::Slice(inner)
+            TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
             | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }

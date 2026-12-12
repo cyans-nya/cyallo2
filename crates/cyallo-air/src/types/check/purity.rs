@@ -90,7 +90,6 @@ impl Checker<'_, '_, '_> {
         let mut at = expr;
         for _ in 0..crate::types::MAX_NESTING {
             match hir.expr(at).kind {
-                ExprKind::Paren(inner) => at = inner,
                 ExprKind::Field { base, .. }
                 | ExprKind::TupleIndex { base, .. }
                 | ExprKind::Index { base, .. } => at = base,
@@ -123,7 +122,6 @@ impl Checker<'_, '_, '_> {
         let mut at = expr;
         for _ in 0..crate::types::MAX_NESTING {
             match hir.expr(at).kind {
-                ExprKind::Paren(inner) => at = inner,
                 ExprKind::Field { base, .. }
                 | ExprKind::TupleIndex { base, .. }
                 | ExprKind::Index { base, .. } => at = base,
@@ -268,7 +266,6 @@ impl Checker<'_, '_, '_> {
         // The pieces are in at most one of these.
         let (inner, items, inits): (Option<ExprId>, &[ExprId], &[FieldInit]) =
             match hir.expr(arg).kind {
-                ExprKind::Paren(inner) => (Some(inner), &[], &[]),
                 ExprKind::Tuple(items) | ExprKind::Array(items) => (None, hir.list(items), &[]),
                 ExprKind::TypedLiteral { fields, rest, .. }
                 | ExprKind::AnonLiteral { fields, rest } => {
@@ -342,10 +339,6 @@ impl Checker<'_, '_, '_> {
         let mut at = place;
         for _ in 0..crate::types::MAX_NESTING {
             let base = match hir.expr(at).kind {
-                ExprKind::Paren(inner) => {
-                    at = inner;
-                    continue;
-                }
                 ExprKind::Field { base, .. }
                 | ExprKind::TupleIndex { base, .. }
                 | ExprKind::Index { base, .. } => base,

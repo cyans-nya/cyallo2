@@ -20,7 +20,9 @@ impl Lowerer<'_> {
             A::Lit(kind) => ExprKind::Lit(kind),
             A::Path(path) => ExprKind::Path(PathRef::Written(self.path(path))),
             A::Underscore => ExprKind::Underscore,
-            A::Paren(inner) => ExprKind::Paren(self.expr(inner)),
+            // Parentheses group and mean nothing more, so no later stage
+            // sees them.
+            A::Paren(inner) => return self.expr(inner),
             A::Tuple(elems) => ExprKind::Tuple(self.exprs(elems)),
             A::Array(elems) => ExprKind::Array(self.exprs(elems)),
             A::Repeat { value, count } => ExprKind::Repeat {

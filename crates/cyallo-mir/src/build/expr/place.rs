@@ -42,7 +42,6 @@ impl<'a> Builder<'a, '_> {
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
-            ExprKind::Paren(inner) => self.place_of(inner, written),
             ExprKind::Path(path) => match self.path_value(expr, path) {
                 PathValue::Place(place) => Access::Place(place),
                 other => {

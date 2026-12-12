@@ -128,7 +128,6 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                     self.pattern(pat, names);
                 }
             }
-            PatKind::Paren(inner) => self.pattern(inner, names),
             PatKind::TupleStruct { path, elems } => {
                 if let Some(res) = self.path_ref(path) {
                     self.out.pats.insert((self.file, id), res);

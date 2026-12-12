@@ -25,7 +25,9 @@ impl Lowerer<'_> {
                 args: args.map(|args| self.const_args(args)),
                 constraints: self.assoc_constraints(constraints),
             },
-            A::Paren(inner) => TypeKind::Paren(self.ty(inner)),
+            // Parentheses group and mean nothing more, so no later stage
+            // sees them.
+            A::Paren(inner) => return self.ty(inner),
             A::Tuple(elems) => TypeKind::Tuple(self.types(elems)),
             A::Array { elem, len } => TypeKind::Array {
                 elem: self.ty(elem),

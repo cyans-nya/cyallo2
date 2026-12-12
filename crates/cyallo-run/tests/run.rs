@@ -845,3 +845,41 @@ fn an_argument_the_body_doesnt_use_is_no_part_of_the_type() {
                   }";
     assert_eq!(returned(source), value("42"));
 }
+
+#[test]
+fn parentheses_around_a_pattern_change_nothing() {
+    // Every place that takes a pattern: a `let` (plain, mutable, typed,
+    // nested, with `@`), a tuple element, a `match` arm, around a range.
+    let source = "
+        proc main() -> i64 {
+            let (a) = 1i64;
+            let ((mut b)) = 2i64;
+            b = b + 1;
+            let ((c)): i64 = 4;
+            let ((d), (mut e)) = (5i64, 6i64);
+            e = e + 1;
+            let (f @ (_)) = 8i64;
+            let g = match 9i64 { ((h)) => h };
+            let i = match 3i64 { (1..=5) => 100, (_) => 200 };
+            let (_) = 0i64;
+            let (..) = (0i64, 1i64);
+            let h = match (10i64, 20i64, 30i64) { (x, .., y) => x + y };
+            a + b + c + d + e + f + g + i + h
+        }";
+    assert_eq!(returned(source), value("177"));
+}
+
+#[test]
+fn parentheses_around_a_negated_literal_change_nothing() {
+    // The most negative value of each width is one literal, however the
+    // `-`, the number and the parentheses are grouped.
+    let source = "
+        proc main() -> i64 {
+            let a: i8 = -(128);
+            let b: i8 = (-(128));
+            let c: i16 = -((32768));
+            let d = -((9223372036854775808));
+            a as i64 + b as i64 + c as i64 + d / d
+        }";
+    assert_eq!(returned(source), value("-33023"));
+}

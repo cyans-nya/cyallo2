@@ -276,7 +276,7 @@ fn pipes() {
             ("x |> f", "(block (let <_1> = x) (call f <_1>))"),
             (
                 "a |> ($ |> $ * 2)",
-                "(block (let <_1> = a) (paren (block (let <_2> = <_1>) (* <_2> 2))))",
+                "(block (let <_1> = a) (block (let <_2> = <_1>) (* <_2> 2)))",
             ),
         ],
     );

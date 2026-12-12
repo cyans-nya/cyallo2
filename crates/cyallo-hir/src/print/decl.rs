@@ -290,7 +290,6 @@ impl Printer<'_> {
                 self.close();
             }
             TypeKind::Path { path, args, .. } => self.path_type(path, args),
-            TypeKind::Paren(inner) => self.node_type("paren", &[inner]),
             TypeKind::Tuple(elems) => self.node_type("tuple", hir.list(elems)),
             TypeKind::Array { elem, len } => {
                 self.node_type_open("array", &[elem]);
@@ -503,7 +502,6 @@ impl Printer<'_> {
                 self.mark(mark);
             }
             PatKind::Tuple(elems) => self.node_pat("tuple", mark, hir.list(elems)),
-            PatKind::Paren(inner) => self.node_pat("paren", mark, &[inner]),
             PatKind::TupleStruct { path, elems } => {
                 self.open("variant", mark);
                 self.sep();

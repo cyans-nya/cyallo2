@@ -233,7 +233,8 @@ impl Parser<'_> {
         }
         let mut had_rest = false;
         let first = self.element_pat(&mut had_rest);
-        if self.eat(TokenKind::RParen) {
+        // `(..)` is a tuple with a rest, not a `..` in parentheses.
+        if !had_rest && self.eat(TokenKind::RParen) {
             return PatKind::Paren(first);
         }
         let elems = self.ast.list_mark();

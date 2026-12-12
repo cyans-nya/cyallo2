@@ -32,8 +32,6 @@ pub enum TypeKind {
         /// `[Item = T, ..]`: constraints on associated `const` items (S34).
         constraints: List<AssocConstraint>,
     },
-    /// `(T)`.
-    Paren(TypeId),
     /// `()`, `(T,)` or `(A, B)`.
     Tuple(List<TypeId>),
     /// `[T; N]`.

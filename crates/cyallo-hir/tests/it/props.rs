@@ -15,6 +15,8 @@ use proptest::collection::vec;
 use proptest::prelude::{ProptestConfig, Strategy, any, proptest};
 use proptest::sample::select;
 
+use crate::one_to_one::without_parens;
+
 use crate::common::buffer;
 use crate::one_to_one::both_prints;
 
@@ -238,7 +240,7 @@ fn may_desugar(printed: &str) -> bool {
 fn check_one_to_one(text: &str) {
     for (ast, hir) in both_prints(text) {
         if !may_desugar(&ast) {
-            assert_eq!(ast, hir);
+            assert_eq!(without_parens(&ast), hir);
         }
     }
 }

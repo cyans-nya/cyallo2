@@ -122,7 +122,6 @@ impl<'a> Checker<'a> {
                     None => Pat::Wild,
                 }
             }
-            PatKind::Paren(inner) => self.lower(inner, ty),
             PatKind::Or(alts) => Pat::Or(
                 self.cx
                     .hir

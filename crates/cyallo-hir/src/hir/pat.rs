@@ -61,8 +61,6 @@ pub enum PatKind {
     Path(PathRef),
     /// `()`, `(p,)` or `(p, q)`.
     Tuple(List<PatId>),
-    /// `(p)`.
-    Paren(PatId),
     /// `Variant(p, q)`, or a generated `<lang Some>(<_n>)`.
     TupleStruct {
         /// The variant or type.

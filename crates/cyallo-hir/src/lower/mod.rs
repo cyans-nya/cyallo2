@@ -2,7 +2,7 @@
 //!
 //! One [`Lowerer`] walks one file's AST top-down and builds a fresh [`Hir`].
 //! Most nodes are copied one to one (`expr.rs`, `pat.rs`, `ty.rs`,
-//! `item.rs`); the desugarings are in `desugar.rs`.
+//! `item.rs`), dropping parentheses; the desugarings are in `desugar.rs`.
 //!
 //! Recursion follows the AST's nesting, which the parser bounds, and each
 //! desugaring adds only a fixed number of levels.

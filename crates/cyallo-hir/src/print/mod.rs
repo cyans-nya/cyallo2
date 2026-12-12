@@ -243,7 +243,6 @@ impl<'a> Printer<'a> {
                 self.out.push('_');
                 self.mark(mark);
             }
-            ExprKind::Paren(inner) => self.node_expr("paren", mark, &[inner]),
             ExprKind::Tuple(elems) => self.node_expr("tuple", mark, hir.list(elems)),
             ExprKind::Array(elems) => self.node_expr("array", mark, hir.list(elems)),
             ExprKind::Repeat { value, count } => self.node_expr("repeat", mark, &[value, count]),

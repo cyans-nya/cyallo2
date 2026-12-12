@@ -1,7 +1,8 @@
 //! The HIR tree: nodes in arenas, linked by typed indices, as in the AST.
 //!
-//! The shape follows the AST one to one, except for the desugared
-//! constructs: HIR has no `for`, `while`, range or `?` expression. Their
+//! The shape follows the AST one to one, except that parentheses are
+//! dropped, so no later stage has to look through them, and except for the
+//! desugared constructs: HIR has no `for`, `while`, range or `?` expression. Their
 //! replacements are built from ordinary nodes plus three things user code
 //! cannot write: a [`PathRef::Lang`] naming a [`LangItem`], a
 //! [`FieldName::Lang`] naming a [`LangField`](crate::lang::LangField), and a [`GenLocal`], the

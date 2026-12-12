@@ -167,7 +167,6 @@ impl<'a> Builder<'a, '_> {
     /// The local `body` names, if naming one is all it does.
     fn given_back(&mut self, body: ExprId) -> Option<LocalId> {
         match self.cx.hir.expr(body).kind {
-            ExprKind::Paren(inner) => self.given_back(inner),
             ExprKind::Path(_) | ExprKind::Generated(_) => match self.as_place(body) {
                 Access::Place(place) if place.projection.is_empty() => Some(place.local),
                 _ => None,
@@ -233,7 +232,6 @@ impl<'a> Builder<'a, '_> {
                     self.declare_bindings(sub);
                 }
             }
-            PatKind::Paren(inner) => self.declare_bindings(inner),
             PatKind::Range { .. } => {}
             PatKind::Tuple(items)
             | PatKind::Or(items)
@@ -553,7 +551,6 @@ impl<'a> Builder<'a, '_> {
         let span = node.span;
         match node.kind {
             PatKind::Error | PatKind::Wild | PatKind::Rest => {}
-            PatKind::Paren(inner) => self.expand(inner, place, ty, out),
             PatKind::Binding { mode, sub, .. } => {
                 if self.is_path_binding(pat) {
                     self.path_test(pat, None, place, ty, span, out);

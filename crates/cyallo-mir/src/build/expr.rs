@@ -81,7 +81,6 @@ impl<'a> Builder<'a, '_> {
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
-            ExprKind::Paren(inner) => self.into(dest, inner),
             ExprKind::Block {
                 label, stmts, tail, ..
             } => self.block_into(dest, expr, label, stmts, tail),
@@ -391,7 +390,6 @@ impl<'a> Builder<'a, '_> {
         }
         let node = *self.cx.hir.expr(expr);
         match node.kind {
-            ExprKind::Paren(inner) => self.as_operand(inner),
             ExprKind::Lit(kind) => Operand::Constant(self.lit_constant(expr, kind)),
             ExprKind::Tuple(items) if items.is_empty() => Operand::Constant(Constant::Unit),
             ExprKind::Path(path) => match self.path_value(expr, path) {
@@ -645,22 +643,20 @@ impl<'a> Builder<'a, '_> {
 
     /// True if `=` takes the value apart to write `target`'s parts.
     fn destructures(&self, target: ExprId) -> bool {
-        match self.cx.hir.expr(target).kind {
-            ExprKind::Paren(inner) => self.destructures(inner),
+        matches!(
+            self.cx.hir.expr(target).kind,
             ExprKind::Underscore
-            | ExprKind::Tuple(_)
-            | ExprKind::Array(_)
-            | ExprKind::AnonLiteral { .. }
-            | ExprKind::TypedLiteral { .. } => true,
-            _ => false,
-        }
+                | ExprKind::Tuple(_)
+                | ExprKind::Array(_)
+                | ExprKind::AnonLiteral { .. }
+                | ExprKind::TypedLiteral { .. }
+        )
     }
 
     /// Writes the parts of the value at `from` into the places the
     /// destructuring `target` names.
     fn destructure(&mut self, target: ExprId, from: Place, span: Span) {
         match self.cx.hir.expr(target).kind {
-            ExprKind::Paren(inner) => self.destructure(inner, from, span),
             ExprKind::Underscore => {}
             ExprKind::Tuple(items) => {
                 for (i, &item) in self.list(items).iter().enumerate() {
@@ -757,18 +753,18 @@ impl<'a> Builder<'a, '_> {
 
     /// True if `expr` is written as a place is.
     fn names_place(&self, expr: ExprId) -> bool {
-        match self.cx.hir.expr(expr).kind {
-            ExprKind::Paren(inner) => self.names_place(inner),
+        matches!(
+            self.cx.hir.expr(expr).kind,
             ExprKind::Path(_)
-            | ExprKind::Generated(_)
-            | ExprKind::Field { .. }
-            | ExprKind::TupleIndex { .. }
-            | ExprKind::Index { .. }
-            | ExprKind::Unary {
-                op: UnaryOp::Deref, ..
-            } => true,
-            _ => false,
-        }
+                | ExprKind::Generated(_)
+                | ExprKind::Field { .. }
+                | ExprKind::TupleIndex { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    ..
+                }
+        )
     }
 
     /// Sets `place`, of type `ty`, to `value`, dropping what was there.
@@ -847,7 +843,6 @@ impl<'a> Builder<'a, '_> {
     pub(crate) fn cond(&mut self, expr: ExprId, yes: crate::mir::BlockId, no: crate::mir::BlockId) {
         let node = *self.cx.hir.expr(expr);
         match node.kind {
-            ExprKind::Paren(inner) => self.cond(inner, yes, no),
             // `!x` on a `bool` is `x` with the branches swapped; a user's
             // `Not` is still a call.
             ExprKind::Unary {

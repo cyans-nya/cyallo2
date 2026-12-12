@@ -212,7 +212,6 @@ impl Checker<'_, '_, '_> {
         let hir = &self.b.program.file(self.file).hir;
         match hir.pat(pat).kind {
             PatKind::Wild => true,
-            PatKind::Paren(inner) => self.catches_all(inner),
             PatKind::Binding { sub, .. } => {
                 !self.b.resolution.pats.contains_key(&(self.file, pat))
                     && sub.is_none_or(|s| self.catches_all(s))
