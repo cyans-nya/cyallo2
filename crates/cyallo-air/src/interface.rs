@@ -132,6 +132,7 @@ impl<E: Extend<AirError>> Walk<'_, E> {
             }
             TypeKind::Slice(inner)
             | TypeKind::Dyn(inner)
+            | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => self.ty(inner),
             TypeKind::Tuple(list) | TypeKind::Bounds(list) => {
@@ -168,7 +169,8 @@ impl<E: Extend<AirError>> Walk<'_, E> {
                     self.ty(ret);
                 }
             }
-            _ => {}
+            // The inside of a `world` isn't resolved, so it names nothing.
+            TypeKind::World(_) | TypeKind::Error => {}
         }
     }
 
