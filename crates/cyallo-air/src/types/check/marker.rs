@@ -367,27 +367,29 @@ impl Checker<'_, '_, '_> {
 }
 
 impl Builder<'_> {
-    /// Notes, for every reference type in the table, whether what it
-    /// points to is `Sized`, for lowering to lay references out (Q41.2).
-    pub(in crate::types) fn record_sized(&mut self, cx: &Context<'_>) {
+    /// Records what later stages ask of every type: whether each is
+    /// `Copy`, and for a reference whether its target is `Sized`. Each
+    /// body has answered for the types it uses, which code run while
+    /// checking needs; this answers for the rest, as a field's type no
+    /// expression has. A parameter takes its bounds from its declaration,
+    /// so no body is needed.
+    pub(in crate::types) fn record_markers(&mut self, cx: &Context<'_>) {
         let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
             return;
         };
-        let inners: Vec<(TyId, TyId)> = self
+        let types: Vec<TyId> = self
             .table
             .ids()
-            .filter_map(|ty| match self.table.kind(ty) {
-                TyKind::Ref { inner, .. } if !self.table.has_var(*inner) => Some((ty, *inner)),
-                _ => None,
-            })
+            .filter(|&ty| !self.table.has_var(ty))
             .collect();
         let mut checker = Checker::new(self, cx, entry, None);
-        let found: Vec<(TyId, bool)> = inners
-            .into_iter()
-            .map(|(_, inner)| (inner, checker.has_marker(inner, Marker::Sized)))
-            .collect();
-        drop(checker);
-        self.table.sized.extend(found);
+        for ty in types {
+            checker.record_copy(ty);
+            if let TyKind::Ref { inner, .. } = *checker.b.table.kind(ty) {
+                let sized = checker.has_marker(inner, Marker::Sized);
+                checker.b.table.sized.insert(inner, sized);
+            }
+        }
     }
 
     /// Checks each type given to a type-building `fn` against the

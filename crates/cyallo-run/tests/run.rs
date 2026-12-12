@@ -447,6 +447,44 @@ fn a_list_through_rc_drops_every_node() {
 }
 
 #[test]
+fn what_a_partial_move_leaves_in_a_generic_value_is_dropped() {
+    // Each leftover's type, as `Wrap(T)`, is written only in a declaration:
+    // no expression in `take` has it.
+    let prelude = r#"
+        const Noisy = record { id: i64 };
+        impl core::ops::Drop for Noisy {
+            proc drop(&mut self) { debug::print(&self.id); }
+        }
+        fn Wrap(const T: type) -> type { record { g: T } }
+        fn Choice(const T: type) -> type { enum { Held: (Noisy, Wrap(T)), None } }"#;
+    for (ty, value) in [
+        ("Wrap(T)", "Wrap { g: Noisy { id: 2 } }"),
+        ("Wrap(Wrap(T))", "Wrap { g: Wrap { g: Noisy { id: 2 } } }"),
+        ("(Wrap(T), i64)", "(Wrap { g: Noisy { id: 2 } }, 0)"),
+        ("[1]Wrap(T)", "[Wrap { g: Noisy { id: 2 } }]"),
+        ("Option(Wrap(T))", "Some(Wrap { g: Noisy { id: 2 } })"),
+    ] {
+        let field = format!(
+            r#"{prelude}
+            fn Pair(const T: type) -> type {{ record {{ a: Noisy, b: {ty} }} }}
+            proc take[T](p: Pair(T)) {{ let a = p.a; debug::print("-"); }}
+            proc main() {{ take(Pair {{ a: Noisy {{ id: 1 }}, b: {value} }}); }}"#
+        );
+        let mut ids: Vec<char> = printed(&field).chars().collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ['-', '1', '2'], "{ty}");
+    }
+    let payload = format!(
+        r#"{prelude}
+        proc take[T](c: Choice(T)) {{ match c {{ Choice::Held((a, _)) => {{ debug::print("-"); }} _ => {{}} }} }}
+        proc main() {{ take(Choice::Held((Noisy {{ id: 1 }}, Wrap {{ g: Noisy {{ id: 2 }} }}))); }}"#
+    );
+    let mut ids: Vec<char> = printed(&payload).chars().collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ['-', '1', '2'], "{payload}");
+}
+
+#[test]
 fn each_element_of_an_array_is_dropped() {
     let source = r#"
         const Noisy = record { id: i64 };

@@ -58,8 +58,10 @@ pub struct TypeTable {
     /// The routine each method call (`x.m()`) and associated path
     /// (`Point::new`) in a checked body resolved to, for MIR.
     pub resolved: HashMap<(FileId, ExprId), Resolved>,
-    /// Whether each type a checked body's expressions and locals have is
-    /// `Copy`, for MIR. A type not known yet counts as `Copy`.
+    /// Whether each type in the table is `Copy`, for MIR. While checking,
+    /// only the types of the expressions and locals checked so far are
+    /// here, all that code run then reads; a type with an inference
+    /// variable in it never is.
     pub copy: HashMap<TyId, bool>,
     /// The type of `self` in each method that takes it.
     pub self_types: HashMap<DefId, TyId>,

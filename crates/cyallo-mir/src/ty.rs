@@ -217,26 +217,10 @@ impl<'a> Types<'a> {
     }
 
     /// True if reading a value of type `ty` copies it rather than moving
-    /// it. AIR answers for the types of expressions and locals; for others
-    /// the answer comes from the type's parts. A type not known yet counts
-    /// as `Copy`, so it never causes a report of its own.
+    /// it, as AIR answered for every type it made. A type not known yet
+    /// counts as `Copy`, so it never causes a report of its own.
     pub fn is_copy(&self, ty: TyId) -> bool {
-        if let Some(&copy) = self.table.copy.get(&ty) {
-            return copy;
-        }
-        match self.kind(ty) {
-            TyKind::Prim(p) => !p.is_text(),
-            TyKind::Tuple(items) => items.iter().all(|&t| self.is_copy(t)),
-            TyKind::Array { elem, .. } => self.is_copy(*elem),
-            TyKind::Slice(_) => false,
-            TyKind::Ref { mutable, .. } => !mutable,
-            TyKind::Pointer { kind, .. } => matches!(
-                kind,
-                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc
-            ),
-            TyKind::Routine { kind, .. } => *kind == cyallo_hir::hir::RoutineKind::Fn,
-            _ => true,
-        }
+        self.table.copy.get(&ty).copied().unwrap_or(true)
     }
 }
 
