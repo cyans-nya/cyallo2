@@ -71,6 +71,13 @@ pub(super) enum Wait {
     },
     /// `base::name`, an associated type.
     Projection { base: TyId, name: Symbol },
+    /// The operand `ty` of the built-in operator `op`; `rhs` is the right
+    /// side where `ty` is the left.
+    Operand {
+        op: BinaryOp,
+        ty: TyId,
+        rhs: Option<TyId>,
+    },
     /// `value as to`.
     Cast { expr: ExprId, from: TyId, to: TyId },
     /// `left op right` through the operator's trait.
@@ -204,6 +211,10 @@ impl Checker<'_, '_, '_> {
                     self.intern(TyKind::Projection { base, name })
                 }
             },
+            Wait::Operand { op, ty, rhs } => {
+                self.operand_of(o.span, op, ty, rhs);
+                return;
+            }
             Wait::Cast { expr, from, to } => {
                 self.cast(expr, from, to);
                 return;

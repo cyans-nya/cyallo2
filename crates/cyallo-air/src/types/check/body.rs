@@ -173,6 +173,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
         }
+        for (span, ty) in std::mem::take(&mut self.negated) {
+            let ty = self.resolve(ty);
+            if let TyKind::Prim(name) = self.kind(ty)
+                && !name.is_signed()
+                && !name.is_float()
+            {
+                self.b.errors.push(AirError::BadOperand {
+                    file: self.file,
+                    span,
+                    op: "-",
+                    ty,
+                });
+            }
+        }
         for (span, ty, value) in std::mem::take(&mut self.const_uses) {
             let ty = self.resolve(ty);
             if let TyKind::Prim(name) = self.kind(ty)

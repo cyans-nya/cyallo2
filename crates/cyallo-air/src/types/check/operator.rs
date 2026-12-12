@@ -91,24 +91,22 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             UnaryOp::Not => p == Prim::Bool || p.is_int(),
             _ => p.is_signed() || p.is_float(),
         };
-        match self.kind(t) {
-            TyKind::Prim(p) if applies(p) => ty,
-            TyKind::Prim(_) => self.bad_operand(expr, text, t),
-            // A literal's variable: an integer or float literal is negated
-            // or inverted as the type it becomes, checked once it is one.
-            TyKind::Var(id) => match self.var(id).map(|i| self.vars[i].kind) {
-                Some(VarKind::Int) => ty,
-                Some(VarKind::Float) if op == UnaryOp::Neg => ty,
-                _ => {
-                    let resolved = self.resolve(t);
-                    self.bad_operand(expr, text, resolved)
-                }
-            },
-            _ => {
-                self.want_operator(expr, trait_name, t, None);
-                self.unary_trait(expr, trait_name, text, t)
-            }
+        if !self.is_builtin(t) {
+            self.want_operator(expr, trait_name, t, None);
+            return self.unary_trait(expr, trait_name, text, t);
         }
+        if self.builtin_prim(t).is_some_and(applies) {
+            // A negated literal is checked as the value it is.
+            if op == UnaryOp::Neg
+                && matches!(self.kind(t), TyKind::Var(_))
+                && !self.negates_literal(expr)
+            {
+                self.negated.push((self.span(expr), t));
+            }
+            return ty;
+        }
+        let resolved = self.resolve(t);
+        self.bad_operand(expr, text, resolved)
     }
 
     /// `ty.*`: what a reference or pointer points to, or a `Deref` `impl`'s
@@ -204,11 +202,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     self.want_operator(term.operand, trait_name, peeled, Some(peeled));
                     self.prim(Prim::Bool)
                 }
-                BinaryOp::Shl | BinaryOp::Shr => {
+                op @ (BinaryOp::Shl | BinaryOp::Shr) => {
                     let right = self.expr(term.operand, None);
-                    self.integer_operand(span, op_text(term.op), left);
-                    self.integer_operand(self.span(term.operand), op_text(term.op), right);
-                    left
+                    self.want_operator(term.operand, operator_trait_name(op), left, Some(right));
+                    let right_span = self.span(term.operand);
+                    self.shift(span, op, left, (right_span, right))
                 }
                 op => {
                     let right = self.expr(term.operand, Some(left));
@@ -239,9 +237,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn arithmetic(&mut self, span: Span, op: BinaryOp, left: TyId, right: TyId) -> TyId {
         let l = self.shallow(left);
         let r = self.shallow(right);
-        let primitive =
-            |c: &mut Self, t: TyId| matches!(c.kind(t), TyKind::Prim(_) | TyKind::Var(_));
-        if !primitive(self, l) || !primitive(self, r) {
+        if !self.is_builtin(l) || !self.is_builtin(r) {
             return self.user_operator(span, op, l, r);
         }
         if !self.unify(l, r) {
@@ -254,38 +250,87 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             });
             return self.intern(TyKind::Error);
         }
-        let t = self.shallow(l);
-        let ok = match self.kind(t) {
-            TyKind::Prim(p) => match op {
-                BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
-                    p == Prim::Bool || p.is_int()
-                }
-                _ => p.is_int() || p.is_float(),
+        self.operand_of(span, op, l, Some(l));
+        self.shallow(l)
+    }
+
+    /// `left << right` or `>>`: on primitives each side is an integer of
+    /// its own type, and the result is the left's.
+    pub(super) fn shift(
+        &mut self,
+        span: Span,
+        op: BinaryOp,
+        left: TyId,
+        (right_span, right): (Span, TyId),
+    ) -> TyId {
+        let l = self.shallow(left);
+        if !self.is_builtin(l) {
+            return self.user_operator(span, op, l, right);
+        }
+        self.operand_of(span, op, l, Some(right));
+        self.operand_of(right_span, op, right, None);
+        left
+    }
+
+    /// True if `expr` is `-` before a literal.
+    fn negates_literal(&self, expr: ExprId) -> bool {
+        let hir = &self.b.program.file(self.file).hir;
+        matches!(hir.expr(expr).kind, ExprKind::Unary { operand, .. }
+            if matches!(hir.expr(operand).kind, ExprKind::Lit(_)))
+    }
+
+    /// True if an operator on `ty` is built in, or may be: a primitive, or
+    /// a variable not yet known to be anything else.
+    fn is_builtin(&mut self, ty: TyId) -> bool {
+        let t = self.shallow(ty);
+        matches!(self.kind(t), TyKind::Prim(_) | TyKind::Var(_))
+    }
+
+    /// The primitive `ty` is, a number literal's variable taken for its
+    /// default, which every operator treats as it does the rest of its kind.
+    fn builtin_prim(&mut self, ty: TyId) -> Option<Prim> {
+        match self.kind(ty) {
+            TyKind::Prim(p) => Some(p),
+            TyKind::Var(id) => match self.var(id).map(|i| self.vars[i].kind) {
+                Some(VarKind::Int) => Some(Prim::I64),
+                Some(VarKind::Float) => Some(Prim::F64),
+                _ => None,
             },
-            _ => true,
+            _ => None,
+        }
+    }
+
+    /// Judges `op` on its operand `ty`, once that is known. A primitive
+    /// must be one `op` is built in for. Another type has the operator by
+    /// its trait, with `rhs` on the right; with no `rhs`, `ty` is a shift's
+    /// amount, which only an integer is.
+    pub(super) fn operand_of(&mut self, span: Span, op: BinaryOp, ty: TyId, rhs: Option<TyId>) {
+        let t = match self.known(ty) {
+            Known::Is(t) => t,
+            Known::Unbound(var) => {
+                self.wait_as(span, var, ty, Wait::Operand { op, ty, rhs });
+                return;
+            }
+            Known::Pending | Known::Reported => return,
         };
-        if !ok {
+        let builtin = self.is_builtin(t);
+        if !builtin && let Some(rhs) = rhs {
+            let out = self.user_operator(span, op, t, rhs);
+            self.coerce(out, t, span);
+            return;
+        }
+        let takes = |p: Prim| match op {
+            BinaryOp::Shl | BinaryOp::Shr => p.is_int(),
+            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => p == Prim::Bool || p.is_int(),
+            _ => p.is_int() || p.is_float(),
+        };
+        if !(builtin && self.builtin_prim(t).is_some_and(takes)) {
+            let ty = self.resolve(t);
             self.b.errors.push(AirError::BadOperand {
                 file: self.file,
                 span,
                 op: op_text(op),
-                ty: t,
-            });
-            return self.intern(TyKind::Error);
-        }
-        l
-    }
-
-    pub(super) fn integer_operand(&mut self, span: Span, op: &'static str, ty: TyId) {
-        let t = self.shallow(ty);
-        if let TyKind::Prim(p) = self.kind(t)
-            && !p.is_int()
-        {
-            self.b.errors.push(AirError::BadOperand {
-                file: self.file,
-                span,
-                op,
-                ty: t,
+                ty,
             });
         }
     }
@@ -503,9 +548,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let span = self.span(expr);
         self.want_operator(expr, compound_trait_name(op), target, Some(found));
         let (l, r) = (self.shallow(target), self.shallow(found));
-        let primitive = |c: &Self, t: TyId| matches!(c.kind(t), TyKind::Prim(_) | TyKind::Var(_));
-        if primitive(self, l) && primitive(self, r) {
-            self.arithmetic(span, assign_op(op), target, found);
+        if self.is_builtin(l) && self.is_builtin(r) {
+            match assign_op(op) {
+                op @ (BinaryOp::Shl | BinaryOp::Shr) => {
+                    self.shift(span, op, target, (span, found));
+                }
+                op => {
+                    self.arithmetic(span, op, target, found);
+                }
+            }
         } else {
             let text = assign_op_text(op);
             self.trait_operator(span, (compound_trait_name(op), text), l, r);

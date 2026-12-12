@@ -289,3 +289,58 @@ fn a_bound_gives_its_trait_for_its_own_arguments_only() {
         }
     }
 }
+
+#[test]
+fn an_operator_takes_only_the_types_it_is_built_for() {
+    // A type named before and after the operator sees it, over every
+    // built-in operator, unary, binary, shift and compound.
+    const DECLS: &str = "const R = record { n: i64 };";
+    let binary = ["+", "-", "*", "/", "%", "&", "|", "^", "<<", ">>"];
+    for op in binary {
+        let bits = matches!(op, "&" | "|" | "^" | "<<" | ">>");
+        for (value, takes) in [
+            ("1", true),
+            ("1u8", true),
+            ("-2i64", true),
+            ("1.5", !bits),
+            ("1.5f32", !bits),
+            ("\"x\"", false),
+            ("R { n: 1 }", false),
+        ] {
+            for source in [
+                format!("{DECLS} proc main() {{ let a = {value}; let b = a {op} a; }}"),
+                format!("{DECLS} proc main() {{ let mut a = {value}; a {op}= {value}; }}"),
+            ] {
+                let found = reports(&source);
+                // An untyped `let mut` has a report of its own.
+                let refused = found.iter().any(|r| !r.contains("nothing fixes"));
+                assert_eq!(!refused, takes, "{source}: {found:?}");
+            }
+        }
+    }
+    for (source, takes) in [
+        ("let a = 1u64; let b = a << 3u8;", true),
+        ("let a = 1; let b = a << 1.5;", false),
+        ("let a = 1; let b = 1 >> R { n: 1 };", false),
+        ("let a = 1; let b = -a; let c: i8 = a;", true),
+        ("let a = 1; let b = -a; let c: u32 = a;", false),
+        ("let a = 1; let b = -(a + a); let c: usize = b;", false),
+        ("let a = 1.5; let b = -a; let c: f32 = a;", true),
+        ("let a = !1.5;", false),
+    ] {
+        let source = format!("{DECLS} proc main() {{ {source} }}");
+        assert_eq!(
+            reports(&source).is_empty(),
+            takes,
+            "{source}: {:?}",
+            reports(&source)
+        );
+    }
+    // A closure's parameter is fixed only by the call, after the operator.
+    for op in binary {
+        let source = format!(
+            "{DECLS} proc main() {{ let f = fn |a| {{ let x = a {op} a; }}; f(R {{ n: 1 }}); }}"
+        );
+        assert!(!reports(&source).is_empty(), "{source}");
+    }
+}

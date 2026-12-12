@@ -1107,3 +1107,19 @@ fn integers_nothing_types_are_compared_whole_while_checking() {
         }
     }
 }
+
+#[test]
+fn a_type_s_own_shift_operators_are_called() {
+    for (op, name, method, expected) in [("<<", "Shl", "shl", "402"), (">>", "Shr", "shr", "402")] {
+        let source = format!(
+            "use core::ops::{name};
+             const R = record {{ n: i64 }};
+             impl {name}(i64) for R {{
+                 const Output = i64;
+                 fn {method}(self, rhs: i64) -> i64 {{ self.n * 100 + rhs }}
+             }}
+             proc main() -> i64 {{ let r: R = .{{ n: 4 }}; r {op} 2 }}"
+        );
+        assert_eq!(returned(&source), value(expected), "{op}");
+    }
+}
