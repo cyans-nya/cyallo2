@@ -578,3 +578,9 @@ The same comparison is missing for the arguments of a bound's *supertraits*, as 
 With one generic trait implemented twice for a type, as `impl G(bool) for u8` and `impl G(i64) for u8`, or bounded twice, as `T: From(i32) + From(u8)`, a method call takes the first and checks its arguments against that, so `a.take(5i64)` is rejected with "expected `bool`, found `i64`". Rust picks by the argument's type and reports an ambiguity if several fit.
 
 *Suggestion, not decided:* keep the candidates until the call's arguments are typed, then take the one they fit. It changes when a method is selected, which also decides what type the arguments are checked against (a literal gets its type from the parameter), so it needs a rule for a literal that fits several.
+
+### Q52. Lifetime names in inferred types
+
+A type the checker infers keeps the lifetime names of the declaration it came from. The borrow checker reads a name in a local's type as the routine's own, so a callee's `'a` in an inferred type is taken for the caller's `'a`, and a valid program that declares both can be rejected. It doesn't accept a wrong one: the name only adds a constraint.
+
+The proper fix is for an inferred type to carry no lifetime names, only those the body writes. It needs inference to tell a written region from one that came with a signature.
