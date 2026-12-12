@@ -428,10 +428,7 @@ impl Checker<'_, '_, '_> {
                 _ => return true,
             },
         };
-        match self.kind(body) {
-            TyKind::Shape { .. } | TyKind::Enum(..) => self.compute_marker(body, m),
-            _ => true,
-        }
+        self.compute_marker(body, m)
     }
 }
 

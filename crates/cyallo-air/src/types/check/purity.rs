@@ -485,17 +485,6 @@ impl Checker<'_, '_, '_> {
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Routine { kind, .. } => kind != RoutineKind::Fn,
-            TyKind::Tuple(items) => items.iter().copied().any(|t| self.holds_proc(t, depth + 1)),
-            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.holds_proc(elem, depth + 1),
-            TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => {
-                self.holds_proc(inner, depth + 1)
-            }
-            TyKind::Enum(variants, ..) => variants
-                .iter()
-                .cloned()
-                .filter_map(|(_, p)| p)
-                .any(|p| self.holds_proc(p, depth + 1)),
-            TyKind::Shape { fields, .. } => fields.iter().any(|f| self.holds_proc(f.ty, depth + 1)),
             TyKind::Named(_) => match self.shape_of(ty) {
                 Some((_, fields, _)) => fields.iter().any(|f| self.holds_proc(f.ty, depth + 1)),
                 None => self
@@ -512,10 +501,11 @@ impl Checker<'_, '_, '_> {
                 // given; so may one not expanded.
                 _ => args.iter().any(|a| match *a {
                     crate::types::TyArg::Ty(t) => self.holds_proc(t, depth + 1),
-                    _ => false,
+                    crate::types::TyArg::Value(_) | crate::types::TyArg::Region(_) => false,
                 }),
             },
-            _ => false,
+            // Every other kind holds what its parts do.
+            kind => crate::types::eval_children(&kind).any(|t| self.holds_proc(t, depth + 1)),
         }
     }
 }
