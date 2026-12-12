@@ -234,3 +234,30 @@ fn a_coercion_to_dyn_relates_only_what_its_impl_needs() {
         &["`&p`: lifetime may not live long enough: `'s` must outlive `'l`"],
     );
 }
+
+#[test]
+fn a_chosen_impl_is_proven_against_the_traits_arguments() {
+    // B4.6: `impl[T] From(T) for T` makes `U` and `T` in `U: From(T)` one
+    // type, lifetimes and all, though no argument of `conv` names `U`.
+    let conv = "use core::convert::From;
+         fn conv[T, U: From(T)](x: T) -> U { U::from(x) }";
+    // A method called through a bound names the trait's argument only in
+    // its result.
+    let get = "fn Get(const T: type) -> constraint { trait { fn get(&self) -> T; } }
+         fn P('a) -> type { record { r: &'a i64 } }
+         impl['a] Get(&'a i64) for P('a) { fn get(&self) -> &'a i64 { self.r } }
+         fn use_get[T, G: Get(T)](g: &G) -> T { g.get() }";
+    let dangles =
+        "`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope";
+    for (items, call) in [(conv, "conv(&x)"), (get, "use_get(&P { r: &x })")] {
+        rejects(
+            &format!(
+                "{items}\n proc f() {{ let r: &i64; {{ let x = 1i64; r = {call}; }} let y = r.*; }}"
+            ),
+            &[dangles],
+        );
+        accepts(&format!(
+            "{items}\n proc f() {{ let x = 1i64; let r: &i64; r = {call}; let y = r.*; }}"
+        ));
+    }
+}

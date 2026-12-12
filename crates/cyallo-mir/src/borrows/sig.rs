@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use cyallo_air::DefId;
 use cyallo_air::program::FileId;
-use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyId, TyKind};
+use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyArg, TyId, TyKind};
 use cyallo_hir::ItemId;
 use cyallo_hir::hir::{
     ExprId, ExprKind, GenericParamKind, ItemKind, PathRef, SegmentName, SelfMode, TypeKind,
@@ -44,6 +44,8 @@ pub(super) struct Instance {
     pub header_written: Vec<(Var, Var)>,
     /// `Self`, for a member of an `impl`.
     pub self_rty: Option<RTy>,
+    /// Each trait the routine's own parameters are bounded by.
+    pub bounds: Vec<Bound>,
     /// In [`Mode::Value`], the opaque variable of each generic parameter.
     pub keyed: HashMap<Key, Var>,
     /// True if an elided lifetime of the result had no rule to give it
@@ -252,6 +254,16 @@ pub(super) fn instantiate(
         _ => self_ref,
     };
     let ret = layouts.layout(g, sig.ret, &mut cx);
+    let mut bounds = Vec::new();
+    for (index, generic) in sig.generics.iter().enumerate() {
+        if let GenericSig::Type {
+            bound: Some(bound), ..
+        } = *generic
+        {
+            let key = Key::Param(def, index as u32);
+            lay_bounds(layouts, g, &mut cx, key, bound, &mut bounds);
+        }
+    }
     Some(Instance {
         params,
         ret,
@@ -262,7 +274,84 @@ pub(super) fn instantiate(
         self_rty: cx.self_rty,
         keyed: cx.keyed,
         needs_name: cx.needs_name,
+        bounds,
     })
+}
+
+/// One trait a type parameter is bounded by, its arguments laid out: `T`
+/// in `U: From(T)`.
+pub(super) struct Bound {
+    /// The parameter bounded.
+    pub key: Key,
+    pub trait_def: DefId,
+    pub args: Vec<RTy>,
+}
+
+impl Bound {
+    /// This bound with each parameter in `known` put in its arguments.
+    pub fn filled(&self, known: &HashMap<Key, RTy>) -> Self {
+        let fill = |k: Option<Key>| k.and_then(|k| known.get(&k).cloned()).unwrap_or(RTy::None);
+        Self {
+            key: self.key,
+            trait_def: self.trait_def,
+            args: self.args.iter().map(|a| a.fill(&fill)).collect(),
+        }
+    }
+}
+
+/// Each trait `bound`, on the parameter `key`, names.
+fn lay_bounds(
+    layouts: &mut Layouts<'_>,
+    g: &mut Graph,
+    cx: &mut SigCx,
+    key: Key,
+    bound: TyId,
+    out: &mut Vec<Bound>,
+) {
+    let types = layouts.types;
+    match types.kind(bound) {
+        TyKind::Bounds(list) => {
+            for &b in list.iter() {
+                lay_bounds(layouts, g, cx, key, b, out);
+            }
+        }
+        TyKind::Constrained { base, .. } => lay_bounds(layouts, g, cx, key, *base, out),
+        _ => {
+            if let Some((trait_def, args)) = lay_trait(layouts, g, cx, bound) {
+                out.push(Bound {
+                    key,
+                    trait_def,
+                    args,
+                });
+            }
+        }
+    }
+}
+
+/// The trait `ty` names, with its arguments laid out.
+fn lay_trait(
+    layouts: &mut Layouts<'_>,
+    g: &mut Graph,
+    cx: &mut SigCx,
+    ty: TyId,
+) -> Option<(DefId, Vec<RTy>)> {
+    let types = layouts.types;
+    match types.kind(ty) {
+        TyKind::Named(def) => Some((*def, Vec::new())),
+        TyKind::Apply { def, args } => {
+            let args = args
+                .iter()
+                .map(|arg| match arg {
+                    TyArg::Ty(t) => layouts.layout(g, *t, cx),
+                    TyArg::Region(r) => RTy::Lifetime(Lt::Var(cx.region(g, r))),
+                    TyArg::Value(_) => RTy::None,
+                })
+                .collect();
+            Some((*def, args))
+        }
+        TyKind::Constrained { base, .. } => lay_trait(layouts, g, cx, *base),
+        _ => None,
+    }
 }
 
 /// Lifetimes written in brackets, each with the lifetimes it outlives.
@@ -364,21 +453,51 @@ pub(super) fn impl_member(layouts: &Layouts<'_>, def: DefId, name: Symbol) -> Op
         })
 }
 
-/// B4.6: the `impl` item `def` where it is chosen: its self type, its
-/// lifetimes fresh variables and its type parameters holes, and the facts
-/// its brackets write among them.
+/// An `impl` item's header, where it is chosen.
+pub(super) struct ImplHeader {
+    pub self_rty: RTy,
+    /// The trait it implements, with its arguments.
+    pub trait_of: Option<(DefId, Vec<RTy>)>,
+    /// Each trait its own type parameters are bounded by.
+    pub bounds: Vec<Bound>,
+    /// The facts its brackets write.
+    pub facts: Vec<(Var, Var)>,
+}
+
+/// B4.6: the `impl` item `def` where it is chosen: its lifetimes fresh
+/// variables and its type parameters holes.
 pub(super) fn impl_header(
     layouts: &mut Layouts<'_>,
     g: &mut Graph,
     def: DefId,
-) -> Option<(RTy, Vec<(Var, Var)>)> {
-    let hir = &layouts.types.program.file(def.file).hir;
-    let ItemKind::Impl { self_ty, .. } = hir.item(def.item).kind else {
+) -> Option<ImplHeader> {
+    let types = layouts.types;
+    let hir = &types.program.file(def.file).hir;
+    let ItemKind::Impl {
+        generics,
+        trait_ref,
+        self_ty,
+        ..
+    } = hir.item(def.item).kind
+    else {
         return None;
     };
-    let ty = layouts.types.table.of(def.file, self_ty)?;
     let mut cx = SigCx::new(Mode::Call, layouts.owned);
-    let rty = layouts.layout(g, ty, &mut cx);
+    let self_rty = layouts.layout(g, types.table.of(def.file, self_ty)?, &mut cx);
+    let trait_of = trait_ref
+        .and_then(|t| types.table.of(def.file, t))
+        .and_then(|t| lay_trait(layouts, g, &mut cx, t));
+    let mut bounds = Vec::new();
+    for (index, param) in hir.list(generics).iter().enumerate() {
+        if let GenericParamKind::Type {
+            bound: Some(bound), ..
+        } = param.kind
+            && let Some(bound) = types.table.of(def.file, bound)
+        {
+            let key = Key::Param(def, index as u32);
+            lay_bounds(layouts, g, &mut cx, key, bound, &mut bounds);
+        }
+    }
     let mut facts = Vec::new();
     for (name, outlives) in impl_written(layouts, def) {
         let sup = cx.region(g, &Region::Named(name));
@@ -387,7 +506,12 @@ pub(super) fn impl_header(
             facts.push((sup, sub));
         }
     }
-    Some((rty, facts))
+    Some(ImplHeader {
+        self_rty,
+        trait_of,
+        bounds,
+        facts,
+    })
 }
 
 /// The `impl` that `def` is an item of, with its self type.

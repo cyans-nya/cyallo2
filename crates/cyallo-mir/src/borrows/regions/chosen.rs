@@ -10,7 +10,7 @@ use cyallo_air::types::{Chosen, ChosenFor};
 use super::Builder;
 use crate::borrows::regions::Var;
 use crate::borrows::rty::{Key, Lt, RTy, RoutineRTy, Unify, Variance};
-use crate::borrows::sig::{self, Mode};
+use crate::borrows::sig::{self, Bound, Mode};
 
 impl Builder<'_, '_, '_> {
     /// B4.5: the routine `def` made a value. Each lifetime a fact of its
@@ -30,7 +30,9 @@ impl Builder<'_, '_, '_> {
             let Some(&var) = inst.keyed.get(&key(def, c.of)) else {
                 continue;
             };
-            let Some(rty) = self.chosen_layout(c.impl_def, &c.nested, &mut facts) else {
+            let chosen_key = key(def, c.of);
+            let asked: Vec<&Bound> = inst.bounds.iter().filter(|b| b.key == chosen_key).collect();
+            let Some(rty) = self.chosen_layout(c.impl_def, &c.nested, &asked, &mut facts) else {
                 continue;
             };
             // What no `impl` here tells, one opaque variable per parameter.
@@ -74,12 +76,14 @@ impl Builder<'_, '_, '_> {
     }
 
     /// B4.6: the `impl` `chosen` met a bound where its self type is
-    /// `given`. What its header writes and what its self type implies,
-    /// with the lifetimes `given` has, are proven here, and so are those
-    /// of the `impl`s that met its own bounds.
-    pub(super) fn chosen_impl(&mut self, chosen: &Chosen, given: &RTy) {
+    /// `given`, and `bounds` are what was asked of it. What its header
+    /// writes and what its self type implies, with the lifetimes those
+    /// have, are proven here, and so are those of the `impl`s that met its
+    /// own bounds.
+    pub(super) fn chosen_impl(&mut self, chosen: &Chosen, given: &RTy, bounds: &[&Bound]) {
         let mut facts = Vec::new();
-        let Some(rty) = self.chosen_layout(chosen.impl_def, &chosen.nested, &mut facts) else {
+        let Some(rty) = self.chosen_layout(chosen.impl_def, &chosen.nested, bounds, &mut facts)
+        else {
             return;
         };
         let mut unify = Unify::default();
@@ -95,32 +99,53 @@ impl Builder<'_, '_, '_> {
         }
     }
 
-    /// The self type of the `impl` `def`, its lifetimes fresh variables,
-    /// with each type parameter whose bound an `impl` in `nested` met laid
-    /// out as that `impl`'s, and the others holes. What each header
-    /// writes is added to `facts`.
+    /// The self type of the `impl` `def`, its lifetimes fresh variables.
+    /// Its trait's arguments are those of `bounds`, the bound it met, so
+    /// a parameter the two name, as `T` in `impl[T] From(T) for T`, is
+    /// laid out as the bound has it. So is one whose own bound an `impl`
+    /// in `nested` met; the others are holes. What each header writes is
+    /// added to `facts`.
     fn chosen_layout(
         &mut self,
         def: cyallo_air::DefId,
         nested: &[Chosen],
+        bounds: &[&Bound],
         facts: &mut impl Extend<(Var, Var)>,
     ) -> Option<RTy> {
-        let (rty, written) = sig::impl_header(&mut self.layouts, &mut self.g, def)?;
-        facts.extend(written);
-        let mut inner: HashMap<Key, RTy> = HashMap::new();
-        for c in nested {
-            let Some(r) = self.chosen_layout(c.impl_def, &c.nested, facts) else {
-                continue;
-            };
-            match inner.get(&key(def, c.of)) {
-                // Two bounds of one parameter met: one type.
-                Some(first) => self.g.relate(first, &r, Variance::Inv),
-                None => {
-                    inner.insert(key(def, c.of), r);
+        let header = sig::impl_header(&mut self.layouts, &mut self.g, def)?;
+        facts.extend(header.facts);
+        let mut unify = Unify::default();
+        if let Some((trait_def, params)) = &header.trait_of {
+            for bound in bounds.iter().filter(|b| b.trait_def == *trait_def) {
+                for (given, param) in bound.args.iter().zip(params) {
+                    unify.unify(&mut self.g, given, param, Variance::Inv);
                 }
             }
         }
-        Some(rty.fill(&|k| {
+        let mut inner = unify.bindings;
+        for c in nested {
+            let key = key(def, c.of);
+            // What was asked of the nested `impl`, as far as this one's
+            // parameters are known.
+            let asked: Vec<Bound> = header
+                .bounds
+                .iter()
+                .filter(|b| b.key == key)
+                .map(|b| b.filled(&inner))
+                .collect();
+            let asked: Vec<&Bound> = asked.iter().collect();
+            let Some(r) = self.chosen_layout(c.impl_def, &c.nested, &asked, facts) else {
+                continue;
+            };
+            match inner.get(&key) {
+                // Two bounds of one parameter met: one type.
+                Some(first) => self.g.relate(first, &r, Variance::Inv),
+                None => {
+                    inner.insert(key, r);
+                }
+            }
+        }
+        Some(header.self_rty.fill(&|k| {
             k.and_then(|k| inner.get(&k).cloned())
                 .unwrap_or(RTy::Hole(k))
         }))

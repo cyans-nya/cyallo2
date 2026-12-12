@@ -772,7 +772,7 @@ impl Builder<'_, '_, '_> {
         let given = self.g.fresh_copy(inner);
         self.g.relate(inner, &given, Variance::Co);
         for c in chosen {
-            self.chosen_impl(c, &given);
+            self.chosen_impl(c, &given, &[]);
         }
     }
 

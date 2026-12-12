@@ -166,7 +166,14 @@ impl Builder<'_, '_, '_> {
                         _ => None,
                     });
                     if let Some(given) = given {
-                        self.chosen_impl(c, given);
+                        let asked: Vec<sig::Bound> = inst
+                            .bounds
+                            .iter()
+                            .filter(|b| b.key == key)
+                            .map(|b| b.filled(&unify.bindings))
+                            .collect();
+                        let asked: Vec<&sig::Bound> = asked.iter().collect();
+                        self.chosen_impl(c, given, &asked);
                     }
                 }
             }
@@ -209,7 +216,7 @@ impl Builder<'_, '_, '_> {
                     let given = self.g.fresh_copy(&receiver);
                     self.g.relate(&receiver, &given, Variance::Co);
                     for c in chosen {
-                        self.chosen_impl(c, &given);
+                        self.chosen_impl(c, &given, &[]);
                     }
                 }
             }

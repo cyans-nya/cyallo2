@@ -564,3 +564,17 @@ The result's type already names every region it can hold, and the closure was pr
 MIR builds some temporaries with no type (`temp(TyId::NONE, ..)`: the borrow made for `Index::index`, the unit result of a compound assignment, a closure's environment), and a generic body's temporaries hold types that only an instance can say (`T::Output`). Bytecode lowering therefore works the types of untyped locals out again (`typing::local_types`, repeated up to `INFER_PASSES` times from what is assigned to them), a second inference outside the type checker.
 
 The proper fix is for MIR to carry a type for every local, written in terms of the body's own parameters, so lowering only substitutes: the builder knows each one (`self.cx.ty(expr)`, or the callee's declared result), and a callee's result type comes from its signature. That is a change across the builder's roughly ten untyped sites and the places lowering reads `CTy::Unknown`, and it must keep inlining in lowering (a settled decision). Until then lowering's inference stays, and a local it can't type is an `Unlowered` error, not a guess.
+
+### Q50. Lifetimes in a trait object's trait arguments
+
+A `dyn` type's layout holds no region (B4.6), so `dyn Get(&'a i64)` forgets `'a`. An `impl`'s header is proven against the value's type where it is coerced, but nothing ties the header's trait arguments to the trait object's, and a call through the object takes them from nowhere. This is **unsound**: with `impl['a] Get(&'a i64) for P('a)`, `let g: &dyn Get(&i64) = &p; r = g.get();` passes checking after what `p` borrows is gone.
+
+The proper fix lays a `dyn` type out with its traits' arguments, each invariant, proves a coercion's `impl`s against them as against a bound's (B4.6), and binds a trait member's parameters from the receiver on a call. It needs a decision on how elided lifetimes in a trait object's arguments are named, and on the object's own lifetime bound, which is now only the reference's.
+
+The same comparison is missing for the arguments of a bound's *supertraits*, as `X` in `T: Sub(X)` where `Sub(X): Base(X)`: an `impl` chosen for `Base` is proven against `Self` alone.
+
+### Q51. Choosing an `impl` by the argument's type
+
+With one generic trait implemented twice for a type, as `impl G(bool) for u8` and `impl G(i64) for u8`, or bounded twice, as `T: From(i32) + From(u8)`, a method call takes the first and checks its arguments against that, so `a.take(5i64)` is rejected with "expected `bool`, found `i64`". Rust picks by the argument's type and reports an ambiguity if several fit.
+
+*Suggestion, not decided:* keep the candidates until the call's arguments are typed, then take the one they fit. It changes when a method is selected, which also decides what type the arguments are checked against (a literal gets its type from the parameter), so it needs a rule for a literal that fits several.
