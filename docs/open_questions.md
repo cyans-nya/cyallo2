@@ -565,6 +565,8 @@ MIR builds some temporaries with no type (`temp(TyId::NONE, ..)`: the borrow mad
 
 The proper fix is for MIR to carry a type for every local, written in terms of the body's own parameters, so lowering only substitutes: the builder knows each one (`self.cx.ty(expr)`, or the callee's declared result), and a callee's result type comes from its signature. That is a change across the builder's roughly ten untyped sites and the places lowering reads `CTy::Unknown`, and it must keep inlining in lowering (a settled decision). Until then lowering's inference stays, and a local it can't type is an `Unlowered` error, not a guess.
 
+The borrow checker also takes such a local for `Copy`: `TyTable::is_copy` has no answer for `TyId::NONE` and says yes. Typing every local removes the case.
+
 ### Q50. Lifetimes in a trait object's trait arguments
 
 A `dyn` type's layout holds no region (B4.6), so `dyn Get(&'a i64)` forgets `'a`. An `impl`'s header is proven against the value's type where it is coerced, but nothing ties the header's trait arguments to the trait object's, and a call through the object takes them from nowhere. This is **unsound**: with `impl['a] Get(&'a i64) for P('a)`, `let g: &dyn Get(&i64) = &p; r = g.get();` passes checking after what `p` borrows is gone.
@@ -584,3 +586,19 @@ With one generic trait implemented twice for a type, as `impl G(bool) for u8` an
 A type the checker infers keeps the lifetime names of the declaration it came from. The borrow checker reads a name in a local's type as the routine's own, so a callee's `'a` in an inferred type is taken for the caller's `'a`, and a valid program that declares both can be rejected. It doesn't accept a wrong one: the name only adds a constraint.
 
 The proper fix is for an inferred type to carry no lifetime names, only those the body writes. It needs inference to tell a written region from one that came with a signature.
+
+### Q53. Overlapping `impl`s
+
+Two `impl`s of one trait for one type, or two blanket `impl`s whose bounds one type meets both, are accepted, and whichever comes first is used: coherence is designed (Q40.5) but not built. Building it needs a rule for when two headers can overlap given their bounds, since `impl[T: A] X for T` and `impl[T: B] X for T` overlap only if some type has both `A` and `B`.
+
+### Q54. An associated type of a type that isn't a parameter
+
+`Self::Item` and `I::Item` are worked out from the `impl` or the bound. `R::Item`, on a type named outright, is not: it equals nothing (`let x: R::Item = 4` is rejected), and one that names nothing, `R::Nope`, is accepted in a signature no one calls. The checker should resolve each where it is written, through the one `impl` that has that `const` (Rust asks for `<R as It>::Item`, which needs syntax if two do), and report a name no `impl` or bound has.
+
+### Q55. Borrow regions of an associated type
+
+The borrow checker gives every written `I::Item` in a signature its own unknown regions, so `fn keep[I: It](x: I::Item) -> I::Item { x }` is rejected, where Rust accepts it. This rejects valid programs only. The fix is for the signature to hold the projection (the base and the name) in place of the written path, and for the borrow checker to key its regions by it, as it does for a type parameter.
+
+### Q56. Generic arguments are inferred again when lowering
+
+Lowering works out a generic call's arguments from the types of its operands, not from what the checker decided. Where the operands don't say, the call isn't lowered: `fn id[T](x: T) {}` called as `id(4)` checks and then can't run, since an unused literal has no type of its own there. The checker should record each call's arguments, as it records a chosen `impl`, and lowering substitute them.
