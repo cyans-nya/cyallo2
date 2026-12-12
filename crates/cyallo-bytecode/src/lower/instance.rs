@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
-use cyallo_air::types::{GenericSig, ParamSig, TyArg, TyId, TyKind};
+use cyallo_air::types::{GenericSig, ParamSig, TyId, TyKind};
 use cyallo_hir::hir::{BinaryOp, GenericParamKind, ItemKind, SelfMode, TypeKind, UnaryOp};
 use cyallo_mir::Mir;
 use cyallo_mir::mir::BodyOwner;
@@ -414,10 +414,9 @@ impl Index {
             // `FromResidual(Option(never))`, against the call's.
             let args_match = match entry.trait_ty.map(|t| types.analysis.types.kind(t)) {
                 Some(TyKind::Apply { args, .. }) => args.iter().enumerate().all(|(i, a)| {
-                    match (a, call.consts.get(&(trait_def, to_u32(i)))) {
-                        (TyArg::Ty(p), Some(CArg::Ty(actual))) => types.bind(*p, actual, &mut s),
-                        _ => true,
-                    }
+                    // One the call doesn't give says nothing.
+                    let given = call.consts.get(&(trait_def, to_u32(i)));
+                    given.is_none_or(|actual| types.bind_arg(a, actual, &mut s))
                 }),
                 _ => true,
             };

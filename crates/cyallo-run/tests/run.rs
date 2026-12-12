@@ -978,3 +978,39 @@ fn an_impl_for_one_array_length_is_not_taken_for_another() {
         assert_eq!(printed(&source), "3020\n", "{two}, {three}");
     }
 }
+
+#[test]
+fn an_impl_for_one_value_argument_is_not_taken_for_another() {
+    // The value given to a type-building `fn` picks the `impl`, whatever
+    // kind of value it is, in a generic call and through `dyn` alike.
+    for (param, len, first, second, items) in [
+        ("usize", "N", "2", "3", (2, 3)),
+        ("usize", "N", "TWO", "1 + 2", (2, 3)),
+        ("bool", "if N { 2 } else { 1 }", "true", "false", (2, 1)),
+        ("char", "N as usize", "'a'", "'b'", (97, 98)),
+        ("u8", "N as usize", "4", "5", (4, 5)),
+    ] {
+        let source = format!(
+            "const TWO = 2usize;
+             fn W(const N: {param}) -> type {{ record {{ a: [{len}]u8 }} }}
+             fn G(const T: type, const N: usize) -> type {{ record {{ a: [N]T }} }}
+             const T = trait {{ fn n(&self) -> i64; }};
+             impl T for W({first}) {{ fn n(&self) -> i64 {{ 1 }} }}
+             impl T for W({second}) {{ fn n(&self) -> i64 {{ 2 }} }}
+             impl T for G(u8, 2) {{ fn n(&self) -> i64 {{ 3 }} }}
+             impl[N: usize] T for G(i64, N) {{ fn n(&self) -> i64 {{ 4 }} }}
+             fn ask[X: T](x: &X) -> i64 {{ x.n() }}
+             proc main() {{
+                 let a: W({first}) = .{{ a: [0; {}] }};
+                 let b: W({second}) = .{{ a: [0; {}] }};
+                 let g: G(u8, 2) = .{{ a: [0, 0] }};
+                 let h: G(i64, 7) = .{{ a: [0; 7] }};
+                 debug::println(&(ask(&b) * 1000 + ask(&a) * 100 + ask(&g) * 10 + ask(&h)));
+                 let d: &dyn T = &b;
+                 debug::println(&d.n());
+             }}",
+            items.0, items.1
+        );
+        assert_eq!(printed(&source), "2134\n2\n", "{param} {first}, {second}");
+    }
+}

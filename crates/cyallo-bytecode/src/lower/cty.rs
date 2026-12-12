@@ -562,23 +562,55 @@ impl<'a> Types<'a> {
         let Some(n) = actual else {
             return true;
         };
-        match self.param_of(len) {
+        self.bind_value(len, &ConstValue::usize(n), subst)
+    }
+
+    /// Matches a value a pattern writes, an array's length or a call's
+    /// argument, against `actual`: a parameter takes it, and anything else
+    /// must come to it. False where what is written can't be evaluated, so
+    /// no `impl` is chosen by guess.
+    fn bind_value(&self, pat: Written, actual: &ConstValue, subst: &mut Subst) -> bool {
+        match self.param_of(pat) {
             Some(&Res::Local(Local::ConstParam { def, index })) => {
                 match subst.consts.get(&(def, index)) {
-                    Some(CArg::Const(known)) => known.number() == Some(n),
-                    Some(_) => false,
+                    Some(CArg::Const(known)) => known == actual,
+                    Some(CArg::Ty(_) | CArg::Type(_) | CArg::Region) => false,
                     None => {
-                        let value = ConstValue::usize(n);
-                        subst.consts.insert((def, index), CArg::Const(value));
+                        let value = CArg::Const(actual.clone());
+                        subst.consts.insert((def, index), value);
                         true
                     }
                 }
             }
-            Some(&Res::Local(Local::GenericParam { def, index })) => {
-                *subst.values.entry((def, index)).or_insert(n) == n
+            Some(&Res::Local(Local::GenericParam { def, index })) => actual
+                .number()
+                .is_some_and(|n| *subst.values.entry((def, index)).or_insert(n) == n),
+            _ => match self.written_value(pat, subst) {
+                Some(known) => known == *actual,
+                // A count checking kept, or a literal.
+                None => self
+                    .written(pat, subst)
+                    .is_some_and(|n| actual.number() == Some(n)),
+            },
+        }
+    }
+
+    /// Matches an argument of a pattern's call against the call's, filling
+    /// `subst` with what the pattern's parameters must be.
+    pub fn bind_arg(&self, pat: &TyArg, actual: &CArg, subst: &mut Subst) -> bool {
+        self.bind_arg_at(pat, actual, subst, 0)
+    }
+
+    fn bind_arg_at(&self, pat: &TyArg, actual: &CArg, subst: &mut Subst, depth: u32) -> bool {
+        match (pat, actual) {
+            (TyArg::Ty(p), CArg::Ty(a)) => self.bind_at(*p, a, subst, depth),
+            (TyArg::Ty(p), CArg::Type(a)) => p == a,
+            (TyArg::Value(w), CArg::Const(v)) => self.bind_value(*w, v, subst),
+            // A lifetime, or an argument the body doesn't use.
+            (TyArg::Region(_), _) | (_, CArg::Region) => true,
+            (TyArg::Ty(_), CArg::Const(_)) | (TyArg::Value(_), CArg::Ty(_) | CArg::Type(_)) => {
+                false
             }
-            // A literal, a `const` or arithmetic: the count it comes to.
-            _ => self.written(len, subst).is_none_or(|known| known == n),
         }
     }
 
@@ -678,10 +710,10 @@ impl<'a> Types<'a> {
             (TyKind::Apply { def, args }, CTy::Apply(a_def, a_args)) => {
                 def == a_def
                     && args.len() == a_args.len()
-                    && args.iter().zip(a_args.iter()).all(|(p, a)| match (p, a) {
-                        (TyArg::Ty(p), CArg::Ty(a)) => sub(*p, a, subst),
-                        _ => true,
-                    })
+                    && args
+                        .iter()
+                        .zip(a_args.iter())
+                        .all(|(p, a)| self.bind_arg_at(p, a, subst, depth + 1))
             }
             (
                 TyKind::Routine { params, ret, .. },
