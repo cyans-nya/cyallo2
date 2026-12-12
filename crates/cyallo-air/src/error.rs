@@ -158,6 +158,14 @@ pub enum AirError {
         /// The path.
         span: Span,
     },
+    /// Something that isn't a trait where one is named: after `dyn`, as
+    /// a bound or supertrait, or as an `impl`'s trait.
+    NotATrait {
+        /// The file.
+        file: FileId,
+        /// What is written there.
+        span: Span,
+    },
     /// A built-in type's name in type position that names something else
     /// in scope, which hides the type: `f64` with a `proc f64` declared.
     ShadowedPrimitive {

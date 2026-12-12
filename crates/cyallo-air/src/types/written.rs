@@ -455,20 +455,7 @@ impl<'a> Builder<'a> {
             TypeKind::Bounds(_) | TypeKind::Maybe(_) => true,
             TypeKind::Path { .. } => match self.resolution.types.get(&(file, ty)).copied() {
                 Some(Res::Primitive(name)) => self.primitives.get(&name) == Some(&Prim::Type),
-                Some(Res::Def(def)) => match self.hir(def.file).item(def.item).kind {
-                    // A trait, or a `constraint` naming bounds (Q42.2).
-                    ItemKind::Const { ty, .. } => {
-                        self.const_class(def) == ConstClass::Nominal(NominalKind::Trait)
-                            || ty.is_some_and(|t| self.is_prim(def.file, t, Prim::Constraint))
-                    }
-                    ItemKind::Routine(routine) => {
-                        routine
-                            .ret
-                            .is_some_and(|r| self.is_prim(def.file, r, Prim::Constraint))
-                            || self.builds_type(def) && self.tail_is_trait(def.file, routine.body)
-                    }
-                    _ => false,
-                },
+                Some(Res::Def(def)) => self.declares_trait(def),
                 _ => false,
             },
             _ => false,

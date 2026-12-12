@@ -1197,3 +1197,55 @@ fn a_lifetime_is_declared_before_it_is_used() {
         );
     }
 }
+
+#[test]
+fn only_a_trait_is_named_where_a_trait_goes() {
+    const DECLS: &str = "const T = trait {};
+         const U = trait {};
+         const Both: constraint = T + U;
+         const Alias = T;
+         fn Get(const X: type) -> constraint { trait { fn get(&self) -> X; } }
+         const R = record { a: i64 };
+         const E = enum { A };
+         const S = record {};\n";
+    // Every kind of non-trait, in every position that names a trait.
+    for not in ["i64", "R", "E"] {
+        for use_of in [
+            format!("fn f(x: &dyn {not}) {{}}"),
+            format!("fn f(x: &dyn T + {not}) {{}}"),
+            format!("fn f[X: T + {not}](x: &X) {{}}"),
+            format!("const V = trait: {not} {{}};"),
+            format!("impl {not} for S {{}}"),
+        ] {
+            let (program, analysis) = check(&format!("{DECLS}{use_of}"));
+            let found = errors(&program, &analysis);
+            assert!(
+                found.iter().any(|m| m.contains("this names no trait")),
+                "`{use_of}`: {found:?}"
+            );
+        }
+    }
+    // A type parameter is a type, not a trait.
+    let (program, analysis) = check(&format!("{DECLS}fn f[X](x: &dyn X) {{}}"));
+    let found = errors(&program, &analysis);
+    assert!(
+        found.iter().any(|m| m.contains("this names no trait")),
+        "{found:?}"
+    );
+    for use_of in [
+        "fn f(x: &dyn T) {}",
+        "fn f(x: &dyn Both) {}",
+        "fn f(x: &dyn Alias) {}",
+        "fn f(x: &dyn Get(i64)) {}",
+        "fn f(x: &dyn T + U) {}",
+        "fn f[X: Both + Get(R)](x: &X) {}",
+        "fn f[X: T + ?Sized](x: &X) {}",
+        "const V = trait: T + Get(i64) {};",
+        "impl T for S {}",
+        "impl Alias for S {}",
+    ] {
+        let (program, analysis) = check(&format!("{DECLS}{use_of}"));
+        let found = errors(&program, &analysis);
+        assert!(found.is_empty(), "`{use_of}`: {found:?}");
+    }
+}

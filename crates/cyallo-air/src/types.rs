@@ -36,6 +36,7 @@ mod eval;
 mod fields;
 mod show;
 mod table;
+mod trait_positions;
 mod values;
 mod written;
 
@@ -579,6 +580,9 @@ pub fn build<'a>(
                 _ => {}
             }
         }
+    }
+    for index in 0..program.files.len() {
+        builder.check_trait_positions(FileId(to_index(index)));
     }
     // Type-building `fn`s that compute, and `const`s of computed types,
     // are checked and run on demand (Q44.8).

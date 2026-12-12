@@ -45,6 +45,7 @@ impl AirError {
             | Self::InlineNonExhaustive { file, span }
             | Self::InlineImpl { file, span }
             | Self::NotAType { file, span }
+            | Self::NotATrait { file, span }
             | Self::ShadowedPrimitive { file, span, .. }
             | Self::ArgumentsOnType { file, span }
             | Self::TypeArgumentCount { file, span, .. }
@@ -212,6 +213,7 @@ impl fmt::Display for Shown<'_, AirError> {
                 "a record written inline has no routines of its own to build it, so its fields take no `priv`; name the record with a `const` to hide a field",
             ),
             AirError::NotAType { .. } => f.write_str("this names no type"),
+            AirError::NotATrait { .. } => f.write_str("this names no trait"),
             AirError::ShadowedPrimitive { hider, .. } => write!(
                 f,
                 "this names a {hider}, not the built-in type: the {hider} of this name hides it, so rename the {hider}"
