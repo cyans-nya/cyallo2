@@ -71,7 +71,11 @@ impl Checker<'_, '_, '_> {
             let Some(&var) = inst.params.get(&(def, index)) else {
                 continue;
             };
+            // With what matching inferred put in, as `From(&i64)` for
+            // `From(S)`.
             let bound = self.b.ty(def.file, bound);
+            let bound = self.inst(bound, inst);
+            let bound = self.resolve(bound);
             let wanted = self.bound_traits(bound);
             // The bound's traits, then the supertraits of each.
             for &trait_ty in wanted.iter() {

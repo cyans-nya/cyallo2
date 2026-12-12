@@ -261,3 +261,23 @@ fn a_chosen_impl_is_proven_against_the_traits_arguments() {
         ));
     }
 }
+
+#[test]
+fn an_impl_met_for_a_bound_of_an_impl_is_proven_too() {
+    // `D: From(S)` on the `impl`, where `S` and `D` come from the bound
+    // `run` puts on `V`, not from `Via`.
+    let items = "use core::convert::From;
+         fn Turn(const A: type, const B: type) -> constraint { trait { fn turn(a: A) -> B; } }
+         const Via = record {};
+         impl[S, D: From(S)] Turn(S, D) for Via { fn turn(a: S) -> D { D::from(a) } }
+         fn run[A, B, V: Turn(A, B)](v: &V, a: A) -> B { V::turn(a) }";
+    rejects(
+        &format!(
+            "{items}\n proc f() {{ let v = Via {{}}; let r: &i64; {{ let x = 1i64; r = run(&v, &x); }} let y = r.*; }}"
+        ),
+        &["`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+    accepts(&format!(
+        "{items}\n proc f() {{ let v = Via {{}}; let x = 1i64; let r: &i64; r = run(&v, &x); let y = r.*; }}"
+    ));
+}
