@@ -309,9 +309,8 @@ struct Checker<'c, 'b, 'a> {
     /// Integer literals, to check their values fit: the literal, its type,
     /// and whether a `-` came first.
     literals: Vec<(Span, TyId, bool)>,
-    /// Negations of a literal's variable, to check its type turns out to
-    /// have a sign.
-    negated: Vec<(Span, TyId)>,
+    /// Operators on a literal's variable, to judge on the type it ends as.
+    literal_operands: Vec<(Span, TyId, operator::Operator)>,
     /// `let` bindings with no annotation, to report one whose literal type
     /// nothing fixed.
     lets: Vec<(PatId, Span)>,
@@ -438,9 +437,8 @@ pub(in crate::types) struct Buffers {
     loops: HashMap<ExprId, LoopTy>,
     const_uses: Vec<(Span, TyId, IBig)>,
     literals: Vec<(Span, TyId, bool)>,
-    /// Negations of a literal's variable, to check its type turns out to
-    /// have a sign.
-    negated: Vec<(Span, TyId)>,
+    /// Operators on a literal's variable, to judge on the type it ends as.
+    literal_operands: Vec<(Span, TyId, operator::Operator)>,
     lets: Vec<(PatId, Span)>,
     exprs: Vec<(ExprId, TyId)>,
     view_notes: Vec<view::ViewNote>,
@@ -499,7 +497,7 @@ impl Drop for Checker<'_, '_, '_> {
             generated: std::mem::take(&mut self.generated),
             loops: std::mem::take(&mut self.loops),
             literals: std::mem::take(&mut self.literals),
-            negated: std::mem::take(&mut self.negated),
+            literal_operands: std::mem::take(&mut self.literal_operands),
             const_uses: std::mem::take(&mut self.const_uses),
             lets: std::mem::take(&mut self.lets),
             exprs: std::mem::take(&mut self.exprs),
@@ -547,7 +545,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             generated: buffers.generated,
             loops: buffers.loops,
             literals: buffers.literals,
-            negated: buffers.negated,
+            literal_operands: buffers.literal_operands,
             const_uses: buffers.const_uses,
             lets: buffers.lets,
             exprs: buffers.exprs,

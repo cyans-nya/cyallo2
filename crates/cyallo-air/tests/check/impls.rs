@@ -327,6 +327,14 @@ fn an_operator_takes_only_the_types_it_is_built_for() {
         ("let a = 1; let b = -(a + a); let c: usize = b;", false),
         ("let a = 1.5; let b = -a; let c: f32 = a;", true),
         ("let a = !1.5;", false),
+        // A literal's variable is judged on the type it ends as.
+        ("let a = 1; let b = a << 2; let c: f64 = a;", false),
+        ("let a = 1; let b = 1 << a; let c: f64 = a;", false),
+        ("let a = 1; let b = a & a; let c: f32 = a;", false),
+        ("let a = 1; let b = !a; let c: f64 = a;", false),
+        ("let mut a = 1; a |= 2; let c: f64 = a;", false),
+        ("let a = 1; let b = a + a; let c: f64 = a;", true),
+        ("let a = 1; let b = a << 2; let c: u8 = a;", true),
     ] {
         let source = format!("{DECLS} proc main() {{ {source} }}");
         assert_eq!(

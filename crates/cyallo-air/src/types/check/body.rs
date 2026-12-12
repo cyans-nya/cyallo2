@@ -173,16 +173,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
         }
-        for (span, ty) in std::mem::take(&mut self.negated) {
+        for (span, ty, operator) in std::mem::take(&mut self.literal_operands) {
             let ty = self.resolve(ty);
             if let TyKind::Prim(name) = self.kind(ty)
-                && !name.is_signed()
-                && !name.is_float()
+                && !operator.takes(name)
             {
                 self.b.errors.push(AirError::BadOperand {
                     file: self.file,
                     span,
-                    op: "-",
+                    op: operator.text(),
                     ty,
                 });
             }

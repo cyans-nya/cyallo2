@@ -8,6 +8,52 @@ use super::{
     compound_trait_name, is_arithmetic, op_text, operator_trait_name,
 };
 
+/// A built-in operator, as the types it is built for.
+#[derive(Clone, Copy)]
+pub(super) enum Operator {
+    Neg,
+    Not,
+    /// An arithmetic, bit or shift operator. A shift asks of its amount.
+    Binary(BinaryOp),
+}
+
+impl Operator {
+    /// True if the operator is built in on `p`.
+    pub(super) fn takes(self, p: Prim) -> bool {
+        match self {
+            Self::Neg => p.is_signed() || p.is_float(),
+            Self::Not => p == Prim::Bool || p.is_int(),
+            Self::Binary(op) => match op {
+                BinaryOp::Shl | BinaryOp::Shr => p.is_int(),
+                BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => {
+                    p == Prim::Bool || p.is_int()
+                }
+                BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::Add | BinaryOp::Sub => {
+                    p.is_int() || p.is_float()
+                }
+                // A comparison or a lazy operator has no rule here.
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                | BinaryOp::And
+                | BinaryOp::Or => false,
+            },
+        }
+    }
+
+    /// The operator as written.
+    pub(super) fn text(self) -> &'static str {
+        match self {
+            Self::Neg => "-",
+            Self::Not => "!",
+            Self::Binary(op) => op_text(op),
+        }
+    }
+}
+
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn unary(
         &mut self,
@@ -66,10 +112,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `-ty` or `!ty`: built in on primitives, otherwise through `Neg`
     /// or `Not`.
     pub(super) fn unary_on(&mut self, expr: ExprId, op: UnaryOp, ty: TyId) -> TyId {
-        let (trait_name, text) = match op {
-            UnaryOp::Not => ("Not", "!"),
-            _ => ("Neg", "-"),
+        let (trait_name, operator) = match op {
+            UnaryOp::Not => ("Not", Operator::Not),
+            _ => ("Neg", Operator::Neg),
         };
+        let text = operator.text();
         let t = match self.known(ty) {
             Known::Is(t) => t,
             Known::Unbound(var) => {
@@ -87,21 +134,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Known::Pending => return self.pending(),
             Known::Reported => return self.reported(),
         };
-        let applies = |p: Prim| match op {
-            UnaryOp::Not => p == Prim::Bool || p.is_int(),
-            _ => p.is_signed() || p.is_float(),
-        };
         if !self.is_builtin(t) {
             self.want_operator(expr, trait_name, t, None);
             return self.unary_trait(expr, trait_name, text, t);
         }
-        if self.builtin_prim(t).is_some_and(applies) {
+        if self.builtin_prim(t).is_some_and(|p| operator.takes(p)) {
             // A negated literal is checked as the value it is.
-            if op == UnaryOp::Neg
-                && matches!(self.kind(t), TyKind::Var(_))
-                && !self.negates_literal(expr)
-            {
-                self.negated.push((self.span(expr), t));
+            if !(op == UnaryOp::Neg && self.negates_literal(expr)) {
+                self.judge_again(self.span(expr), t, operator);
             }
             return ty;
         }
@@ -286,6 +326,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         matches!(self.kind(t), TyKind::Prim(_) | TyKind::Var(_))
     }
 
+    /// Keeps `ty`, a number literal's variable `operator` was judged on as
+    /// its default, to judge again on the type it ends as: an integer
+    /// literal may yet be unsigned or a float.
+    fn judge_again(&mut self, span: Span, ty: TyId, operator: Operator) {
+        if matches!(self.kind(ty), TyKind::Var(_)) {
+            self.literal_operands.push((span, ty, operator));
+        }
+    }
+
     /// The primitive `ty` is, a number literal's variable taken for its
     /// default, which every operator treats as it does the rest of its kind.
     fn builtin_prim(&mut self, ty: TyId) -> Option<Prim> {
@@ -319,12 +368,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.coerce(out, t, span);
             return;
         }
-        let takes = |p: Prim| match op {
-            BinaryOp::Shl | BinaryOp::Shr => p.is_int(),
-            BinaryOp::BitAnd | BinaryOp::BitOr | BinaryOp::BitXor => p == Prim::Bool || p.is_int(),
-            _ => p.is_int() || p.is_float(),
-        };
-        if !(builtin && self.builtin_prim(t).is_some_and(takes)) {
+        let operator = Operator::Binary(op);
+        if builtin && self.builtin_prim(t).is_some_and(|p| operator.takes(p)) {
+            self.judge_again(span, t, operator);
+        } else {
             let ty = self.resolve(t);
             self.b.errors.push(AirError::BadOperand {
                 file: self.file,
