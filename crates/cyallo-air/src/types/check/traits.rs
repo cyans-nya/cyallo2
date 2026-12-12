@@ -207,6 +207,7 @@ impl Builder<'_> {
                     members: hir.list(items).to_vec(),
                 };
                 self.check_constrained(def, generics, self_ty, trait_ty);
+                self.require_of_params(def, generics);
                 let at = impls.all.len();
                 match head(self.table.kind(self_ty)) {
                     Some(h) => by_head.entry(h).or_default().push(at),
@@ -218,6 +219,47 @@ impl Builder<'_> {
         impls.by_head = by_head.into_iter().map(|(h, at)| (h, at.into())).collect();
         impls.blanket = blanket.into();
         self.impls = impls;
+        for (&name, &def) in &self.lang.decls {
+            let given = Prim::ALL
+                .iter()
+                .copied()
+                .filter(|&p| implements::builtin_rule(name, p))
+                .map(|p| (def, p));
+            self.table.builtin_impls.extend(given);
+        }
+    }
+
+    /// Records the traits the `impl` `def` asks of its parameters, for
+    /// lowering to choose among `impl`s by.
+    fn require_of_params(&mut self, def: DefId, generics: List<GenericParam>) {
+        let program = self.program;
+        let mut required = Vec::new();
+        for (index, param) in (0..).zip(program.file(def.file).hir.list(generics)) {
+            let GenericParamKind::Type {
+                bound: Some(bound), ..
+            } = param.kind
+            else {
+                continue;
+            };
+            let bound = self.ty(def.file, bound);
+            let mut traits = Vec::new();
+            self.table.bound_traits(bound, &mut traits);
+            for t in traits {
+                let (TyKind::Named(d) | TyKind::Apply { def: d, .. }) = self.table.kind(t) else {
+                    continue;
+                };
+                let d = *d;
+                let marker = super::marker::Marker::ALL
+                    .into_iter()
+                    .any(|m| self.lang.decls.get(m.name()) == Some(&d));
+                if !marker {
+                    required.push((index, d));
+                }
+            }
+        }
+        if !required.is_empty() {
+            self.table.impl_requirements.insert(def, required.into());
+        }
     }
 
     /// Reports a parameter of the `impl` `def` that neither its self type

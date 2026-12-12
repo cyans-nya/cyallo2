@@ -25,6 +25,11 @@ pub struct TypeTable {
     pub denoted: HashMap<(FileId, ExprId), TyId>,
     /// Each routine's signature.
     pub routines: HashMap<DefId, RoutineSig>,
+    /// For each `impl`, the traits its generic parameters must implement,
+    /// by parameter index. Markers aren't here: the checker decides them.
+    pub impl_requirements: HashMap<DefId, Box<[(u32, DefId)]>>,
+    /// The traits primitives have by built-in rules, with no `impl`.
+    pub builtin_impls: HashSet<(DefId, Prim)>,
     /// What each call of a type-building `fn` expands to (stage 2).
     /// Written only through [`TypeTable::record_expansion`], which keeps
     /// `instances` in step.
@@ -153,6 +158,22 @@ pub struct Resolved {
 }
 
 impl TypeTable {
+    /// The traits a bound asks for: `A + B` asks for both, and
+    /// `A[Item = T]` for `A`.
+    pub fn bound_traits(&self, bound: TyId, out: &mut impl Extend<TyId>) {
+        match self.kind(bound) {
+            TyKind::Bounds(list) => {
+                for &b in list.iter() {
+                    self.bound_traits(b, out);
+                }
+            }
+            TyKind::Constrained { base, .. } => out.extend([*base]),
+            // `?Sized` lifts a requirement; it adds none.
+            TyKind::Prim(Prim::Type) | TyKind::Maybe(_) => {}
+            _ => out.extend([bound]),
+        }
+    }
+
     /// Records what the call `ty` expands to, and indexes it under its
     /// `fn` the first time.
     pub(crate) fn record_expansion(&mut self, ty: TyId, expansion: Expansion) {

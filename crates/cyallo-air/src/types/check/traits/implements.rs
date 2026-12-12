@@ -258,26 +258,12 @@ impl Checker<'_, '_, '_> {
             return known.clone();
         }
         let mut out = Vec::new();
-        self.lay_bound_traits(bound, &mut out);
+        self.b.table.bound_traits(bound, &mut out);
         let list: Rc<[TyId]> = out.into();
         if !matches!(self.kind(bound), TyKind::Var(_)) {
             self.b.bound_traits.insert(bound, list.clone());
         }
         list
-    }
-
-    fn lay_bound_traits(&mut self, bound: TyId, out: &mut impl Extend<TyId>) {
-        match self.kind(bound) {
-            TyKind::Bounds(list) => {
-                for &b in list.iter() {
-                    self.lay_bound_traits(b, out);
-                }
-            }
-            TyKind::Constrained { base, .. } => out.extend([base]),
-            // `?Sized` lifts a requirement; it adds none.
-            TyKind::Prim(Prim::Type) | TyKind::Maybe(_) => {}
-            _ => out.extend([bound]),
-        }
     }
 
     /// The trait's item a trait type names.
@@ -446,19 +432,26 @@ impl Checker<'_, '_, '_> {
         else {
             return false;
         };
-        let int = prim.is_int();
-        let float = prim.is_float();
-        let scalar = matches!(prim.class(), PrimClass::Bool | PrimClass::Char);
-        match name {
-            "PartialEq" | "PartialOrd" => int || float || scalar,
-            "Eq" | "Ord" => int || scalar,
-            "Step" => int,
-            "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "AddAssign" | "SubAssign"
-            | "MulAssign" | "DivAssign" | "RemAssign" => int || float,
-            "BitAnd" | "BitOr" | "BitXor" | "Not" | "BitAndAssign" | "BitOrAssign"
-            | "BitXorAssign" => int || prim == Prim::Bool,
-            "Shl" | "Shr" | "ShlAssign" | "ShrAssign" => int,
-            _ => false,
+        builtin_rule(name, prim)
+    }
+}
+
+/// True if the built-in rules give `prim` the trait with the lang name
+/// `name` (Q23.7).
+pub(super) fn builtin_rule(name: &str, prim: Prim) -> bool {
+    let int = prim.is_int();
+    let float = prim.is_float();
+    let scalar = matches!(prim.class(), PrimClass::Bool | PrimClass::Char);
+    match name {
+        "PartialEq" | "PartialOrd" => int || float || scalar,
+        "Eq" | "Ord" => int || scalar,
+        "Step" => int,
+        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "AddAssign" | "SubAssign" | "MulAssign"
+        | "DivAssign" | "RemAssign" => int || float,
+        "BitAnd" | "BitOr" | "BitXor" | "Not" | "BitAndAssign" | "BitOrAssign" | "BitXorAssign" => {
+            int || prim == Prim::Bool
         }
+        "Shl" | "Shr" | "ShlAssign" | "ShrAssign" => int,
+        _ => false,
     }
 }

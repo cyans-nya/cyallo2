@@ -418,21 +418,111 @@ impl<'a> Types<'a> {
         let order = impls
             .iter()
             .filter(|e| Some(e.def) == prefer)
-            .chain(impls.iter().filter(|e| Some(e.def) != prefer));
+            .chain(
+                impls
+                    .iter()
+                    .filter(|e| Some(e.def) != prefer && !self.is_blanket(e)),
+            )
+            .chain(
+                impls
+                    .iter()
+                    .filter(|e| Some(e.def) != prefer && self.is_blanket(e)),
+            );
         for entry in order {
             let Some(value) = self.impl_const(entry.def, name) else {
                 continue;
             };
+            let asked = (entry.def, base.clone(), name);
+            let projecting = &self.layouts.projecting;
+            // Values that keep asking of bigger types name none.
+            if projecting.borrow().len() > MAX_DEPTH as usize {
+                return CTy::Unknown;
+            }
+            if projecting.borrow().contains(&asked) {
+                continue;
+            }
             let mut subst = Subst {
                 impl_def: Some(entry.def),
                 ..Subst::default()
             };
-            if self.bind(entry.self_ty, base, &mut subst) {
+            if self.applies(&impls, entry, base, &mut subst) {
                 subst.self_ty = Some(base.clone());
-                return self.denoted(entry.def.file, value, &subst);
+                projecting.borrow_mut().push(asked);
+                let found = self.denoted(entry.def.file, value, &subst);
+                projecting.borrow_mut().pop();
+                return found;
             }
         }
         CTy::Unknown
+    }
+
+    /// True if `entry`'s self type is a parameter alone.
+    pub fn is_blanket(&self, entry: &ImplEntry) -> bool {
+        matches!(self.kind(entry.self_ty), TyKind::Param { .. })
+    }
+
+    /// True if `entry` is an `impl` for `self_ty`: the types match, and what
+    /// that puts in its parameters implements what they are bound to.
+    /// Fills `subst` with the parameters.
+    pub fn applies(
+        &self,
+        impls: &[ImplEntry],
+        entry: &ImplEntry,
+        self_ty: &CTy,
+        subst: &mut Subst,
+    ) -> bool {
+        self.applies_within(impls, entry, self_ty, subst, &mut Vec::new())
+    }
+
+    fn applies_within(
+        &self,
+        impls: &[ImplEntry],
+        entry: &ImplEntry,
+        self_ty: &CTy,
+        subst: &mut Subst,
+        asked: &mut Vec<(CTy, DefId)>,
+    ) -> bool {
+        if !self.bind(entry.self_ty, self_ty, subst) {
+            return false;
+        }
+        let Some(required) = self.analysis.types.impl_requirements.get(&entry.def) else {
+            return true;
+        };
+        required.iter().all(|&(index, trait_def)| {
+            // One the self type doesn't name is proven by the checker.
+            subst
+                .params
+                .get(&(entry.def, index))
+                .is_none_or(|arg| self.implements(impls, arg, trait_def, asked))
+        })
+    }
+
+    fn implements(
+        &self,
+        impls: &[ImplEntry],
+        ty: &CTy,
+        trait_def: DefId,
+        asked: &mut Vec<(CTy, DefId)>,
+    ) -> bool {
+        match ty {
+            CTy::Unknown => return true,
+            CTy::Dyn(traits) if traits.contains(&trait_def) => return true,
+            CTy::Prim(p) if self.analysis.types.builtin_impls.contains(&(trait_def, *p)) => {
+                return true;
+            }
+            _ => {}
+        }
+        let question = (ty.clone(), trait_def);
+        if asked.contains(&question) {
+            return false;
+        }
+        asked.push(question);
+        let found = impls
+            .iter()
+            .filter(|e| e.trait_def == Some(trait_def))
+            .any(|e| self.applies_within(impls, e, ty, &mut Subst::default(), asked));
+        asked.pop();
+        found
     }
 
     /// The value of the `const` item `name` in the `impl` `def`.

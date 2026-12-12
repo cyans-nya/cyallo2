@@ -407,7 +407,7 @@ impl Index {
         let mut found: Vec<(&ImplEntry, Subst)> = Vec::new();
         for entry in self.impls.iter().filter(|e| e.trait_def == Some(trait_def)) {
             let mut s = Subst::default();
-            if !types.bind(entry.self_ty, self_ty, &mut s) {
+            if !types.applies(&self.impls, entry, self_ty, &mut s) {
                 continue;
             }
             // The trait's arguments, as `Option(never)` in
@@ -424,9 +424,7 @@ impl Index {
                 found.push((entry, s));
             }
         }
-        found.sort_by_key(|(e, _)| {
-            matches!(types.analysis.types.kind(e.self_ty), TyKind::Param { .. })
-        });
+        found.sort_by_key(|(e, _)| types.is_blanket(e));
         found.into_iter().next()
     }
 

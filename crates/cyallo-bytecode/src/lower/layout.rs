@@ -38,6 +38,9 @@ pub type Scalars = Arc<[Scalar]>;
 pub struct Layouts {
     by_type: RefCell<HashMap<CTy, Scalars>>,
     lists: RefCell<HashSet<Scalars>>,
+    /// The associated `const`s being worked out, each by the `impl` it is
+    /// read from, so one whose value asks for itself is passed over.
+    pub projecting: RefCell<Vec<(cyallo_air::DefId, CTy, Symbol)>>,
 }
 
 impl Layouts {

@@ -1014,3 +1014,28 @@ fn an_impl_for_one_value_argument_is_not_taken_for_another() {
         assert_eq!(printed(&source), "2134\n2\n", "{param} {first}, {second}");
     }
 }
+
+#[test]
+fn a_blanket_impl_applies_only_where_its_bounds_hold() {
+    // Told apart by their bounds alone, whichever is written first, and
+    // through a bound that is itself met by a blanket `impl`.
+    for (first, second) in [("A", "B"), ("B", "A")] {
+        let source = format!(
+            "const A = trait {{ fn a(&self) -> i64; }};
+             const B = trait {{ fn b(&self) -> i64; }};
+             const X = trait {{ const Out: type; fn x(&self) -> i64; }};
+             const Y = trait {{ fn y(&self) -> i64; }};
+             const R = record {{}};
+             const S = record {{}};
+             impl A for R {{ fn a(&self) -> i64 {{ 1 }} }}
+             impl B for S {{ fn b(&self) -> i64 {{ 2 }} }}
+             impl[T: {first}] X for T {{ const Out = i64; fn x(&self) -> i64 {{ self.{}() }} }}
+             impl[T: {second}] X for T {{ const Out = i64; fn x(&self) -> i64 {{ self.{}() }} }}
+             impl[T: X] Y for T {{ fn y(&self) -> i64 {{ self.x() * 10 }} }}
+             proc main() -> i64 {{ let r = R{{}}; let s = S{{}}; r.y() * 10 + s.y() }}",
+            first.to_lowercase(),
+            second.to_lowercase(),
+        );
+        assert_eq!(returned(&source), value("120"), "{first} first");
+    }
+}

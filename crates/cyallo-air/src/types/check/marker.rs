@@ -40,7 +40,7 @@ pub(in crate::types) enum Marker {
 }
 
 impl Marker {
-    const ALL: [Marker; 6] = [
+    pub(in crate::types) const ALL: [Marker; 6] = [
         Marker::Sized,
         Marker::Plain,
         Marker::Owned,
@@ -49,7 +49,7 @@ impl Marker {
         Marker::Copy,
     ];
 
-    fn name(self) -> &'static str {
+    pub(in crate::types) fn name(self) -> &'static str {
         match self {
             Marker::Sized => "Sized",
             Marker::Plain => "Plain",
