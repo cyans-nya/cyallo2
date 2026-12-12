@@ -1121,3 +1121,37 @@ fn an_impls_bounds_are_checked_once_its_trait_arguments_are_known() {
     let (program, analysis) = check(source);
     assert_eq!(errors(&program, &analysis), Vec::<String>::new());
 }
+
+#[test]
+fn an_impl_type_parameter_nothing_names_is_an_error() {
+    // Nothing at a use could say what `U` is (Rust's E0207), so the call
+    // could never be lowered.
+    let traits = "const Tr = trait { fn g(&self) -> i64; };\n\
+                  fn G(const R: type) -> constraint { trait { fn take(r: R) -> i64; } }\n\
+                  fn W(const T: type) -> type { record { x: T } }\n";
+    for (header, named) in [
+        ("impl[U] Tr for u8", false),
+        ("impl[T, U] Tr for W(T)", false),
+        ("impl[U: Tr] Tr for u8", false),
+        ("impl[T] Tr for W(T)", true),
+        ("impl[T] Tr for []T", true),
+        ("impl[T] Tr for [4]T", true),
+        ("impl['a, T] Tr for &'a T", true),
+        ("impl[T] Tr for (u8, T)", true),
+        ("impl[T] G(T) for u8", true),
+        ("impl[T] G(W(T)) for u8", true),
+        ("impl[T, I: Iterator[Item = T]] Tr for W(I)", true),
+    ] {
+        // Only the header is under test, so the body may be left out.
+        let body = if header.contains(" G(") {
+            ""
+        } else {
+            "fn g(&self) -> i64 { 1 }"
+        };
+        let source = format!("{traits}{header} {{ {body} }}\nproc main() {{}}");
+        let (program, analysis) = check(&source);
+        let errors = errors(&program, &analysis);
+        let reported = errors.iter().any(|e| e.contains("nothing here names"));
+        assert_eq!(reported, !named, "{header}: {errors:?}");
+    }
+}

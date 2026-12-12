@@ -25,16 +25,19 @@ mod implements;
 mod instantiate;
 mod members;
 
-use cyallo_hir::hir::{ExprKind, ItemKind, SegmentName, TypeKind};
+use cyallo_hir::hir::{
+    ExprKind, GenericParam, GenericParamKind, ItemKind, List, SegmentName, TypeKind,
+};
 use cyallo_hir::{ExprId, ItemId, TypeId};
 use cyallo_lexer::Symbol;
 use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
 
-use super::{Checker, VarKind};
+use super::{AirError, Checker, VarKind};
 use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
 use crate::res::{DefId, Res};
+use crate::types::eval::children;
 use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind};
 
 /// How a type implements a trait: `Some(Some(impl))` by an `impl` item,
@@ -193,7 +196,7 @@ impl Builder<'_> {
                     trait_ty,
                     members: hir.list(items).to_vec(),
                 };
-                let _ = generics;
+                self.check_constrained(def, generics, self_ty, trait_ty);
                 let at = impls.all.len();
                 match head(self.table.kind(self_ty)) {
                     Some(h) => by_head.entry(h).or_default().push(at),
@@ -205,6 +208,68 @@ impl Builder<'_> {
         impls.by_head = by_head.into_iter().map(|(h, at)| (h, at.into())).collect();
         impls.blanket = blanket.into();
         self.impls = impls;
+    }
+
+    /// Reports a type parameter of the `impl` `def` that neither its self
+    /// type nor its trait names, so no use could say what it is (Rust's
+    /// E0207). A constraint in a bound, as `I: Iterator[Item = T]`, names
+    /// one too. A `const` parameter may be named by a length, which is not
+    /// read here, so those are left alone.
+    fn check_constrained(
+        &mut self,
+        def: DefId,
+        generics: List<GenericParam>,
+        self_ty: TyId,
+        trait_ty: Option<TyId>,
+    ) {
+        let program = self.program;
+        let params = program.file(def.file).hir.list(generics);
+        for (index, param) in (0..).zip(params) {
+            let GenericParamKind::Type { name, .. } = param.kind else {
+                continue;
+            };
+            let wanted = TyKind::Param { def, index };
+            if self.names(self_ty, &wanted) || trait_ty.is_some_and(|t| self.names(t, &wanted)) {
+                continue;
+            }
+            let constrained = params.iter().any(|other| {
+                let GenericParamKind::Type {
+                    bound: Some(bound), ..
+                } = other.kind
+                else {
+                    return false;
+                };
+                let bound = self.ty(def.file, bound);
+                self.constraint_names(bound, &wanted)
+            });
+            if !constrained {
+                self.errors.push(AirError::UnconstrainedParam {
+                    file: def.file,
+                    span: param.span,
+                    name: name.name,
+                });
+            }
+        }
+    }
+
+    /// True if `ty` may name `wanted`: it does, or it holds a part that
+    /// can't be read here (still as written, or already in error).
+    fn names(&self, ty: TyId, wanted: &TyKind) -> bool {
+        match self.table.kind(ty) {
+            kind if kind == wanted => true,
+            TyKind::Deferred(..) | TyKind::Unknown | TyKind::Error => true,
+            kind => children(kind).any(|t| self.names(t, wanted)),
+        }
+    }
+
+    /// True if a constraint in the bound `ty` names `wanted`.
+    fn constraint_names(&self, ty: TyId, wanted: &TyKind) -> bool {
+        match self.table.kind(ty) {
+            TyKind::Constrained { constraints, .. } => {
+                constraints.iter().any(|&(_, t)| self.names(t, wanted))
+            }
+            kind => children(kind).any(|t| self.constraint_names(t, wanted)),
+        }
     }
 
     /// The members of the trait `def` defines, a `const` or a trait-building

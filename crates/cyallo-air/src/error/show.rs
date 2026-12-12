@@ -83,6 +83,7 @@ impl AirError {
             | Self::BoundNotMet { file, span, .. }
             | Self::NotSized { file, span, .. }
             | Self::NotImplemented { file, span, .. }
+            | Self::UnconstrainedParam { file, span, .. }
             | Self::MaybeNotSized { file, span }
             | Self::BuildsOtherKind { file, span, .. }
             | Self::UnnamedFieldLifetime { file, span }
@@ -378,6 +379,13 @@ impl fmt::Display for Shown<'_, AirError> {
                 f,
                 "`{ty}` doesn't implement `{bound}`, which `{param}` requires here"
             )
+            }
+            AirError::UnconstrainedParam { name, .. } => {
+                let name = words.name(*name);
+                write!(
+                    f,
+                    "nothing here names `{name}`: an `impl`'s type parameter is named by its self type or its trait"
+                )
             }
             AirError::NotImplemented { ty, bound, .. } => {
                 let ty = words.ty(*ty);

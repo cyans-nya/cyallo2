@@ -499,6 +499,16 @@ pub enum AirError {
         /// The parameter.
         param: Symbol,
     },
+    /// A type parameter of an `impl` that neither its self type nor its
+    /// trait names.
+    UnconstrainedParam {
+        /// The file.
+        file: FileId,
+        /// The parameter.
+        span: Span,
+        /// Its name.
+        name: Symbol,
+    },
     /// A trait member used, as `Trait::m(x)`, `for` or `?` do, on a type
     /// that doesn't implement the trait.
     NotImplemented {
