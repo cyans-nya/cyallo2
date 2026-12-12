@@ -70,6 +70,8 @@ impl Checker<'_, '_, '_> {
                 None => Known::Pending,
             },
             TyKind::Deferred(..) | TyKind::Const(_) | TyKind::Unknown => Known::Pending,
+            // Opaque, as a parameter is.
+            TyKind::Projection { .. } => Known::Is(ty),
             TyKind::Apply { .. } => match self.expansion(ty) {
                 Some(Expansion::Stuck) | None => Known::Pending,
                 Some(Expansion::Nominal { .. } | Expansion::Native | Expansion::Alias(_)) => {

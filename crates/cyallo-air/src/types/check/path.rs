@@ -304,6 +304,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             params.push(self.generic_in(ty, def, &fresh, 0));
         }
         let ret = self.generic_in(sig.ret, def, &fresh, 0);
+        // As the bounds above, asked where there is an expression to
+        // report at.
+        let awaited = std::mem::take(&mut self.awaited);
+        if let Some(expr) = at {
+            let span = self.span(expr);
+            for (result, base, name) in awaited {
+                self.wait_as(
+                    span,
+                    base,
+                    result,
+                    super::obligation::Wait::Projection { base, name },
+                );
+            }
+        }
         (params, ret)
     }
 
@@ -460,6 +474,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             && let Some(&var) = fresh.get(&index)
         {
             return var;
+        }
+        // `I::Item` follows its `I`, as in any other instantiation.
+        if let TyKind::Deferred(file, written) = self.kind(ty) {
+            let inst = super::traits::Inst {
+                params: fresh.iter().map(|(&i, &var)| ((def, i), var)).collect(),
+                ..super::traits::Inst::default()
+            };
+            // One that isn't of these parameters stays as written.
+            return self.projection(file, written, &inst).unwrap_or(ty);
         }
         self.map(ty, &mut |c, t| Some(c.generic_in(t, def, fresh, depth + 1)))
     }

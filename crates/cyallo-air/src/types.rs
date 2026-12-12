@@ -288,6 +288,10 @@ pub enum TyKind {
     SelfTy(Option<DefId>),
     /// A path that goes on through a type, `T::Item`, as written.
     Deferred(FileId, TypeId),
+    /// The associated type `name` of a type a body can't see into, `I::Item`
+    /// or `Self::Item`: it equals itself, and nothing else until what `base`
+    /// is says more.
+    Projection { base: TyId, name: Symbol },
     /// A bound with constraints on associated `const`s:
     /// `Iterator[Item = T]` (S34).
     Constrained {

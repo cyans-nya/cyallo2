@@ -12,9 +12,7 @@
 //! `impl`. A recursive type has a marker unless something in it takes it
 //! away, as Rust's auto traits are coinductive.
 
-use cyallo_hir::TypeId;
 use cyallo_hir::hir::{ItemKind, ShapeKind};
-use cyallo_hir::hir::{SegmentName, TypeKind};
 use rustc_hash::FxHashMap as HashMap;
 
 use super::traits::Head;
@@ -187,7 +185,9 @@ impl Checker<'_, '_, '_> {
                 let bound = of.map(|t| self.intern(TyKind::Named(t)));
                 m == M::Sized || bound.is_some_and(|b| self.bound_gives(b, m))
             }
-            TyKind::Deferred(file, written) => m == M::Sized || self.assoc_gives(file, written, m),
+            TyKind::Projection { base, name } => m == M::Sized || self.assoc_gives(base, name, m),
+            // Written outside the body asking, so nothing is known of it.
+            TyKind::Deferred(..) => m == M::Sized,
             TyKind::Dyn(_) if m == M::Sized => false,
             TyKind::Dyn(bounds) => bounds.iter().copied().any(|b| self.bound_gives(b, m)),
             // Not known yet, or in error: it is asked again, or reported.
@@ -203,28 +203,14 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// True if the associated type written at `written`, `Self::Item` or
-    /// `I::Item`, has `m` by the bound its trait declares for it.
-    fn assoc_gives(&mut self, file: FileId, written: TypeId, m: Marker) -> bool {
-        let hir = &self.b.program.file(file).hir;
-        let TypeKind::Path { path, .. } = hir.ty(written).kind else {
-            return false;
-        };
-        let [first, .., last] = hir.list(path.segments) else {
-            return false;
-        };
-        let SegmentName::Ident(name) = last.name else {
-            return false;
-        };
-        let bound = match first.name {
-            SegmentName::SelfType => self.trait_def.map(|t| self.intern(TyKind::Named(t))),
-            SegmentName::Ident(param) => {
-                let def = self.def;
-                (0..)
-                    .map_while(|i| self.generic_name(def, i).map(|n| (i, n)))
-                    .find(|&(_, n)| n == param)
-                    .and_then(|(i, _)| self.bounds_of(def, i))
-            }
+    /// True if the associated type `name` of `base`, which the body can't
+    /// see into, has `m` by the bound its trait declares for it.
+    fn assoc_gives(&mut self, base: TyId, name: Symbol, m: Marker) -> bool {
+        let base = self.shallow(base);
+        let bound = match self.kind(base) {
+            TyKind::Param { def, index } => self.bounds_of(def, index),
+            TyKind::ConstParam { def, index } => self.const_bound_of(def, index),
+            TyKind::SelfTy(of) => of.map(|t| self.intern(TyKind::Named(t))),
             _ => None,
         };
         let Some(bound) = bound else {

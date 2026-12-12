@@ -250,6 +250,10 @@ impl<'a> Types<'a> {
             },
             TyKind::SelfTy(_) => subst.self_ty.clone().unwrap_or(CTy::Unknown),
             TyKind::Deferred(file, written) => self.projection(*file, *written, subst),
+            TyKind::Projection { base, name } => {
+                let base = self.concrete_at(*base, subst, depth + 1);
+                self.project(&base, *name, subst.impl_def)
+            }
             TyKind::Constrained { base, .. } => go(*base),
             TyKind::Shape { kind, fields, .. } => {
                 CTy::Shape(*kind, fields.iter().map(|f| (f.name, go(f.ty))).collect())

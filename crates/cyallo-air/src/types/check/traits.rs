@@ -314,6 +314,7 @@ impl Builder<'_> {
         match self.table.kind(ty) {
             TyKind::Param { def, index } => *def == wanted.def && *index == wanted.index,
             TyKind::Deferred(..) | TyKind::Unknown | TyKind::Error => true,
+            TyKind::Projection { base, .. } => self.names(*base, wanted),
             TyKind::Array { elem, len } => value(len) || self.names(*elem, wanted),
             kind @ TyKind::Apply { args, .. } => {
                 args.iter()
@@ -836,6 +837,8 @@ impl Checker<'_, '_, '_> {
         }
         let (declared, _) = self.b.trait_parts(trait_def);
         let trait_hir = &program.file(trait_def.file).hir;
+        // A signature can name an associated `const` that is missing.
+        let mut lacks_const = false;
         for &member in declared.iter() {
             let (name, required) = match trait_hir.item(member).kind {
                 ItemKind::Routine(r) => (r.name.name, r.body.is_none()),
@@ -848,6 +851,7 @@ impl Checker<'_, '_, '_> {
                     .iter()
                     .any(|&m| item_name(hir, m) == Some(name))
             {
+                lacks_const |= matches!(trait_hir.item(member).kind, ItemKind::Const { .. });
                 self.b
                     .errors
                     .push(AirError::MissingMember { file, span, name });
@@ -872,6 +876,7 @@ impl Checker<'_, '_, '_> {
             if let ItemKind::Routine(_) = hir.item(member).kind {
                 let mine = DefId { file, item: member };
                 if let Some(theirs) = self.trait_member(trait_def, name)
+                    && !lacks_const
                     && !self.signature_matches(mine, theirs, trait_ty, &inst)
                 {
                     self.b.errors.push(AirError::MemberSignature {

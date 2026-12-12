@@ -10,6 +10,7 @@
 
 use super::known::Known;
 use super::{AirError, BinaryOp, Checker, ExprId, PatId, Span, Symbol, TyId, UnaryOp, VarKind};
+use crate::types::TyKind;
 
 /// A question waiting for the variable in [`Obligation::waits`].
 pub(super) struct Obligation {
@@ -68,6 +69,8 @@ pub(super) enum Wait {
         name: Symbol,
         args: Box<[(ExprId, TyId)]>,
     },
+    /// `base::name`, an associated type.
+    Projection { base: TyId, name: Symbol },
     /// `value as to`.
     Cast { expr: ExprId, from: TyId, to: TyId },
     /// `left op right` through the operator's trait.
@@ -194,6 +197,13 @@ impl Checker<'_, '_, '_> {
                 name,
                 args,
             } => self.method_typed(expr, receiver, recv, name, &args, Some(o.result)),
+            Wait::Projection { base, name } => match self.project(base, name, None) {
+                Some(found) => found,
+                None => {
+                    let base = self.shallow(base);
+                    self.intern(TyKind::Projection { base, name })
+                }
+            },
             Wait::Cast { expr, from, to } => {
                 self.cast(expr, from, to);
                 return;

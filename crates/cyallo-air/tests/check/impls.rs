@@ -164,3 +164,43 @@ fn an_associated_type_built_with_a_lifetime_is_that_type() {
         assert!(!reports(&source(wrong)).is_empty(), "{wrong:?}");
     }
 }
+
+#[test]
+fn an_associated_type_a_body_cant_see_into_is_only_itself() {
+    const IT: &str = "const It = trait { const Item: type; fn item(&self) -> Self::Item; };";
+    for same in [
+        "fn f[I: It](i: &I) -> I::Item { i.item() }",
+        "fn f[I: It](i: &I, x: I::Item) -> I::Item { let y: I::Item = x; y }",
+        "fn f[I: It](i: &I) -> I::Item { i.item() } \
+         fn g[J: It](j: &J) -> J::Item { f(j) }",
+    ] {
+        accepts(&format!("{IT} {same} proc main() {{}}"));
+    }
+    for other in [
+        "fn f[I: It](i: &I) -> i64 { i.item() }",
+        "fn f[I: It](i: &I) -> I::Item { 5 }",
+        "fn f[I: It](i: &I) -> (I::Item, bool) { (i.item(), i.item()) }",
+        "fn f[I: It, J: It](i: &I, j: &J) -> I::Item { j.item() }",
+        "fn g(x: i64) {} fn f[I: It](i: &I) { g(i.item()) }",
+    ] {
+        let source = format!("{IT} {other} proc main() {{}}");
+        assert_eq!(reports(&source).len(), 1, "{source}");
+    }
+}
+
+#[test]
+fn a_generic_call_gives_an_associated_type_its_argument_s() {
+    const DECLS: &str = "const It = trait { const Item: type; fn item(&self) -> Self::Item; };
+         const S = record {};
+         impl It for S { const Item = bool; fn item(&self) -> bool { true } }
+         fn first[I: It](i: &I) -> I::Item { i.item() }
+         fn give[I: It](x: I::Item, i: &I) {}";
+    // The argument may come before the one that says what `I` is.
+    for right in ["let b: bool = first(&S{});", "give(true, &S{});"] {
+        accepts(&format!("{DECLS} proc main() {{ {right} }}"));
+    }
+    for wrong in ["let n: i64 = first(&S{});", "give(5, &S{});"] {
+        let source = format!("{DECLS} proc main() {{ {wrong} }}");
+        assert_eq!(reports(&source).len(), 1, "{source}");
+    }
+}

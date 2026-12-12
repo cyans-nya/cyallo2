@@ -584,7 +584,9 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
     let mut variants: &[(Symbol, Option<TyId>)] = &[];
     match kind {
         TyKind::Tuple(items) | TyKind::Dyn(items) | TyKind::Bounds(items) => ids = items,
-        TyKind::Array { elem, .. } | TyKind::Slice(elem) => one = Some(*elem),
+        TyKind::Array { elem, .. }
+        | TyKind::Slice(elem)
+        | TyKind::Projection { base: elem, .. } => one = Some(*elem),
         TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } | TyKind::Maybe(inner) => {
             one = Some(*inner)
         }
@@ -659,6 +661,10 @@ pub(super) fn fold_kind(kind: TyKind, fold: &mut impl TypeFold) -> Option<TyKind
         TyKind::Dyn(bounds) => TyKind::Dyn(all(&mut |t| fold.ty(t), &bounds)),
         TyKind::Bounds(bounds) => TyKind::Bounds(all(&mut |t| fold.ty(t), &bounds)),
         TyKind::Maybe(inner) => TyKind::Maybe(fold.ty(inner)),
+        TyKind::Projection { base, name } => TyKind::Projection {
+            base: fold.ty(base),
+            name,
+        },
         TyKind::Array { elem, len } => TyKind::Array {
             elem: fold.ty(elem),
             len: fold.length(len),

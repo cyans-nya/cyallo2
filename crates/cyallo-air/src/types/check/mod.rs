@@ -320,6 +320,10 @@ struct Checker<'c, 'b, 'a> {
     incomplete: bool,
     /// The questions waiting for a variable to be bound.
     obligations: Vec<obligation::Obligation>,
+    /// Associated types of variables an instantiation met: the variable
+    /// standing for each, its base and its name, until whoever
+    /// instantiated, having a span to report at, asks after them.
+    awaited: Vec<(TyId, TyId, Symbol)>,
     /// The trait a default method is in.
     trait_def: Option<DefId>,
     /// While a trait member's signature is compared with its `impl`'s:
@@ -445,6 +449,7 @@ pub(in crate::types) struct Buffers {
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
     obligations: Vec<obligation::Obligation>,
+    awaited: Vec<(TyId, TyId, Symbol)>,
 }
 
 impl Buffers {
@@ -473,6 +478,7 @@ impl Buffers {
         self.pending_sites.clear();
         self.targets.clear();
         self.obligations.clear();
+        self.awaited.clear();
     }
 }
 
@@ -502,6 +508,7 @@ impl Drop for Checker<'_, '_, '_> {
             pending_sites: std::mem::take(&mut self.pending_sites),
             targets: std::mem::take(&mut self.targets),
             obligations: std::mem::take(&mut self.obligations),
+            awaited: std::mem::take(&mut self.awaited),
         };
         buffers.clear();
         self.b.checker_buffers = buffers;
@@ -536,6 +543,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             exprs: buffers.exprs,
             incomplete: false,
             obligations: buffers.obligations,
+            awaited: buffers.awaited,
             trait_def: None,
             renamed: None,
             projections: buffers.projections,
@@ -613,6 +621,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     Some(bound) => ty = bound,
                     None => return ty,
                 },
+                // A written `Self::Item` or `I::Item` of this body's item.
+                TyKind::Deferred(file, written) => match self.own_projection(file, written) {
+                    Some(to) => ty = to,
+                    None => return ty,
+                },
+                // What the base became may name the type now.
+                TyKind::Projection { base, name } => {
+                    let base = self.shallow(base);
+                    match self.project(base, name, None) {
+                        Some(to) => ty = to,
+                        None => return ty,
+                    }
+                }
                 TyKind::Apply { .. } => {
                     let alias = match self.b.table.expansions.get(&ty) {
                         Some(Expansion::Alias(to)) => Some(*to),

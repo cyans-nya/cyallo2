@@ -1039,3 +1039,22 @@ fn a_blanket_impl_applies_only_where_its_bounds_hold() {
         assert_eq!(returned(&source), value("120"), "{first} first");
     }
 }
+
+#[test]
+fn an_associated_type_of_a_generic_parameter_is_the_impl_s_own() {
+    const DECLS: &str = "const It = trait { const Item: type; fn item(&self) -> Self::Item;
+             fn two(&self) -> (Self::Item, Self::Item) { (self.item(), self.item()) } };
+         const R = record { n: i64 };
+         impl It for R { const Item = i64; fn item(&self) -> i64 { self.n } }";
+    for routines in [
+        // As a result, an argument, a local and another type's argument.
+        "fn f[I: It](i: &I) -> I::Item { i.item() }",
+        "fn f[I: It](i: &I) -> I::Item { let x: I::Item = i.item(); x }",
+        "fn f[I: It](i: &I) -> I::Item { let v: Option(I::Item) = Option::None; i.item() }",
+        "fn f[I: It](i: &I) -> I::Item { let (x, y) = i.two(); y }",
+    ] {
+        let source =
+            format!("{DECLS} {routines} proc main() -> i64 {{ let r = R{{ n: 41 }}; f(&r) + 1 }}");
+        assert_eq!(returned(&source), value("42"), "{routines}");
+    }
+}

@@ -162,6 +162,7 @@ impl Checker<'_, '_, '_> {
                 | TyKind::Unknown
                 | TyKind::Error
                 | TyKind::Deferred(..)
+                | TyKind::Projection { .. }
                 | TyKind::Const(_)
         ) {
             return None;

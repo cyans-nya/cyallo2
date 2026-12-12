@@ -142,9 +142,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     && p1.iter().zip(p2.iter()).all(|(p, q)| self.unify(*p, *q))
                     && self.unify(*r1, *r2)
             }
-            // Types only evaluation or stage 3b can tell apart. An inline
-            // trait or world is interned by where it is written, so it
-            // equals only itself, which the first check found.
+            (TyKind::Projection { base: x, name: n }, TyKind::Projection { base: y, name: m }) => {
+                n == m && self.unify(*x, *y)
+            }
+            // Types only evaluation or stage 3b can tell apart. One written
+            // here that names nothing is reported where it is written.
             (TyKind::Deferred(..) | TyKind::Const(_), _)
             | (_, TyKind::Deferred(..) | TyKind::Const(_)) => true,
             _ => false,

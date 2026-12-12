@@ -71,6 +71,10 @@ impl Checker<'_, '_, '_> {
                     None => self.fresh(VarKind::Any),
                 };
             }
+            TyKind::Projection { base, name } => {
+                let base = self.inst_depth(base, inst, depth + 1);
+                return self.opaque_projection(base, name, inst.trait_def);
+            }
             // A lifetime of the `impl` or routine means nothing at the use;
             // regions are not checked yet.
             TyKind::Ref {
@@ -92,7 +96,12 @@ impl Checker<'_, '_, '_> {
 
     /// `Self::Item` or `I::Item`, written at `ty` in `file`: the associated
     /// `const` of the type the path starts with.
-    pub(super) fn projection(&mut self, file: FileId, ty: TypeId, inst: &Inst) -> Option<TyId> {
+    pub(in crate::types::check) fn projection(
+        &mut self,
+        file: FileId,
+        ty: TypeId,
+        inst: &Inst,
+    ) -> Option<TyId> {
         let hir = &self.b.program.file(file).hir;
         let TypeKind::Path { path, .. } = hir.ty(ty).kind else {
             return None;
@@ -124,7 +133,60 @@ impl Checker<'_, '_, '_> {
         {
             return Some(t);
         }
-        self.project(base, name, inst.trait_def)
+        match self.project(base, name, inst.trait_def) {
+            Some(found) => Some(found),
+            // Only of a type the body can't see into is it a type of its
+            // own; of any other, the answer isn't known yet.
+            None => {
+                let base = self.shallow(base);
+                match self.kind(base) {
+                    TyKind::Param { .. }
+                    | TyKind::ConstParam { .. }
+                    | TyKind::SelfTy(_)
+                    | TyKind::Projection { .. } => {
+                        Some(self.intern(TyKind::Projection { base, name }))
+                    }
+                    // Asked again once the variable is bound.
+                    TyKind::Var(_) => {
+                        let result = self.fresh(VarKind::Any);
+                        self.awaited.push((result, base, name));
+                        Some(result)
+                    }
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// The associated type `name` of `base`, itself opaque where `base`
+    /// doesn't say what it is.
+    fn opaque_projection(&mut self, base: TyId, name: Symbol, of: Option<DefId>) -> TyId {
+        self.project(base, name, of)
+            .unwrap_or_else(|| self.intern(TyKind::Projection { base, name }))
+    }
+
+    /// What the `Self::Item` or `I::Item` written at `written` means in the
+    /// body being checked.
+    pub(in crate::types::check) fn own_projection(
+        &mut self,
+        file: FileId,
+        written: TypeId,
+    ) -> Option<TyId> {
+        let mut inst = Inst {
+            self_ty: self
+                .self_ty
+                .or_else(|| self.trait_def.map(|t| self.intern(TyKind::SelfTy(Some(t))))),
+            trait_def: self.trait_def,
+            ..Inst::default()
+        };
+        let def = self.def;
+        let mut index = 0;
+        while self.generic_name(def, index).is_some() {
+            let param = self.intern(TyKind::Param { def, index });
+            inst.params.insert((def, index), param);
+            index += 1;
+        }
+        self.projection(file, written, &inst)
     }
 
     pub(in crate::types::check) fn generic_name(&self, def: DefId, index: u32) -> Option<Symbol> {
