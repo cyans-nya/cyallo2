@@ -543,6 +543,7 @@ pub fn build<'a>(
         purity: check::Purity::default(),
         checker_buffers: check::Buffers::default(),
         type_args: Vec::new(),
+        misfit_calls: HashSet::default(),
         bare_impl_selves: bare_impl_selves(program),
         module_map: HashMap::default(),
         file_components: {
@@ -665,6 +666,9 @@ struct Builder<'a> {
     errors: &'a mut Vec<AirError>,
     /// Every type given to a type-building `fn`, to check its bound.
     type_args: Vec<TypeArgUse>,
+    /// The type calls written as values already reported for their number
+    /// of arguments: each is read again wherever its type is asked for.
+    misfit_calls: HashSet<(FileId, ExprId)>,
     /// The self types of `impl`s written as a bare path: `Pair` in
     /// `impl Copy for Pair {}` names a type-building `fn` alone (Q45.7).
     bare_impl_selves: HashSet<(FileId, TypeId)>,

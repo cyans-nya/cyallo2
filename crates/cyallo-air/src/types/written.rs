@@ -641,23 +641,44 @@ impl<'a> Builder<'a> {
                 }
                 let wanted = self.wanted(def);
                 let args = self.hir(file).list(args);
-                let args = args
+                // A value can't write a lifetime (Q35.9), so each one is
+                // elided, as in a written type that leaves it to elision.
+                let lifetimes = wanted.iter().filter(|&&w| w == Wanted::Lifetime).count();
+                let fits = args.len() + lifetimes == wanted.len();
+                let found = to_index(args.len());
+                let mut args = args.iter();
+                let args: Arc<[TyArg]> = wanted
                     .iter()
                     .enumerate()
-                    .map(|(i, &arg)| {
-                        if wanted.get(i) == Some(&Wanted::Type)
+                    .map_while(|(i, &want)| {
+                        if want == Wanted::Lifetime && fits {
+                            return Some(TyArg::Region(Region::Elided));
+                        }
+                        let &arg = args.next()?;
+                        if want == Wanted::Type
                             && let Some(ty) = self.expr_type(file, arg)
                         {
-                            return TyArg::Ty(ty);
+                            return Some(TyArg::Ty(ty));
                         }
                         let written = Written::Expr(file, arg);
-                        if wanted.get(i) == Some(&Wanted::Value) {
+                        if want == Wanted::Value {
                             self.slots.insert(written, Slot::Arg(def, to_index(i)));
                             self.note_reads(written);
                         }
-                        TyArg::Value(written)
+                        Some(TyArg::Value(written))
                     })
                     .collect();
+                if !fits && self.misfit_calls.insert((file, expr)) {
+                    self.errors.push(AirError::TypeArgumentCount {
+                        file,
+                        span: self.hir(file).expr(expr).span,
+                        expected: to_index(wanted.len() - lifetimes),
+                        found,
+                    });
+                }
+                if !fits {
+                    return None;
+                }
                 Some(self.table.intern(TyKind::Apply { def, args }))
             }
             _ => None,
