@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 
 use cyallo_air::program::Program;
-use cyallo_air::types::{Chosen, ChosenFor, Region, TyId, TyKind};
+use cyallo_air::types::{Chosen, ChosenFor, Region, TyId};
 use cyallo_lexer::{Span, Symbol};
 
 use super::closures::{Closures, Need, SELF, Slot};
@@ -489,81 +489,44 @@ impl Builder<'_, '_, '_> {
     /// Every local's layout (B1.1).
     fn shapes(&mut self, signature: Vec<RTy>) {
         let body = self.body;
-        // A temporary with no type is a reference if `&` or another
-        // reference sets it; `referent` is then what it points to.
-        let mut reference: Vec<Option<bool>> = body
-            .locals
-            .iter()
-            .map(|l| self.facts.reference(l.ty))
-            .collect();
-        let mut referent: Vec<Option<TyId>> = body
-            .locals
-            .iter()
-            .map(|l| match self.facts.types.kind(l.ty) {
-                TyKind::Ref { inner, .. } => Some(*inner),
-                _ => None,
-            })
-            .collect();
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for block in &body.blocks {
-                for stmt in &block.statements {
-                    let StatementKind::Assign(dest, value) = &stmt.kind else {
-                        continue;
-                    };
-                    if !dest.projection.is_empty()
-                        || body.local(dest.local).ty != TyId::NONE
-                        || reference[dest.local.index()].is_some()
-                    {
-                        continue;
-                    }
-                    let found = match value {
-                        Rvalue::Ref { mutable, place, .. } => {
-                            let ty = place_ty(self.facts.types, body, place);
-                            Some((*mutable, (ty != TyId::NONE).then_some(ty)))
-                        }
-                        Rvalue::Use(Operand::Copy(from) | Operand::Move(from))
-                            if from.projection.is_empty() =>
-                        {
-                            reference[from.local.index()].map(|m| (m, referent[from.local.index()]))
-                        }
-                        _ => None,
-                    };
-                    if let Some((mutable, to)) = found {
-                        reference[dest.local.index()] = Some(mutable);
-                        referent[dest.local.index()] = to;
-                        changed = true;
-                    }
-                }
-            }
-        }
         let mut signature = signature.into_iter();
-        for (i, local) in body.locals.iter().enumerate() {
+        for local in &body.locals {
             let rty = match signature.next() {
                 Some(rty) => rty,
-                None if local.ty != TyId::NONE => self.local_layout(local.ty),
-                None => match reference[i] {
-                    Some(mutable) => {
-                        let region = self.g.fresh();
-                        let inner = match referent[i] {
-                            Some(t) => self.local_layout(t),
-                            None => RTy::Opaque(self.g.fresh()),
+                None => match local.borrow {
+                    Some(borrow) => {
+                        let of = self.referent(local.ty);
+                        let inner = if borrow.slice {
+                            RTy::Node {
+                                head: Head::Slice,
+                                parts: vec![(Variance::Co, of)],
+                            }
+                        } else {
+                            of
                         };
                         RTy::Ref {
-                            region: Lt::Var(region),
-                            mutable,
+                            region: Lt::Var(self.g.fresh()),
+                            mutable: borrow.mutable,
                             inner: Box::new(inner),
                         }
                     }
-                    None => RTy::Opaque(self.g.fresh()),
+                    None => self.referent(local.ty),
                 },
             };
             self.locals.push(LocalRegions {
                 vars: rty.vars(),
-                reference: rty.reference().or(reference[i]),
+                reference: rty.reference(),
                 rty,
             });
+        }
+    }
+
+    /// The layout of a value of type `ty`, in a region of its own where
+    /// checking gave none.
+    fn referent(&mut self, ty: TyId) -> RTy {
+        match ty {
+            TyId::NONE => RTy::Opaque(self.g.fresh()),
+            ty => self.local_layout(ty),
         }
     }
 

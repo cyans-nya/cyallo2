@@ -12,9 +12,10 @@ mod traits;
 
 use common::{air_errors, errors, load, text};
 use cyallo_air::DefId;
-use cyallo_air::types::ConstClass;
+use cyallo_air::types::{ConstClass, TyId};
 use cyallo_hir::hir::ItemKind;
 use cyallo_mir::BodyOwner;
+use cyallo_mir::mir::LocalKind;
 
 /// MIR problems for `source`, which must have no analysis problem.
 fn mir_errors(source: &str) -> Vec<String> {
@@ -629,4 +630,42 @@ fn a_piped_value_is_not_mutable() {
         mir_errors("proc f(v: &mut i64) { v |> { $.* = 4; } }"),
         [] as [&str; 0]
     );
+}
+
+#[test]
+fn every_local_is_typed() {
+    // Each temporary MIR makes on its own: a capture's borrow, a `&mut`
+    // for a compound assignment and its unit result, a comparison's
+    // borrows, a receiver's, an array's as a slice, an index's, a match
+    // binding's and an initializer's argument.
+    let (_, _, mir) = load(
+        "use core::ops::AddAssign;
+         use core::ops::Index;
+         const P = record { n: i64 };
+         impl AddAssign(i64) for P { fn add_assign(&mut self, rhs: i64) { self.n = self.n + rhs; } }
+         impl Index(i64) for P { const Output = i64; fn index(&self, i: i64) -> &i64 { &self.n } }
+         impl P { fn get(&self) -> i64 { self.n } }
+         proc main() -> i64 {
+             let mut p = P { n: 1 };
+             p += 2;
+             let xs: [4]i64 = [1, 2, 3, 4];
+             let tail = &xs[1..];
+             let same = p.n == 3;
+             let at = p[0];
+             let c = proc [p] || p.get();
+             let o: Option(P) = Option::Some(P { n: 2 });
+             let n = match o { Option::Some(w) if w.n > 0 => w.get(), _ => 0 };
+             xs.len().truncate_into() + tail[0] + c()
+         }",
+    );
+    for body in &mir.bodies {
+        for (i, local) in body.locals.iter().enumerate() {
+            assert!(
+                local.ty != TyId::NONE
+                    || matches!(local.kind, LocalKind::DropFlag | LocalKind::Tag),
+                "_{i} of {:?} has no type",
+                body.owner
+            );
+        }
+    }
 }

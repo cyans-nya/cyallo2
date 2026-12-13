@@ -80,7 +80,9 @@ impl Builder<'_, '_> {
                 None => Operand::Constant(crate::mir::Constant::Error),
                 Some(place) => match mode {
                     CaptureMode::Ref | CaptureMode::RefMut => {
-                        let temp = self.temp(TyId::NONE, span);
+                        let ty = self.place_ty(&place);
+                        let mutable = mode == CaptureMode::RefMut;
+                        let temp = self.borrow_temp(mutable, ty, span);
                         self.assign(
                             Place::local(temp),
                             Rvalue::Ref {

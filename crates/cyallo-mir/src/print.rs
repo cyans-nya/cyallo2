@@ -178,7 +178,15 @@ impl Printer<'_> {
             let m = if local.mutable { "mut " } else { "" };
             let ty = match local.kind {
                 LocalKind::DropFlag => "bool".to_owned(),
-                _ => self.ty(local.ty),
+                _ => match local.borrow {
+                    Some(b) => format!(
+                        "&{}{}{}",
+                        if b.mutable { "mut " } else { "" },
+                        if b.slice { "[]" } else { "" },
+                        self.ty(local.ty)
+                    ),
+                    None => self.ty(local.ty),
+                },
             };
             let _ = write!(out, "    let {m}_{i}: {ty};");
             match (local.kind, local.name) {

@@ -120,8 +120,9 @@ pub struct TypeTable {
     /// bound: the parameter, by the item declaring it and its index. The
     /// borrow checker takes the trait's arguments from that bound.
     pub bound_calls: HashMap<(FileId, ExprId), (DefId, u32)>,
-    /// The array each `Path::[..]` passes `FromList::from_list`, by the
-    /// initializer: `[N]Item`, its items' type the `impl`'s `Item`.
+    /// What each initializer passes its member, by the initializer:
+    /// `[N]Item` for `Path::[..]`, its items' type the `impl`'s `Item`, and
+    /// the `impl`'s `Fields` for `Path::{ .. }`.
     pub init_args: HashMap<(FileId, ExprId), TyId>,
 }
 

@@ -40,7 +40,7 @@ use cyallo_lexer::{Span, Symbol};
 use crate::Mir;
 use crate::error::MirError;
 use crate::mir::{
-    BlockData, BlockId, Body, BodyId, BodyOwner, Constant, LocalDecl, LocalId, LocalKind,
+    BlockData, BlockId, Body, BodyId, BodyOwner, Borrow, Constant, LocalDecl, LocalId, LocalKind,
     LocalName, Operand, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
 };
 use crate::ty::Types;
@@ -545,6 +545,7 @@ impl<'a, 'm> Builder<'a, 'm> {
         self.body.locals.push(LocalDecl {
             kind,
             ty,
+            borrow: None,
             name,
             mutable: false,
             copy,
@@ -572,6 +573,25 @@ impl<'a, 'm> Builder<'a, 'm> {
         let local = self.new_local(LocalKind::Temp, ty, None, span);
         self.push(StatementKind::StorageLive(local), span);
         self.scope_local(local);
+        local
+    }
+
+    /// A temporary for a reference MIR takes to a `ty`, `&mut` if
+    /// `mutable`, which the types checking recorded don't name.
+    pub(crate) fn borrow_temp(&mut self, mutable: bool, ty: TyId, span: Span) -> LocalId {
+        let borrow = Borrow {
+            mutable,
+            slice: false,
+        };
+        self.reference_temp(borrow, ty, span)
+    }
+
+    /// A temporary for the reference `borrow`, to a `ty`.
+    pub(crate) fn reference_temp(&mut self, borrow: Borrow, ty: TyId, span: Span) -> LocalId {
+        let local = self.temp(ty, span);
+        let decl = &mut self.body.locals[local.index()];
+        decl.borrow = Some(borrow);
+        decl.copy = !borrow.mutable;
         local
     }
 

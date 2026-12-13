@@ -153,6 +153,8 @@ pub enum LocalKind {
     Temp,
     /// A drop flag: whether a value that may have moved is still there.
     DropFlag,
+    /// A temporary holding an enum's tag.
+    Tag,
 }
 
 /// The name of a user variable.
@@ -190,8 +192,12 @@ impl LocalName {
 pub struct LocalDecl {
     /// What it holds.
     pub kind: LocalKind,
-    /// Its type; [`TyId::NONE`] where AIR gave none.
+    /// Its type, or what it refers to where [`Self::borrow`] is set;
+    /// [`TyId::NONE`] where checking gave none.
     pub ty: TyId,
+    /// Set on a temporary that holds a reference MIR takes itself, to a
+    /// [`Self::ty`].
+    pub borrow: Option<Borrow>,
     /// Its name, for a user variable or argument.
     pub name: Option<LocalName>,
     /// True if it may be assigned more than once (`let mut`).
@@ -200,6 +206,16 @@ pub struct LocalDecl {
     pub copy: bool,
     /// Where it is declared, or the expression a temporary holds.
     pub span: Span,
+}
+
+/// A reference MIR takes itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Borrow {
+    /// True for a `&mut`.
+    pub mutable: bool,
+    /// True if it is a `&[]T` of [`LocalDecl::ty`]: an array seen as a
+    /// slice, as a method of `[]T` called on it takes it.
+    pub slice: bool,
 }
 
 /// One basic block.

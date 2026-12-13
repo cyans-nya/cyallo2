@@ -243,7 +243,16 @@ pub(crate) fn steps_ty(
     steps: &[crate::mir::Projection],
 ) -> TyId {
     use crate::mir::Projection;
-    let mut ty = body.local(local).ty;
+    let decl = body.local(local);
+    let mut ty = decl.ty;
+    let mut steps = steps;
+    // A borrow MIR took has no type of its own, only what it refers to.
+    if let Some(borrow) = decl.borrow {
+        match steps.split_first() {
+            Some((Projection::Deref, rest)) if !borrow.slice => steps = rest,
+            _ => return TyId::NONE,
+        }
+    }
     for step in steps {
         ty = match step {
             Projection::Deref => types.deref(ty),

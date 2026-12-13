@@ -8,6 +8,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Types of MIR temporaries (was Q49).** MIR gives every local a type in the body's own parameters, one that holds a reference MIR takes itself saying so, and lowering only substitutes. The one exception left is an array length a value argument gives (Q57).
 - **Generic arguments of a call (was Q56).** The checker records what it takes each generic parameter of a call to be, and lowering substitutes it, so a parameter no operand says, as an unused literal's, is still filled.
 - **Borrow regions of an associated type (was Q55).** A signature's `I::Item` and `Self::Item` are laid out as what they mean there, and one the body can't see into is opaque, keyed by its base and name ([B4.10](./borrow_check.md)).
 - **Lifetime names in inferred types (was Q52).** A type taken from a declaration carries no lifetime names: a named region in it becomes one the borrow checker finds, so only the lifetimes a body writes are read as its own.
@@ -564,13 +565,9 @@ The result's type already names every region it can hold, and the closure was pr
 
 *Worked around:* nothing; the program is rejected. Not changed because it is a rule of the borrow checker's design, not a defect of one stage.
 
-### Q49. Types of MIR temporaries
+### Q57. Value arguments in a call's result type
 
-MIR builds some temporaries with no type (`temp(TyId::NONE, ..)`: the borrow made for `Index::index`, the unit result of a compound assignment, a closure's environment), and a generic body's temporaries hold types that only an instance can say (`T::Output`). Bytecode lowering therefore works the types of untyped locals out again (`typing::local_types`, repeated up to `INFER_PASSES` times from what is assigned to them), a second inference outside the type checker.
-
-The proper fix is for MIR to carry a type for every local, written in terms of the body's own parameters, so lowering only substitutes: the builder knows each one (`self.cx.ty(expr)`, or the callee's declared result), and a callee's result type comes from its signature. That is a change across the builder's roughly ten untyped sites and the places lowering reads `CTy::Unknown`, and it must keep inlining in lowering (a settled decision). Until then lowering's inference stays, and a local it can't type is an `Unlowered` error, not a guess.
-
-The borrow checker also takes such a local for `Copy`: `TyTable::is_copy` has no answer for `TyId::NONE` and says yes. Typing every local removes the case.
+A call's value arguments aren't put into its result type: `make(K)`, for `fn make(const N: usize) -> [N]u8`, has the type `[N]u8` in the caller, so lowering takes the length from what is assigned (`typing::local_types`, up to `LENGTH_PASSES` times). The fix is for the checker to substitute them, as it does for a type-building `fn`, which needs their values while checking the body that calls.
 
 ### Q51. Choosing an `impl` by the argument's type
 

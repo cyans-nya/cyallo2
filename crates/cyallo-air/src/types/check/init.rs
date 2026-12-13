@@ -72,6 +72,9 @@ impl Checker<'_, '_, '_> {
             Some(ty) => self.init_member(expr, ty, "FromFields", "Fields", false),
             None => None,
         };
+        if let Some(record) = record {
+            self.inits.push((expr, record));
+        }
         // Checked as a literal of `Fields`; without it, as one of nothing.
         self.literal_fields(expr, record, fields, rest, None);
         ty.unwrap_or_else(|| self.reported())

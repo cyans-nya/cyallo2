@@ -2,6 +2,8 @@
 //! and the instance a call resolves to.
 
 use cyallo_air::types::TyId;
+use crate::lower::layout::is_run;
+use cyallo_mir::mir::LocalDecl;
 use super::{
     Aggregate, BinaryOp, Body, CArg, CTy, CallKind, Callee, ConstValue, Constant, DefId, Driver,
     LocalKind, Operand, Place, PointerKind, Prim, Projection, Resolved, Rvalue, Scalar,
@@ -11,9 +13,9 @@ use super::{
 use cyallo_hir::hir::LitKind;
 use std::sync::Arc;
 
-/// How many times the types of untyped locals are worked out again from
-/// what is assigned to them.
-pub(super) const INFER_PASSES: usize = 8;
+/// How many times array lengths are worked out again from what is
+/// assigned to the locals that have them.
+pub(super) const LENGTH_PASSES: usize = 8;
 
 /// The types of a body's results and parameters, for an instance: as MIR
 /// declares them, or from the signature where MIR has none.
@@ -44,8 +46,11 @@ pub(in crate::lower) fn signature_types(
         .collect()
 }
 
-/// Every local's type: as declared, with what an untyped temporary holds
-/// worked out from what is assigned to it.
+/// Every local's type, as MIR declares it, for an instance.
+///
+/// One thing is still worked out here: an array length that a callee's
+/// value argument gives, as in `make(K)`'s `[K]u8`, which checking leaves
+/// as the callee writes it. It is taken from what is assigned.
 pub(in crate::lower) fn local_types(
     driver: &Driver<'_>,
     body: &Body,
@@ -62,7 +67,8 @@ pub(in crate::lower) fn local_types(
             Some(t) => t.clone(),
             // MIR gives a drop flag no type: it is a `bool`.
             None if d.kind == LocalKind::DropFlag => CTy::Prim(Prim::Bool),
-            None => types.concrete(d.ty, subst),
+            None if d.kind == LocalKind::Tag => CTy::Prim(Prim::U64),
+            None => declared_ty(types, d, subst),
         })
         .collect();
     // A local no code names holds nothing, whatever it was declared as.
@@ -71,7 +77,7 @@ pub(in crate::lower) fn local_types(
             tys[i] = CTy::unit();
         }
     }
-    for _ in 0..INFER_PASSES {
+    for _ in 0..LENGTH_PASSES {
         let mut changed = false;
         for block in &body.blocks {
             for statement in &block.statements {
@@ -79,7 +85,7 @@ pub(in crate::lower) fn local_types(
                     continue;
                 };
                 let l = place.local.index();
-                if !place.projection.is_empty() || !has_unknown(&tys[l]) {
+                if !place.projection.is_empty() || !has_open_length(&tys[l]) {
                     continue;
                 }
                 if let Some(t) = rvalue_ty(types, subst, &tys, rvalue)
@@ -98,7 +104,7 @@ pub(in crate::lower) fn local_types(
             } = &block.terminator.kind
             {
                 let l = dest.local.index();
-                if dest.projection.is_empty() && has_unknown(&tys[l]) {
+                if dest.projection.is_empty() && has_open_length(&tys[l]) {
                     let arg_tys: Vec<CTy> =
                         args.iter().map(|a| operand_ty(types, &tys, a)).collect();
                     let types_of = (&arg_tys[..], &tys[l], &generics[..]);
@@ -116,6 +122,39 @@ pub(in crate::lower) fn local_types(
         }
     }
     tys
+}
+
+/// The type MIR declares `local` to hold, for an instance.
+fn declared_ty(types: Types<'_>, local: &LocalDecl, subst: &Subst) -> CTy {
+    let ty = types.concrete(local.ty, subst);
+    let Some(borrow) = local.borrow else {
+        return ty;
+    };
+    let inner = if borrow.slice {
+        CTy::Slice(Arc::new(ty))
+    } else {
+        ty
+    };
+    CTy::Ref {
+        mutable: borrow.mutable,
+        sized: !is_run(&inner) && !matches!(inner, CTy::Dyn(_)),
+        inner: Arc::new(inner),
+    }
+}
+
+/// True if part of `ty` is an array whose length isn't known.
+fn has_open_length(ty: &CTy) -> bool {
+    match ty {
+        CTy::Array { elem, len } => len.is_none() || has_open_length(elem),
+        CTy::Tuple(items) => items.iter().any(has_open_length),
+        CTy::Apply(_, args) => args.iter().any(|a| match a {
+            CArg::Ty(t) => has_open_length(t),
+            _ => false,
+        }),
+        CTy::Ref { inner, .. } | CTy::Pointer { inner, .. } => has_open_length(inner),
+        CTy::Slice(elem) => has_open_length(elem),
+        _ => false,
+    }
 }
 
 /// True if `new` says more than `old`.

@@ -125,14 +125,15 @@ impl<'a> Builder<'a, '_> {
                 self.call(dest, callee, vec![Operand::Move(Place::local(arg))], span);
             }
             ExprKind::ObjectInit { fields, rest, .. } => {
+                let fields_ty = self.cx.init_arg(expr);
                 let record = self.record(
                     expr,
-                    TyId::NONE,
+                    fields_ty,
                     fields,
                     rest.and_then(|r| r.base),
                     rest.is_some_and(|r| r.base.is_none()),
                 );
-                let arg = self.temp(TyId::NONE, span);
+                let arg = self.temp(fields_ty, span);
                 self.assign(Place::local(arg), record, span);
                 let callee = Callee::Init {
                     list: false,
@@ -546,7 +547,8 @@ impl<'a> Builder<'a, '_> {
 
     /// `&place`, in a temporary.
     fn borrow(&mut self, place: Place, span: Span) -> Operand {
-        let temp = self.temp(TyId::NONE, span);
+        let ty = self.place_ty(&place);
+        let temp = self.borrow_temp(false, ty, span);
         self.assign(
             Place::local(temp),
             Rvalue::Ref {
@@ -588,7 +590,8 @@ impl<'a> Builder<'a, '_> {
                 self.assign(target, Rvalue::Binary(binary, a, b), span);
             }
             Access::Place(target) => {
-                let temp = self.temp(TyId::NONE, span);
+                let referent = self.place_ty(&target);
+                let temp = self.borrow_temp(true, referent, span);
                 self.assign(
                     Place::local(temp),
                     Rvalue::Ref {
@@ -601,7 +604,7 @@ impl<'a> Builder<'a, '_> {
                 );
                 let b = self.as_operand(value);
                 let operator = Operator::assign(op).expect("a compound assignment has a method");
-                let unit = self.temp(TyId::NONE, span);
+                let unit = self.temp(self.cx.ty(expr), span);
                 let chosen = self.chosen_at(expr);
                 self.call_chosen(
                     Place::local(unit),

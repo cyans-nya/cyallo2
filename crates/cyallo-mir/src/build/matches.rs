@@ -215,7 +215,7 @@ impl<'a> Builder<'a, '_> {
 
     /// A local to hold a tag.
     fn tag_local(&mut self, span: Span) -> LocalId {
-        let tag = self.new_local(LocalKind::Temp, TyId::NONE, None, span);
+        let tag = self.new_local(LocalKind::Tag, TyId::NONE, None, span);
         self.body.locals[tag.index()].copy = true;
         tag
     }
@@ -366,7 +366,8 @@ impl<'a> Builder<'a, '_> {
                 {
                     bind.place.clone()
                 } else {
-                    let temp = self.temp(TyId::NONE, bind.span);
+                    let referent = self.place_ty(&bind.place);
+                    let temp = self.borrow_temp(false, referent, bind.span);
                     self.assign(
                         Place::local(temp),
                         Rvalue::Ref {

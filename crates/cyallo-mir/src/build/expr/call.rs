@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use cyallo_air::DefId;
 
+use crate::mir::Borrow;
+
 use super::{
     Access, Aggregate, Builder, Callee, Chosen, Constant, DynCoercion, ExprId, ExprKind, List,
     Operand, ParamSig, PathRef, PathValue, Place, Projection, Receiver, Res, Rvalue, SelfMode,
@@ -383,15 +385,24 @@ impl<'a> Builder<'a, '_> {
         if let Some(mode) = mode {
             let mut place = self.as_place_value(receiver);
             let mut ty = self.cx.ty(receiver);
+            // Set when the receiver is an array seen as a slice.
+            let mut slice = false;
             for _ in 0..resolved.derefs {
                 place = place.project(Projection::Deref);
-                ty = self.cx.types.deref(ty).unwrap_or(TyId::NONE);
+                match self.cx.types.deref(ty) {
+                    Some(inner) => ty = inner,
+                    None => match self.cx.types.elem(ty) {
+                        Some(elem) => (ty, slice) = (elem, true),
+                        None => ty = TyId::NONE,
+                    },
+                }
             }
             operands.push(match mode {
                 Receiver::Value => self.read(place, ty),
                 Receiver::Ref | Receiver::RefMut => {
                     let mutable = mode == Receiver::RefMut;
-                    let temp = self.temp(TyId::NONE, span);
+                    let borrow = Borrow { mutable, slice };
+                    let temp = self.reference_temp(borrow, ty, span);
                     // The automatic `&mut self` is two-phase (B2.6).
                     let two_phase = mutable;
                     self.assign(

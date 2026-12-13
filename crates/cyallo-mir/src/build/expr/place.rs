@@ -102,7 +102,8 @@ impl<'a> Builder<'a, '_> {
                     Access::Place(place.project(Projection::Index(local)))
                 } else {
                     // `Index::index(&base, i)`, then what it refers to.
-                    let borrowed = self.temp(TyId::NONE, span);
+                    let referent = self.place_ty(&place);
+                    let borrowed = self.borrow_temp(false, referent, span);
                     self.assign(
                         Place::local(borrowed),
                         Rvalue::Ref {
@@ -113,7 +114,7 @@ impl<'a> Builder<'a, '_> {
                         span,
                     );
                     let at = self.as_operand(index);
-                    let result = self.temp(TyId::NONE, span);
+                    let result = self.borrow_temp(false, self.cx.ty(expr), span);
                     let chosen = self.chosen_at(expr);
                     self.call_chosen(
                         Place::local(result),

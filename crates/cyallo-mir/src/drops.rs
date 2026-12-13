@@ -189,6 +189,7 @@ pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) 
                 let local = LocalId(body.locals.len() as u32);
                 body.locals.push(LocalDecl {
                     kind: LocalKind::DropFlag,
+                    borrow: None,
                     ty: TyId::NONE,
                     name: None,
                     mutable: true,
@@ -260,7 +261,8 @@ fn chain(
                     .collect();
                 let tag = LocalId(body.locals.len() as u32);
                 body.locals.push(LocalDecl {
-                    kind: LocalKind::Temp,
+                    kind: LocalKind::Tag,
+                    borrow: None,
                     ty: TyId::NONE,
                     name: None,
                     mutable: true,
