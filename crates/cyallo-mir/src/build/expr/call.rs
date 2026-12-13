@@ -1,5 +1,7 @@
 //! Calls and method calls: the callee, its receiver and arguments.
 
+use std::sync::Arc;
+
 use cyallo_air::DefId;
 
 use super::{
@@ -7,6 +9,17 @@ use super::{
     Operand, ParamSig, PathRef, PathValue, Place, Projection, Receiver, Res, Rvalue, SelfMode,
     Span, Symbol, TerminatorKind, TyId, TyKind,
 };
+
+/// What checking decided about a call, for the stages after.
+#[derive(Default)]
+pub(crate) struct Decided {
+    /// The `impl`s chosen at it (B4.6).
+    pub chosen: Vec<Chosen>,
+    /// The generic parameter whose bound gave a trait's member.
+    pub via: Option<(DefId, u32)>,
+    /// What the callee's generic parameters were taken to be.
+    pub generics: Arc<[TyId]>,
+}
 
 impl<'a> Builder<'a, '_> {
     /// Calls `callee` with `args` into `dest`, and goes on after it.
@@ -108,7 +121,11 @@ impl<'a> Builder<'a, '_> {
         chosen: Vec<Chosen>,
         span: Span,
     ) {
-        self.call_via(dest, callee, args, (chosen, None), span);
+        let decided = Decided {
+            chosen,
+            ..Decided::default()
+        };
+        self.call_via(dest, callee, args, decided, span);
     }
 
     /// [`Self::call_chosen`], for a trait's member that a generic
@@ -118,9 +135,14 @@ impl<'a> Builder<'a, '_> {
         dest: Place,
         callee: Callee,
         args: Vec<Operand>,
-        (chosen, via): (Vec<Chosen>, Option<(DefId, u32)>),
+        decided: Decided,
         span: Span,
     ) {
+        let Decided {
+            chosen,
+            via,
+            generics,
+        } = decided;
         let next = self.new_block();
         self.terminate(
             TerminatorKind::Call {
@@ -130,6 +152,7 @@ impl<'a> Builder<'a, '_> {
                 target: Some(next),
                 chosen,
                 via,
+                generics,
             },
             span,
         );
@@ -247,17 +270,17 @@ impl<'a> Builder<'a, '_> {
                     // What the call chose, for a trait's member (B4.6).
                     chosen.extend(self.chosen_at(expr));
                     let args = self.arguments(args);
-                    let via = self.bound_at(expr, target);
-                    self.call_via(dest, Callee::Routine(def), args, (chosen, via), span);
+                    let decided = self.decided(expr, target, chosen);
+                    self.call_via(dest, Callee::Routine(def), args, decided, span);
                     return;
                 }
                 PathValue::Constant(Constant::Error) if self.is_written_path(path) => {
                     // AIR chose the `impl` for `Self` at the call (B4.6).
                     let chosen = self.chosen_at(expr);
                     let args = self.arguments(args);
-                    let via = self.bound_at(expr, target);
                     let callee = Callee::Path(self.cx.file, target);
-                    self.call_via(dest, callee, args, (chosen, via), span);
+                    let decided = self.decided(expr, target, chosen);
+                    self.call_via(dest, callee, args, decided, span);
                     return;
                 }
                 _ => {}
@@ -275,6 +298,27 @@ impl<'a> Builder<'a, '_> {
             .get(&(self.cx.file, expr))
             .or_else(|| bound_calls.get(&(self.cx.file, path)))
             .copied()
+    }
+
+    /// What checking decided about the call at `expr` of the routine named
+    /// at `path`, whose `impl`s are `chosen`.
+    fn decided(&self, expr: ExprId, path: ExprId, chosen: Vec<Chosen>) -> Decided {
+        Decided {
+            chosen,
+            via: self.bound_at(expr, path),
+            generics: self.generics_at(expr, path),
+        }
+    }
+
+    /// What checking took the generic parameters of the routine called at
+    /// `expr`, or named at `path`, to be.
+    fn generics_at(&self, expr: ExprId, path: ExprId) -> Arc<[TyId]> {
+        let generic_args = &self.cx.analysis.types.generic_args;
+        generic_args
+            .get(&(self.cx.file, expr))
+            .or_else(|| generic_args.get(&(self.cx.file, path)))
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub(super) fn is_written_path(&self, path: PathRef) -> bool {
@@ -367,6 +411,11 @@ impl<'a> Builder<'a, '_> {
         let chosen = self.chosen_at(expr);
         let via = self.bound_at(expr, expr);
         let callee = Callee::Routine(resolved.def);
-        self.call_via(dest, callee, operands, (chosen, via), span);
+        let decided = Decided {
+            chosen,
+            via,
+            generics: self.generics_at(expr, expr),
+        };
+        self.call_via(dest, callee, operands, decided, span);
     }
 }

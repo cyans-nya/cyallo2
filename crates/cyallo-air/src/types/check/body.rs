@@ -157,6 +157,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 .record_conversions
                 .insert((self.file, expr), ty);
         }
+        for (expr, args) in std::mem::take(&mut self.generic_args) {
+            let args = args
+                .iter()
+                .map(|&t| if t == TyId::NONE { t } else { self.resolve(t) })
+                .collect();
+            self.b.table.generic_args.insert((self.file, expr), args);
+        }
         for (pat, ty) in self.locals.clone() {
             let ty = self.resolve(ty);
             self.b.table.local_types.insert((self.file, pat), ty);

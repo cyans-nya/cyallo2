@@ -19,6 +19,7 @@ use cyallo_mir::Mir;
 use cyallo_mir::mir::BodyOwner;
 
 use super::Unlowered;
+use super::body::typing::has_unknown;
 use super::cty::{CArg, CTy, ImplEntry, Subst, Types};
 use super::layout::is_run;
 use super::unlowered::{Built, CallKind};
@@ -288,16 +289,17 @@ impl Index {
     }
 
     /// What calling `def` with arguments of types `args` and a result of
-    /// type `dest` runs. A type not known is [`CTy::Unknown`].
+    /// type `dest` runs, `given` being what checking took its generic
+    /// parameters to be. A type not known is [`CTy::Unknown`].
     pub fn resolve(
         &self,
         types: Types<'_>,
         def: DefId,
-        args: &[CTy],
-        dest: &CTy,
+        (args, dest, given): (&[CTy], &CTy, &[CTy]),
         consts: &[Option<CArg>],
     ) -> Result<Resolved, Unlowered> {
         let mut subst = Subst::default();
+        fill_generics(def, given, &mut subst);
         // A `const` argument fills its parameter, and is not passed.
         let positions = const_positions(types, def);
         for &(arg, index) in &positions {
@@ -314,7 +316,7 @@ impl Index {
         let args = passed.as_slice();
         bind_signature(types, def, args, dest, &mut subst)?;
         if let Some(&trait_def) = self.trait_of.get(&def) {
-            return self.resolve_member(types, def, trait_def, args, dest, subst);
+            return self.resolve_member(types, def, trait_def, (args, dest, given), subst);
         }
         if let Some(&imp) = self.impl_of.get(&def) {
             subst.impl_def = Some(imp);
@@ -341,8 +343,7 @@ impl Index {
         types: Types<'_>,
         def: DefId,
         trait_def: DefId,
-        args: &[CTy],
-        dest: &CTy,
+        (args, dest, given): (&[CTy], &CTy, &[CTy]),
         subst: Subst,
     ) -> Result<Resolved, Unlowered> {
         let name = types.name(def);
@@ -358,6 +359,7 @@ impl Index {
             let member = self.member_named(types, entry.def, &name);
             let callee = member.unwrap_or(def);
             if member.is_some() {
+                fill_generics(callee, given, &mut found);
                 bind_signature(types, callee, args, dest, &mut found)?;
             } else {
                 // The trait's default body: its own generic parameters.
@@ -631,6 +633,17 @@ pub(super) fn signature_ret(types: Types<'_>, def: DefId) -> TyId {
         .routines
         .get(&def)
         .map_or(TyId::NONE, |s| s.ret)
+}
+
+/// Puts what checking took `def`'s generic parameters to be in `subst`, so
+/// that one the operands don't say, as an unused literal's, is still
+/// filled.
+fn fill_generics(def: DefId, given: &[CTy], subst: &mut Subst) {
+    for (index, ty) in given.iter().enumerate() {
+        if !has_unknown(ty) {
+            subst.params.insert((def, to_u32(index)), ty.clone());
+        }
+    }
 }
 
 /// Fills `subst` from `def`'s signature against the call's types.

@@ -7,6 +7,7 @@
 //! which the callee then owns; and for a result, the caller passes where
 //! the callee is to write it.
 
+use cyallo_air::types::TyId;
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_hir::hir::BinaryOp;
@@ -48,6 +49,7 @@ impl BodyLowerer<'_, '_> {
         callee: &Callee,
         args: &[Operand],
         dest: &Place,
+        generics: &[TyId],
     ) -> Result<(), Unlowered> {
         let types = self.types;
         let arg_tys: Vec<CTy> = args
@@ -64,7 +66,8 @@ impl BodyLowerer<'_, '_> {
             let traits = traits.clone();
             return self.call_dyn(*def, &traits, args, (&arg_tys, &dest_ty), dest);
         }
-        let resolved = resolve(self.driver, callee, args, &self.subst, &arg_tys, &dest_ty)?;
+        let types_of = (&arg_tys[..], &dest_ty, generics);
+        let resolved = resolve(self.driver, callee, args, &self.subst, types_of)?;
         match resolved.target {
             Target::Body { def, subst } => {
                 if self.try_inline(def, &subst, args, dest)? {

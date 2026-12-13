@@ -287,6 +287,9 @@ impl Checker<'_, '_, '_> {
         self.fresh_generics(found.def, &mut inst);
         if let Some(at) = at {
             self.want_found(at, found, &inst, &sig);
+            self.note_generic_args(at, sig.generics.len(), |i| {
+                inst.params.get(&(found.def, i)).copied()
+            });
         }
         if !explicit.is_empty() {
             if explicit.len() != sig.generics.len()

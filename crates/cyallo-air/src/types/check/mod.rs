@@ -314,6 +314,9 @@ struct Checker<'c, 'b, 'a> {
     literals: Vec<(Span, TyId, bool)>,
     /// Operators on a literal's variable, to judge on the type it ends as.
     literal_operands: Vec<(Span, TyId, operator::Operator)>,
+    /// The types each call's generic parameters are taken to be, for the
+    /// table.
+    generic_args: Vec<(ExprId, Vec<TyId>)>,
     /// `let` bindings with no annotation, to report one whose literal type
     /// nothing fixed.
     lets: Vec<(PatId, Span)>,
@@ -442,6 +445,9 @@ pub(in crate::types) struct Buffers {
     literals: Vec<(Span, TyId, bool)>,
     /// Operators on a literal's variable, to judge on the type it ends as.
     literal_operands: Vec<(Span, TyId, operator::Operator)>,
+    /// The types each call's generic parameters are taken to be, for the
+    /// table.
+    generic_args: Vec<(ExprId, Vec<TyId>)>,
     lets: Vec<(PatId, Span)>,
     exprs: Vec<(ExprId, TyId)>,
     view_notes: Vec<view::ViewNote>,
@@ -501,6 +507,7 @@ impl Drop for Checker<'_, '_, '_> {
             loops: std::mem::take(&mut self.loops),
             literals: std::mem::take(&mut self.literals),
             literal_operands: std::mem::take(&mut self.literal_operands),
+            generic_args: std::mem::take(&mut self.generic_args),
             const_uses: std::mem::take(&mut self.const_uses),
             lets: std::mem::take(&mut self.lets),
             exprs: std::mem::take(&mut self.exprs),
@@ -549,6 +556,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             loops: buffers.loops,
             literals: buffers.literals,
             literal_operands: buffers.literal_operands,
+            generic_args: buffers.generic_args,
             const_uses: buffers.const_uses,
             lets: buffers.lets,
             exprs: buffers.exprs,

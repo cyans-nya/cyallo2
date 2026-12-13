@@ -24,7 +24,7 @@ use crate::encode::{Arg, Assembler, Label};
 use crate::module::{AREA_ALIGN, Function, MirLocation, StackMap, StackMaps, Trace, TrapCode};
 use crate::op::Op;
 
-mod typing;
+pub(in crate::lower) mod typing;
 
 use typing::{has_unknown, is_comparison};
 pub(super) use typing::{local_types, operand_ty, place_ty, resolve, signature_types};
@@ -598,9 +598,10 @@ impl BodyLowerer<'_, '_> {
                 args,
                 dest,
                 target,
+                generics,
                 ..
             } => {
-                self.call(callee, args, dest)?;
+                self.call(callee, args, dest, generics)?;
                 match target {
                     Some(target) => self.goto(block, *target),
                     None => self.asm.emit(Op::Trap, &[Arg::Trap(TrapCode::NoReturn)]),

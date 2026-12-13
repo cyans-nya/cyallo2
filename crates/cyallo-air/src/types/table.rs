@@ -110,6 +110,10 @@ pub struct TypeTable {
     /// What each `Self::Item` or `I::Item` written in a signature means
     /// there, where checking its body found it.
     pub written_projections: HashMap<TyId, TyId>,
+    /// The types checking gave the generic parameters of the routine a
+    /// call runs, by their positions, at the expression that chose it;
+    /// [`TyId::NONE`] for a parameter that isn't a type.
+    pub generic_args: HashMap<(FileId, ExprId), Arc<[TyId]>>,
     /// The trait each trait member is declared in.
     pub member_traits: HashMap<DefId, DefId>,
     /// Each use of a trait's member found through a generic parameter's

@@ -85,14 +85,16 @@ impl<'a> BodyLowerer<'_, 'a> {
                     callee: c,
                     args,
                     dest,
+                    generics,
                     ..
-                } => Some((c, args, dest)),
+                } => Some((c, args, dest, generics)),
                 _ => None,
             })
-            .filter(|(c, args, dest)| {
+            .filter(|(c, args, dest, generics)| {
                 let arg_tys: Vec<_> = args.iter().map(|a| operand_ty(types, &tys, a)).collect();
                 let dest_ty = place_ty(types, &tys, dest).0;
-                resolve(self.driver, c, args, subst, &arg_tys, &dest_ty)
+                let types_of = (&arg_tys[..], &dest_ty, &generics[..]);
+                resolve(self.driver, c, args, subst, types_of)
                     .is_ok_and(|r| !matches!(r.target, Target::Body { .. }))
             })
             .count() as u32;

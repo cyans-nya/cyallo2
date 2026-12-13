@@ -1123,3 +1123,29 @@ fn a_type_s_own_shift_operators_are_called() {
         assert_eq!(returned(&source), value(expected), "{op}");
     }
 }
+
+#[test]
+fn a_generic_call_runs_with_the_arguments_checking_found() {
+    // None of the operands says what `T` is: an unused literal has no type
+    // of its own.
+    const DECLS: &str = "fn id[T](x: T) -> i64 { 1 }
+         fn outer[U](u: U) -> i64 { id(u) + id(2) }
+         const P = record {};
+         impl P { fn m[T](&self, x: T) -> i64 { 10 } fn new[T](x: T) -> i64 { 100 } }
+         const M = trait { fn gen[T](&self, x: T) -> i64; };
+         impl M for P { fn gen[T](&self, x: T) -> i64 { 1000 } }
+         fn via[V: M](v: &V) -> i64 { v.gen(5) }";
+    for (call, expected) in [
+        ("id(4)", "1"),
+        ("id::[i64](1)", "1"),
+        ("outer(3)", "2"),
+        ("p.m(7)", "10"),
+        ("P::m(&p, 6)", "10"),
+        ("P::new(8)", "100"),
+        ("p.gen(9)", "1000"),
+        ("via(&p)", "1000"),
+    ] {
+        let source = format!("{DECLS} proc main() -> i64 {{ let p = P {{}}; {call} }}");
+        assert_eq!(returned(&source), value(expected), "{call}");
+    }
+}

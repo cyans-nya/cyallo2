@@ -1,6 +1,7 @@
 //! The types of a body's locals, operands and places, for an instance,
 //! and the instance a call resolves to.
 
+use cyallo_air::types::TyId;
 use super::{
     Aggregate, BinaryOp, Body, CArg, CTy, CallKind, Callee, ConstValue, Constant, DefId, Driver,
     LocalKind, Operand, Place, PointerKind, Prim, Projection, Resolved, Rvalue, Scalar,
@@ -89,14 +90,19 @@ pub(in crate::lower) fn local_types(
                 }
             }
             if let TerminatorKind::Call {
-                callee, args, dest, ..
+                callee,
+                args,
+                dest,
+                generics,
+                ..
             } = &block.terminator.kind
             {
                 let l = dest.local.index();
                 if dest.projection.is_empty() && has_unknown(&tys[l]) {
                     let arg_tys: Vec<CTy> =
                         args.iter().map(|a| operand_ty(types, &tys, a)).collect();
-                    if let Ok(r) = resolve(driver, callee, args, subst, &arg_tys, &tys[l])
+                    let types_of = (&arg_tys[..], &tys[l], &generics[..]);
+                    if let Ok(r) = resolve(driver, callee, args, subst, types_of)
                         && improves(&r.ret, &tys[l])
                     {
                         tys[l] = r.ret;
@@ -118,7 +124,7 @@ pub(super) fn improves(new: &CTy, old: &CTy) -> bool {
 }
 
 /// True if part of `ty` isn't known.
-pub(super) fn has_unknown(ty: &CTy) -> bool {
+pub(in crate::lower) fn has_unknown(ty: &CTy) -> bool {
     match ty {
         CTy::Unknown => true,
         CTy::Prim(_) | CTy::Named(_) | CTy::Dyn(_) => false,
@@ -378,8 +384,7 @@ pub(in crate::lower) fn resolve(
     callee: &Callee,
     operands: &[Operand],
     subst: &Subst,
-    args: &[CTy],
-    dest: &CTy,
+    (args, dest, generics): (&[CTy], &CTy, &[TyId]),
 ) -> Result<Resolved, Unlowered> {
     let def = match callee {
         Callee::Routine(def) => *def,
@@ -410,7 +415,16 @@ pub(in crate::lower) fn resolve(
             *slot = const_argument(driver.types, subst, operand);
         }
     }
-    driver.index.resolve(driver.types, def, args, dest, &consts)
+    let given: Vec<CTy> = generics
+        .iter()
+        .map(|&t| match t {
+            TyId::NONE => CTy::Unknown,
+            t => driver.types.concrete(t, subst),
+        })
+        .collect();
+    driver
+        .index
+        .resolve(driver.types, def, (args, dest, &given), &consts)
 }
 
 /// The value `operand` gives a `const` parameter: what checking

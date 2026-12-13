@@ -285,6 +285,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 });
             }
         }
+        if let Some(expr) = at {
+            self.note_generic_args(expr, sig.generics.len(), |i| fresh.get(&i).copied());
+        }
         let mut params = Vec::new();
         for p in &sig.params {
             let ty = match p {
@@ -321,6 +324,22 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
         }
         (params, ret)
+    }
+
+    /// Notes that `expr` runs a routine of `count` generic parameters, `of`
+    /// giving what checking takes each to be, for lowering to fill in.
+    pub(super) fn note_generic_args(
+        &mut self,
+        expr: ExprId,
+        count: usize,
+        of: impl Fn(u32) -> Option<TyId>,
+    ) {
+        if count > 0 {
+            let args = (0..count)
+                .map(|i| of(crate::program::to_index(i)).unwrap_or(TyId::NONE))
+                .collect();
+            self.generic_args.push((expr, args));
+        }
     }
 
     /// `f::[args]`: an explicit argument for each of `f`'s bracket

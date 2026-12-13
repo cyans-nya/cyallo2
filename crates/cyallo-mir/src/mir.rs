@@ -6,6 +6,8 @@
 //! `object` or `dynamic` value is not a place but an explicit operation,
 //! [`Rvalue::GetProp`], with a feedback slot for its inline cache.
 
+use std::sync::Arc;
+
 use cyallo_air::DefId;
 use cyallo_air::program::FileId;
 use cyallo_air::types::{Chosen, TyId};
@@ -563,6 +565,9 @@ pub enum TerminatorKind {
         /// here, by the item declaring it and its index, for the borrow
         /// checker to take the trait's arguments from.
         via: Option<(DefId, u32)>,
+        /// The types checking gave the callee's generic parameters, by
+        /// position; empty where it has none.
+        generics: Arc<[TyId]>,
     },
     /// Runs the destructor of the value at `place`, then goes on.
     Drop {
