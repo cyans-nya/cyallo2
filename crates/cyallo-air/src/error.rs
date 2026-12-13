@@ -494,6 +494,17 @@ pub enum AirError {
         /// What it does.
         why: Impurity,
     },
+    /// An `impl` of a trait for a type an earlier `impl` of it may be for.
+    OverlappingImpls {
+        /// The file of the later one.
+        file: FileId,
+        /// Its self type.
+        span: Span,
+        /// Its self type, as written.
+        ty: TyId,
+        /// Its trait, as written.
+        trait_ty: TyId,
+    },
     /// A generic routine used with a type that doesn't meet a bound.
     BoundNotMet {
         /// The file.

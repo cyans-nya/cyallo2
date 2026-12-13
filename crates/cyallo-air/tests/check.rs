@@ -4,6 +4,8 @@ use cyallo_air::{Analysis, MemoryLoader, Options, Program, load_with_core};
 use cyallo_eval::analyze;
 use cyallo_hir::hir::{BindingName, PatKind};
 
+#[path = "check/coherence.rs"]
+mod coherence;
 #[path = "check/impls.rs"]
 mod impls;
 #[path = "check/markers.rs"]

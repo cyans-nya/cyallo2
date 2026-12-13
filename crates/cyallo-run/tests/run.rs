@@ -1017,26 +1017,25 @@ fn an_impl_for_one_value_argument_is_not_taken_for_another() {
 
 #[test]
 fn a_blanket_impl_applies_only_where_its_bounds_hold() {
-    // Told apart by their bounds alone, whichever is written first, and
-    // through a bound that is itself met by a blanket `impl`.
-    for (first, second) in [("A", "B"), ("B", "A")] {
+    // Beside an `impl` for a type its bound leaves out, whichever is
+    // written first, and through a bound that is itself met by a blanket
+    // `impl`.
+    let blanket = "impl[T: A] X for T { const Out = i64; fn x(&self) -> i64 { self.a() } }";
+    let single = "impl X for S { const Out = i64; fn x(&self) -> i64 { 2 } }";
+    for (first, second) in [(blanket, single), (single, blanket)] {
         let source = format!(
             "const A = trait {{ fn a(&self) -> i64; }};
-             const B = trait {{ fn b(&self) -> i64; }};
              const X = trait {{ const Out: type; fn x(&self) -> i64; }};
              const Y = trait {{ fn y(&self) -> i64; }};
              const R = record {{}};
              const S = record {{}};
              impl A for R {{ fn a(&self) -> i64 {{ 1 }} }}
-             impl B for S {{ fn b(&self) -> i64 {{ 2 }} }}
-             impl[T: {first}] X for T {{ const Out = i64; fn x(&self) -> i64 {{ self.{}() }} }}
-             impl[T: {second}] X for T {{ const Out = i64; fn x(&self) -> i64 {{ self.{}() }} }}
+             {first}
+             {second}
              impl[T: X] Y for T {{ fn y(&self) -> i64 {{ self.x() * 10 }} }}
              proc main() -> i64 {{ let r = R{{}}; let s = S{{}}; r.y() * 10 + s.y() }}",
-            first.to_lowercase(),
-            second.to_lowercase(),
         );
-        assert_eq!(returned(&source), value("120"), "{first} first");
+        assert_eq!(returned(&source), value("120"), "{first}");
     }
 }
 
@@ -1060,8 +1059,8 @@ fn an_associated_type_of_a_generic_parameter_is_the_impl_s_own() {
 }
 
 #[test]
-fn blanket_impls_are_told_apart_by_their_bounds_arguments() {
-    for (first, second) in [("i64", "bool"), ("bool", "i64")] {
+fn a_blanket_impl_applies_only_where_its_bounds_arguments_hold() {
+    for (bound, held, other) in [("i64", "R", "S"), ("bool", "S", "R")] {
         let source = format!(
             "fn Base(const X: type) -> constraint {{ trait {{ fn b(&self) -> X; }} }}
              const Y = trait {{ fn y(&self) -> i64; }};
@@ -1069,13 +1068,15 @@ fn blanket_impls_are_told_apart_by_their_bounds_arguments() {
              const S = record {{}};
              impl Base(i64) for R {{ fn b(&self) -> i64 {{ 1 }} }}
              impl Base(bool) for S {{ fn b(&self) -> bool {{ true }} }}
-             impl[T: Base({first})] Y for T {{ fn y(&self) -> i64 {{ {} }} }}
-             impl[T: Base({second})] Y for T {{ fn y(&self) -> i64 {{ {} }} }}
-             proc main() -> i64 {{ let r = R{{}}; let s = S{{}}; r.y() * 10 + s.y() }}",
-            if first == "i64" { 1 } else { 2 },
-            if second == "i64" { 1 } else { 2 },
+             impl[T: Base({bound})] Y for T {{ fn y(&self) -> i64 {{ 1 }} }}
+             impl Y for {other} {{ fn y(&self) -> i64 {{ 2 }} }}
+             proc main() -> i64 {{
+                 let r = {held}{{}};
+                 let s = {other}{{}};
+                 r.y() * 10 + s.y()
+             }}",
         );
-        assert_eq!(returned(&source), value("12"), "{first} first");
+        assert_eq!(returned(&source), value("12"), "{bound}");
     }
 }
 

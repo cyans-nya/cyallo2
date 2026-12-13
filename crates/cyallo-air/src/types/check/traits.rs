@@ -21,6 +21,7 @@
 //! A method is looked for in inherent `impl`s, then in the traits in scope
 //! (Q35.5); a name two traits give is an error.
 
+mod coherence;
 mod implements;
 mod instantiate;
 mod members;
@@ -105,6 +106,7 @@ impl Builder<'_> {
             let mut checker = Checker::new(self, cx, def, None);
             checker.check_member_kinds(index);
             checker.check_obligations(index);
+            checker.check_overlap(index);
         }
     }
 }

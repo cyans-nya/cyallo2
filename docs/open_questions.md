@@ -8,6 +8,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Overlapping `impl`s (was Q53).** Two `impl`s of one trait are rejected if their headers unify, whatever their bounds say, unless a bound is certainly false for the unified type: nothing meets it, and the orphan rule lets no later component add what would. So two blanket `impl`s of one trait are always rejected, as in Rust, while `core`'s `impl[I: Iterator] IntoIterator for I` stands beside its `impl` for `&[]T`. The checker does this (`types/check/traits/coherence.rs`). Not yet checked: the orphan rule, and two inherent members of one name.
 - **Types of MIR temporaries (was Q49).** MIR gives every local a type in the body's own parameters, one that holds a reference MIR takes itself saying so, and lowering only substitutes. The one exception left is an array length a value argument gives (Q57).
 - **Generic arguments of a call (was Q56).** The checker records what it takes each generic parameter of a call to be, and lowering substitutes it, so a parameter no operand says, as an unused literal's, is still filled.
 - **Borrow regions of an associated type (was Q55).** A signature's `I::Item` and `Self::Item` are laid out as what they mean there, and one the body can't see into is opaque, keyed by its base and name ([B4.10](./borrow_check.md)).
@@ -441,7 +442,7 @@ See [Loading](./design_note.md#loading). Raised by a scenario: `main` loads `foo
    - `analyze_instance(sources, bindings)` runs in load order and gives an immutable analysis, or a load error that changes nothing already loaded. It holds its dependencies' analyses and keeps them alive; nothing else does (Q40.1, Q40.3).
    - Stable ids: `DefId { instance, file, item }` and `TyId { table, index }`, the instance a `LoadId`, a counter never reused. Each table holds only its own instance's types and names a dependency's type by the dependency's id; instantiations such as `Option(S)` are made where they are needed and compared by structure (Q40.2). A type is looked up through a view of the instance's table and its dependencies'.
    - Each pass runs over one instance and reads its dependencies without changing them: scopes through bindings only, names resolved into dependencies' scopes, lang items from `core`'s analysis, only its own bodies type-checked, with dependencies' signatures and `impl`s. What later stages need (types, resolutions, chosen `impl`s, constant values) stays in the instance's analysis.
-   - Coherence: each instance has its own `impl` index, and a lookup searches it and its dependencies', transitively. The **orphan rule** is checked at load (an `impl` lives in the instance of its trait or of its type), and so is **overlap**, against every `impl` that could match: its own, the trait's instance's and the type's instance's, blanket `impl`s included. So the `impl` chosen when an instance is checked is final; later loads only add `impl`s of new traits or for new types, which B4.6's proof where an `impl` is chosen relies on. There are no negative `impl`s or specialization, so nothing reasons about an `impl` not existing.
+   - Coherence: each instance has its own `impl` index, and a lookup searches it and its dependencies', transitively. The **orphan rule** is checked at load (an `impl` lives in the instance of its trait or of its type), and so is **overlap**, against every `impl` that could match: its own, the trait's instance's and the type's instance's, blanket `impl`s included. So the `impl` chosen when an instance is checked is final; later loads only add `impl`s of new traits or for new types, which B4.6's proof where an `impl` is chosen relies on. There are no negative `impl`s or specialization. Only the overlap check reasons about an `impl` not existing (Q53), and only where the orphan rule keeps a later load from adding it.
    - MIR and the borrow checker also run per instance, reading their dependencies' AIR (`impl` headers, field variance, implied facts) read-only; `TypeTable::chosen` and `borrows::Closures` move into the instance.
    - Unloading revokes access at once and frees memory once the collector finds nothing refers to it (Q40.3).
 
@@ -576,10 +577,6 @@ With one generic trait implemented twice for a type, as `impl G(bool) for u8` an
 The receiver is chosen the same way: with only `impl Each for i32`, Rust takes the `1` of `Each::each(1)` for an `i32`, where here the literal stays `i64` and the call is rejected.
 
 *Suggestion, not decided:* keep the candidates until the call's arguments are typed, then take the one they fit. It changes when a method is selected, which also decides what type the arguments are checked against (a literal gets its type from the parameter), so it needs a rule for a literal that fits several.
-
-### Q53. Overlapping `impl`s
-
-Two `impl`s of one trait for one type, or two blanket `impl`s whose bounds one type meets both, are accepted, and whichever comes first is used: coherence is designed (Q40.5) but not built. Building it needs a rule for when two headers can overlap given their bounds, since `impl[T: A] X for T` and `impl[T: B] X for T` overlap only if some type has both `A` and `B`.
 
 ### Q54. An associated type of a type that isn't a parameter
 
