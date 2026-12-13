@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use cyallo_air::DefId;
 use cyallo_air::program::FileId;
-use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyArg, TyId, TyKind};
+use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyId, TyKind};
 use cyallo_hir::ItemId;
 use cyallo_hir::hir::{
     ExprId, ExprKind, GenericParamKind, ItemKind, PathRef, SegmentName, SelfMode, TypeKind,
@@ -308,50 +308,56 @@ fn lay_bounds(
     bound: TyId,
     out: &mut Vec<Bound>,
 ) {
-    let types = layouts.types;
-    match types.kind(bound) {
-        TyKind::Bounds(list) => {
-            for &b in list.iter() {
-                lay_bounds(layouts, g, cx, key, b, out);
-            }
-        }
-        TyKind::Constrained { base, .. } => lay_bounds(layouts, g, cx, key, *base, out),
-        _ => {
-            if let Some((trait_def, args)) = lay_trait(layouts, g, cx, bound) {
-                out.push(Bound {
-                    key,
-                    trait_def,
-                    args,
-                });
-            }
-        }
-    }
+    let mut traits = Vec::new();
+    layouts.bound_traits(g, bound, cx, &mut traits);
+    out.extend(traits.into_iter().map(|(trait_def, args)| Bound {
+        key,
+        trait_def,
+        args,
+    }));
 }
 
-/// The trait `ty` names, with its arguments laid out.
-fn lay_trait(
+/// The bounds a body of the routine `def`, or of a closure in it, is
+/// checked under: its own type parameters' and its `impl`'s, their
+/// lifetimes the body's, by name.
+pub(super) fn body_bounds(
     layouts: &mut Layouts<'_>,
     g: &mut Graph,
-    cx: &mut SigCx,
-    ty: TyId,
-) -> Option<(DefId, Vec<RTy>)> {
+    def: DefId,
+    names: &mut HashMap<Symbol, Var>,
+) -> Vec<Bound> {
     let types = layouts.types;
-    match types.kind(ty) {
-        TyKind::Named(def) => Some((*def, Vec::new())),
-        TyKind::Apply { def, args } => {
-            let args = args
-                .iter()
-                .map(|arg| match arg {
-                    TyArg::Ty(t) => layouts.layout(g, *t, cx),
-                    TyArg::Region(r) => RTy::Lifetime(Lt::Var(cx.region(g, r))),
-                    TyArg::Value(_) => RTy::None,
-                })
-                .collect();
-            Some((*def, args))
+    let mut cx = SigCx::new(Mode::Body, layouts.owned);
+    cx.names = std::mem::take(names);
+    let mut out = Vec::new();
+    if let Some(sig) = types.table.routines.get(&def) {
+        for (index, generic) in sig.generics.iter().enumerate() {
+            if let GenericSig::Type {
+                bound: Some(bound), ..
+            } = *generic
+            {
+                let key = Key::Param(def, index as u32);
+                lay_bounds(layouts, g, &mut cx, key, bound, &mut out);
+            }
         }
-        TyKind::Constrained { base, .. } => lay_trait(layouts, g, cx, *base),
-        _ => None,
     }
+    if let Some(item) = impl_item(layouts, def) {
+        let hir = &types.program.file(item.file).hir;
+        if let ItemKind::Impl { generics, .. } = hir.item(item.item).kind {
+            for (index, param) in hir.list(generics).iter().enumerate() {
+                if let GenericParamKind::Type {
+                    bound: Some(bound), ..
+                } = param.kind
+                    && let Some(bound) = types.table.of(item.file, bound)
+                {
+                    let key = Key::Param(item, index as u32);
+                    lay_bounds(layouts, g, &mut cx, key, bound, &mut out);
+                }
+            }
+        }
+    }
+    *names = cx.names;
+    out
 }
 
 /// Lifetimes written in brackets, each with the lifetimes it outlives.
@@ -498,7 +504,11 @@ pub(super) fn impl_header(
     let self_rty = layouts.layout(g, types.table.of(def.file, self_ty)?, &mut cx);
     let trait_of = trait_ref
         .and_then(|t| types.table.of(def.file, t))
-        .and_then(|t| lay_trait(layouts, g, &mut cx, t));
+        .and_then(|t| {
+            let mut traits = Vec::new();
+            layouts.bound_traits(g, t, &mut cx, &mut traits);
+            traits.into_iter().next()
+        });
     let mut bounds = Vec::new();
     for (index, param) in hir.list(generics).iter().enumerate() {
         if let GenericParamKind::Type {

@@ -321,8 +321,9 @@ pub enum TyKind {
     Enum(Arc<[Variant]>, GivenUp, Site),
     /// A trait or world written inline rather than as a `const`'s value.
     Inline(FileId, TypeId),
-    /// `dyn A + B`.
-    Dyn(Arc<[TyId]>),
+    /// A trait object's traits, and its own lifetime bound, `'a` in
+    /// `dyn A + 'a` (S41).
+    Dyn(Arc<[TyId]>, Region),
     /// `A + B`, where a bound goes.
     Bounds(Arc<[TyId]>),
     /// `?Sized`, where a bound goes: the parameter may be unsized (Q41.3).
@@ -532,7 +533,6 @@ pub fn build<'a>(
         bound_traits: HashMap::default(),
         goal_cache: HashMap::default(),
         goal_cuts: 0,
-        supertraits: HashMap::default(),
         trait_parts: HashMap::default(),
         trait_calls: HashMap::default(),
         const_values: HashMap::default(),
@@ -605,6 +605,7 @@ pub fn build<'a>(
     builder.record_markers(&cx);
     builder.check_type_args(&cx);
     // Last, so every type checking made is in the table.
+    builder.record_supertraits();
     builder.record_const_args();
     builder.record_values();
     let table = builder.table;
@@ -701,8 +702,6 @@ struct Builder<'a> {
     /// ran out of depth. An answer is cached only if this didn't move
     /// while it was found.
     goal_cuts: u32,
-    /// Each trait's supertraits, and theirs, worked out once per trait.
-    supertraits: HashMap<TyId, std::rc::Rc<[TyId]>>,
     /// Each trait's members and the traits it requires, read once.
     trait_parts: HashMap<DefId, check::TraitParts>,
     /// What a trait member called with a known `Self` gives, by member,

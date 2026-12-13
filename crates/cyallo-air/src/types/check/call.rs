@@ -277,6 +277,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return self.not_found(expr, (receiver, recv), step, name, args, expected);
         };
         self.check_dyn_method(expr, step, found.def);
+        self.record_bound_call(expr, step);
         self.b.table.resolved.insert(
             (self.file, expr),
             crate::types::Resolved {
@@ -407,6 +408,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 Wanted::Called { trait_def, asked } => {
                     if !self.record_impl(check.expr, check.of, check.ty, trait_def, &asked) {
+                        self.record_bound_call(check.expr, check.ty);
                         let ty = self.defaulted(check.ty);
                         self.check_implemented(check.expr, ty, trait_def, &asked, &mut needed);
                     }
@@ -441,7 +443,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     }
                     // Code generic over the bound may use its supertraits
                     // too: their `impl`s are chosen here as well.
-                    for s in self.supertraits(trait_ty).iter().copied() {
+                    for s in self.b.supertraits(trait_ty).iter().copied() {
                         if let Some(Some((impl_def, nested))) = self.implementing(ty, s, 0) {
                             self.record_chosen(check.expr, check.of, impl_def, nested);
                         }
@@ -479,6 +481,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     /// Records the `impl` of `trait_def` chosen for `ty` at `at`, if one
     /// covers it.
+    /// Notes that the member used at `at` of the type `of` comes from a
+    /// bound, if `of` is a generic parameter.
+    fn record_bound_call(&mut self, at: ExprId, of: TyId) {
+        let of = self.shallow(of);
+        if let TyKind::Param { def, index } = self.kind(of) {
+            self.b
+                .table
+                .bound_calls
+                .insert((self.file, at), (def, index));
+        }
+    }
+
     fn record_impl(
         &mut self,
         at: ExprId,
@@ -816,6 +830,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         self.scope = None;
         self.report_ambiguous(expr, name);
         if let Some(found) = found {
+            self.record_bound_call(expr, base);
             self.b.table.resolved.insert(
                 (self.file, expr),
                 crate::types::Resolved {

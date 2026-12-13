@@ -8,6 +8,8 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Lifetimes in trait arguments (was Q50).** A trait object keeps its traits' arguments, supertraits' included, invariant, and its own lifetime bound, which can be written, `dyn A + 'a` (S41). A trait member's call takes the trait's arguments from the object or the bound it goes through ([B4.9](./borrow_check.md)). Rejected: keeping only the reference's bound, with no syntax for another.
+
 - **Not a compiled language.** No ahead-of-time compile step: code is interpreted, and hot code is JIT-compiled.
 - **Error reporting (was Q1).** Syntax errors are reported up front. Type errors are reported only for referenced declarations, as in Zig, where "referenced" means reachable from the entry point, decided before running. Types are enforced at runtime. This is the rule for a run; tools check every declaration.
 - **Front end (was Q2).** The module tree comes from explicit `mod` declarations. Lexing, parsing and HIR run up front, per file, in parallel. In a run, AIR and later stages run only for reachable declarations.
@@ -566,14 +568,6 @@ MIR builds some temporaries with no type (`temp(TyId::NONE, ..)`: the borrow mad
 The proper fix is for MIR to carry a type for every local, written in terms of the body's own parameters, so lowering only substitutes: the builder knows each one (`self.cx.ty(expr)`, or the callee's declared result), and a callee's result type comes from its signature. That is a change across the builder's roughly ten untyped sites and the places lowering reads `CTy::Unknown`, and it must keep inlining in lowering (a settled decision). Until then lowering's inference stays, and a local it can't type is an `Unlowered` error, not a guess.
 
 The borrow checker also takes such a local for `Copy`: `TyTable::is_copy` has no answer for `TyId::NONE` and says yes. Typing every local removes the case.
-
-### Q50. Lifetimes in a trait object's trait arguments
-
-A `dyn` type's layout holds no region (B4.6), so `dyn Get(&'a i64)` forgets `'a`. An `impl`'s header is proven against the value's type where it is coerced, but nothing ties the header's trait arguments to the trait object's, and a call through the object takes them from nowhere. This is **unsound**: with `impl['a] Get(&'a i64) for P('a)`, `let g: &dyn Get(&i64) = &p; r = g.get();` passes checking after what `p` borrows is gone.
-
-The proper fix lays a `dyn` type out with its traits' arguments, each invariant, proves a coercion's `impl`s against them as against a bound's (B4.6), and binds a trait member's parameters from the receiver on a call. It needs a decision on how elided lifetimes in a trait object's arguments are named, and on the object's own lifetime bound, which is now only the reference's.
-
-The same comparison is missing for the arguments of a bound's *supertraits*, as `X` in `T: Sub(X)` where `Sub(X): Base(X)`: an `impl` chosen for `Base` is proven against `Self` alone.
 
 ### Q51. Choosing an `impl` by the argument's type
 

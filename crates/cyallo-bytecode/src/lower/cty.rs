@@ -265,7 +265,7 @@ impl<'a> Types<'a> {
                 params: params.iter().map(|&t| go(t)).collect(),
                 ret: boxed(*ret),
             },
-            TyKind::Dyn(bounds) => CTy::Dyn(self.trait_defs(bounds).into()),
+            TyKind::Dyn(bounds, _) => CTy::Dyn(self.trait_defs(bounds).into()),
             TyKind::Error
             | TyKind::Inline(..)
             | TyKind::Bounds(_)
@@ -867,7 +867,7 @@ impl<'a> Types<'a> {
                 | TyKind::Var(_)
                 | TyKind::Constrained { .. }
                 | TyKind::Const(_)
-                | TyKind::Dyn(_)
+                | TyKind::Dyn(..)
                 | TyKind::Bounds(_)
                 | TyKind::Maybe(_)
                 | TyKind::Inline(..),

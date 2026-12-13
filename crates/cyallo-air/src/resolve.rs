@@ -796,8 +796,13 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 }
                 self.ty(inner);
             }
+            TypeKind::Dyn { traits, lifetime } => {
+                if let Some(lifetime) = lifetime {
+                    self.use_lifetime(lifetime);
+                }
+                self.ty(traits);
+            }
             TypeKind::Slice(inner)
-            | TypeKind::Dyn(inner)
             | TypeKind::Maybe(inner)
             | TypeKind::Pointer { inner, .. } => self.ty(inner),
             TypeKind::Tuple(list) | TypeKind::Bounds(list) => self.types(list),

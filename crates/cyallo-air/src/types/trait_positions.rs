@@ -26,7 +26,8 @@ impl Builder<'_> {
         for id in hir.type_ids() {
             match hir.ty(id).kind {
                 // Several bounds are each checked as bounds.
-                TypeKind::Dyn(inner) if !matches!(hir.ty(inner).kind, TypeKind::Bounds(_)) => {
+                TypeKind::Dyn { traits: inner, .. }
+                    if !matches!(hir.ty(inner).kind, TypeKind::Bounds(_)) => {
                     self.require_trait(file, inner, Position::Trait);
                 }
                 TypeKind::Bounds(list) => {

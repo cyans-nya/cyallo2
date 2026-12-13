@@ -131,7 +131,7 @@ impl<E: Extend<AirError>> Walk<'_, E> {
                 }
             }
             TypeKind::Slice(inner)
-            | TypeKind::Dyn(inner)
+            | TypeKind::Dyn { traits: inner, .. }
             | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => self.ty(inner),

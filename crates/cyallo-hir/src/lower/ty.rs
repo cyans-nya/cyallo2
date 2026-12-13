@@ -47,7 +47,10 @@ impl Lowerer<'_> {
                 kind,
                 inner: self.ty(inner),
             },
-            A::Dyn(inner) => TypeKind::Dyn(self.ty(inner)),
+            A::Dyn { traits, lifetime } => TypeKind::Dyn {
+                traits: self.ty(traits),
+                lifetime,
+            },
             A::Bounds(bounds) => TypeKind::Bounds(self.types(bounds)),
             A::Maybe(inner) => TypeKind::Maybe(self.ty(inner)),
             A::World(entries) => TypeKind::World(self.world_entries(entries)),

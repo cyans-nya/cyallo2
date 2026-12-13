@@ -79,7 +79,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             // A trait object's traits, and a bound's, are the same trait by
             // trait, so their arguments are inferred through them.
-            (TyKind::Dyn(x), TyKind::Dyn(y)) | (TyKind::Bounds(x), TyKind::Bounds(y)) => {
+            (TyKind::Dyn(x, _), TyKind::Dyn(y, _)) | (TyKind::Bounds(x), TyKind::Bounds(y)) => {
                 x.len() == y.len() && x.iter().zip(y.iter()).all(|(p, q)| self.unify(*p, *q))
             }
             (TyKind::Maybe(x), TyKind::Maybe(y)) => self.unify(*x, *y),
@@ -494,7 +494,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             // A value seen as a trait object: its `impl`s are checked once
             // inference is done (`want_dyn`), when a value whose type is
             // still a variable has one.
-            (found_kind, TyKind::Dyn(_)) if !matches!(found_kind, TyKind::Dyn(_)) => {
+            (found_kind, TyKind::Dyn(..)) if !matches!(found_kind, TyKind::Dyn(..)) => {
                 self.pending_dyn = Some((f, e));
                 true
             }

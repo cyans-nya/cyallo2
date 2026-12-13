@@ -25,7 +25,7 @@ impl Checker<'_, '_, '_> {
                 let bound = self.intern(TyKind::Named(trait_def));
                 return self.lookup_in_bounds(&[bound], ty, name);
             }
-            TyKind::Dyn(bounds) => return self.lookup_in_bounds(&bounds, ty, name),
+            TyKind::Dyn(bounds, _) => return self.lookup_in_bounds(&bounds, ty, name),
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error => return None,
             _ => {}
         }
@@ -156,7 +156,7 @@ impl Checker<'_, '_, '_> {
         let mut found = None;
         for &bound in bounds {
             for &written in self.bound_traits(bound).iter() {
-                let supers = self.supertraits(written);
+                let supers = self.b.supertraits(written);
                 for at in std::iter::once(written).chain(supers.iter().copied()) {
                     let Some(trait_def) = self.trait_def_of(at) else {
                         continue;

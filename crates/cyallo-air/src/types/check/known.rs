@@ -92,7 +92,7 @@ impl Checker<'_, '_, '_> {
             | TyKind::Shape { .. }
             | TyKind::Enum(..)
             | TyKind::Inline(..)
-            | TyKind::Dyn(_)
+            | TyKind::Dyn(..)
             | TyKind::Bounds(_)
             | TyKind::Maybe(_)
             | TyKind::Literal(_)

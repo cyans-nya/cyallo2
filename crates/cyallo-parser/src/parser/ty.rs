@@ -141,7 +141,17 @@ impl Parser<'_> {
                     let bounds = self.ast.list_finish(bounds);
                     self.ast.alloc_type(TypeKind::Bounds(bounds), span)
                 };
-                TypeKind::Dyn(inner)
+                // `dyn A + 'a`: the object's lifetime bound, last (S41).
+                let lifetime = if self.at(TokenKind::Plus) && self.nth(1) == TokenKind::Lifetime {
+                    self.bump();
+                    self.lifetime()
+                } else {
+                    None
+                };
+                TypeKind::Dyn {
+                    traits: inner,
+                    lifetime,
+                }
             }
             TokenKind::KwRecord => self.shape(ShapeKind::Record),
             TokenKind::KwObject => self.shape(ShapeKind::Object),

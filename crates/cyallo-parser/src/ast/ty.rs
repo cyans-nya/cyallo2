@@ -58,9 +58,13 @@ pub enum TypeKind {
         /// The pointed-to type.
         inner: TypeId,
     },
-    /// `dyn Trait`: a trait used as a type. The trait is a `Path` type, or
-    /// `Bounds` for `dyn A + B`.
-    Dyn(TypeId),
+    /// `dyn Trait`: a trait used as a type.
+    Dyn {
+        /// The trait, a `Path` type, or `Bounds` for `dyn A + B`.
+        traits: TypeId,
+        /// The object's lifetime bound, `'a` in `dyn A + 'a` (S41).
+        lifetime: Option<Lifetime>,
+    },
     /// `A + B`: several bounds at once. Only where a bound goes: the type
     /// of a `const` or generic parameter, and after `dyn` (S4).
     Bounds(List<TypeId>),

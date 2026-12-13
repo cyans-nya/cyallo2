@@ -75,6 +75,10 @@ pub(super) enum Head {
     Pointer(PointerKind),
     /// A type a call builds; its parts are its arguments, in order.
     Apply(DefId),
+    /// A trait object: its own lifetime bound, then each of its traits.
+    Dyn,
+    /// One trait of a trait object; its parts are the trait's arguments.
+    Trait(DefId),
 }
 
 /// A value's regions, laid out as its type is.
@@ -122,6 +126,33 @@ impl RTy {
         let mut out = Vec::new();
         self.collect(&mut out);
         out
+    }
+
+    /// The variables that outlive `'a` where the type does: all but those
+    /// of a trait object's trait arguments, which its bound stands for.
+    pub fn outliving_vars(&self) -> Vec<Var> {
+        match self {
+            Self::Node {
+                head: Head::Dyn,
+                parts,
+            } => parts
+                .iter()
+                .take(1)
+                .flat_map(|(_, p)| p.vars())
+                .collect(),
+            Self::Ref { region, inner, .. } => {
+                let mut out = inner.outliving_vars();
+                if let Lt::Var(v) = region {
+                    out.push(*v);
+                }
+                out
+            }
+            Self::Node { parts, .. } => parts
+                .iter()
+                .flat_map(|(_, p)| p.outliving_vars())
+                .collect(),
+            _ => self.vars(),
+        }
     }
 
     fn collect(&self, out: &mut impl Extend<Var>) {

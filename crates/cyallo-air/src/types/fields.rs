@@ -82,7 +82,7 @@ fn in_field(program: &Program, file: FileId, ty: TypeId, out: &mut impl Extend<A
         | TypeKind::Shape { .. }
         | TypeKind::Enum { .. }
         | TypeKind::Routine { .. }
-        | TypeKind::Dyn(_)
+        | TypeKind::Dyn { .. }
         | TypeKind::Bounds(_)
         | TypeKind::Maybe(_)
         | TypeKind::World(_)

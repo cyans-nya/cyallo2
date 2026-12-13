@@ -188,8 +188,8 @@ impl Checker<'_, '_, '_> {
             TyKind::Projection { base, name } => m == M::Sized || self.assoc_gives(base, name, m),
             // Written outside the body asking, so nothing is known of it.
             TyKind::Deferred(..) => m == M::Sized,
-            TyKind::Dyn(_) if m == M::Sized => false,
-            TyKind::Dyn(bounds) => bounds.iter().copied().any(|b| self.bound_gives(b, m)),
+            TyKind::Dyn(..) if m == M::Sized => false,
+            TyKind::Dyn(bounds, _) => bounds.iter().copied().any(|b| self.bound_gives(b, m)),
             // Not known yet, or in error: it is asked again, or reported.
             // A literal is a number.
             TyKind::Literal(_)
@@ -219,7 +219,7 @@ impl Checker<'_, '_, '_> {
         let mut traits = Vec::new();
         for &t in self.bound_traits(bound).iter() {
             traits.push(t);
-            traits.extend(self.supertraits(t).iter().copied());
+            traits.extend(self.b.supertraits(t).iter().copied());
         }
         traits.into_iter().any(|t| {
             let Some(def) = self.trait_def_of(t) else {

@@ -1,5 +1,7 @@
 //! Calls and method calls: the callee, its receiver and arguments.
 
+use cyallo_air::DefId;
+
 use super::{
     Access, Aggregate, Builder, Callee, Chosen, Constant, DynCoercion, ExprId, ExprKind, List,
     Operand, ParamSig, PathRef, PathValue, Place, Projection, Receiver, Res, Rvalue, SelfMode,
@@ -106,6 +108,19 @@ impl<'a> Builder<'a, '_> {
         chosen: Vec<Chosen>,
         span: Span,
     ) {
+        self.call_via(dest, callee, args, (chosen, None), span);
+    }
+
+    /// [`Self::call_chosen`], for a trait's member that a generic
+    /// parameter's bound `via` gave.
+    pub(crate) fn call_via(
+        &mut self,
+        dest: Place,
+        callee: Callee,
+        args: Vec<Operand>,
+        (chosen, via): (Vec<Chosen>, Option<(DefId, u32)>),
+        span: Span,
+    ) {
         let next = self.new_block();
         self.terminate(
             TerminatorKind::Call {
@@ -114,6 +129,7 @@ impl<'a> Builder<'a, '_> {
                 dest,
                 target: Some(next),
                 chosen,
+                via,
             },
             span,
         );
@@ -231,14 +247,17 @@ impl<'a> Builder<'a, '_> {
                     // What the call chose, for a trait's member (B4.6).
                     chosen.extend(self.chosen_at(expr));
                     let args = self.arguments(args);
-                    self.call_chosen(dest, Callee::Routine(def), args, chosen, span);
+                    let via = self.bound_at(expr, target);
+                    self.call_via(dest, Callee::Routine(def), args, (chosen, via), span);
                     return;
                 }
                 PathValue::Constant(Constant::Error) if self.is_written_path(path) => {
                     // AIR chose the `impl` for `Self` at the call (B4.6).
                     let chosen = self.chosen_at(expr);
                     let args = self.arguments(args);
-                    self.call_chosen(dest, Callee::Path(self.cx.file, target), args, chosen, span);
+                    let via = self.bound_at(expr, target);
+                    let callee = Callee::Path(self.cx.file, target);
+                    self.call_via(dest, callee, args, (chosen, via), span);
                     return;
                 }
                 _ => {}
@@ -247,6 +266,15 @@ impl<'a> Builder<'a, '_> {
         let callee = self.as_operand(target);
         let args = self.arguments(args);
         self.call(dest, Callee::Value(callee), args, span);
+    }
+
+    /// The bound a member called at `expr`, or named at `path`, came from.
+    fn bound_at(&self, expr: ExprId, path: ExprId) -> Option<(DefId, u32)> {
+        let bound_calls = &self.cx.analysis.types.bound_calls;
+        bound_calls
+            .get(&(self.cx.file, expr))
+            .or_else(|| bound_calls.get(&(self.cx.file, path)))
+            .copied()
     }
 
     pub(super) fn is_written_path(&self, path: PathRef) -> bool {
@@ -337,6 +365,8 @@ impl<'a> Builder<'a, '_> {
         }
         operands.extend(self.arguments(args));
         let chosen = self.chosen_at(expr);
-        self.call_chosen(dest, Callee::Routine(resolved.def), operands, chosen, span);
+        let via = self.bound_at(expr, expr);
+        let callee = Callee::Routine(resolved.def);
+        self.call_via(dest, callee, operands, (chosen, via), span);
     }
 }

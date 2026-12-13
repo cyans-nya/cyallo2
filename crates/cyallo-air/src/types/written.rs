@@ -81,11 +81,12 @@ impl<'a> Builder<'a> {
                 kind,
                 inner: self.ty(file, inner),
             },
-            TypeKind::Dyn(inner) => {
-                let inner = self.ty(file, inner);
+            TypeKind::Dyn { traits, lifetime } => {
+                let region = lifetime.map_or(Region::Elided, |l| self.region(file, l.span));
+                let inner = self.ty(file, traits);
                 match self.table.kind(inner).clone() {
-                    TyKind::Bounds(bounds) => TyKind::Dyn(bounds),
-                    _ => TyKind::Dyn(Arc::from([inner])),
+                    TyKind::Bounds(bounds) => TyKind::Dyn(bounds, region),
+                    _ => TyKind::Dyn(Arc::from([inner]), region),
                 }
             }
             TypeKind::Bounds(list) => TyKind::Bounds(self.types(file, list)),

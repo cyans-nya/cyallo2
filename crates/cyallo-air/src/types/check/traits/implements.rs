@@ -1,7 +1,6 @@
 //! Whether a type implements a trait: candidate `impl`s, bounds and built-in
 //! rules.
 
-use crate::types::eval::Subst;
 use std::rc::Rc;
 
 use super::{
@@ -83,7 +82,7 @@ impl Checker<'_, '_, '_> {
                 self.choose_for(var, trait_ty, index, depth, &mut out);
             }
             for &t in wanted.iter() {
-                for &trait_ty in self.supertraits(t).iter() {
+                for &trait_ty in self.b.supertraits(t).iter() {
                     self.choose_for(var, trait_ty, index, depth, &mut out);
                 }
             }
@@ -167,46 +166,6 @@ impl Checker<'_, '_, '_> {
                 nested,
             }]);
         }
-    }
-
-    /// The supertraits of the trait `trait_ty` names, and theirs, as
-    /// written: worked out once per trait.
-    pub(in crate::types::check) fn supertraits(&mut self, trait_ty: TyId) -> Rc<[TyId]> {
-        if let Some(known) = self.b.supertraits.get(&trait_ty) {
-            return known.clone();
-        }
-        // Once per trait: `out` doubles as the work list, read from `next`.
-        let mut out: Vec<TyId> = Vec::new();
-        let mut next = 0;
-        let mut t = trait_ty;
-        loop {
-            if let Some(def) = self.trait_def_of(t) {
-                let (_, supers) = self.b.trait_parts(def);
-                // `From(T)`'s supertraits are for the `T` asked about.
-                let args = match self.b.table.kind(self.unconstrained(t)) {
-                    TyKind::Apply { args, .. } => Some(args.clone()),
-                    _ => None,
-                };
-                let subst = args.map(|args| Subst::new(self.b, def, &args));
-                for &s in supers.iter() {
-                    let s = match &subst {
-                        Some(subst) => self.b.subst(subst, s),
-                        None => s,
-                    };
-                    for &s in self.bound_traits(s).iter() {
-                        if !out.contains(&s) {
-                            out.push(s);
-                        }
-                    }
-                }
-            }
-            let Some(&n) = out.get(next) else { break };
-            t = n;
-            next += 1;
-        }
-        let list: Rc<[TyId]> = out.into();
-        self.b.supertraits.insert(trait_ty, list.clone());
-        list
     }
 
     /// True if every generic parameter of `def` meets its trait bounds.
@@ -316,7 +275,7 @@ impl Checker<'_, '_, '_> {
                     .then_some(None);
             }
             // A `dyn` type implements the traits it names (and theirs).
-            TyKind::Dyn(bounds) if bounds.iter().any(|&b| self.bound_offers(b, trait_ty)) => {
+            TyKind::Dyn(bounds, _) if bounds.iter().any(|&b| self.bound_offers(b, trait_ty)) => {
                 return Some(None);
             }
             // So does `Self` in a trait's default method.
@@ -377,6 +336,7 @@ impl Checker<'_, '_, '_> {
                 return true;
             }
             if self
+                .b
                 .supertraits(t)
                 .iter()
                 .any(|&s| self.trait_def_of(s) == Some(want))
@@ -395,7 +355,7 @@ impl Checker<'_, '_, '_> {
             return false;
         };
         for &t in self.bound_traits(bound).iter() {
-            let supers = self.supertraits(t);
+            let supers = self.b.supertraits(t);
             for offered in std::iter::once(t).chain(supers.iter().copied()) {
                 if self.trait_def_of(offered) != Some(want) {
                     continue;

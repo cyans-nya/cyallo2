@@ -153,6 +153,9 @@ impl Builder<'_> {
                     let (members, _) = self.trait_parts(def);
                     for m in members.iter().copied() {
                         trait_of.insert((file, m), def);
+                        self.table
+                            .member_traits
+                            .insert(DefId { file, item: m }, def);
                     }
                 }
             }

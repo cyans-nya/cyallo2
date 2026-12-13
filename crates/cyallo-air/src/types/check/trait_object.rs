@@ -69,7 +69,7 @@ impl Checker<'_, '_, '_> {
             });
             return;
         }
-        let TyKind::Dyn(bounds) = self.kind(object) else {
+        let TyKind::Dyn(bounds, _) = self.kind(object) else {
             return;
         };
         let mut chosen = Vec::new();
@@ -80,7 +80,7 @@ impl Checker<'_, '_, '_> {
                 if !traits.contains(&t) {
                     traits.push(t);
                 }
-                for s in self.supertraits(t).iter().copied() {
+                for s in self.b.supertraits(t).iter().copied() {
                     if !traits.contains(&s) {
                         traits.push(s);
                     }
@@ -149,7 +149,7 @@ impl Checker<'_, '_, '_> {
         else {
             return;
         };
-        let TyKind::Dyn(bounds) = self.kind(object) else {
+        let TyKind::Dyn(bounds, _) = self.kind(object) else {
             return;
         };
         let span = self.span(expr);
@@ -167,7 +167,7 @@ impl Checker<'_, '_, '_> {
                 return;
             }
         };
-        if matches!(self.kind(inner), TyKind::Dyn(_))
+        if matches!(self.kind(inner), TyKind::Dyn(..))
             || !self.has_marker(inner, super::Marker::Sized)
         {
             self.b.errors.push(AirError::DowncastTarget {
@@ -218,7 +218,7 @@ impl Checker<'_, '_, '_> {
     /// Reports a call of `member` through the trait object `receiver`
     /// when the method isn't in its vtable.
     pub(super) fn check_dyn_method(&mut self, expr: ExprId, receiver: TyId, member: DefId) {
-        if !matches!(self.kind(receiver), TyKind::Dyn(_)) || self.b.table.is_dyn_method(member) {
+        if !matches!(self.kind(receiver), TyKind::Dyn(..)) || self.b.table.is_dyn_method(member) {
             return;
         }
         let ItemKind::Routine(r) = self.b.program.file(member.file).hir.item(member.item).kind

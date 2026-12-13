@@ -1,6 +1,6 @@
 # Syntax
 
-The surface syntax the parser needs. The base is Rust's syntax; where Cyallo differs, the reason is given. Questions S1–S27 were settled by taking every suggestion of the first draft, and S4, S28 and S29 later with the [traits and generics](./design_note.md#traits-and-generics) and [components](./design_note.md#components-and-core) design, S31 and S32 with initializers, and S34 with associated-const bounds, S35 with visibility, S36 with keywords as names, S37 with Zig-style arrays, S38 with reference types as values, S39 with postfix dereference, and S16 with lifetimes. Their numbers are kept, so other documents can refer to them, and a new syntax question gets the next unused number (S41). The few points still open are listed at the end.
+The surface syntax the parser needs. The base is Rust's syntax; where Cyallo differs, the reason is given. Questions S1–S27 were settled by taking every suggestion of the first draft, and S4, S28 and S29 later with the [traits and generics](./design_note.md#traits-and-generics) and [components](./design_note.md#components-and-core) design, S31 and S32 with initializers, and S34 with associated-const bounds, S35 with visibility, S36 with keywords as names, S37 with Zig-style arrays, S38 with reference types as values, S39 with postfix dereference, and S16 with lifetimes. Their numbers are kept, so other documents can refer to them, and a new syntax question gets the next unused number (S43). The few points still open are listed at the end.
 
 ## From the rest of the design
 
@@ -61,6 +61,7 @@ impl Logger for Console {
 
 - **`self` parameters** (S8): Rust's shorthand `self`, `&self`, `&mut self`, and the explicit form `self: T` for other receivers, such as `self: gc Self`. Using `self` in a routine without one of these is an error.
 - **A trait used as a type is `dyn Trait`** (S6): `&dyn Logger`, `gc dyn Logger`. It reads like `dynamic { .. }`, its structural counterpart, and shows that calls go through a vtable.
+- **A trait object may write its lifetime bound** (S41), last: `dyn A + 'a`, `&'r (dyn A + B + 'a)`. With none written, `&'a dyn A` is `&'a (dyn A + 'a)` ([B4.9](./borrow_check.md)). `&'r dyn A + 'a` needs no parentheses, unlike in Rust: it reads as `&'r (dyn A + 'a)`.
 
 ## Generics
 

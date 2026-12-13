@@ -104,6 +104,15 @@ pub struct TypeTable {
     /// record type, by the type it becomes: MIR builds that record from
     /// its fields by name, since the two may list them in another order.
     pub record_conversions: HashMap<(FileId, ExprId), TyId>,
+    /// Each trait's supertraits, and theirs, by the trait type as a bound
+    /// or a `dyn` type names it, its arguments put in.
+    pub supertraits: HashMap<TyId, Arc<[TyId]>>,
+    /// The trait each trait member is declared in.
+    pub member_traits: HashMap<DefId, DefId>,
+    /// Each use of a trait's member found through a generic parameter's
+    /// bound: the parameter, by the item declaring it and its index. The
+    /// borrow checker takes the trait's arguments from that bound.
+    pub bound_calls: HashMap<(FileId, ExprId), (DefId, u32)>,
     /// The array each `Path::[..]` passes `FromList::from_list`, by the
     /// initializer: `[N]Item`, its items' type the `impl`'s `Item`.
     pub init_args: HashMap<(FileId, ExprId), TyId>,

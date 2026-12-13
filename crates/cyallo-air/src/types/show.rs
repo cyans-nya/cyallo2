@@ -259,9 +259,17 @@ impl Show<'_> {
                 }
                 out.push_str(" }");
             }
-            TyKind::Dyn(bounds) => {
+            TyKind::Dyn(bounds, region) => {
                 out.push_str("dyn ");
                 self.list(out, bounds, " + ");
+                match region {
+                    Region::Named(name) => {
+                        out.push_str(" + ");
+                        out.push_str(&self.program.name(*name));
+                    }
+                    Region::Anonymous => out.push_str(" + '_"),
+                    Region::Elided => {}
+                }
             }
             TyKind::Bounds(bounds) => self.list(out, bounds, " + "),
             TyKind::Maybe(inner) => {

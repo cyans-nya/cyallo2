@@ -34,12 +34,13 @@ use cyallo_hir::{ExprId, Hir, ItemId, TypeId};
 use cyallo_lexer::{Span, Symbol};
 use rustc_hash::FxHashMap as HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{AirError, Checker, VarKind};
 use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
-use crate::types::eval::children;
+use crate::types::eval::{Subst, children};
 use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind, Written};
 
 /// How a type implements a trait: `Some(Some(impl))` by an `impl` item,
@@ -348,6 +349,93 @@ impl Builder<'_> {
                 constraints.iter().any(|&(_, t)| self.names(t, wanted))
             }
             kind => children(kind).any(|t| self.constraint_names(t, wanted)),
+        }
+    }
+
+    /// The supertraits of the trait `trait_ty` names, and theirs, as
+    /// written: worked out once per trait, and kept for later stages.
+    pub(in crate::types) fn supertraits(&mut self, trait_ty: TyId) -> Arc<[TyId]> {
+        if let Some(known) = self.table.supertraits.get(&trait_ty) {
+            return known.clone();
+        }
+        // Once per trait: `out` doubles as the work list, read from `next`.
+        let mut out: Vec<TyId> = Vec::new();
+        let mut found = Vec::new();
+        let mut next = 0;
+        let mut t = trait_ty;
+        loop {
+            let base = match self.table.kind(t) {
+                TyKind::Constrained { base, .. } => *base,
+                _ => t,
+            };
+            // `From(T)`'s supertraits are for the `T` asked about.
+            let (def, args) = match self.table.kind(base) {
+                TyKind::Named(def) => (Some(*def), None),
+                TyKind::Apply { def, args } => (Some(*def), Some(args.clone())),
+                _ => (None, None),
+            };
+            if let Some(def) = def {
+                let (_, supers) = self.trait_parts(def);
+                let subst = args.map(|args| Subst::new(self, def, &args));
+                for &s in supers.iter() {
+                    let s = match &subst {
+                        Some(subst) => self.subst(subst, s),
+                        None => s,
+                    };
+                    found.clear();
+                    self.table.bound_traits(s, &mut found);
+                    for &s in &found {
+                        if !out.contains(&s) {
+                            out.push(s);
+                        }
+                    }
+                }
+            }
+            let Some(&n) = out.get(next) else { break };
+            t = n;
+            next += 1;
+        }
+        let list: Arc<[TyId]> = out.into();
+        self.table.supertraits.insert(trait_ty, list.clone());
+        list
+    }
+
+    /// Records the supertraits of every trait a bound or a `dyn` type
+    /// names, for the borrow checker.
+    pub(in crate::types) fn record_supertraits(&mut self) {
+        let mut bounds = Vec::new();
+        for sig in self.table.routines.values() {
+            bounds.extend(sig.generics.iter().filter_map(|g| match g {
+                GenericSig::Type { bound, .. } => *bound,
+                GenericSig::Lifetime { .. } => None,
+            }));
+        }
+        let program = self.program;
+        for (index, source) in program.files.iter().enumerate() {
+            let file = FileId(crate::program::to_index(index));
+            let hir = &source.hir;
+            for item in hir.item_ids() {
+                if let ItemKind::Impl { generics, .. } = hir.item(item).kind {
+                    bounds.extend(hir.list(generics).iter().filter_map(|p| match p.kind {
+                        GenericParamKind::Type { bound, .. } => {
+                            bound.and_then(|b| self.table.of(file, b))
+                        }
+                        GenericParamKind::Lifetime { .. } => None,
+                    }));
+                }
+            }
+        }
+        for ty in self.table.ids() {
+            if let TyKind::Dyn(traits, _) = self.table.kind(ty) {
+                bounds.extend(traits.iter().copied());
+            }
+        }
+        let mut traits = Vec::new();
+        for bound in bounds {
+            self.table.bound_traits(bound, &mut traits);
+        }
+        for t in traits {
+            self.supertraits(t);
         }
     }
 
@@ -831,7 +919,7 @@ impl Checker<'_, '_, '_> {
             trait_def: Some(trait_def),
             ..Inst::default()
         };
-        for supertrait in self.supertraits(trait_ty).iter().copied() {
+        for supertrait in self.b.supertraits(trait_ty).iter().copied() {
             let wanted = self.inst(supertrait, &inst);
             self.require_impl(entry.self_ty, wanted, span);
         }

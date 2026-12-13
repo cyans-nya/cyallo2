@@ -121,6 +121,122 @@ impl<'a> Layouts<'a> {
         found
     }
 
+    /// The bound of a routine value or trait object that writes none.
+    fn unwritten_bound(
+        &mut self,
+        g: &mut Graph,
+        cx: &mut dyn Cx,
+        binder: &mut Option<&mut Binder>,
+    ) -> Lt {
+        match binder {
+            Some(b) => {
+                let l = b.bound();
+                if !b.output {
+                    b.inputs.push(l);
+                }
+                l
+            }
+            None => Lt::Var(cx.capture(g)),
+        }
+    }
+
+    /// A trait object's layout (B4.6): its own bound, which the value it
+    /// was made from outlives, then each of its traits with its arguments,
+    /// which are invariant.
+    fn object(
+        &mut self,
+        g: &mut Graph,
+        traits: &[TyId],
+        bound: Lt,
+        cx: &mut dyn Cx,
+        binder: &mut Option<&mut Binder>,
+    ) -> RTy {
+        let mut parts = vec![(Variance::Co, RTy::Lifetime(bound))];
+        let mut found = Vec::new();
+        for &t in traits {
+            self.traits(g, t, cx, binder, &mut found);
+        }
+        parts.extend(found.into_iter().map(|(def, args)| {
+            let head = Head::Trait(def);
+            let parts = args.into_iter().map(|a| (Variance::Inv, a)).collect();
+            (Variance::Inv, RTy::Node { head, parts })
+        }));
+        RTy::Node {
+            head: Head::Dyn,
+            parts,
+        }
+    }
+
+    /// Each trait the bound `ty` names, and each one's supertraits, with
+    /// its arguments laid out.
+    fn traits(
+        &mut self,
+        g: &mut Graph,
+        ty: TyId,
+        cx: &mut dyn Cx,
+        binder: &mut Option<&mut Binder>,
+        out: &mut impl Extend<(DefId, Vec<RTy>)>,
+    ) {
+        let types = self.types;
+        match types.kind(ty) {
+            TyKind::Bounds(list) => {
+                for &b in list.iter() {
+                    self.traits(g, b, cx, binder, out);
+                }
+            }
+            TyKind::Constrained { base, .. } => self.traits(g, *base, cx, binder, out),
+            _ => {
+                let Some(found) = self.one_trait(g, ty, cx, binder) else {
+                    return;
+                };
+                out.extend([found]);
+                let supers = types.table.supertraits.get(&ty);
+                for &s in supers.into_iter().flat_map(|s| s.iter()) {
+                    if let Some(found) = self.one_trait(g, s, cx, binder) {
+                        out.extend([found]);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The trait `ty` names, with its arguments laid out.
+    fn one_trait(
+        &mut self,
+        g: &mut Graph,
+        ty: TyId,
+        cx: &mut dyn Cx,
+        binder: &mut Option<&mut Binder>,
+    ) -> Option<(DefId, Vec<RTy>)> {
+        let types = self.types;
+        match types.kind(ty) {
+            TyKind::Named(def) => Some((*def, Vec::new())),
+            TyKind::Apply { def, args } => {
+                let args = args
+                    .iter()
+                    .map(|arg| match arg {
+                        TyArg::Ty(t) => self.build(g, *t, cx, binder),
+                        TyArg::Region(r) => RTy::Lifetime(self.lt(g, r, cx, binder)),
+                        TyArg::Value(_) => RTy::None,
+                    })
+                    .collect();
+                Some((*def, args))
+            }
+            _ => None,
+        }
+    }
+
+    /// The traits the bound `ty` names, laid out with `cx`.
+    pub fn bound_traits(
+        &mut self,
+        g: &mut Graph,
+        ty: TyId,
+        cx: &mut dyn Cx,
+        out: &mut impl Extend<(DefId, Vec<RTy>)>,
+    ) {
+        self.traits(g, ty, cx, &mut None, out);
+    }
+
     fn build(
         &mut self,
         g: &mut Graph,
@@ -140,10 +256,17 @@ impl<'a> Layouts<'a> {
                 inner,
             } => {
                 let region = self.lt(g, region, cx, binder);
+                // `&'a dyn A` is `&'a (dyn A + 'a)` (S41).
+                let inner = match types.kind(*inner) {
+                    TyKind::Dyn(traits, Region::Elided) => {
+                        self.object(g, traits, region, cx, binder)
+                    }
+                    _ => self.build(g, *inner, cx, binder),
+                };
                 RTy::Ref {
                     region,
                     mutable: *mutable,
-                    inner: Box::new(self.build(g, *inner, cx, binder)),
+                    inner: Box::new(inner),
                 }
             }
             TyKind::Pointer { kind, inner } => {
@@ -198,16 +321,7 @@ impl<'a> Layouts<'a> {
                 }
             }
             TyKind::Routine { params, ret, .. } => {
-                let capture = match binder {
-                    Some(b) => {
-                        let l = b.bound();
-                        if !b.output {
-                            b.inputs.push(l);
-                        }
-                        l
-                    }
-                    None => Lt::Var(cx.capture(g)),
-                };
+                let capture = self.unwritten_bound(g, cx, binder);
                 let mut inner = Binder::default();
                 let params = params
                     .iter()
@@ -225,10 +339,15 @@ impl<'a> Layouts<'a> {
             TyKind::Param { def, index } => cx.param(g, Key::Param(*def, *index)),
             TyKind::ConstParam { def, index } => cx.param(g, Key::ConstParam(*def, *index)),
             TyKind::SelfTy(_) => cx.param(g, Key::SelfTy),
-            // A trait object holds no region of its own: what it was made
-            // from outlives the reference to it (B4.6), as Rust's default
-            // `&'a (dyn Trait + 'a)`.
-            TyKind::Dyn(_) => RTy::None,
+            // Outside a reference, a trait object's bound is elided as a
+            // routine value's capture bound is (Q45.5).
+            TyKind::Dyn(traits, region) => {
+                let bound = match region {
+                    Region::Elided => self.unwritten_bound(g, cx, binder),
+                    written => self.lt(g, written, cx, binder),
+                };
+                self.object(g, traits, bound, cx, binder)
+            }
             _ => cx.unknown(g),
         }
     }
@@ -541,7 +660,7 @@ impl<'a> Layouts<'a> {
                 inner,
                 ..
             } => {
-                out.extend(inner.vars().into_iter().map(|v| (v, *r)));
+                out.extend(inner.outliving_vars().into_iter().map(|v| (v, *r)));
                 self.implied_at(g, inner, out, depth);
             }
             RTy::Ref { inner, .. } => self.implied_at(g, inner, out, depth),

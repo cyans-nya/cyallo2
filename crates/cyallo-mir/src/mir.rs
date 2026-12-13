@@ -559,6 +559,10 @@ pub enum TerminatorKind {
         /// The `impl` that met each bound of a generic callee's type
         /// parameters, where one did.
         chosen: Vec<Chosen>,
+        /// The generic parameter whose bound gave a trait's member called
+        /// here, by the item declaring it and its index, for the borrow
+        /// checker to take the trait's arguments from.
+        via: Option<(DefId, u32)>,
     },
     /// Runs the destructor of the value at `place`, then goes on.
     Drop {

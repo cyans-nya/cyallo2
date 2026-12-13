@@ -7,6 +7,8 @@ mod chosen;
 mod common;
 #[path = "mir/signatures.rs"]
 mod signatures;
+#[path = "mir/traits.rs"]
+mod traits;
 
 use common::{air_errors, errors, load, text};
 use cyallo_air::DefId;

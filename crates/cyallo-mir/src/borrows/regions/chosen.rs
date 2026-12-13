@@ -22,7 +22,28 @@ impl Builder<'_, '_, '_> {
         else {
             return RTy::None;
         };
-        let mut facts = inst.written;
+        // A trait's member made a value from a bound: its trait's arguments
+        // are those of each bound here that names the trait.
+        if let Some(&trait_def) = self.layouts.types.table.member_traits.get(&def) {
+            let args: Vec<Vec<RTy>> = self
+                .bounds
+                .iter()
+                .filter(|b| b.trait_def == trait_def)
+                .map(|b| b.args.clone())
+                .collect();
+            let mut unify = Unify::default();
+            for args in args {
+                self.bind_args(trait_def, &inst, args, &mut unify);
+            }
+            for (key, rty) in unify.bindings {
+                let Some(&var) = inst.keyed.get(&key) else {
+                    continue;
+                };
+                inst.params = inst.params.iter().map(|p| p.put(var, &rty)).collect();
+                inst.ret = inst.ret.put(var, &rty);
+            }
+        }
+        let mut facts = std::mem::take(&mut inst.written);
         // B4.6: a parameter whose bound an `impl` met here is that `impl`'s
         // self type, its lifetimes fixed here and its header proven here.
         let mut chosen_vars = Vec::new();

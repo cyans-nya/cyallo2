@@ -127,6 +127,7 @@ pub(super) fn solve(
         borrows: HashMap::new(),
         body_var,
         names: HashMap::new(),
+        bounds: Vec::new(),
         known: Vec::new(),
         unproven: Vec::new(),
         drop_unproven: Vec::new(),
@@ -349,6 +350,8 @@ struct Builder<'b, 'f, 'a> {
     body_var: Var,
     /// The signature's lifetimes, by name.
     names: HashMap<Symbol, Var>,
+    /// The bounds the body is checked under, laid out.
+    bounds: Vec<sig::Bound>,
     /// Known facts among universal regions, written and implied (B4.3).
     known: Vec<(Var, Var)>,
     /// Facts a trait `impl`'s member writes, each to be implied by
@@ -383,6 +386,8 @@ impl Builder<'_, '_, '_> {
                             }]);
                         }
                         self.names = inst.names;
+                        self.bounds =
+                            sig::body_bounds(&mut self.layouts, &mut self.g, def, &mut self.names);
                         if let Some(Some(member)) = sig::trait_member(&self.layouts, def) {
                             self.impl_member(member, &inst.params, &inst.ret);
                             // B4.6: a `Drop` impl's header must follow from
@@ -438,6 +443,8 @@ impl Builder<'_, '_, '_> {
                         let var = self.g.universal(Universal::Named(name));
                         self.names.insert(name, var);
                     }
+                    self.bounds =
+                        sig::body_bounds(&mut self.layouts, &mut self.g, routine, &mut self.names);
                 }
                 // `_1` is the closure; its captures get regions as they
                 // are reached (`project`). Its result is an ordinary
@@ -712,10 +719,11 @@ impl Builder<'_, '_, '_> {
                             args,
                             dest,
                             chosen,
+                            via,
                             ..
                         } = &term.kind
                         {
-                            self.call(callee, args, dest, chosen);
+                            self.call(callee, args, dest, (chosen, *via));
                         }
                     }
                 }
@@ -774,31 +782,73 @@ impl Builder<'_, '_, '_> {
     }
 
     /// B4.6: a reference seen as a reference to a trait object, `d`. The
-    /// value behind it outlives the new reference, and each `impl` chosen
-    /// for its type has its header proven here: once the type is erased,
-    /// nothing is left to prove it, and a call through the object needs
-    /// no proof of its own.
+    /// value behind it outlives the object's bound, and each `impl` chosen
+    /// for its type has its header proven here, its trait's arguments the
+    /// object's: once the type is erased, nothing is left to prove it, and
+    /// a call through the object needs no proof of its own.
     fn coerce_dyn(&mut self, d: &RTy, operand: &Operand, chosen: &[Chosen]) {
         let src = self.operand(operand);
-        self.g.relate(&src, d, Variance::Co);
         let (
-            RTy::Ref { inner, .. },
             RTy::Ref {
-                region: Lt::Var(object),
+                region: from,
+                inner: value,
                 ..
+            },
+            RTy::Ref {
+                region: to,
+                mutable,
+                inner: object,
             },
         ) = (&src, d)
         else {
-            return;
+            return self.g.relate(&src, d, Variance::Co);
         };
-        for v in inner.vars() {
-            self.g.outlives(v, *object);
+        let (
+            Lt::Var(from),
+            Lt::Var(to),
+            RTy::Node {
+                head: Head::Dyn,
+                parts,
+            },
+        ) = (from, to, &**object)
+        else {
+            return self.g.relate(&src, d, Variance::Co);
+        };
+        self.g.outlives(*from, *to);
+        for (_, bound) in parts.iter().take(1) {
+            for bound in bound.vars() {
+                self.g.outlives(bound, *to);
+                for v in value.vars() {
+                    self.g.outlives(v, bound);
+                }
+            }
         }
-        // As for an argument, the value may be seen at a subtype.
-        let given = self.g.fresh_copy(inner);
-        self.g.relate(inner, &given, Variance::Co);
+        // As for an argument, a value only read may be seen at a subtype.
+        let given = if *mutable {
+            (**value).clone()
+        } else {
+            let given = self.g.fresh_copy(value);
+            self.g.relate(value, &given, Variance::Co);
+            given
+        };
+        let asked: Vec<sig::Bound> = parts
+            .iter()
+            .skip(1)
+            .filter_map(|(_, part)| match part {
+                RTy::Node {
+                    head: Head::Trait(trait_def),
+                    parts,
+                } => Some(sig::Bound {
+                    key: Key::SelfTy,
+                    trait_def: *trait_def,
+                    args: parts.iter().map(|(_, a)| a.clone()).collect(),
+                }),
+                _ => None,
+            })
+            .collect();
+        let asked: Vec<&sig::Bound> = asked.iter().collect();
         for c in chosen {
-            self.chosen_impl(c, &given, &[]);
+            self.chosen_impl(c, &given, &asked);
         }
     }
 

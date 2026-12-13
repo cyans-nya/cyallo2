@@ -81,7 +81,17 @@ impl<'a> Printer<'a> {
                 }
             }
             TypeKind::Pointer { kind, inner } => self.node_type(pointer_head(kind), &[inner]),
-            TypeKind::Dyn(inner) => self.node_type("dyn", &[inner]),
+            TypeKind::Dyn { traits, lifetime } => match lifetime {
+                None => self.node_type("dyn", &[traits]),
+                Some(lifetime) => {
+                    self.open("dyn");
+                    self.sep();
+                    self.text(lifetime.span);
+                    self.sep();
+                    self.ty(traits);
+                    self.close();
+                }
+            },
             TypeKind::Bounds(bounds) => self.node_type("+", ast.list(bounds)),
             TypeKind::Maybe(inner) => self.node_type("?", &[inner]),
             TypeKind::World(entries) => {

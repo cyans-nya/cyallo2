@@ -89,6 +89,13 @@ impl Checker<'_, '_, '_> {
                     inner,
                 });
             }
+            TyKind::Dyn(bounds, crate::types::Region::Named(_)) => {
+                let bounds = bounds
+                    .iter()
+                    .map(|&b| self.inst_depth(b, inst, depth + 1))
+                    .collect();
+                return self.intern(TyKind::Dyn(bounds, crate::types::Region::Elided));
+            }
             _ => {}
         }
         self.map(ty, &mut |c, t| Some(c.inst_depth(t, inst, depth + 1)))

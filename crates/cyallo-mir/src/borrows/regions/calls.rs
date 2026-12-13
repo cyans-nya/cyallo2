@@ -1,5 +1,10 @@
 //! Constraints from closures, their captures, and calls.
 
+use cyallo_air::DefId;
+use cyallo_air::types::ParamSig;
+
+use crate::borrows::rty::Head;
+
 use super::{
     BodyId, Builder, Callee, Capture, CaptureCx, Chosen, ChosenFor, HashMap, Key, LocalName, Lt,
     Mode, Operand, Place, RTy, Receiver, SELF, Slot, Symbol, TyId, Unify, Universal, Var, Variance,
@@ -112,7 +117,7 @@ impl Builder<'_, '_, '_> {
         callee: &Callee,
         args: &[Operand],
         dest: &Place,
-        chosen: &[Chosen],
+        (chosen, via): (&[Chosen], Option<(DefId, u32)>),
     ) {
         // B4.6: a trait's member, by path (`Trait::member(x)`) or by lang
         // item (`for`), whose `impl` was chosen for `Self`: that `impl`'s
@@ -129,7 +134,15 @@ impl Builder<'_, '_, '_> {
                     .flatten()
             })
         {
-            return self.call(&Callee::Routine(member), args, dest, chosen);
+            return self.call(&Callee::Routine(member), args, dest, (chosen, via));
+        }
+        // A member a bound gave, named by a path, has its trait's signature.
+        if let Callee::Path(file, expr) = callee
+            && via.is_some()
+            && let Some(member) = self.layouts.types.table.resolved.get(&(*file, *expr))
+        {
+            let member = Callee::Routine(member.def);
+            return self.call(&member, args, dest, (chosen, via));
         }
         let args: Vec<RTy> = args.iter().map(|a| self.operand(a)).collect();
         let d = self.place(dest);
@@ -145,6 +158,7 @@ impl Builder<'_, '_, '_> {
                     return self.worst(&args, &d);
                 };
                 let mut unify = Unify::default();
+                self.bind_trait(*def, &inst, args.first(), via, &mut unify);
                 for (arg, param) in args.iter().zip(&inst.params) {
                     unify.unify(&mut self.g, arg, param, Variance::Co);
                 }
@@ -234,6 +248,79 @@ impl Builder<'_, '_, '_> {
                 }
             }
             _ => self.worst(&args, &d),
+        }
+    }
+
+    /// B4.4: for a trait's member `def`, its trait's parameters are the
+    /// arguments of the trait it is called through: the receiver's, a trait
+    /// object, or else the bound `via` of this body's generic parameter.
+    fn bind_trait(
+        &mut self,
+        def: DefId,
+        inst: &sig::Instance,
+        receiver: Option<&RTy>,
+        via: Option<(DefId, u32)>,
+        unify: &mut Unify,
+    ) {
+        let table = self.layouts.types.table;
+        let Some(&trait_def) = table.member_traits.get(&def) else {
+            return;
+        };
+        let object = receiver.map(peel_refs).and_then(|r| match r {
+            RTy::Node {
+                head: Head::Dyn,
+                parts,
+            } => parts.into_iter().find_map(|(_, part)| match part {
+                RTy::Node {
+                    head: Head::Trait(t),
+                    parts,
+                } if t == trait_def => Some(parts.into_iter().map(|(_, a)| a).collect()),
+                _ => None,
+            }),
+            _ => None,
+        });
+        let args: Option<Vec<RTy>> = object.or_else(|| {
+            let (owner, index) = via?;
+            let key = Key::Param(owner, index);
+            self.bounds
+                .iter()
+                .find(|b| b.key == key && b.trait_def == trait_def)
+                .map(|b| b.args.clone())
+        });
+        if let Some(args) = args {
+            self.bind_args(trait_def, inst, args, unify);
+        }
+    }
+
+    /// Puts `args` for the parameters of the trait-building `fn`
+    /// `trait_def` in the signature `inst`.
+    pub(super) fn bind_args(
+        &mut self,
+        trait_def: DefId,
+        inst: &sig::Instance,
+        args: Vec<RTy>,
+        unify: &mut Unify,
+    ) {
+        let Some(sig) = self.layouts.types.table.routines.get(&trait_def) else {
+            return;
+        };
+        for (index, (param, arg)) in sig.params.iter().zip(args).enumerate() {
+            match (param, arg) {
+                (ParamSig::Lifetime(name), RTy::Lifetime(Lt::Var(v))) => {
+                    if let Some(&own) = inst.names.get(name) {
+                        self.g.equate(own, v);
+                    }
+                }
+                (_, arg) => {
+                    let key = Key::ConstParam(trait_def, index as u32);
+                    match unify.bindings.get(&key) {
+                        Some(known) => self.g.relate(known, &arg, Variance::Inv),
+                        None => {
+                            unify.bindings.insert(key, arg);
+                        }
+                    }
+                }
+            }
         }
     }
 

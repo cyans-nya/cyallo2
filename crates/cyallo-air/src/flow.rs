@@ -196,7 +196,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 }
             }
             TypeKind::Slice(inner)
-            | TypeKind::Dyn(inner)
+            | TypeKind::Dyn { traits: inner, .. }
             | TypeKind::Maybe(inner)
             | TypeKind::Ref { inner, .. }
             | TypeKind::Pointer { inner, .. } => w.ty(inner),
