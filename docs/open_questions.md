@@ -8,6 +8,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Lifetime names in inferred types (was Q52).** A type taken from a declaration carries no lifetime names: a named region in it becomes one the borrow checker finds, so only the lifetimes a body writes are read as its own.
 - **Lifetimes in trait arguments (was Q50).** A trait object keeps its traits' arguments, supertraits' included, invariant, and its own lifetime bound, which can be written, `dyn A + 'a` (S41). A trait member's call takes the trait's arguments from the object or the bound it goes through ([B4.9](./borrow_check.md)). Rejected: keeping only the reference's bound, with no syntax for another.
 
 - **Not a compiled language.** No ahead-of-time compile step: code is interpreted, and hot code is JIT-compiled.
@@ -576,12 +577,6 @@ With one generic trait implemented twice for a type, as `impl G(bool) for u8` an
 The receiver is chosen the same way: with only `impl Each for i32`, Rust takes the `1` of `Each::each(1)` for an `i32`, where here the literal stays `i64` and the call is rejected.
 
 *Suggestion, not decided:* keep the candidates until the call's arguments are typed, then take the one they fit. It changes when a method is selected, which also decides what type the arguments are checked against (a literal gets its type from the parameter), so it needs a rule for a literal that fits several.
-
-### Q52. Lifetime names in inferred types
-
-A type the checker infers keeps the lifetime names of the declaration it came from. The borrow checker reads a name in a local's type as the routine's own, so a callee's `'a` in an inferred type is taken for the caller's `'a`, and a valid program that declares both can be rejected. It doesn't accept a wrong one: the name only adds a constraint.
-
-The proper fix is for an inferred type to carry no lifetime names, only those the body writes. It needs inference to tell a written region from one that came with a signature.
 
 ### Q53. Overlapping `impl`s
 

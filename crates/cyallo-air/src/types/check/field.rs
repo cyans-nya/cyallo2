@@ -4,7 +4,7 @@ use super::known::{Known, Lookup};
 use super::obligation::Wait;
 use super::{
     AirError, Arc, Checker, ConstClass, DefId, ExprId, ExprKind, FieldName, FieldTy, HashSet,
-    ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyArg, TyId, TyKind, VarKind,
+    ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyId, TyKind,
 };
 use crate::error::FieldKey;
 use crate::reasons::NoLiteral;
@@ -182,7 +182,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 ConstClass::Computed => Some(self.intern(TyKind::Const(def))),
                 ConstClass::Value => self.not_a_type(expr),
             },
-            ItemKind::Routine(routine)
+            ItemKind::Routine(_)
                 if self
                     .b
                     .table
@@ -190,10 +190,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     .get(&def)
                     .is_some_and(|s| s.builds_type) =>
             {
-                let count = self.b.program.file(def.file).hir.list(routine.params).len();
-                let args = (0..count)
-                    .map(|_| TyArg::Ty(self.fresh(VarKind::Any)))
-                    .collect();
+                let args = self.open_args(def);
                 Some(self.intern(TyKind::Apply { def, args }))
             }
             _ => self.not_a_type(expr),

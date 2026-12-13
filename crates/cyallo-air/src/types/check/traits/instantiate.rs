@@ -1,5 +1,11 @@
 //! Instantiating a generic item's signature, and projecting associated types.
 
+use std::sync::Arc;
+
+use cyallo_hir::hir::ParamKind;
+
+use crate::types::TyArg;
+use crate::types::Region;
 use super::{
     Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, SegmentName, Symbol, TyId,
     TyKind, TypeId, TypeKind, VarKind,
@@ -75,30 +81,74 @@ impl Checker<'_, '_, '_> {
                 let base = self.inst_depth(base, inst, depth + 1);
                 return self.opaque_projection(base, name, inst.trait_def);
             }
-            // A lifetime of the `impl` or routine means nothing at the use;
-            // regions are not checked yet.
-            TyKind::Ref {
-                region: crate::types::Region::Named(_),
-                mutable,
-                inner,
-            } => {
-                let inner = self.inst_depth(inner, inst, depth + 1);
-                return self.intern(TyKind::Ref {
-                    region: crate::types::Region::Elided,
-                    mutable,
-                    inner,
-                });
+            // A lifetime of the `impl` or routine means nothing at the use.
+            _ => {
+                if let Some(unnamed) = self.unnamed_region(ty) {
+                    return self.inst_depth(unnamed, inst, depth + 1);
+                }
             }
-            TyKind::Dyn(bounds, crate::types::Region::Named(_)) => {
-                let bounds = bounds
-                    .iter()
-                    .map(|&b| self.inst_depth(b, inst, depth + 1))
-                    .collect();
-                return self.intern(TyKind::Dyn(bounds, crate::types::Region::Elided));
-            }
-            _ => {}
         }
         self.map(ty, &mut |c, t| Some(c.inst_depth(t, inst, depth + 1)))
+    }
+
+    /// The arguments for the `count` parameters of the type-building `fn`
+    /// `def`, none of them written: a variable for each, and a region left
+    /// to the borrow checker for a lifetime (Q52).
+    pub(in crate::types::check) fn open_args(&mut self, def: DefId) -> Arc<[TyArg]> {
+        let ItemKind::Routine(r) = self.b.program.file(def.file).hir.item(def.item).kind else {
+            return Arc::default();
+        };
+        let program = self.b.program;
+        program
+            .file(def.file)
+            .hir
+            .list(r.params)
+            .iter()
+            .map(|p| match p.kind {
+                ParamKind::Lifetime(_) => TyArg::Region(Region::Inferred),
+                _ => TyArg::Ty(self.fresh(VarKind::Any)),
+            })
+            .collect()
+    }
+
+    /// `ty` with the lifetimes it names at its top left to the borrow
+    /// checker, if it names any there.
+    fn unnamed_region(&mut self, ty: TyId) -> Option<TyId> {
+        let kind = match self.kind(ty) {
+            TyKind::Ref {
+                region: Region::Named(_),
+                mutable,
+                inner,
+            } => TyKind::Ref {
+                region: Region::Inferred,
+                mutable,
+                inner,
+            },
+            TyKind::Dyn(bounds, Region::Named(_)) => TyKind::Dyn(bounds, Region::Inferred),
+            TyKind::Apply { def, args }
+                if args
+                    .iter()
+                    .any(|a| matches!(a, TyArg::Region(Region::Named(_)))) =>
+            {
+                let args = args
+                    .iter()
+                    .map(|a| match a {
+                        TyArg::Region(Region::Named(_)) => TyArg::Region(Region::Inferred),
+                        other => other.clone(),
+                    })
+                    .collect();
+                TyKind::Apply { def, args }
+            }
+            _ => return None,
+        };
+        Some(self.intern(kind))
+    }
+
+    /// `ty`, taken from a declaration, without the lifetime names that
+    /// declaration gave it, which mean nothing where it is used (Q52).
+    pub(in crate::types::check) fn without_names(&mut self, ty: TyId) -> TyId {
+        let ty = self.unnamed_region(ty).unwrap_or(ty);
+        self.map(ty, &mut |c, t| Some(c.without_names(t)))
     }
 
     /// `Self::Item` or `I::Item`, written at `ty` in `file`: the associated

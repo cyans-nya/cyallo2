@@ -78,6 +78,9 @@ pub enum Region {
     Anonymous,
     /// None written; elision decides (Q33).
     Elided,
+    /// A declaration's lifetime in a type a body uses it through, where
+    /// its name means nothing: the borrow checker finds the region (Q52).
+    Inferred,
 }
 
 /// One argument of a type built by a call.

@@ -332,3 +332,36 @@ fn a_closures_body_knows_the_lifetimes_around_it() {
         accepts(&short(body));
     }
 }
+
+#[test]
+fn a_declarations_lifetime_names_mean_nothing_where_it_is_used() {
+    // B4.2: a caller's `'a` is not the `'a` of what it uses, so a borrow of
+    // a local taken through any declaration may end with the local.
+    let items = "fn pick['a](x: &'a i64) -> &'a i64 { x }\n\
+                 fn W('a) -> type { record { r: &'a i64 } }\n\
+                 fn E('a) -> type { enum { Some: &'a i64, None } }\n\
+                 fn wrap['a](x: &'a i64) -> W('a) { W { r: x } }\n\
+                 fn some['a](x: &'a i64) -> E('a) { E::Some(x) }\n\
+                 const P = record { n: i64 };\n\
+                 impl['a] P { fn give(&self, x: &'a i64) -> &'a i64 { x } fn new(x: &'a i64) -> &'a i64 { x } }\n";
+    for body in [
+        "let s = pick(&local);",
+        "let g = pick; let s = g(&local);",
+        "let p = P { n: 1 }; let s = p.give(&local);",
+        "let s = P::new(&local);",
+        "let g = P::new; let s = g(&local);",
+        "let w = wrap(&local); let s = w.r;",
+        "let w = W { r: &local }; let s = w.r;",
+        "match some(&local) { E::Some(r) => { let s = r; }, E::None => {} }",
+        "match E::Some(&local) { E::Some(r) => { let s = r; }, E::None => {} }",
+    ] {
+        accepts(&format!(
+            "{items}proc f['a](keep: &'a i64) -> &'a i64 {{ let local = 3i64; {body} keep }}"
+        ));
+    }
+    // What the value borrows is still followed.
+    rejects(
+        &format!("{items}proc f() {{ let g = pick; let r; {{ let n = 3i64; r = g(&n); }} let _x = r.*; }}"),
+        &["`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+}

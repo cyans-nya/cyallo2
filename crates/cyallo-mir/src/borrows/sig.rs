@@ -128,6 +128,7 @@ impl Cx for SigCx {
                 };
                 self.input(v)
             }
+            Region::Inferred => g.fresh(),
             Region::Elided | Region::Anonymous if !self.output => {
                 let v = self.new_var(g, Universal::Elided(0));
                 self.input(v)

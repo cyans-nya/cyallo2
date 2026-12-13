@@ -160,7 +160,7 @@ Anything else elided in an output is an error that asks for a name.
 
 A `fn` or `proc` type's capture bound, what the closure it holds may borrow (Q32.4), is an elided lifetime too (Q45.5): in a parameter it is its own, in a result it follows rules 2 and 3, and where elision gives none (a field, or a result with several input lifetimes) the closure may borrow nothing. A reference in a field must name its lifetime, as in Rust: elision is for signatures, so `const S = record { r: &i64 }` (or `&'_ i64`) is an error, reported while types are checked; a type that holds a reference takes a lifetime parameter (Q33.2). Inside a routine type, the elided lifetimes are bound in it (B4.5).
 
-A lifetime is declared before it is used (there is no `'static`). Inside a closure, the lifetimes of the routine around it are regions from outside, as its captures' are (B4.8). *Not yet:* a type the checker infers keeps the lifetime names of the declaration it came from, so a callee's `'a` in a local's type is read as the caller's `'a`, and a valid program that declares both can be rejected. The fix is for an inferred type to carry no names, only what the body writes.
+A lifetime is declared before it is used (there is no `'static`). Inside a closure, the lifetimes of the routine around it are regions from outside, as its captures' are (B4.8). A type the checker infers carries none of another declaration's lifetime names, only what the body writes (Q52).
 
 **B4.3. Known facts.** A body knows:
 

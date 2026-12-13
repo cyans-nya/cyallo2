@@ -302,7 +302,7 @@ fn slices_iterate_and_index_by_ranges() {
     // `Self::IntoIter` waits for `Self`, so the blanket `impl` over
     // iterators doesn't answer for a slice.
     assert_eq!(ty("item"), "&i64");
-    assert_eq!(ty("direct"), "Iter('a, i64)");
+    assert_eq!(ty("direct"), "Iter('_, i64)");
     assert_eq!(ty("part"), "&[]i64");
     assert_eq!(ty("tail"), "&[]u8");
     assert_eq!(ty("head"), "&[]i64");

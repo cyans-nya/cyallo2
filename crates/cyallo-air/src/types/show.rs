@@ -146,7 +146,7 @@ impl Show<'_> {
                         out.push(' ');
                     }
                     Region::Anonymous => out.push_str("'_ "),
-                    Region::Elided => {}
+                    Region::Elided | Region::Inferred => {}
                 }
                 if *mutable {
                     out.push_str("mut ");
@@ -178,7 +178,7 @@ impl Show<'_> {
                         TyArg::Value(written) => self.written(out, *written),
                         TyArg::Region(region) => out.push_str(&match region {
                             Region::Named(name) => self.program.name(*name),
-                            Region::Anonymous | Region::Elided => "'_".to_owned(),
+                            Region::Anonymous | Region::Elided | Region::Inferred => "'_".to_owned(),
                         }),
                     }
                 }
@@ -268,7 +268,7 @@ impl Show<'_> {
                         out.push_str(&self.program.name(*name));
                     }
                     Region::Anonymous => out.push_str(" + '_"),
-                    Region::Elided => {}
+                    Region::Elided | Region::Inferred => {}
                 }
             }
             TyKind::Bounds(bounds) => self.list(out, bounds, " + "),

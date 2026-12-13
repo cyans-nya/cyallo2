@@ -281,7 +281,7 @@ impl Cx for LocalCx<'_> {
     fn region(&mut self, g: &mut Graph, region: &Region) -> Var {
         match region {
             Region::Named(name) => self.names.get(name).copied().unwrap_or_else(|| g.fresh()),
-            Region::Elided | Region::Anonymous => g.fresh(),
+            Region::Elided | Region::Anonymous | Region::Inferred => g.fresh(),
         }
     }
 

@@ -3,7 +3,7 @@
 use super::known::Known;
 use super::{
     AirError, Arc, BoundCheck, Checker, ConstClass, DefId, ExprId, HashMap, ItemKind, LangTarget,
-    LitTy, Local, ParamSig, PathRef, Prim, Res, RoutineKind, Span, TyArg, TyId, TyKind, Value,
+    LitTy, Local, ParamSig, PathRef, Prim, Res, RoutineKind, Span, TyId, TyKind, Value,
     VarKind, Wanted,
 };
 use cyallo_hir::hir::ConstArg;
@@ -301,9 +301,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     continue;
                 }
             };
+            let ty = self.without_names(ty);
             params.push(self.generic_in(ty, def, &fresh, 0));
         }
-        let ret = self.generic_in(sig.ret, def, &fresh, 0);
+        let ret = self.without_names(sig.ret);
+        let ret = self.generic_in(ret, def, &fresh, 0);
         // As the bounds above, asked where there is an expression to
         // report at.
         let awaited = std::mem::take(&mut self.awaited);
@@ -515,17 +517,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn enum_type(&mut self, def: DefId, expected: Option<TyId>) -> Option<TyId> {
         match self.b.program.file(def.file).hir.item(def.item).kind {
             ItemKind::Const { .. } => Some(self.intern(TyKind::Named(def))),
-            ItemKind::Routine(routine) => {
+            ItemKind::Routine(_) => {
                 if let Some(e) = expected {
                     let e = self.shallow(e);
                     if matches!(self.kind(e), TyKind::Apply { def: d, .. } if d == def) {
                         return Some(e);
                     }
                 }
-                let count = self.b.program.file(def.file).hir.list(routine.params).len();
-                let args = (0..count)
-                    .map(|_| TyArg::Ty(self.fresh(VarKind::Any)))
-                    .collect();
+                let args = self.open_args(def);
                 Some(self.intern(TyKind::Apply { def, args }))
             }
             _ => None,

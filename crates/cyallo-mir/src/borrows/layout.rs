@@ -101,6 +101,8 @@ impl<'a> Layouts<'a> {
             return Lt::Var(cx.region(g, region));
         };
         let found = match region {
+            // Not part of a routine type's own signature.
+            Region::Inferred => return Lt::Var(cx.region(g, region)),
             Region::Named(_) => Lt::Var(cx.region(g, region)),
             Region::Elided | Region::Anonymous if !b.output => b.bound(),
             Region::Elided | Region::Anonymous => {

@@ -594,11 +594,8 @@ impl Checker<'_, '_, '_> {
         if let Some(Res::Deferred { base: Some(def) }) = res {
             let base = match self.b.program.file(def.file).hir.item(def.item).kind {
                 ItemKind::Const { .. } => self.intern(TyKind::Named(def)),
-                ItemKind::Routine(r) => {
-                    let n = self.b.program.file(def.file).hir.list(r.params).len();
-                    let args = (0..n)
-                        .map(|_| TyArg::Ty(self.fresh(VarKind::Any)))
-                        .collect();
+                ItemKind::Routine(_) => {
+                    let args = self.open_args(def);
                     self.intern(TyKind::Apply { def, args })
                 }
                 _ => return None,
