@@ -365,3 +365,56 @@ fn a_declarations_lifetime_names_mean_nothing_where_it_is_used() {
         &["`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope"],
     );
 }
+
+/// A trait with an associated type, and its `impl` for `P('a)`, whose
+/// `Item` is what `P` borrows.
+const ITEMS: &str = "const It = trait { const Item: type; fn get(&self) -> Self::Item; };\n\
+     fn P('a) -> type { record { r: &'a i64 } }\n\
+     impl['a] It for P('a) { const Item = &'a i64; fn get(&self) -> Self::Item { self.r } }\n";
+
+#[test]
+fn an_associated_type_is_one_type_wherever_it_is_written() {
+    // B4.10: the same base and name, by value and by reference, with a
+    // lifetime parameter before the base's.
+    accepts(&format!(
+        "{ITEMS}fn keep[I: It](x: I::Item) -> I::Item {{ x }}\n\
+         fn keepr[I: It](x: &I::Item) -> &I::Item {{ x }}\n\
+         fn late['a, I: It](x: I::Item) -> I::Item {{ x }}\n\
+         fn first[I: It](i: &I) -> I::Item {{ i.get() }}\n\
+         proc f() {{ let n = 3i64; let p = P {{ r: &n }}; let r = first(&p); let _x = r.*; \
+         let s = keep::[P('_)](&n); let _y = s.*; }}"
+    ));
+    // B4.10: what a call gives back is still followed.
+    for call in [
+        "r = keep::[P('_)](&n);",
+        "let p = P { r: &n }; r = first(&p);",
+        "let p = P { r: &n }; r = p.get();",
+    ] {
+        rejects(
+            &format!(
+                "{ITEMS}fn keep[I: It](x: I::Item) -> I::Item {{ x }}\n\
+                 fn first[I: It](i: &I) -> I::Item {{ i.get() }}\n\
+                 proc f() {{ let r; {{ let n = 3i64; {call} }} let _x = r.*; }}"
+            ),
+            &["`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope"],
+        );
+    }
+}
+
+#[test]
+fn an_associated_type_that_is_known_keeps_its_lifetimes() {
+    // B4.10: from the `impl` being written, or from a bound.
+    rejects(
+        "const It = trait { const Item: type; fn get(&self, x: &i64) -> Self::Item; };\n\
+         fn P('a) -> type { record { r: &'a i64 } }\n\
+         impl['a] It for P('a) { const Item = &'a i64; fn get(&self, x: &i64) -> Self::Item { x } }",
+        &["`x`: lifetime may not live long enough: `'2` must outlive `'a`"],
+    );
+    rejects(
+        &format!("{ITEMS}fn f['a, I: It[Item = &'a i64]](x: I::Item, y: &i64) -> I::Item {{ y }}"),
+        &["`y`: lifetime may not live long enough: `'1` must outlive `'a`"],
+    );
+    accepts(&format!(
+        "{ITEMS}fn f['a, I: It[Item = &'a i64]](x: I::Item) -> &'a i64 {{ x }}"
+    ));
+}

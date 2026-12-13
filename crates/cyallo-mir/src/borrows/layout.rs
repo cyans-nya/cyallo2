@@ -341,6 +341,11 @@ impl<'a> Layouts<'a> {
             TyKind::Param { def, index } => cx.param(g, Key::Param(*def, *index)),
             TyKind::ConstParam { def, index } => cx.param(g, Key::ConstParam(*def, *index)),
             TyKind::SelfTy(_) => cx.param(g, Key::SelfTy),
+            TyKind::Projection { .. } => cx.param(g, Key::Projection(ty)),
+            TyKind::Deferred(..) => match self.types.table.written_projections.get(&ty) {
+                Some(&to) => self.build(g, to, cx, binder),
+                None => cx.unknown(g),
+            },
             // Outside a reference, a trait object's bound is elided as a
             // routine value's capture bound is (Q45.5).
             TyKind::Dyn(traits, region) => {

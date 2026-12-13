@@ -8,6 +8,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Borrow regions of an associated type (was Q55).** A signature's `I::Item` and `Self::Item` are laid out as what they mean there, and one the body can't see into is opaque, keyed by its base and name ([B4.10](./borrow_check.md)).
 - **Lifetime names in inferred types (was Q52).** A type taken from a declaration carries no lifetime names: a named region in it becomes one the borrow checker finds, so only the lifetimes a body writes are read as its own.
 - **Lifetimes in trait arguments (was Q50).** A trait object keeps its traits' arguments, supertraits' included, invariant, and its own lifetime bound, which can be written, `dyn A + 'a` (S41). A trait member's call takes the trait's arguments from the object or the bound it goes through ([B4.9](./borrow_check.md)). Rejected: keeping only the reference's bound, with no syntax for another.
 
@@ -585,10 +586,6 @@ Two `impl`s of one trait for one type, or two blanket `impl`s whose bounds one t
 ### Q54. An associated type of a type that isn't a parameter
 
 `Self::Item` and `I::Item` are worked out from the `impl` or the bound. `R::Item`, on a type named outright, is not: it equals nothing (`let x: R::Item = 4` is rejected), and one that names nothing, `R::Nope`, is accepted in a signature no one calls. The checker should resolve each where it is written, through the one `impl` that has that `const` (Rust asks for `<R as It>::Item`, which needs syntax if two do), and report a name no `impl` or bound has.
-
-### Q55. Borrow regions of an associated type
-
-The borrow checker gives every written `I::Item` in a signature its own unknown regions, so `fn keep[I: It](x: I::Item) -> I::Item { x }` is rejected, where Rust accepts it. This rejects valid programs only. The fix is for the signature to hold the projection (the base and the name) in place of the written path, and for the borrow checker to key its regions by it, as it does for a type parameter.
 
 ### Q56. Generic arguments are inferred again when lowering
 

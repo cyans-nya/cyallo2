@@ -235,6 +235,12 @@ A method whose trait could not be found keeps its own facts, as an inherent meth
 
 A trait member's signature is generic over its trait's parameters. A call gives them the arguments of the trait it goes through: the receiver's, for a trait object, or else the bound of the generic parameter it was found on, the `impl`'s bounds included, and inside a closure the routine's around it. A bound asks for its supertraits with their arguments too, so an `impl` chosen for a supertrait is proven against them.
 
+**B4.10. Associated types.** `I::Item` and `Self::Item` in a signature are what they mean there (Q55):
+
+- A type the `impl` or a bound gives (`It[Item = &'a i64]`) is laid out as that type, with its lifetimes.
+- One the body can't see into holds no region it can name, as a type parameter does, so `fn keep[I: It](x: I::Item) -> I::Item { x }` is accepted.
+- At a call, the same base and name in the arguments and the result are the same type. What it holds may also be anything the other arguments and lifetimes of the call hold, since it comes from the `impl` for its base, which isn't followed.
+
 **B4.7. Variance.** Computed from structure, as Rust computes it ([dev guide: variance](https://rustc-dev-guide.rust-lang.org/variance.html)), for each parameter of a type-building `fn`:
 
 | Type | Variance |

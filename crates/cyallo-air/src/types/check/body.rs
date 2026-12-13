@@ -25,6 +25,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if sig.kind == RoutineKind::Fn {
             self.pure = Some("fn");
         }
+        for written in sig.params.iter().filter_map(|p| match p {
+            ParamSig::Value(t) | ParamSig::SelfTyped(t) => Some(*t),
+            _ => None,
+        }) {
+            self.record_projections(written);
+        }
+        self.record_projections(sig.ret);
         for (param, ps) in params.iter().zip(&sig.params) {
             if let (ParamKind::Value { pat, .. }, ParamSig::Value(ty)) = (param.kind, ps) {
                 let ty = self.self_in(*ty);

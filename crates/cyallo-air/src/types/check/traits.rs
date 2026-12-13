@@ -506,6 +506,9 @@ pub(super) struct Inst {
     pub impl_index: Option<usize>,
     /// The trait, for a member found through a bound.
     pub trait_def: Option<DefId>,
+    /// True for a type the item being checked writes itself, whose lifetime
+    /// names mean what they say there.
+    pub own: bool,
 }
 
 /// A trait-member call in progress, kept on the heap.

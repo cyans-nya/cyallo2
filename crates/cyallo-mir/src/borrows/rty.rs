@@ -16,6 +16,7 @@
 //! universal regions no fact names, as rustc does for higher-ranked
 //! subtyping.
 
+use cyallo_air::types::TyId;
 use std::collections::HashMap;
 
 use cyallo_air::DefId;
@@ -64,6 +65,9 @@ pub(super) enum Key {
     Param(DefId, u32),
     ConstParam(DefId, u32),
     SelfTy,
+    /// An associated type the body can't see into, such as `I::Item`, by its
+    /// type: the same base and name are the same type (Q55).
+    Projection(TyId),
 }
 
 /// What a [`RTy::Node`] is made by.

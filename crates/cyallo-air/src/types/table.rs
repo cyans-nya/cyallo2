@@ -107,6 +107,9 @@ pub struct TypeTable {
     /// Each trait's supertraits, and theirs, by the trait type as a bound
     /// or a `dyn` type names it, its arguments put in.
     pub supertraits: HashMap<TyId, Arc<[TyId]>>,
+    /// What each `Self::Item` or `I::Item` written in a signature means
+    /// there, where checking its body found it.
+    pub written_projections: HashMap<TyId, TyId>,
     /// The trait each trait member is declared in.
     pub member_traits: HashMap<DefId, DefId>,
     /// Each use of a trait's member found through a generic parameter's

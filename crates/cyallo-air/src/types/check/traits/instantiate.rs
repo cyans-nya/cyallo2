@@ -83,7 +83,9 @@ impl Checker<'_, '_, '_> {
             }
             // A lifetime of the `impl` or routine means nothing at the use.
             _ => {
-                if let Some(unnamed) = self.unnamed_region(ty) {
+                if !inst.own
+                    && let Some(unnamed) = self.unnamed_region(ty)
+                {
                     return self.inst_depth(unnamed, inst, depth + 1);
                 }
             }
@@ -222,6 +224,45 @@ impl Checker<'_, '_, '_> {
             .unwrap_or_else(|| self.intern(TyKind::Projection { base, name }))
     }
 
+    /// Records in the table what each `Self::Item` and `I::Item` in `ty`, a
+    /// type of this item's signature, means there, for the borrow checker to
+    /// lay out in its place (Q55).
+    pub(in crate::types::check) fn record_projections(&mut self, ty: TyId) {
+        let TyKind::Deferred(file, written) = self.kind(ty) else {
+            self.map(ty, &mut |c, t| {
+                c.record_projections(t);
+                Some(t)
+            });
+            return;
+        };
+        // A lifetime another declaration wrote says nothing here.
+        if let Some(to) = self.own_projection(file, written)
+            && !self.leaves_a_region_open(to)
+        {
+            self.b.table.written_projections.insert(ty, to);
+        }
+    }
+
+    fn leaves_a_region_open(&mut self, ty: TyId) -> bool {
+        let open = match self.kind(ty) {
+            TyKind::Ref { region, .. } | TyKind::Dyn(_, region) => region == Region::Inferred,
+            TyKind::Apply { args, .. } => args
+                .iter()
+                .any(|a| matches!(a, TyArg::Region(Region::Inferred))),
+            TyKind::Var(_) => true,
+            _ => false,
+        };
+        if open {
+            return true;
+        }
+        let mut found = false;
+        self.map(ty, &mut |c, t| {
+            found = found || c.leaves_a_region_open(t);
+            Some(t)
+        });
+        found
+    }
+
     /// What the `Self::Item` or `I::Item` written at `written` means in the
     /// body being checked.
     pub(in crate::types::check) fn own_projection(
@@ -234,16 +275,39 @@ impl Checker<'_, '_, '_> {
                 .self_ty
                 .or_else(|| self.trait_def.map(|t| self.intern(TyKind::SelfTy(Some(t))))),
             trait_def: self.trait_def,
+            own: true,
             ..Inst::default()
         };
         let def = self.def;
-        let mut index = 0;
-        while self.generic_name(def, index).is_some() {
-            let param = self.intern(TyKind::Param { def, index });
-            inst.params.insert((def, index), param);
-            index += 1;
+        // The routine's generic parameters, and its `impl`'s.
+        inst.impl_index = self
+            .b
+            .impls
+            .all
+            .iter()
+            .position(|e| e.def.file == def.file && e.members.contains(&def.item));
+        let impl_def = inst.impl_index.map(|i| self.b.impls.all[i].def);
+        for owner in impl_def.into_iter().chain([def]) {
+            for index in 0..self.generic_count(owner) {
+                if self.generic_name(owner, index).is_some() {
+                    let param = self.intern(TyKind::Param { def: owner, index });
+                    inst.params.insert((owner, index), param);
+                }
+            }
         }
         self.projection(file, written, &inst)
+    }
+
+    /// How many generic parameters the `impl` or routine `def` declares,
+    /// lifetimes among them.
+    fn generic_count(&self, def: DefId) -> u32 {
+        let hir = &self.b.program.file(def.file).hir;
+        let generics = match hir.item(def.item).kind {
+            ItemKind::Impl { generics, .. } => generics,
+            ItemKind::Routine(r) => r.generics,
+            _ => return 0,
+        };
+        crate::program::to_index(hir.list(generics).len())
     }
 
     pub(in crate::types::check) fn generic_name(&self, def: DefId, index: u32) -> Option<Symbol> {

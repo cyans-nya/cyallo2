@@ -162,12 +162,29 @@ impl Builder<'_, '_, '_> {
                 for (arg, param) in args.iter().zip(&inst.params) {
                     unify.unify(&mut self.g, arg, param, Variance::Co);
                 }
-                unify.unify(&mut self.g, &d, &inst.ret, Variance::Contra);
+                // An associated type only the result names could hold
+                // anything its base does.
+                let ret = inst.ret.fill(&|k| match k {
+                    Some(key @ Key::Projection(_)) if !unify.bindings.contains_key(&key) => {
+                        RTy::Hole(None)
+                    }
+                    k => RTy::Hole(k),
+                });
+                unify.unify(&mut self.g, &d, &ret, Variance::Contra);
                 // What only a later stage can tell (`T::Item`) holds
                 // regions of the types the call is given.
                 let mut env: Vec<Var> = inst.names.values().copied().collect();
                 env.extend(unify.bindings.values().flat_map(RTy::vars));
-                let deferred = std::mem::take(&mut unify.deferred);
+                // So does an associated type the arguments give: what it
+                // holds comes from its base, which isn't followed.
+                let mut deferred = std::mem::take(&mut unify.deferred);
+                deferred.extend(
+                    unify
+                        .bindings
+                        .iter()
+                        .filter(|(key, _)| matches!(key, Key::Projection(_)))
+                        .flat_map(|(_, rty)| rty.vars()),
+                );
                 self.g.equate_all(&deferred, &env);
                 // B0: every fact the callee knows is proven here, its
                 // `impl`'s header's among them (B4.6).
