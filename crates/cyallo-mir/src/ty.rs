@@ -217,10 +217,19 @@ impl<'a> Types<'a> {
     }
 
     /// True if reading a value of type `ty` copies it rather than moving
-    /// it, as AIR answered for every type it made. A type not known yet
-    /// counts as `Copy`, so it never causes a report of its own.
+    /// it, as AIR answered for every type it made. Otherwise only a
+    /// primitive is known to: a value of any other, or of none
+    /// ([`TyId::NONE`]), is moved, so a second use of it is reported
+    /// rather than passed unchecked.
     pub fn is_copy(&self, ty: TyId) -> bool {
-        self.table.copy.get(&ty).copied().unwrap_or(true)
+        if ty == TyId::NONE {
+            return false;
+        }
+        self.table
+            .copy
+            .get(&ty)
+            .copied()
+            .unwrap_or_else(|| matches!(self.kind(ty), TyKind::Prim(p) if !p.is_text()))
     }
 }
 
