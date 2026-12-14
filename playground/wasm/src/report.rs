@@ -438,6 +438,14 @@ mod tests {
         assert!(hir.contains(r#""gen":1"#), "{hir}");
         let none = analyze(b"i32", Entry::Type);
         assert!(none.contains(r#""hir":null"#), "{none}");
+        let qualified = analyze(b"fn f(x: <T as Iter>::Item, y: dyn Show + 'a) { match 0 { -1 => (), _ => () } }", Entry::File);
+        assert!(qualified.contains(r#""type":"QualifiedType""#), "{qualified}");
+        assert!(qualified.contains(r#""name":"Item""#), "{qualified}");
+        assert!(qualified.contains(r#""type":"DynType""#), "{qualified}");
+        assert!(qualified.contains(r#""lifetime":"'a""#), "{qualified}");
+        assert!(qualified.contains(r#""field":"traits""#), "{qualified}");
+        assert!(qualified.contains(r#""type":"LiteralPat""#), "{qualified}");
+        assert!(qualified.contains(r#""negative":true"#), "{qualified}");
     }
 
     #[test]

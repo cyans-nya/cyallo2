@@ -133,7 +133,6 @@ impl<'a> HirConverter<'a> {
             ExprKind::Path(path) => self.path_ref(n("Path"), &path),
             ExprKind::Generated(local) => gen_prop(n("Generated"), local),
             ExprKind::Underscore => n("Underscore"),
-            ExprKind::Paren(inner) => n("Paren").child("inner", self.expr(inner)),
             ExprKind::Tuple(elems) => {
                 n("Tuple").children("elems", self.exprs(self.hir.list(elems)))
             }
@@ -554,7 +553,14 @@ impl<'a> HirConverter<'a> {
                     }),
                 )
             }
-            TypeKind::Paren(inner) => n("ParenType").child("inner", self.ty(inner)),
+            TypeKind::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            } => n("QualifiedType")
+                .str("name", self.name(name.name))
+                .child("self_ty", self.ty(self_ty))
+                .child("trait", self.ty(trait_ref)),
             TypeKind::Tuple(elems) => {
                 n("TupleType").children("elems", self.types(self.hir.list(elems)))
             }
@@ -575,7 +581,11 @@ impl<'a> HirConverter<'a> {
             TypeKind::Pointer { kind, inner } => n("PointerType")
                 .debug("kind", kind)
                 .child("inner", self.ty(inner)),
-            TypeKind::Dyn(inner) => n("DynType").child("trait", self.ty(inner)),
+            TypeKind::Dyn { traits, lifetime } => match lifetime {
+                Some(l) => n("DynType").str("lifetime", self.text(l.span)),
+                None => n("DynType"),
+            }
+            .child("traits", self.ty(traits)),
             TypeKind::Maybe(inner) => n("MaybeBound").child("bound", self.ty(inner)),
             TypeKind::Bounds(bounds) => {
                 n("Bounds").children("bounds", self.types(self.hir.list(bounds)))
@@ -652,7 +662,11 @@ impl<'a> HirConverter<'a> {
                 };
                 node.opt_child("sub", sub.map(|s| self.pat(s)))
             }
-            PatKind::Lit { negative, kind } => n("LiteralPat")
+            PatKind::Lit {
+                negative,
+                kind,
+                lit: _,
+            } => n("LiteralPat")
                 .debug("kind", kind)
                 .prop("negative", Prop::Bool(negative))
                 .str("value", self.text(p.span)),
@@ -664,7 +678,6 @@ impl<'a> HirConverter<'a> {
             PatKind::Tuple(elems) => {
                 n("TuplePat").children("elems", self.pats(self.hir.list(elems)))
             }
-            PatKind::Paren(inner) => n("ParenPat").child("inner", self.pat(inner)),
             PatKind::TupleStruct { path, elems } => self
                 .path_ref(n("TupleStructPat"), &path)
                 .children("elems", self.pats(self.hir.list(elems))),

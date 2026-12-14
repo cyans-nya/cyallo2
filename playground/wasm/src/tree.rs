@@ -638,6 +638,14 @@ impl<'a> Converter<'a> {
                     }),
                 )
             }
+            TypeKind::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            } => n("QualifiedType")
+                .str("name", self.name(name.name))
+                .child("self_ty", self.ty(self_ty))
+                .child("trait", self.ty(trait_ref)),
             TypeKind::Paren(inner) => n("ParenType").child("inner", self.ty(inner)),
             TypeKind::Tuple(elems) => {
                 n("TupleType").children("elems", self.types(self.ast.list(elems)))
@@ -659,7 +667,11 @@ impl<'a> Converter<'a> {
             TypeKind::Pointer { kind, inner } => n("PointerType")
                 .debug("kind", kind)
                 .child("inner", self.ty(inner)),
-            TypeKind::Dyn(inner) => n("DynType").child("trait", self.ty(inner)),
+            TypeKind::Dyn { traits, lifetime } => match lifetime {
+                Some(l) => n("DynType").str("lifetime", self.text(l.span)),
+                None => n("DynType"),
+            }
+            .child("traits", self.ty(traits)),
             TypeKind::Maybe(inner) => n("MaybeBound").child("bound", self.ty(inner)),
             TypeKind::Bounds(bounds) => {
                 n("Bounds").children("bounds", self.types(self.ast.list(bounds)))
@@ -732,7 +744,11 @@ impl<'a> Converter<'a> {
                 .debug("mode", mode)
                 .str("name", self.name(name.name))
                 .opt_child("sub", sub.map(|s| self.pat(s))),
-            PatKind::Lit { negative, kind } => n("LiteralPat")
+            PatKind::Lit {
+                negative,
+                kind,
+                lit: _,
+            } => n("LiteralPat")
                 .debug("kind", kind)
                 .prop("negative", Prop::Bool(negative))
                 .str("value", self.text(p.span)),
