@@ -556,6 +556,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.var(id).map(|i| self.vars[i].kind) {
             Some(VarKind::Int) if self.closed => self.prim(Prim::I64),
             Some(VarKind::Float) if self.closed => self.prim(Prim::F64),
+            Some(VarKind::Str) if self.closed => self.text_ref(Prim::Utf8),
             _ => ty,
         }
     }

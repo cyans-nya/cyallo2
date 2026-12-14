@@ -352,3 +352,19 @@ fn an_operator_takes_only_the_types_it_is_built_for() {
         assert!(!reports(&source).is_empty(), "{source}");
     }
 }
+
+#[test]
+fn a_bound_is_checked_for_a_string_literal_nothing_else_types() {
+    const DECLS: &str = "const Tr = trait { fn n(&self) -> i64; }; \
+         impl Tr for bool { fn n(&self) -> i64 { 1 } } \
+         fn g[T: Tr](x: T) -> i64 { x.n() } ";
+    for body in ["g(\"s\")", "let s = \"s\"; g(s)"] {
+        let (program, analysis) = check(&format!("{DECLS} fn h() -> i64 {{ {body} }}"));
+        let found = errors(&program, &analysis);
+        let problem = "`&utf8` doesn't implement `Tr`, which `T` requires here";
+        assert!(
+            found.len() == 1 && found[0].ends_with(problem),
+            "{body}: {found:?}"
+        );
+    }
+}
