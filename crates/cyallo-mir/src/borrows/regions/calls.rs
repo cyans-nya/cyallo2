@@ -147,10 +147,13 @@ impl Builder<'_, '_, '_> {
         }
         // A member a bound gave, named by a path, has its trait's signature.
         if let Callee::Path(file, expr) = callee
-            && via.is_some()
-            && let Some(member) = self.layouts.types.table.resolved.get(&(*file, *expr))
+            && let Some(bound) = via
+            && let Some(member) = match self.layouts.types.table.resolved.get(&(*file, *expr)) {
+                Some(found) => Some(found.def),
+                None => name.and_then(|name| self.member_of_bound(bound, name)),
+            }
         {
-            let member = Callee::Routine(member.def);
+            let member = Callee::Routine(member);
             return self.call(&member, args, dest, (chosen, via));
         }
         let args: Vec<RTy> = args.iter().map(|a| self.operand(a)).collect();
@@ -171,6 +174,7 @@ impl Builder<'_, '_, '_> {
                 for (arg, param) in args.iter().zip(&inst.params) {
                     unify.unify(&mut self.g, arg, param, Variance::Co);
                 }
+                self.apply_constraints(*def, &inst, via, &mut unify);
                 // An associated type only the result names could hold
                 // anything its base does.
                 let ret = inst.ret.fill(&|k| match k {
@@ -180,6 +184,7 @@ impl Builder<'_, '_, '_> {
                     k => RTy::Hole(k),
                 });
                 unify.unify(&mut self.g, &d, &ret, Variance::Contra);
+                self.prove_constraints(&inst, &mut unify);
                 // What only a later stage can tell (`T::Item`) holds
                 // regions of the types the call is given.
                 let mut env: Vec<Var> = inst.names.values().copied().collect();
@@ -191,7 +196,9 @@ impl Builder<'_, '_, '_> {
                     unify
                         .bindings
                         .iter()
-                        .filter(|(key, _)| matches!(key, Key::Projection(_)))
+                        .filter(|(key, _)| {
+                            matches!(key, Key::Projection(_)) && !self.fixed.contains(key)
+                        })
                         .flat_map(|(_, rty)| rty.vars()),
                 );
                 self.g.may_hold(&deferred, &env);

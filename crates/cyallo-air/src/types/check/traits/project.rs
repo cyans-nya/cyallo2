@@ -201,6 +201,14 @@ impl Checker<'_, '_, '_> {
         trait_ty: TyId,
     ) -> Option<TyId> {
         let trait_def = self.trait_def_of(trait_ty)?;
+        let param = self.shallow(base);
+        if matches!(
+            self.kind(param),
+            TyKind::Param { .. } | TyKind::ConstParam { .. }
+        ) && let Some(value) = self.bound_value(param, name, Some(trait_def))
+        {
+            return Some(value);
+        }
         for index in self.candidates(base).iter() {
             let entry = self.b.impls.all[index].clone();
             if entry.trait_def != Some(trait_def) {

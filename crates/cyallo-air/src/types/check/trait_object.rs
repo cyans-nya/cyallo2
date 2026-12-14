@@ -87,6 +87,17 @@ impl Checker<'_, '_, '_> {
                 }
             }
         }
+        for &b in bounds.iter() {
+            if let Some(name) = self.unmet_constraint(source, b) {
+                self.b.errors.push(AirError::DynNotImplemented {
+                    file: self.file,
+                    span,
+                    ty: shown,
+                    name,
+                });
+                ok = false;
+            }
+        }
         for trait_ty in traits {
             let Some(trait_def) = self.trait_def_of(trait_ty) else {
                 continue;

@@ -111,3 +111,36 @@ fn a_type_a_fn_builds_cant_name_an_associated_type_of_its_parameter_yet() {
         assert_eq!(reports(&source), vec![want], "{path}");
     }
 }
+
+#[test]
+fn a_caller_meets_what_a_bound_fixes() {
+    const ITEMS: &str = "const It = trait { const Item: type; fn item(&self) -> Self::Item; }; \
+         const Sub = trait: It[Item = i64] {}; \
+         const R = record {}; \
+         impl It for R { const Item = bool; fn item(&self) -> bool { true } } \
+         impl Sub for R {} ";
+    let want = "`need`: `R` doesn't implement `It[Item = i64]`, which `S` requires here";
+    for bound in ["It[Item = i64]", "Sub", "It[Item = i64] + It"] {
+        let source = format!(
+            "{ITEMS}fn need[S: {bound}](s: S) {{}} proc main() {{ let r = R{{}}; need(r) }}"
+        );
+        assert_eq!(reports(&source), vec![want], "{bound}");
+    }
+}
+
+#[test]
+fn a_constraint_is_read_through_a_sum_and_a_supertrait() {
+    const ITEMS: &str = "const It = trait { const Item: type; fn item(&self) -> Self::Item; }; \
+         const Sub = trait: It {}; \
+         const Fixed = trait: It[Item = i64] {}; ";
+    for routine in [
+        "fn g[S: Sub + It[Item = i64]](s: &S) -> i64 { s.item() }",
+        "fn g[S: Fixed](s: &S) -> i64 { s.item() }",
+    ] {
+        assert_eq!(
+            reports(&format!("{ITEMS}{routine}")),
+            Vec::<String>::new(),
+            "{routine}"
+        );
+    }
+}

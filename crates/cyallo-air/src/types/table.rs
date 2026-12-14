@@ -107,6 +107,9 @@ pub struct TypeTable {
     /// Each trait's supertraits, and theirs, by the trait type as a bound
     /// or a `dyn` type names it, its arguments put in.
     pub supertraits: HashMap<TyId, Arc<[TyId]>>,
+    /// The associated `const`s each bound fixes, `Item = T`, by the bound
+    /// as written: its own and its traits' supertraits'.
+    pub constraints: HashMap<TyId, Arc<[Constraint]>>,
     /// What each `Self::Item` or `I::Item` written in a signature means
     /// there, and each path on a type named outright, as `R::Item`.
     pub written_projections: HashMap<TyId, TyId>,
@@ -127,6 +130,17 @@ pub struct TypeTable {
     /// `[N]Item` for `Path::[..]`, its items' type the `impl`'s `Item`, and
     /// the `impl`'s `Fields` for `Path::{ .. }`.
     pub init_args: HashMap<(FileId, ExprId), TyId>,
+}
+
+/// An associated `const` a bound fixes: `Item = T` in `It[Item = T]`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Constraint {
+    /// The trait, as the bound names it.
+    pub trait_ty: TyId,
+    /// The `const`.
+    pub name: Symbol,
+    /// Its value.
+    pub ty: TyId,
 }
 
 /// A reference coerced to a reference to a trait object, as `&p` given

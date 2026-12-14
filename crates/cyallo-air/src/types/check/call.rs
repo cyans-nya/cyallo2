@@ -503,6 +503,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             if matches!(self.kind(ty), TyKind::Var(_)) {
                 continue;
             }
+            // Before the bound is resolved, so a constraint can still fix
+            // a variable it names.
+            let unmet = bound.and_then(|b| self.unmet_constraint(ty, b));
             let bound = bound.map(|b| self.resolve(b));
             let lifted = bound.is_some_and(|b| self.lifts_sized(b));
             if !lifted && !self.has_marker(ty, marker::Marker::Sized) {
@@ -517,6 +520,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             let Some(bound) = bound else { continue };
+            if let Some(unmet) = unmet {
+                let shown = self.resolve(ty);
+                if !self.has_error(shown) && !self.has_error(unmet) {
+                    self.b.errors.push(AirError::BoundNotMet {
+                        file: self.file,
+                        span: self.span(check.expr),
+                        ty: shown,
+                        bound: unmet,
+                        param,
+                    });
+                }
+            }
             for trait_ty in self.bound_traits(bound).iter().copied() {
                 if let Some(found) = self.implementing(ty, trait_ty, 0) {
                     if let Some((impl_def, nested)) = found {
