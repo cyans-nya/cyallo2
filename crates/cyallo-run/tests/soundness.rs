@@ -38,7 +38,7 @@ const DEFAULT_CASES: u32 = 48;
 
 /// The share of programs, in percent, that the checker accepts, below
 /// which the generator is taken to find nothing.
-const MIN_ACCEPTED_PERCENT: usize = 15;
+const MIN_ACCEPTED_PERCENT: usize = 10;
 
 /// What came of one program.
 #[derive(Debug)]

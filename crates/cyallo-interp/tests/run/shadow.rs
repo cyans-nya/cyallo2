@@ -57,6 +57,41 @@ fn shadow_code_runs_the_same_on_the_plain_interpreter() {
 }
 
 #[test]
+fn only_shadow_lowering_emits_the_shadow_instructions() {
+    let source = "fn main() -> i64 { let mut a: i64 = 3; let r = &mut a; r.* = 4; a }";
+    let shadow = cyallo_bytecode::disasm::module(&shadow_lowered(source).module);
+    for mnemonic in ["shadow.borrow", "shadow.dead.reg"] {
+        assert!(shadow.contains(mnemonic), "{mnemonic} in\n{shadow}");
+    }
+    let (_, plain) = super::lowered(source);
+    let plain = cyallo_bytecode::disasm::module(&plain.module);
+    assert!(!plain.contains("shadow."), "{plain}");
+}
+
+#[test]
+fn shadow_lowering_keeps_what_the_peephole_would_fold() {
+    // Inlined, `twice` is gone from `main`: its call is a `br.call` here.
+    let source = "fn twice(x: i64) -> i64 { x + x } fn main() -> i64 { twice(4) }";
+    let text = cyallo_bytecode::disasm::module(&shadow_lowered(source).module);
+    assert!(text.contains("br.call"), "{text}");
+    let (_, plain) = super::lowered(source);
+    let plain = cyallo_bytecode::disasm::module(&plain.module);
+    assert!(!plain.contains("br.call"), "{plain}");
+}
+
+#[test]
+fn a_shadow_instruction_naming_registers_beyond_the_frame_does_not_verify() {
+    let function = assembled(0, |asm| {
+        asm.emit(Op::ShadowMoveReg, &[Arg::Reg(3), Arg::Imm(2)]);
+    });
+    let module = Module {
+        functions: vec![function],
+        ..Module::default()
+    };
+    assert!(Vm::new(&module).is_err());
+}
+
+#[test]
 fn a_violation_is_located_at_its_instruction() {
     let source = "fn main() -> i64 { let r; { let x: i64 = 5; r = &x; } r.* }";
     let lowered = shadow_lowered(source);

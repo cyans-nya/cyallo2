@@ -17,7 +17,7 @@
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
-use super::Unsound;
+use super::{Unmodelled, Unsound};
 
 /// A reference's identity: what its items on the stacks are called.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,21 +26,27 @@ pub(super) struct Tag(NonZeroU32);
 /// Where the tags come from.
 #[derive(Debug)]
 pub(super) struct Tags {
-    next: u32,
+    next: NonZeroU32,
 }
 
 impl Default for Tags {
     fn default() -> Self {
-        Self { next: 1 }
+        Self {
+            next: NonZeroU32::MIN,
+        }
     }
 }
 
 impl Tags {
-    /// A tag no other has.
-    pub(super) fn mint(&mut self) -> Tag {
-        let tag = NonZeroU32::new(self.next).unwrap_or(NonZeroU32::MIN);
-        self.next = self.next.saturating_add(1);
-        Tag(tag)
+    /// A tag no other has; none is left after `u32::MAX` borrows in a run,
+    /// which the shadow can't tell apart any more.
+    pub(super) fn mint(&mut self) -> Result<Tag, Unsound> {
+        let tag = Tag(self.next);
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or(Unsound::Unmodelled(Unmodelled::Borrows))?;
+        Ok(tag)
     }
 }
 
@@ -336,7 +342,7 @@ mod tests {
     fn a_write_by_the_owner_invalidates_every_borrow() {
         let mut tags = Tags::default();
         let mut x = cells(1);
-        let (a, b) = (tags.mint(), tags.mint());
+        let (a, b) = (tags.mint().unwrap(), tags.mint().unwrap());
         borrow(&mut x, Region::Frame, None, a, Borrow::Shared).unwrap();
         borrow(&mut x, Region::Frame, None, b, Borrow::Mutable).unwrap();
         access(&mut x, Region::Frame, Kind::Write, None).unwrap();
@@ -350,7 +356,11 @@ mod tests {
     fn a_read_by_the_owner_drops_mutable_borrows_and_keeps_the_others() {
         let mut tags = Tags::default();
         let mut x = cells(1);
-        let (shared, two_phase, unique) = (tags.mint(), tags.mint(), tags.mint());
+        let (shared, two_phase, unique) = (
+            tags.mint().unwrap(),
+            tags.mint().unwrap(),
+            tags.mint().unwrap(),
+        );
         borrow(&mut x, Region::Frame, None, shared, Borrow::Shared).unwrap();
         borrow(&mut x, Region::Frame, None, two_phase, Borrow::TwoPhase).unwrap();
         access(&mut x, Region::Frame, Kind::Read, None).unwrap();
@@ -372,7 +382,7 @@ mod tests {
     fn a_shared_borrow_survives_the_owner_s_read() {
         let mut tags = Tags::default();
         let mut x = cells(1);
-        let shared = tags.mint();
+        let shared = tags.mint().unwrap();
         borrow(&mut x, Region::Frame, None, shared, Borrow::Shared).unwrap();
         access(&mut x, Region::Frame, Kind::Read, None).unwrap();
         access(&mut x, Region::Frame, Kind::Read, Some(shared)).unwrap();
@@ -386,7 +396,7 @@ mod tests {
     fn a_two_phase_borrow_reads_until_its_first_write() {
         let mut tags = Tags::default();
         let mut x = cells(1);
-        let (two_phase, shared) = (tags.mint(), tags.mint());
+        let (two_phase, shared) = (tags.mint().unwrap(), tags.mint().unwrap());
         borrow(&mut x, Region::Frame, None, two_phase, Borrow::TwoPhase).unwrap();
         // `v.push(v.len())`: a read of the owner in between.
         borrow(&mut x, Region::Frame, None, shared, Borrow::Shared).unwrap();
@@ -404,7 +414,7 @@ mod tests {
     fn a_write_by_the_owner_ends_a_two_phase_borrow_not_started() {
         let mut tags = Tags::default();
         let mut x = cells(1);
-        let two_phase = tags.mint();
+        let two_phase = tags.mint().unwrap();
         borrow(&mut x, Region::Frame, None, two_phase, Borrow::TwoPhase).unwrap();
         access(&mut x, Region::Frame, Kind::Write, None).unwrap();
         assert_eq!(
@@ -416,7 +426,7 @@ mod tests {
     #[test]
     fn dead_storage_is_for_the_owner_alone_in_a_frame_and_nobody_s_on_the_heap() {
         let mut tags = Tags::default();
-        let tag = tags.mint();
+        let tag = tags.mint().unwrap();
         let mut dead = vec![Cell::new(Liveness::Dead)];
         assert!(access(&mut dead, Region::Frame, Kind::Write, None).is_ok());
         assert_eq!(
@@ -435,12 +445,27 @@ mod tests {
         let mut x = cells(2);
         x.iter_mut().for_each(|c| c.state = Liveness::Moved);
         assert_eq!(
-            borrow(&mut x, Region::Frame, None, tags.mint(), Borrow::Shared),
+            borrow(
+                &mut x,
+                Region::Frame,
+                None,
+                tags.mint().unwrap(),
+                Borrow::Shared
+            ),
             Err(Unsound::UseAfterMove)
         );
         // Part of it, as an enum's unused payload, may be.
         x[1].state = Liveness::Live;
-        assert!(borrow(&mut x, Region::Frame, None, tags.mint(), Borrow::Shared).is_ok());
+        assert!(
+            borrow(
+                &mut x,
+                Region::Frame,
+                None,
+                tags.mint().unwrap(),
+                Borrow::Shared
+            )
+            .is_ok()
+        );
     }
 
     #[test]

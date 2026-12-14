@@ -18,6 +18,12 @@
 //! slow path is where the safepoint poll, the stack check and a request to
 //! tier up go (Q39.9). There is no JIT yet, so a request only counts.
 //!
+//! **Shadow mode** ([`Vm::with_shadow`], `docs/shadow_mode.md`) runs the same
+//! handlers from a loop of its own that first checks each instruction
+//! against what it knows of every register and byte: whether it holds a
+//! value, and which borrows may use it. It is how the borrow checker's word
+//! is tested from what programs do.
+//!
 //! **Shape** (after V8's Ignition and JavaScriptCore's LLInt, see the
 //! [interpreter reference](../../docs/interpreter_reference.md)). Every
 //! handler takes the same three things: the run's state ([`cx::Cx`]), a

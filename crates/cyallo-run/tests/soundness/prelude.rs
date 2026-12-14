@@ -16,6 +16,11 @@ const Pair = record { a: i64, b: i64 };
 fn Get(const T: type) -> constraint { trait { fn get(&self) -> T; } }
 fn Holder('a) -> type { record { r: &'a i64 } }
 impl['a] Get(&'a i64) for Holder('a) { fn get(&self) -> &'a i64 { self.r } }
+impl Pair {
+    fn a_ref(&self) -> &i64 { &self.a }
+    fn a_mut(&mut self) -> &mut i64 { &mut self.a }
+    fn take(&mut self, other: &i64) { self.b = other.*; }
+}
 ";
 
 /// How a call of a helper is written, and what it gives.
@@ -55,9 +60,16 @@ pub enum Shape {
     Inner,
     /// `f(&mut &i64, &mut &i64)`
     SwapRef,
+    /// `p.f() -> &i64`, a method of `Pair`, `&self`
+    MethodRef,
+    /// `p.f() -> &mut i64`, `&mut self`
+    MethodMut,
+    /// `p.f(&i64)`, `&mut self`
+    MethodTake,
 }
 
-/// One helper: its name, its definition, and how it is called.
+/// One helper: its name, its definition (none for a method, which `START`
+/// has), and how it is called.
 pub struct Helper {
     pub name: &'static str,
     pub def: &'static str,
@@ -192,6 +204,9 @@ pub const HELPERS: &[Helper] = &[
         "inner_long",
         "fn inner_long['a, 'b](x: &'a &'b i64) -> &'b i64 { x.* }"
     ),
+    helper!(MethodRef, "a_ref", ""),
+    helper!(MethodMut, "a_mut", ""),
+    helper!(MethodTake, "take", ""),
     helper!(
         SwapRef,
         "swap_ref",

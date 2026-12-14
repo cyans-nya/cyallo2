@@ -68,7 +68,10 @@ pub fn render(program: &Program) -> String {
     env.preamble();
     env.block(&program.body);
     let mut source = String::from(START);
-    for helper in HELPERS.iter().filter(|h| env.helpers.contains(h.name)) {
+    for helper in HELPERS
+        .iter()
+        .filter(|h| !h.def.is_empty() && env.helpers.contains(h.name))
+    {
         source.push_str(helper.def);
         source.push('\n');
     }
@@ -464,6 +467,23 @@ impl Env {
         self.declare(new, ty);
     }
 
+    /// A `Pair`, or a reference to one, to call a method on: a `&mut self`
+    /// method needs a variable of its own or a `&mut`.
+    fn receiver(&self, mutable: bool, sel: Sel) -> Option<String> {
+        let found: Vec<String> = self
+            .live()
+            .filter_map(|v| match v.ty {
+                Ty::Own(Pointee::Pair) => Some(v.name.clone()),
+                Ty::Ref {
+                    mutable: m,
+                    to: Pointee::Pair,
+                } if m || !mutable => Some(v.name.clone()),
+                _ => None,
+            })
+            .collect();
+        pick(&found, sel).cloned()
+    }
+
     /// A call of the helper `sel` picks.
     fn call(&mut self, helper: Sel, args: [Sel; 3]) {
         let Some(helper) = pick(HELPERS, helper) else {
@@ -653,6 +673,37 @@ impl Env {
                         to: Pointee::Int,
                     }),
                 )
+            }
+            Shape::MethodRef => {
+                let Some(recv) = self.receiver(false, a) else {
+                    return;
+                };
+                (
+                    format!("{recv}.{name}()"),
+                    Some(Ty::Ref {
+                        mutable: false,
+                        to: Pointee::Int,
+                    }),
+                )
+            }
+            Shape::MethodMut => {
+                let Some(recv) = self.receiver(true, a) else {
+                    return;
+                };
+                (
+                    format!("{recv}.{name}()"),
+                    Some(Ty::Ref {
+                        mutable: true,
+                        to: Pointee::Int,
+                    }),
+                )
+            }
+            Shape::MethodTake => {
+                let (Some(recv), Some(x)) = (self.receiver(true, a), shared_int(self, b)) else {
+                    return;
+                };
+                let _ = writeln!(self.out, "{recv}.{name}({x});");
+                return;
             }
             Shape::SwapRef => {
                 let shared: Vec<&Var> = self

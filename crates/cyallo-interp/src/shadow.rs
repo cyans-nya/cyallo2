@@ -54,6 +54,8 @@ pub enum Unmodelled {
     Intrinsic(u32),
     /// The runtime routine at this index of the module's list.
     Runtime(u32),
+    /// More borrows than there are tags: a run of over four billion.
+    Borrows,
 }
 
 impl fmt::Display for Unsound {
@@ -69,6 +71,9 @@ impl fmt::Display for Unsound {
             }
             Self::Unmodelled(Unmodelled::Runtime(_)) => {
                 "a runtime routine that shadow mode doesn't model was called"
+            }
+            Self::Unmodelled(Unmodelled::Borrows) => {
+                "the run made more borrows than shadow mode can tell apart"
             }
         })
     }
@@ -657,7 +662,7 @@ impl Shadow {
             None => unreachable!("the verifier checked the mode"),
         };
         let via = self.reg(ptr).tag;
-        let tag = self.tags.mint();
+        let tag = self.tags.mint()?;
         if let Some((cells, region)) = span(&mut self.mem, cx, cx.stack[ptr], size) {
             borrow(cells, region, via, tag, how)?;
         }
