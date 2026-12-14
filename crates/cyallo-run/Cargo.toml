@@ -13,3 +13,4 @@ cyallo-mir.workspace = true
 
 [dev-dependencies]
 cyallo-eval.workspace = true
+proptest.workspace = true
