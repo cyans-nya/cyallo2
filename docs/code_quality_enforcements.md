@@ -17,6 +17,12 @@ Rules marked **(GPT)** apply only to GPT models.
   - modules that work like `#include`
   - toxic implicit type conversions
 - **No on-demand allocation, and general outputs.** Allocate only for results that must outlive the call, or once per file or run, and reuse buffers otherwise. A function that produces items hands them to whatever its caller chooses, not to one fixed container type. See [Allocation and generic outputs](#allocation-and-generic-outputs) for how, in Rust.
+- **Unhandled is never success.** Code that meets a case it doesn't handle must not skip it, accept it, or put a default or "unknown" value in its place.
+  - **A user's program can reach it:** report a typed "not supported yet" error at the source span, as lowering does with `Unlowered`. A panic here would crash the compiler on valid input.
+  - **Only the compiler's own unfinished paths can reach it:** `todo!()` or `unimplemented!()`. Where an invariant rules it out, `unreachable!()` with a message saying which one.
+  - **"Unknown" and "error" values** only spread from a problem already reported. Never make one to get past a missing case.
+  - **Match our own enums exhaustively.** No `_ =>` arm that answers for variants nobody considered.
+  - **A conservative answer** ("may be") is allowed where it can only make the compiler reject more: rejecting safe code is better than accepting unsafe code. The rejection is reported, never silent, and a comment says why that direction is safe.
 - **(GPT)** Before you start, have a subagent independently review your design choices, implementation plan, and methodology.
 
 ## Rust
