@@ -161,9 +161,28 @@ impl Checker<'_, '_, '_> {
         ty: TypeId,
         inst: &Inst,
     ) -> Option<TyId> {
+        // One on a type named outright is resolved already.
+        let written = self.b.table.written.get(&(file, ty)).copied();
+        if let Some(id) = written
+            && self.b.named_projections.contains(&id)
+        {
+            return self.b.table.written_projections.get(&id).copied();
+        }
         let hir = &self.b.program.file(file).hir;
-        let TypeKind::Path { path, .. } = hir.ty(ty).kind else {
-            return None;
+        let path = match hir.ty(ty).kind {
+            TypeKind::Path { path, .. } => path,
+            TypeKind::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            } => {
+                let base = self.b.ty(file, self_ty);
+                let base = self.inst(base, inst);
+                let trait_ty = self.b.ty(file, trait_ref);
+                let trait_ty = self.inst(trait_ty, inst);
+                return Some(self.project_via(base, name.name, trait_ty));
+            }
+            _ => return None,
         };
         let segments = hir.list(path.segments);
         let [first, .., last] = segments else {
@@ -172,16 +191,17 @@ impl Checker<'_, '_, '_> {
         let SegmentName::Ident(name) = last.name else {
             return None;
         };
+        let mut param = None;
         let base = match first.name {
             SegmentName::SelfType => inst.self_ty?,
-            SegmentName::Ident(param) => {
+            SegmentName::Ident(name_of) => {
                 // A generic parameter of the `impl` or routine, by name.
-                let found = inst
+                let (&key, &found) = inst
                     .params
                     .iter()
-                    .find(|((def, index), _)| self.generic_name(*def, *index) == Some(param))
-                    .map(|(_, &t)| t);
-                found?
+                    .find(|((def, index), _)| self.generic_name(*def, *index) == Some(name_of))?;
+                param = Some(key);
+                found
             }
             _ => return None,
         };
@@ -192,7 +212,28 @@ impl Checker<'_, '_, '_> {
         {
             return Some(t);
         }
-        match self.project(base, name, inst.trait_def) {
+        // The trait a parameter's bound means it through.
+        let via = param.and_then(|(def, index)| {
+            let found = self.bound_traits_with(def, index, name);
+            (found.len() == 1).then(|| found[0])
+        });
+        if let (Some(via), Some(id)) = (via, written) {
+            self.b.table.projection_traits.insert(id, via);
+        }
+        let concrete = self.shallow(base);
+        let found = match via {
+            Some(via)
+                if !matches!(
+                    self.kind(concrete),
+                    TyKind::Param { .. } | TyKind::Projection { .. }
+                ) =>
+            {
+                let via = self.inst(via, inst);
+                return Some(self.project_via(concrete, name, via));
+            }
+            _ => self.project(base, name, inst.trait_def),
+        };
+        match found {
             Some(found) => Some(found),
             // Only of a type the body can't see into is it a type of its
             // own; of any other, the answer isn't known yet.
@@ -208,7 +249,7 @@ impl Checker<'_, '_, '_> {
                     // Asked again once the variable is bound.
                     TyKind::Var(_) => {
                         let result = self.fresh(VarKind::Any);
-                        self.awaited.push((result, base, name));
+                        self.awaited.push((result, base, name, None));
                         Some(result)
                     }
                     _ => None,
@@ -235,10 +276,16 @@ impl Checker<'_, '_, '_> {
             });
             return;
         };
-        // A lifetime another declaration wrote says nothing here.
-        if let Some(to) = self.own_projection(file, written)
-            && !self.leaves_a_region_open(to)
+        let Some(to) = self.own_projection(file, written) else {
+            return;
+        };
+        if let TyKind::Projection { base, name } = self.kind(to)
+            && let TyKind::Param { def, index } = self.kind(base)
         {
+            self.check_bound_projection((file, written), (def, index), base, name);
+        }
+        // A lifetime another declaration wrote says nothing here.
+        if !self.leaves_a_region_open(to) {
             self.b.table.written_projections.insert(ty, to);
         }
     }
@@ -382,7 +429,10 @@ impl Checker<'_, '_, '_> {
                 return self.impl_const(index, name, &inst);
             }
         }
-        None
+        match trait_def {
+            None => self.builtin_output(base, name, None),
+            Some(_) => None,
+        }
     }
 
     pub(super) fn has_const(&self, entry: &ImplEntry, name: Symbol) -> bool {

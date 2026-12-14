@@ -1,0 +1,65 @@
+//! Associated types of types that aren't parameters, and `<T as Tr>::X`
+//! (Q54, S42).
+
+use super::*;
+
+fn reports(source: &str) -> Vec<String> {
+    let (program, analysis) = check(source);
+    errors(&program, &analysis)
+}
+
+const DECLS: &str = "use core::ops::Add; \
+     const It = trait { const Item: type; }; \
+     const Jt = trait { const Item: type; }; \
+     const R = record {}; \
+     const Q = record {}; \
+     const A = R; \
+     impl It for R { const Item = i64; } \
+     const P = record {}; \
+     impl Add(u8) for P { const Output = u8; fn add(self, x: u8) -> u8 { x } } ";
+
+#[test]
+fn a_path_on_a_named_type_is_what_its_impl_says() {
+    for body in [
+        "let x: R::Item = 4; let y: i64 = x;",
+        "let x: A::Item = 4; let y: i64 = x;",
+        "let x: <R as It>::Item = 4; let y: i64 = x;",
+        "let x: <A as It>::Item = 4; let y: i64 = x;",
+        "let x: P::Output = 4; let y: u8 = x;",
+        "let x: <P as Add(u8)>::Output = 4; let y: u8 = x;",
+        "let x: i64::Output = 4; let y: i64 = x;",
+        "let x: <i64 as Add(i64)>::Output = 4; let y: i64 = x;",
+    ] {
+        let found = reports(&format!("{DECLS} proc main() {{ {body} }}"));
+        assert_eq!(found, Vec::<String>::new(), "{body}");
+    }
+    // Where no body is, and nothing calls, it is checked all the same.
+    let signature = "const H = record { a: <<R as It>::Item as Add(i64)>::Output }; \
+         impl It for Q { const Item = <R as It>::Item; } \
+         fn f(x: R::Item, y: Q::Item) -> i64 { x + y }";
+    assert_eq!(reports(&format!("{DECLS}{signature}")), Vec::<String>::new());
+}
+
+#[test]
+fn a_path_that_names_nothing_or_two_things_is_reported() {
+    let several = "name the trait, as in `<T as Trait>::Item`";
+    for (item, want) in [
+        ("fn f(x: R::Nope) {}", "`R::Nope`: `R` has no associated type `Nope`".to_owned()),
+        ("fn f(x: Q::Item) {}", "`Q::Item`: `Q` has no associated type `Item`".to_owned()),
+        ("const H = record { a: i64::Nope };", "`i64::Nope`: `i64` has no associated type `Nope`".to_owned()),
+        ("fn f(x: <Q as It>::Item) {}", "`<Q as It>::Item`: `Q` doesn't implement `It`".to_owned()),
+        ("fn f(x: <R as It>::Nope) {}", "`<R as It>::Nope`: `R` has no associated type `Nope`".to_owned()),
+        (
+            "impl Jt for R { const Item = u8; } fn f(x: R::Item) {}",
+            format!("`R::Item`: several traits give `Item`: `It` for `R` and `Jt` for `R`; {several}"),
+        ),
+        ("fn f[T: It](x: T::Nope) {}", "`T::Nope`: `T` has no associated type `Nope`".to_owned()),
+        (
+            "fn f[T: It + Jt](x: T::Item) {}",
+            format!("`T::Item`: several traits give `Item`: `It` for `T` and `Jt` for `T`; {several}"),
+        ),
+    ] {
+        let found = reports(&format!("{DECLS}{item}"));
+        assert_eq!(found, [want], "{item}");
+    }
+}

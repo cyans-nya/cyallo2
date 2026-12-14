@@ -314,12 +314,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let awaited = std::mem::take(&mut self.awaited);
         if let Some(expr) = at {
             let span = self.span(expr);
-            for (result, base, name) in awaited {
+            for (result, base, name, via) in awaited {
                 self.wait_as(
                     span,
                     base,
                     result,
-                    super::obligation::Wait::Projection { base, name },
+                    super::obligation::Wait::Projection { base, name, via },
                 );
             }
         }

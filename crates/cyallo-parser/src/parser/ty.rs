@@ -6,7 +6,7 @@ use crate::ast::Lifetime;
 use cyallo_lexer::{Span, TokenKind};
 
 use super::atom::{Angles, lit_kind, starts_path};
-use super::{AMPERSAND_LEN, Parser};
+use super::{AMPERSAND_LEN, ANGLE_LEN, Parser};
 use crate::ast::{
     AssocConstraint, ConstArg, List, PointerKind, RoutineKind, ShapeField, ShapeKind, TypeId,
     TypeKind, Variant, Visibility, WorldEntry, WorldEntryKind,
@@ -59,10 +59,50 @@ impl Parser<'_> {
         self.ast.alloc_type(TypeKind::Maybe(inner), span)
     }
 
+    /// `<T as Trait>::Name` (S42). `<<` opens two.
+    fn qualified_type(&mut self, start: u32) -> TypeKind {
+        let two = self.bump().kind == TokenKind::Shl;
+        let mut self_ty = self.ty();
+        if two {
+            let kind = self.qualified_rest(self_ty);
+            // It opens at the second `<`.
+            let span = self.span_from(start + ANGLE_LEN);
+            self_ty = self.ast.alloc_type(kind, span);
+        }
+        self.qualified_rest(self_ty)
+    }
+
+    /// What follows the type in `<T as Trait>::Name`.
+    fn qualified_rest(&mut self, self_ty: TypeId) -> TypeKind {
+        if !self.expect(TokenKind::KwAs) {
+            return TypeKind::Error;
+        }
+        if !starts_path(self.kind()) {
+            self.expected(Expected::Identifier);
+            return TypeKind::Error;
+        }
+        let start = self.start();
+        let kind = self.path_type();
+        let span = self.span_from(start);
+        let trait_ref = self.ast.alloc_type(kind, span);
+        if !self.expect(TokenKind::Gt) || !self.expect(TokenKind::PathSep) {
+            return TypeKind::Error;
+        }
+        match self.expect_ident() {
+            Some(name) => TypeKind::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            },
+            None => TypeKind::Error,
+        }
+    }
+
     /// See [`Self::ty`].
     fn ty_kind(&mut self, start: u32) -> TypeKind {
         match self.kind() {
             kind if starts_path(kind) => self.path_type(),
+            TokenKind::Lt | TokenKind::Shl => self.qualified_type(start),
             TokenKind::LParen => self.tuple_type(),
             TokenKind::LBracket => self.bracket_type(start),
             TokenKind::And => {

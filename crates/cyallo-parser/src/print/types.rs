@@ -94,6 +94,16 @@ impl<'a> Printer<'a> {
             },
             TypeKind::Bounds(bounds) => self.node_type("+", ast.list(bounds)),
             TypeKind::Maybe(inner) => self.node_type("?", &[inner]),
+            TypeKind::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            } => {
+                self.node_type_open("qualified", &[self_ty, trait_ref]);
+                self.sep();
+                self.symbol(name.name);
+                self.close();
+            }
             TypeKind::World(entries) => {
                 self.open("world");
                 for entry in ast.list(entries) {

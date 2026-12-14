@@ -82,6 +82,23 @@ error 1..5: the length goes before the element type: write `[N]T` for an array a
 }
 
 #[test]
+fn qualified_paths() {
+    check_all(
+        ty,
+        &[
+            ("<T as It>::Item", "(qualified T It Item)"),
+            ("<Vec(T) as From(i64)>::X", "(qualified (app Vec T) (app From i64) X)"),
+            // `<<` opens two.
+            (
+                "<<T as It>::Item as Jt>::X",
+                "(qualified (qualified T It Item) Jt X)",
+            ),
+            ("Vec(<T as It>::Item)", "(app Vec (qualified T It Item))"),
+        ],
+    );
+}
+
+#[test]
 fn references_and_pointers() {
     check_all(
         ty,

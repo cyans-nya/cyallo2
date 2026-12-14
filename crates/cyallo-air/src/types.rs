@@ -536,6 +536,7 @@ pub fn build<'a>(
         bound_traits: HashMap::default(),
         goal_cache: HashMap::default(),
         goal_cuts: 0,
+        named_projections: HashSet::default(),
         trait_parts: HashMap::default(),
         trait_calls: HashMap::default(),
         const_values: HashMap::default(),
@@ -705,6 +706,9 @@ struct Builder<'a> {
     /// ran out of depth. An answer is cached only if this didn't move
     /// while it was found.
     goal_cuts: u32,
+    /// The associated type paths on types that name no parameter, resolved
+    /// before any body is checked (Q54).
+    named_projections: HashSet<TyId>,
     /// Each trait's members and the traits it requires, read once.
     trait_parts: HashMap<DefId, check::TraitParts>,
     /// What a trait member called with a known `Self` gives, by member,

@@ -494,6 +494,28 @@ pub enum AirError {
         /// What it does.
         why: Impurity,
     },
+    /// `R::Item` where nothing gives `R` an associated type `Item`.
+    NoAssociatedType {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+        /// The type it starts with.
+        ty: TyId,
+        /// The name.
+        name: Symbol,
+    },
+    /// `R::Item` where several traits give `R` an `Item`.
+    AmbiguousAssociatedType {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+        /// The name.
+        name: Symbol,
+        /// Each trait and self type that gives it.
+        impls: Box<[(TyId, TyId)]>,
+    },
     /// Several `impl`s of one trait fit a use, and nothing says which.
     AmbiguousImpl {
         /// The file.

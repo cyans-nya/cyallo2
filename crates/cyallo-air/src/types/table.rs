@@ -108,8 +108,11 @@ pub struct TypeTable {
     /// or a `dyn` type names it, its arguments put in.
     pub supertraits: HashMap<TyId, Arc<[TyId]>>,
     /// What each `Self::Item` or `I::Item` written in a signature means
-    /// there, where checking its body found it.
+    /// there, and each path on a type named outright, as `R::Item`.
     pub written_projections: HashMap<TyId, TyId>,
+    /// The trait, as a bound names it, that each `T::Item` written means
+    /// `Item` through, for lowering to pick the `impl` by.
+    pub projection_traits: HashMap<TyId, TyId>,
     /// The types checking gave the generic parameters of the routine a
     /// call runs, by their positions, at the expression that chose it;
     /// [`TyId::NONE`] for a parameter that isn't a type.

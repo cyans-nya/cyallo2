@@ -53,6 +53,15 @@ impl Lowerer<'_> {
             },
             A::Bounds(bounds) => TypeKind::Bounds(self.types(bounds)),
             A::Maybe(inner) => TypeKind::Maybe(self.ty(inner)),
+            A::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            } => TypeKind::Qualified {
+                self_ty: self.ty(self_ty),
+                trait_ref: self.ty(trait_ref),
+                name,
+            },
             A::World(entries) => TypeKind::World(self.world_entries(entries)),
             A::Shape {
                 kind,

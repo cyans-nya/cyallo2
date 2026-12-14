@@ -805,6 +805,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             TypeKind::Slice(inner)
             | TypeKind::Maybe(inner)
             | TypeKind::Pointer { inner, .. } => self.ty(inner),
+            TypeKind::Qualified {
+                self_ty, trait_ref, ..
+            } => {
+                self.ty(self_ty);
+                self.ty(trait_ref);
+            }
             TypeKind::Tuple(list) | TypeKind::Bounds(list) => self.types(list),
             TypeKind::Array { elem, len } => {
                 self.ty(elem);

@@ -245,10 +245,10 @@ impl<'a> Types<'a> {
                 _ => CTy::Unknown,
             },
             TyKind::SelfTy(_) => subst.self_ty.clone().unwrap_or(CTy::Unknown),
-            TyKind::Deferred(file, written) => self.projection(*file, *written, subst),
+            TyKind::Deferred(file, written) => self.projection(ty, (*file, *written), subst, depth),
             TyKind::Projection { base, name } => {
                 let base = self.concrete_at(*base, subst, depth + 1);
-                self.project(&base, *name, subst.impl_def)
+                self.project(&base, *name, (subst.impl_def, None), subst)
             }
             TyKind::Constrained { base, .. } => go(*base),
             TyKind::Shape { kind, fields, .. } => {
@@ -379,28 +379,54 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// `Self::Item` or `T::Item`, written at `ty` in `file`.
-    fn projection(&self, file: FileId, ty: TypeId, subst: &Subst) -> CTy {
+    /// What the associated type path `ty`, written at `at`, means for an
+    /// instance.
+    fn projection(&self, ty: TyId, (file, at): (FileId, TypeId), subst: &Subst, depth: u32) -> CTy {
         let hir = self.hir(file);
-        let TypeKind::Path { path, .. } = hir.ty(ty).kind else {
-            return CTy::Unknown;
+        // What checking found: for a path on a type named outright, all
+        // there is to say (Q54).
+        let resolved = self.analysis.types.written_projections.get(&ty);
+        let via = self.analysis.types.projection_traits.get(&ty).copied();
+        let (base, name, via) = match hir.ty(at).kind {
+            TypeKind::Qualified {
+                self_ty,
+                trait_ref,
+                name,
+            } => {
+                if let Some(&to) = resolved {
+                    return self.concrete_at(to, subst, depth + 1);
+                }
+                let written = |t| {
+                    self.analysis
+                        .types
+                        .of(file, t)
+                        .map_or(CTy::Unknown, |t| self.concrete_at(t, subst, depth + 1))
+                };
+                let trait_ty = self.analysis.types.of(file, trait_ref);
+                (written(self_ty), name.name, trait_ty)
+            }
+            TypeKind::Path { path, .. } => {
+                let segments = hir.list(path.segments);
+                let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
+                    return CTy::Unknown;
+                };
+                let SegmentName::Ident(name) = last.name else {
+                    return CTy::Unknown;
+                };
+                let base = match first.name {
+                    SegmentName::SelfType => subst.self_ty.clone(),
+                    SegmentName::Ident(param) => self.param_named(param, subst),
+                    _ => None,
+                };
+                match (base, resolved) {
+                    (Some(base), _) => (base, name, via),
+                    (None, Some(&to)) => return self.concrete_at(to, subst, depth + 1),
+                    (None, None) => return CTy::Unknown,
+                }
+            }
+            _ => return CTy::Unknown,
         };
-        let segments = hir.list(path.segments);
-        let (Some(first), Some(last)) = (segments.first(), segments.last()) else {
-            return CTy::Unknown;
-        };
-        let SegmentName::Ident(name) = last.name else {
-            return CTy::Unknown;
-        };
-        let base = match first.name {
-            SegmentName::SelfType => subst.self_ty.clone(),
-            SegmentName::Ident(param) => self.param_named(param, subst),
-            _ => None,
-        };
-        match base {
-            Some(base) => self.project(&base, name, subst.impl_def),
-            None => CTy::Unknown,
-        }
+        self.project(&base, name, (subst.impl_def, via), subst)
     }
 
     /// The generic parameter named `name` in `subst`, by its name in HIR.
@@ -423,7 +449,16 @@ impl<'a> Types<'a> {
 
     /// The associated `const` `name` of `base`: the value of that `const`
     /// in the `impl` for it that has one (`prefer` first, if it is one).
-    pub fn project(&self, base: &CTy, name: Symbol, prefer: Option<DefId>) -> CTy {
+    /// With `via`, a trait as written, only that trait's `impl`s taking
+    /// its arguments, as `outer` has them, are asked.
+    pub fn project(
+        &self,
+        base: &CTy,
+        name: Symbol,
+        (prefer, via): (Option<DefId>, Option<TyId>),
+        outer: &Subst,
+    ) -> CTy {
+        let via = via.and_then(|t| self.asked_trait(t, outer));
         let impls = self.impls();
         let order = impls
             .iter()
@@ -439,6 +474,12 @@ impl<'a> Types<'a> {
                     .filter(|e| Some(e.def) != prefer && self.is_blanket(e)),
             );
         for entry in order {
+            if via
+                .as_ref()
+                .is_some_and(|(trait_def, _)| entry.trait_def != Some(*trait_def))
+            {
+                continue;
+            }
             let Some(value) = self.impl_const(entry.def, name) else {
                 continue;
             };
@@ -455,7 +496,16 @@ impl<'a> Types<'a> {
                 impl_def: Some(entry.def),
                 ..Subst::default()
             };
-            if self.applies(&impls, entry, base, &mut subst) {
+            let takes = |subst: &mut Subst| {
+                via.as_ref().is_none_or(|(_, args)| {
+                    self.trait_args_match(
+                        entry,
+                        |i| args.get(i as usize).cloned().flatten(),
+                        subst,
+                    )
+                })
+            };
+            if self.applies(&impls, entry, base, &mut subst) && takes(&mut subst) {
                 subst.self_ty = Some(base.clone());
                 projecting.borrow_mut().push(asked);
                 let found = self.denoted(entry.def.file, value, &subst);
@@ -463,7 +513,28 @@ impl<'a> Types<'a> {
                 return found;
             }
         }
-        CTy::Unknown
+        // A primitive's built-in operators give the primitive itself.
+        match base {
+            CTy::Prim(_) if self.program.name_is(name, "Output") => base.clone(),
+            _ => CTy::Unknown,
+        }
+    }
+
+    /// The trait `trait_ty` names and its arguments, as `subst` has them.
+    fn asked_trait(&self, trait_ty: TyId, subst: &Subst) -> Option<(DefId, Vec<Option<CArg>>)> {
+        match self.kind(trait_ty) {
+            TyKind::Named(d) => Some((*d, Vec::new())),
+            TyKind::Apply { def, args } => {
+                // One not known here says nothing about the choice.
+                let args = args
+                    .iter()
+                    .map(|a| self.concrete_arg(a, subst, 0))
+                    .collect();
+                Some((*def, args))
+            }
+            TyKind::Constrained { base, .. } => self.asked_trait(*base, subst),
+            _ => None,
+        }
     }
 
     /// True if `entry`'s self type is a parameter alone.
@@ -499,17 +570,8 @@ impl<'a> Types<'a> {
             return true;
         };
         required.iter().all(|&(index, trait_ty)| {
-            let (trait_def, args) = match self.kind(trait_ty) {
-                TyKind::Named(d) => (*d, Vec::new()),
-                TyKind::Apply { def, args } => {
-                    // One not known here says nothing about the choice.
-                    let args: Vec<_> = args
-                        .iter()
-                        .map(|a| self.concrete_arg(a, subst, 0))
-                        .collect();
-                    (*def, args)
-                }
-                _ => return true,
+            let Some((trait_def, args)) = self.asked_trait(trait_ty, subst) else {
+                return true;
             };
             // One the self type doesn't name is proven by the checker.
             subst
@@ -659,7 +721,7 @@ impl<'a> Types<'a> {
             return CTy::Unknown;
         };
         match self.param_named(param, subst) {
-            Some(base) => self.project(&base, name, None),
+            Some(base) => self.project(&base, name, (None, None), subst),
             None => CTy::Unknown,
         }
     }

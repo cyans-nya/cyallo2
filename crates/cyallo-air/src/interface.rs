@@ -130,6 +130,12 @@ impl<E: Extend<AirError>> Walk<'_, E> {
                     self.ty(constraint.ty);
                 }
             }
+            TypeKind::Qualified {
+                self_ty, trait_ref, ..
+            } => {
+                self.ty(self_ty);
+                self.ty(trait_ref);
+            }
             TypeKind::Slice(inner)
             | TypeKind::Dyn { traits: inner, .. }
             | TypeKind::Maybe(inner)

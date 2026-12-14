@@ -70,7 +70,11 @@ pub(super) enum Wait {
         args: Box<[(ExprId, TyId)]>,
     },
     /// `base::name`, an associated type.
-    Projection { base: TyId, name: Symbol },
+    Projection {
+        base: TyId,
+        name: Symbol,
+        via: Option<TyId>,
+    },
     /// The operand `ty` of the built-in operator `op`; `rhs` is the right
     /// side where `ty` is the left.
     Operand {
@@ -204,7 +208,10 @@ impl Checker<'_, '_, '_> {
                 name,
                 args,
             } => self.method_typed(expr, receiver, recv, name, &args, Some(o.result)),
-            Wait::Projection { base, name } => match self.project(base, name, None) {
+            Wait::Projection { base, name, via } => match match via {
+                Some(via) => self.project_as(base, name, via),
+                None => self.project(base, name, None),
+            } {
                 Some(found) => found,
                 None => {
                     let base = self.shallow(base);

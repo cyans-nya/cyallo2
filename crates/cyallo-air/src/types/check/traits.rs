@@ -26,6 +26,7 @@ mod implements;
 mod instantiate;
 mod members;
 mod overload;
+mod project;
 
 pub(in crate::types::check) use overload::{Candidate, ImplFor, Lookup};
 

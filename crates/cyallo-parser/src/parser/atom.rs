@@ -76,6 +76,12 @@ impl Parser<'_> {
                 }
                 self.ast.alloc_expr(ExprKind::Topic, span)
             }
+            // `<T as Trait>::Name` as a value, as in `const Item = ..` (S42).
+            TokenKind::Lt | TokenKind::Shl => {
+                let ty = self.ty();
+                let span = self.span_from(start);
+                self.ast.alloc_expr(ExprKind::Type(ty), span)
+            }
             TokenKind::LParen => self.paren_or_tuple(),
             // `[4]u8` or `[3][4]f32` (S37): a type follows the brackets.
             TokenKind::LBracket if self.at_array_type() => {

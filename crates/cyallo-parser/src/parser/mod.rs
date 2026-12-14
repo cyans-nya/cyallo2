@@ -37,6 +37,9 @@ use crate::error::{Delimiter, Edit, Expected, Fix, ParseError};
 /// a 2 MiB thread stack, the default for spawned threads and tests.
 const MAX_DEPTH: u32 = 256;
 
+/// The bytes of one `<`, the first of a `<<`.
+const ANGLE_LEN: u32 = 1;
+
 /// Length of one `&`, to split `&&` into two references.
 const AMPERSAND_LEN: u32 = 1;
 

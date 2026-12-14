@@ -29,6 +29,16 @@ pub enum TypeKind {
         /// `const` items (S34). Empty if not written.
         constraints: List<AssocConstraint>,
     },
+    /// `<T as Trait>::Name` (S42): the associated `const` of one trait's
+    /// `impl` for a type.
+    Qualified {
+        /// The type, `T`.
+        self_ty: TypeId,
+        /// The trait's path.
+        trait_ref: TypeId,
+        /// The `const`.
+        name: Ident,
+    },
     /// `(T)`.
     Paren(TypeId),
     /// `()`, `(T,)` or `(A, B)`.

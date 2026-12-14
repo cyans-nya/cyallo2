@@ -91,6 +91,13 @@ impl<'a> Builder<'a> {
             }
             TypeKind::Bounds(list) => TyKind::Bounds(self.types(file, list)),
             TypeKind::Maybe(inner) => TyKind::Maybe(self.ty(file, inner)),
+            TypeKind::Qualified {
+                self_ty, trait_ref, ..
+            } => {
+                self.ty(file, self_ty);
+                self.ty(file, trait_ref);
+                TyKind::Deferred(file, id)
+            }
             TypeKind::Shape {
                 kind,
                 gives_up,
@@ -168,6 +175,7 @@ impl<'a> Builder<'a> {
         // Unresolved names were reported by name resolution.
         let res = *self.resolution.types.get(&(file, id))?;
         let kind = match res {
+            Res::Primitive(_) if self.goes_on(file, id) => TyKind::Deferred(file, id),
             Res::Primitive(name) => TyKind::Prim(self.primitives.get(&name).copied()?),
             Res::Def(def) => match self.hir(def.file).item(def.item).kind {
                 ItemKind::Const { .. } => match self.const_class(def) {
@@ -223,6 +231,15 @@ impl<'a> Builder<'a> {
                 .extend([AirError::ArgumentsOnType { file, span }]);
         }
         Some(kind)
+    }
+
+    /// True if the path at `id` names something inside what it starts
+    /// with, as `i64::Output`.
+    fn goes_on(&self, file: FileId, id: TypeId) -> bool {
+        matches!(
+            self.hir(file).ty(id).kind,
+            TypeKind::Path { path, .. } if self.hir(file).list(path.segments).len() > 1
+        )
     }
 
     /// Reports that the path at `span`, which names a `hider`, names no

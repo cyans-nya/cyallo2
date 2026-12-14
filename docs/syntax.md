@@ -62,6 +62,7 @@ impl Logger for Console {
 - **`self` parameters** (S8): Rust's shorthand `self`, `&self`, `&mut self`, and the explicit form `self: T` for other receivers, such as `self: gc Self`. Using `self` in a routine without one of these is an error.
 - **A trait used as a type is `dyn Trait`** (S6): `&dyn Logger`, `gc dyn Logger`. It reads like `dynamic { .. }`, its structural counterpart, and shows that calls go through a vtable.
 - **A trait object may write its lifetime bound** (S41), last: `dyn A + 'a`, `&'r (dyn A + B + 'a)`. With none written, `&'a dyn A` is `&'a (dyn A + 'a)` ([B4.9](./borrow_check.md)). `&'r dyn A + 'a` needs no parentheses, unlike in Rust: it reads as `&'r (dyn A + 'a)`.
+- **`<T as Trait>::Name` names one trait's associated type** (S42), as in Rust: `<R as It>::Item`, `<P as Add(u8)>::Output`, nested `<<T as It>::Item as Jt>::X`. `R::Item` alone is enough where one `impl` for `R` has an `Item`, and `T::Item` where one bound of `T` gives it; otherwise the trait has to be named. It is a type, so it stands wherever a type does, and as a value where a type is one, as in `const Item = <S as It>::Item;`.
 
 ## Generics
 

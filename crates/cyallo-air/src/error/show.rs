@@ -84,6 +84,8 @@ impl AirError {
             | Self::BoundNotMet { file, span, .. }
             | Self::OverlappingImpls { file, span, .. }
             | Self::AmbiguousImpl { file, span, .. }
+            | Self::NoAssociatedType { file, span, .. }
+            | Self::AmbiguousAssociatedType { file, span, .. }
             | Self::NotSized { file, span, .. }
             | Self::NotImplemented { file, span, .. }
             | Self::MissingMember { file, span, .. }
@@ -377,6 +379,20 @@ impl fmt::Display for Shown<'_, AirError> {
             AirError::UnsafeCall { .. } => f.write_str(
                 "this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check"
             ),
+            AirError::NoAssociatedType { ty, name, .. } => {
+                let ty = words.ty(*ty);
+                write!(f, "`{ty}` has no associated type `{}`", words.name(*name))
+            }
+            AirError::AmbiguousAssociatedType { name, impls, .. } => {
+                let name = words.name(*name);
+                write!(f, "several traits give `{name}`: ")?;
+                for (i, &(trait_ty, self_ty)) in impls.iter().enumerate() {
+                    let and = if i == 0 { "" } else { " and " };
+                    let trait_ty = words.ty(trait_ty);
+                    write!(f, "{and}`{trait_ty}` for `{}`", words.ty(self_ty))?;
+                }
+                write!(f, "; name the trait, as in `<T as Trait>::{name}`")
+            }
             AirError::AmbiguousImpl { impls, .. } => {
                 f.write_str("several `impl`s fit here: ")?;
                 for (i, &(trait_ty, self_ty)) in impls.iter().enumerate() {

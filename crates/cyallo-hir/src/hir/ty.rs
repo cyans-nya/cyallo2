@@ -32,6 +32,16 @@ pub enum TypeKind {
         /// `[Item = T, ..]`: constraints on associated `const` items (S34).
         constraints: List<AssocConstraint>,
     },
+    /// `<T as Trait>::Name` (S42): the associated `const` of one trait's
+    /// `impl` for a type.
+    Qualified {
+        /// The type, `T`.
+        self_ty: TypeId,
+        /// The trait's path.
+        trait_ref: TypeId,
+        /// The `const`.
+        name: Ident,
+    },
     /// `()`, `(T,)` or `(A, B)`.
     Tuple(List<TypeId>),
     /// `[T; N]`.

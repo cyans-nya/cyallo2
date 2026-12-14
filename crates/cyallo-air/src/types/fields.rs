@@ -59,6 +59,12 @@ fn in_field(program: &Program, file: FileId, ty: TypeId, out: &mut impl Extend<A
             }
             in_field(program, file, inner, out);
         }
+        TypeKind::Qualified {
+            self_ty, trait_ref, ..
+        } => {
+            in_field(program, file, self_ty, out);
+            in_field(program, file, trait_ref, out);
+        }
         TypeKind::Path { args, .. } => {
             for arg in args.map(|a| hir.list(a)).unwrap_or_default() {
                 match *arg {

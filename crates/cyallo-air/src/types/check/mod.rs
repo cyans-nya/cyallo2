@@ -176,6 +176,11 @@ impl Builder<'_> {
             trait_of,
             impl_self,
         });
+        let cx = Context {
+            lang: self.lang,
+            jumps: self.jumps,
+        };
+        self.resolve_named_projections(&cx);
     }
 
     /// Checks the body of the routine or `const` item `def`, once, if it
@@ -283,6 +288,10 @@ impl Builder<'_> {
     }
 }
 
+/// An associated type of a type not known yet: the variable that stands for
+/// it, the type, the name, and the trait it is meant through, if one is.
+type Awaited = (TyId, TyId, Symbol, Option<TyId>);
+
 /// Checks one body.
 struct Checker<'c, 'b, 'a> {
     b: &'c mut Builder<'b>,
@@ -331,7 +340,7 @@ struct Checker<'c, 'b, 'a> {
     /// Associated types of variables an instantiation met: the variable
     /// standing for each, its base and its name, until whoever
     /// instantiated, having a span to report at, asks after them.
-    awaited: Vec<(TyId, TyId, Symbol)>,
+    awaited: Vec<Awaited>,
     /// The trait a default method is in.
     trait_def: Option<DefId>,
     /// While a trait member's signature is compared with its `impl`'s:
@@ -466,7 +475,7 @@ pub(in crate::types) struct Buffers {
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
     obligations: Vec<obligation::Obligation>,
-    awaited: Vec<(TyId, TyId, Symbol)>,
+    awaited: Vec<Awaited>,
 }
 
 impl Buffers {

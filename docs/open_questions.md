@@ -8,6 +8,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Associated types of named types (was Q54).** `R::Item` is resolved where it is written, through the one `impl` for `R` with an `Item`; a name nothing gives, or several traits give, is an error, and `<R as It>::Item` (S42) names the trait. On a parameter, `T::Item` means the trait whose bound declares `Item`. Checking records what each path means, and later stages look it up (`traits/project.rs`). An associated `const` written as a value can be `<R as It>::Item`, not yet `R::Item`.
 - **Choosing an `impl` by the argument (was Q51).** Where one trait has several `impl`s for a use, as `From(i32)` and `From(u8)`, the arguments that tell them apart are typed first and pick those that take them, then the type expected of the result narrows, and then a number literal is taken as its default type, `i64` or `f64`, if one `impl` takes that. Several left is an error; Rust's rule, except that it is decided at the use, so a later use can't settle it. The receiver of a trait path is chosen the same way: with only `impl Each for i32`, the `1` of `Each::each(1)` is an `i32`. Operators follow it too.
 - **Overlapping `impl`s (was Q53).** Two `impl`s of one trait are rejected if their headers unify, whatever their bounds say, unless a bound is certainly false for the unified type: nothing meets it, and the orphan rule lets no later component add what would. So two blanket `impl`s of one trait are always rejected, as in Rust, while `core`'s `impl[I: Iterator] IntoIterator for I` stands beside its `impl` for `&[]T`. The checker does this (`types/check/traits/coherence.rs`). Not yet checked: the orphan rule, and two inherent members of one name.
 - **Types of MIR temporaries (was Q49).** MIR gives every local a type in the body's own parameters, one that holds a reference MIR takes itself saying so, and lowering only substitutes. The one exception left is an array length a value argument gives (Q57).
@@ -570,8 +571,3 @@ The result's type already names every region it can hold, and the closure was pr
 ### Q57. Value arguments in a call's result type
 
 A call's value arguments aren't put into its result type: `make(K)`, for `fn make(const N: usize) -> [N]u8`, has the type `[N]u8` in the caller, so lowering takes the length from what is assigned (`typing::local_types`, up to `LENGTH_PASSES` times). The fix is for the checker to substitute them, as it does for a type-building `fn`, which needs their values while checking the body that calls.
-
-### Q54. An associated type of a type that isn't a parameter
-
-`Self::Item` and `I::Item` are worked out from the `impl` or the bound. `R::Item`, on a type named outright, is not: it equals nothing (`let x: R::Item = 4` is rejected), and one that names nothing, `R::Nope`, is accepted in a signature no one calls. The checker should resolve each where it is written, through the one `impl` that has that `const` (Rust asks for `<R as It>::Item`, which needs syntax if two do), and report a name no `impl` or bound has.
-
