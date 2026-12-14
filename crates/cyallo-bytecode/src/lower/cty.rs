@@ -922,9 +922,17 @@ impl<'a> Types<'a> {
                     && params.iter().zip(ps.iter()).all(|(&p, a)| sub(p, a, subst))
                     && sub(*ret, r, subst)
             }
+            // `<A as It>::Item` in an `impl`'s header is one type, not any.
+            // One through a parameter is opaque here, and matches as the
+            // rest below do.
+            (TyKind::Deferred(..), _) => match self.analysis.types.written_projections.get(&pat) {
+                Some(&to) if !matches!(self.kind(to), TyKind::Projection { .. }) => {
+                    sub(to, actual, subst)
+                }
+                _ => true,
+            },
             (
-                TyKind::Deferred(..)
-                | TyKind::Unknown
+                TyKind::Unknown
                 | TyKind::Error
                 | TyKind::Var(_)
                 | TyKind::Constrained { .. }

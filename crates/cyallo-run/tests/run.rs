@@ -1157,3 +1157,18 @@ fn a_generic_call_runs_with_the_arguments_checking_found() {
         assert_eq!(returned(&source), value(expected), "{call}");
     }
 }
+
+#[test]
+fn an_impl_written_as_an_associated_path_is_for_that_type_alone() {
+    let source = "const It = trait { const Item: type; };
+         const A = record {};
+         const B = record {};
+         impl It for A { const Item = i64; }
+         impl It for B { const Item = bool; }
+         const Tr = trait { fn n(&self) -> i64; };
+         impl Tr for <A as It>::Item { fn n(&self) -> i64 { 1 } }
+         impl Tr for B::Item { fn n(&self) -> i64 { 2 } }
+         fn g[T: Tr](x: T) -> i64 { x.n() }
+         proc main() -> i64 { g(true) * 10 + g(5i64) }";
+    assert_eq!(returned(source), value("21"));
+}
