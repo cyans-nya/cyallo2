@@ -49,6 +49,7 @@ mod int;
 mod intrinsic;
 mod relocate;
 mod runtime;
+mod shadow;
 
 use std::fmt;
 
@@ -62,6 +63,7 @@ pub use bigint::int_value;
 pub use cx::{BUDGET_FACTOR, RC_HEADER};
 pub use heap::DEFAULT_HEAP_BYTES;
 pub use runtime::{Memory, Runtime, RuntimeRoutine};
+pub use shadow::{Unmodelled, Unsound};
 
 /// Why running stopped before returning.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,12 +109,16 @@ pub enum Trap {
     /// A routine the host provides refused what it was given, for the
     /// reason given: an error in the program, reported where it called.
     Refused(&'static str),
+    /// Shadow mode ([`Vm::with_shadow`]) saw the program do what no
+    /// accepted program may.
+    Unsound(Unsound),
 }
 
 impl fmt::Display for Trap {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match *self {
             Self::Refused(why) => why,
+            Self::Unsound(unsound) => return write!(f, "{unsound}"),
             Self::Overflow => "integer arithmetic overflowed",
             Self::DivideByZero => "an integer was divided by zero",
             Self::ShiftOverflow => "a shift by at least the width of its type",
@@ -204,6 +210,8 @@ pub struct Vm<'m> {
     /// Where the last call's trap was raised, if an instruction raised it,
     /// and the calls it was raised under.
     trapped_at: Vec<(u32, u32)>,
+    /// True if calls run in shadow mode.
+    shadow: bool,
 }
 
 impl<'m> Vm<'m> {
@@ -267,7 +275,19 @@ impl<'m> Vm<'m> {
             },
             stats: Stats::default(),
             trapped_at: Vec::new(),
+            shadow: false,
         })
+    }
+
+    /// Runs in shadow mode: every instruction is checked against what the
+    /// run knows of each register and byte, and a program doing what no
+    /// accepted program may, such as using a value after it moved or a
+    /// reference after its storage ended, stops with [`Trap::Unsound`].
+    /// Meant for modules lowered for it, which carry the `shadow.*`
+    /// instructions it follows; it is slow.
+    pub fn with_shadow(mut self) -> Self {
+        self.shadow = true;
+        self
     }
 
     /// Sets how many registers the stack may hold.
@@ -347,7 +367,7 @@ impl<'m> Vm<'m> {
             runtime_routines: &self.runtime_routines,
         };
         let mut cx = Cx::new(self.module, calls, function, parts, self.limits);
-        let result = run(&mut cx, args);
+        let result = run(&mut cx, args, self.shadow);
         let out = cx.stack[..returns].to_vec();
         self.trapped_at = std::mem::take(&mut cx.trapped_at);
         self.stats.interrupts += cx.interrupts;
@@ -403,7 +423,7 @@ fn check_stubs(
 
 /// Runs the function `cx` starts in, with `args`, in a frame at the
 /// bottom of the stack.
-fn run(cx: &mut Cx<'_>, args: &[u64]) -> Result<(), Trap> {
+fn run(cx: &mut Cx<'_>, args: &[u64], shadow: bool) -> Result<(), Trap> {
     let f = cx.function;
     cx.reserve(f.registers as usize)?;
     // The room for a result in memory comes first in the frame block, then
@@ -419,5 +439,9 @@ fn run(cx: &mut Cx<'_>, args: &[u64]) -> Result<(), Trap> {
     }
     cx.charge(f.code.len())?;
     let fp = cx.frame(0);
-    dispatch::run(cx, f.code.as_ptr(), fp)
+    if shadow {
+        shadow::run(cx, f.code.as_ptr(), fp)
+    } else {
+        dispatch::run(cx, f.code.as_ptr(), fp)
+    }
 }

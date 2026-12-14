@@ -2,6 +2,8 @@
 
 #[path = "run/owned.rs"]
 mod owned;
+#[path = "run/shadow.rs"]
+mod shadow;
 
 use cyallo_air::{MemoryLoader, Options, Program, analyze, load_with_core};
 use cyallo_bytecode::encode::Arg;

@@ -573,6 +573,13 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
                 set(cx, fp, i, value);
             }
         }
+        // Only the shadow interpreter reads these ([`crate::shadow`]).
+        Op::ShadowBorrow
+        | Op::ShadowBorrowN
+        | Op::ShadowMove
+        | Op::ShadowMoveReg
+        | Op::ShadowDead
+        | Op::ShadowDeadReg => {}
         Op::Trap => trap!(match TrapCode::from_value(operand!(0) as u32) {
             Some(TrapCode::NoReturn) => Trap::NoReturn,
             _ => Trap::Unreachable,
