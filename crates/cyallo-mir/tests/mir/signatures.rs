@@ -418,3 +418,37 @@ fn an_associated_type_that_is_known_keeps_its_lifetimes() {
         "{ITEMS}fn f['a, I: It[Item = &'a i64]](x: I::Item) -> &'a i64 {{ x }}"
     ));
 }
+
+#[test]
+fn a_body_knows_nothing_of_what_a_type_parameter_borrows() {
+    const OUTLIVES: &str = "would have to outlive every lifetime: a `fn` or `proc` value here may \
+                            borrow nothing";
+    // B4.3: a closure handed out would carry what `T` borrows with it.
+    rejects(
+        "proc hide[T](x: T) -> proc() { proc [x] || { let y = x; } }",
+        &[&format!("`proc [x] || {{ let y = x; }}`: `T` {OUTLIVES}")],
+    );
+    // B4.10: nor of an associated type, through a local either.
+    let item = "const It = trait { const Item: type; };\n";
+    rejects(
+        &format!("{item}fn f[I: It](x: I::Item) -> proc() {{ let y = x; proc [y] || {{ y; }} }}"),
+        &[&format!(
+            "`proc [y] || {{ y; }}`: an associated type {OUTLIVES}"
+        )],
+    );
+    // A trait object's bound asks the same of the value it erases.
+    rejects(
+        "const Tr = trait { fn get(&self) -> i64; };\n\
+         fn f['a, T: Tr](x: T, w: &'a i64) { let d: &dyn Tr + 'a = &x; }",
+        &["`&x`: lifetime may not live long enough: `T` must outlive `'a`"],
+    );
+    // Q33.4: `T: Owned` borrows nothing.
+    accepts(
+        "use core::marker::Owned;\n\
+         proc hide[T: Owned](x: T) -> proc() { proc [x] || { let y = x; } }",
+    );
+    // What only moves a `T` about, or reaches it through a reference that
+    // implies `T: 'a`, asks nothing of it.
+    accepts("fn keep['a, T](x: &'a T) -> &'a T { let y = x; y }");
+    accepts("fn pass[T](x: T) -> T { let y = x; let z = (y, 1); z.0 }");
+}

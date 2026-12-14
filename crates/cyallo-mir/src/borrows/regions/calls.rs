@@ -194,7 +194,7 @@ impl Builder<'_, '_, '_> {
                         .filter(|(key, _)| matches!(key, Key::Projection(_)))
                         .flat_map(|(_, rty)| rty.vars()),
                 );
-                self.g.equate_all(&deferred, &env);
+                self.g.may_hold(&deferred, &env);
                 // B0: every fact the callee knows is proven here, its
                 // `impl`'s header's among them (B4.6).
                 let fill = |k: Option<crate::borrows::rty::Key>| {
@@ -361,7 +361,7 @@ impl Builder<'_, '_, '_> {
         for arg in args {
             for v in arg.vars() {
                 for &d in &dest_vars {
-                    self.g.outlives(v, d);
+                    self.g.may_flow(v, d);
                 }
             }
         }
@@ -377,7 +377,7 @@ impl Builder<'_, '_, '_> {
             let targets = inner.vars();
             for (j, other) in args.iter().enumerate() {
                 if i != j {
-                    self.g.equate_all(&other.vars(), &targets);
+                    self.g.may_hold(&targets, &other.vars());
                 }
             }
         }

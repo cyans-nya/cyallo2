@@ -349,9 +349,10 @@ impl<'a> Layouts<'a> {
             TyKind::ConstParam { def, index } => cx.param(g, Key::ConstParam(*def, *index)),
             TyKind::SelfTy(_) => cx.param(g, Key::SelfTy),
             TyKind::Projection { .. } => cx.param(g, Key::Projection(ty)),
+            // One no `impl` named resolves is as opaque as a projection.
             TyKind::Deferred(..) => match self.types.table.written_projections.get(&ty) {
                 Some(&to) => self.build(g, to, cx, binder),
-                None => cx.unknown(g),
+                None => cx.param(g, Key::Projection(ty)),
             },
             // Outside a reference, a trait object's bound is elided as a
             // routine value's capture bound is (Q45.5).
@@ -674,7 +675,10 @@ impl<'a> Layouts<'a> {
                 inner,
                 ..
             } => {
-                out.extend(inner.outliving_vars().into_iter().map(|v| (v, *r)));
+                // An associated type that isn't normalized implies
+                // nothing: facts implied through projections are unsound.
+                let held = inner.outliving_vars().into_iter();
+                out.extend(held.filter(|&v| !g.is_associated(v)).map(|v| (v, *r)));
                 self.implied_at(g, inner, out, depth);
             }
             RTy::Ref { inner, .. } => self.implied_at(g, inner, out, depth),

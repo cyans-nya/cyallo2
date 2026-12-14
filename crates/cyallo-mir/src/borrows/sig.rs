@@ -150,7 +150,7 @@ impl Cx for SigCx {
             return rty;
         }
         match self.mode {
-            Mode::Body => RTy::None,
+            Mode::Body => RTy::Opaque(g.param_region(key)),
             Mode::Call => RTy::Hole(Some(key)),
             Mode::Value => RTy::Opaque(*self.keyed.entry(key).or_insert_with(|| g.fresh())),
         }

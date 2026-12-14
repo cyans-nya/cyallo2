@@ -175,6 +175,8 @@ The implied facts are:
 - `T: Owned` holds `T: 'a` for every `'a`, since it holds no references (Q33.4);
 - a generic `T` with no `Owned` bound has only the facts above.
 
+In a body, `T` therefore borrows something of its own that nothing else is known to outlive, and so do `Self` and every associated type the body can't see into. A value of such a type can't go where only its own lifetimes may, such as a closure that borrows nothing, or a `dyn Trait + 'a` without `T: 'a`.
+
 An associated type that isn't normalized, such as `T::Item`, implies nothing. Rust's bugs [#100051](https://github.com/rust-lang/rust/issues/100051) and [#84591](https://github.com/rust-lang/rust/issues/84591) came from facts implied through projections and `impl` headers.
 
 **B4.4. Calls.** A call gives each of the callee's universal lifetimes a fresh region variable. Then:
@@ -239,6 +241,7 @@ A trait member's signature is generic over its trait's parameters. A call gives 
 
 - A type the `impl` or a bound gives (`It[Item = &'a i64]`) is laid out as that type, with its lifetimes.
 - One the body can't see into holds no region it can name, as a type parameter does, so `fn keep[I: It](x: I::Item) -> I::Item { x }` is accepted.
+  *Not built:* a call doesn't apply a bound's `Item = &'a i64` to a member's result, so a result used as that type is rejected, as holding what the arguments hold.
 - At a call, the same base and name in the arguments and the result are the same type. What it holds may also be anything the other arguments and lifetimes of the call hold, since it comes from the `impl` for its base, which isn't followed.
 
 **B4.7. Variance.** Computed from structure, as Rust computes it ([dev guide: variance](https://rustc-dev-guide.rust-lang.org/variance.html)), for each parameter of a type-building `fn`:

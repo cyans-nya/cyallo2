@@ -4,11 +4,12 @@
 use std::collections::{HashMap, VecDeque};
 
 use cyallo_air::program::Program;
-use cyallo_lexer::Span;
+use cyallo_hir::hir::{GenericParam, GenericParamKind, ItemKind, ParamKind};
+use cyallo_lexer::{Span, Symbol};
 
 use super::closures::{Need, Slot};
 use super::regions::Regions;
-use super::rty::{Universal, Var};
+use super::rty::{Key, Universal, Var};
 use crate::error::{MirError, RegionName};
 use crate::mir::Body;
 
@@ -29,7 +30,11 @@ pub(super) fn known_facts(universals: &[(Var, Universal)], facts: &[(Var, Var)])
         known[i][i] = true;
         match kind {
             Universal::Owned => known[i].iter_mut().for_each(|k| *k = true),
-            Universal::Named(_) | Universal::Elided(_) | Universal::Captures(_) => {
+            Universal::Named(_)
+            | Universal::Elided(_)
+            | Universal::Captures(_)
+            | Universal::Param(_)
+            | Universal::Associated => {
                 if let Some(b) = body {
                     known[i][b] = true;
                 }
@@ -178,6 +183,40 @@ impl Universals<'_> {
     }
 }
 
+/// How a message names what the type `key` borrows.
+fn param_name(program: &Program, key: Key) -> RegionName {
+    let (def, index, constant) = match key {
+        Key::Param(def, index) => (def, index, false),
+        Key::ConstParam(def, index) => (def, index, true),
+        Key::SelfTy => return RegionName::SelfType,
+        Key::Projection(_) => unreachable!("associated types share `Universal::Associated`"),
+    };
+    let hir = &program.file(def.file).hir;
+    let name = match hir.item(def.item).kind {
+        ItemKind::Routine(r) if constant => {
+            match hir.list(r.params).get(index as usize).map(|p| p.kind) {
+                Some(ParamKind::Const { name, .. }) => Some(name.name),
+                _ => None,
+            }
+        }
+        ItemKind::Routine(r) => generic_name(hir.list(r.generics), index),
+        ItemKind::Impl { generics, .. } => generic_name(hir.list(generics), index),
+        _ => None,
+    };
+    let Some(name) = name else {
+        unreachable!("a parameter's key names a parameter of its routine or `impl`");
+    };
+    RegionName::Param(program.name(name))
+}
+
+/// The name of the `index`-th generic parameter in `generics`.
+fn generic_name(generics: &[GenericParam], index: u32) -> Option<Symbol> {
+    match generics.get(index as usize)?.kind {
+        GenericParamKind::Type { name, .. } => Some(name.name),
+        GenericParamKind::Lifetime { .. } => None,
+    }
+}
+
 /// How a message names a universal region.
 pub(super) fn region_name(program: &Program, kind: Universal) -> RegionName {
     match kind {
@@ -187,5 +226,7 @@ pub(super) fn region_name(program: &Program, kind: Universal) -> RegionName {
         Universal::Owned => RegionName::Owned,
         Universal::Captures(sym) => RegionName::Captured(program.name(sym)),
         Universal::Placeholder => RegionName::Bound,
+        Universal::Param(key) => param_name(program, key),
+        Universal::Associated => RegionName::Associated,
     }
 }

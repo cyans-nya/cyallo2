@@ -385,8 +385,8 @@ impl Cx for LocalCx<'_> {
         }
     }
 
-    fn param(&mut self, _: &mut Graph, _: Key) -> RTy {
-        RTy::None
+    fn param(&mut self, g: &mut Graph, key: Key) -> RTy {
+        RTy::Opaque(g.param_region(key))
     }
 
     fn unknown(&mut self, g: &mut Graph) -> RTy {
@@ -409,8 +409,8 @@ impl Cx for CaptureCx {
         g.universal(Universal::Captures(self.name))
     }
 
-    fn param(&mut self, _: &mut Graph, _: Key) -> RTy {
-        RTy::None
+    fn param(&mut self, g: &mut Graph, key: Key) -> RTy {
+        RTy::Opaque(g.param_region(key))
     }
 
     fn unknown(&mut self, g: &mut Graph) -> RTy {
@@ -492,6 +492,7 @@ impl Builder<'_, '_, '_> {
                         self.names = inst.names;
                         self.bounds =
                             sig::body_bounds(&mut self.layouts, &mut self.g, def, &mut self.names);
+                        self.owned_bounds();
                         if let Some(Some(member)) = sig::trait_member(&self.layouts, def) {
                             self.impl_member(member, &inst.params, &inst.ret);
                             // B4.6: a `Drop` impl's header must follow from
@@ -549,6 +550,7 @@ impl Builder<'_, '_, '_> {
                     }
                     self.bounds =
                         sig::body_bounds(&mut self.layouts, &mut self.g, routine, &mut self.names);
+                    self.owned_bounds();
                 }
                 // `_1` is the closure; its captures get regions as they
                 // are reached (`project`). Its result is an ordinary
@@ -583,6 +585,16 @@ impl Builder<'_, '_, '_> {
     fn impl_member(&mut self, member: cyallo_air::DefId, params: &[RTy], ret: &RTy) {
         let facts = sig::trait_facts(&mut self.layouts, &mut self.g, member, params, ret);
         self.known.extend(facts);
+    }
+
+    /// Q33.4: `T: Owned` holds `T: 'a` for every `'a`.
+    fn owned_bounds(&mut self) {
+        for bound in &self.bounds {
+            if self.facts.is_owned_marker(bound.trait_def) {
+                let region = self.g.param_region(bound.key);
+                self.known.push((region, self.layouts.owned));
+            }
+        }
     }
 
     fn local_layout(&mut self, ty: TyId) -> RTy {

@@ -15,6 +15,9 @@ use cyallo_hir::hir::{ItemKind, PointerKind, RoutineKind};
 
 use crate::ty::Types;
 
+/// The `#[lang]` name of the marker for values that hold no references.
+const OWNED: &str = "Owned";
+
 /// The `#[lang]` name of the destructor trait.
 const DROP: &str = "Drop";
 
@@ -26,12 +29,17 @@ pub struct Destructors {
     impls: HashSet<DefId>,
     /// True if one is for no named type, so it may be for any.
     open: bool,
+    /// The `Owned` marker: a type bounded by it holds no references.
+    owned_marker: Option<DefId>,
 }
 
 impl Destructors {
     /// Finds every `impl Drop for ..` in `program`.
     pub fn find(program: &Program, analysis: AnalysisRef<'_>) -> Self {
-        let mut found = Self::default();
+        let mut found = Self {
+            owned_marker: analysis.lang.decls.get(OWNED).copied(),
+            ..Self::default()
+        };
         let Some(&drop) = analysis.lang.decls.get(DROP) else {
             return found;
         };
@@ -91,6 +99,11 @@ impl<'a> TypeFacts<'a> {
             destructors,
             destructor: HashMap::new(),
         }
+    }
+
+    /// True if the trait `def` is the `Owned` marker.
+    pub(super) fn is_owned_marker(&self, def: DefId) -> bool {
+        self.destructors.owned_marker == Some(def)
     }
 
     /// True if `def` is an `impl Drop for ..` item.

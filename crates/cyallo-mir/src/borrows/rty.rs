@@ -323,6 +323,12 @@ pub(super) enum Universal {
     Owned,
     /// What a closure captured under one name, inside its body (B4.8).
     Captures(Symbol),
+    /// What a type parameter or `Self` borrows, in a body, which can't see
+    /// into it. It has only the facts the signature gives it (B4.3).
+    Param(Key),
+    /// What the associated types a body can't see into borrow. No fact is
+    /// ever known of one, so they share a region.
+    Associated,
     /// A bound lifetime of a routine type, while two are related.
     Placeholder,
 }
@@ -336,6 +342,10 @@ pub(super) struct Graph {
     /// `span`, if any.
     pub edges: Vec<(Var, Var, Option<Span>)>,
     pub universals: Vec<(Var, Universal)>,
+    /// The region of each type the body can't see into.
+    params: HashMap<Key, Var>,
+    /// The region of every associated type the body can't see into.
+    associated: Option<Var>,
     /// The span of the code whose constraints are being added.
     pub span: Option<Span>,
     elided: u32,
@@ -358,6 +368,64 @@ impl Graph {
         let var = self.fresh();
         self.universals.push((var, kind));
         var
+    }
+
+    /// The universal region of the type `key`, which the body can't see
+    /// into, the same wherever the body names it.
+    pub fn param_region(&mut self, key: Key) -> Var {
+        let found = match key {
+            Key::Projection(_) => self.associated,
+            _ => self.params.get(&key).copied(),
+        };
+        if let Some(var) = found {
+            return var;
+        }
+        if let Key::Projection(_) = key {
+            let var = self.universal(Universal::Associated);
+            self.associated = Some(var);
+            var
+        } else {
+            let var = self.universal(Universal::Param(key));
+            self.params.insert(key, var);
+            var
+        }
+    }
+
+    /// True if `var` is the associated types' region.
+    pub fn is_associated(&self, var: Var) -> bool {
+        self.associated == Some(var)
+    }
+
+    /// True if `var` is what a type the body can't see into borrows.
+    fn is_opaque_type(&self, var: Var) -> bool {
+        self.associated == Some(var) || self.params.values().any(|&v| v == var)
+    }
+
+    /// Each of `held` may hold what any of `of` does, where the code that
+    /// fills it isn't followed. What a type the body can't see into holds
+    /// is fixed by the type, which checking has matched, so nothing is
+    /// asked of its region; it flows into the others one way.
+    pub fn may_hold(&mut self, held: &[Var], of: &[Var]) {
+        for &a in held {
+            if self.is_opaque_type(a) {
+                continue;
+            }
+            for &b in of {
+                self.outlives(b, a);
+                if !self.is_opaque_type(b) {
+                    self.outlives(a, b);
+                }
+            }
+        }
+    }
+
+    /// Asks `from` to outlive `to`, as a value that may move from one into
+    /// the other does, unless `to` is a type's own region (see
+    /// [`Self::may_hold`]).
+    pub fn may_flow(&mut self, from: Var, to: Var) {
+        if !self.is_opaque_type(to) {
+            self.outlives(from, to);
+        }
     }
 
     /// `sup` outlives `sub`.
@@ -535,7 +603,9 @@ impl Graph {
 /// Gives each opaque variable in `rty` a fresh one.
 fn rename_opaque(rty: &mut RTy, g: &mut Graph) {
     match rty {
-        RTy::Opaque(v) => *v = g.fresh(),
+        // A type's own region is the same in every copy of it.
+        RTy::Opaque(v) if !g.is_opaque_type(*v) => *v = g.fresh(),
+        RTy::Opaque(_) => {}
         RTy::Ref { inner, .. } => rename_opaque(inner, g),
         RTy::Node { parts, .. } => parts.iter_mut().for_each(|(_, p)| rename_opaque(p, g)),
         RTy::Routine(r) => {

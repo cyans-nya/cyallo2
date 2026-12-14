@@ -92,6 +92,12 @@ pub enum RegionName {
     Captured(String),
     /// A lifetime a routine type leaves bound (B4.5).
     Bound,
+    /// What a type parameter borrows, by its name.
+    Param(String),
+    /// What `Self` borrows.
+    SelfType,
+    /// What an associated type the body can't see into borrows.
+    Associated,
 }
 
 impl fmt::Display for RegionName {
@@ -103,6 +109,9 @@ impl fmt::Display for RegionName {
             Self::Owned => write!(f, "every lifetime"),
             Self::Captured(name) => write!(f, "the captured `{name}`"),
             Self::Bound => write!(f, "a lifetime the routine type leaves free"),
+            Self::Param(name) => write!(f, "`{name}`"),
+            Self::SelfType => write!(f, "`Self`"),
+            Self::Associated => write!(f, "an associated type"),
         }
     }
 }
