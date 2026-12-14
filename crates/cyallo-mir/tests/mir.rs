@@ -366,7 +366,8 @@ fn a_match_must_cover_every_value() {
              fn nested(o: Option(Option(bool))) -> i32 {
                  match o { Some(Some(true)) => 0, None => 1 }
              }
-             fn guarded(o: Option(i32)) -> i32 { match o { Some(n) if n > 0 => n, None => 0 } }"
+             fn guarded(o: Option(i32)) -> i32 { match o { Some(n) if n > 0 => n, None => 0 } }
+             fn wide(x: u128) -> i32 { match x { 0..=170141183460469231731687303715884105727 => 1 } }"
         ),
         [
             "`o`: this `match` doesn't cover pattern `None`",
@@ -375,6 +376,7 @@ fn a_match_must_cover_every_value() {
             "`p`: this `match` doesn't cover pattern `(false, false)`",
             "`o`: this `match` doesn't cover patterns `Some(Some(false))` and `Some(None)`",
             "`o`: this `match` doesn't cover pattern `Some(_)`",
+            "`x`: this `match` doesn't cover pattern `_`",
         ]
     );
 }

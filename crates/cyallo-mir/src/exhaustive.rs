@@ -168,13 +168,15 @@ impl<'a> Checker<'a> {
                 let items = self.cx.hir.list(items);
                 let tys = match self.cx.types.kind(ty) {
                     TyKind::Tuple(tys) => tys.clone(),
-                    _ => return Pat::Wild,
+                    // The type checker reports a pattern that doesn't fit;
+                    // one it couldn't tell must not count as matching.
+                    _ => return Pat::Ctor(Ctor::Opaque, Vec::new()),
                 };
                 Pat::Ctor(Ctor::Single, self.positional(items, &tys))
             }
             PatKind::TupleStruct { path, elems } => {
                 let Some(index) = self.variant(pat, path, ty) else {
-                    return Pat::Wild;
+                    return Pat::Ctor(Ctor::Opaque, Vec::new());
                 };
                 let elems = self.cx.hir.list(elems);
                 let payload = self.cx.types.payload(ty, index);
@@ -240,7 +242,7 @@ impl<'a> Checker<'a> {
 
     fn record(&self, fields: &[cyallo_hir::hir::FieldPat], ty: TyId) -> Pat {
         let Some(declared) = self.cx.types.fields(ty) else {
-            return Pat::Wild;
+            return Pat::Ctor(Ctor::Opaque, Vec::new());
         };
         let subs = declared
             .iter()
@@ -355,6 +357,10 @@ impl<'a> Checker<'a> {
             TyKind::Prim(Prim::Bool) => Universe::Bool,
             TyKind::Prim(Prim::Char) => Universe::Ranges(vec![(0, 0xD7FF), (0xE000, 0x10_FFFF)]),
             TyKind::Tuple(_) => Universe::Single,
+            // Ranges are counted in `i128`, which holds only half of
+            // `u128`. Asking for a `_` arm can only reject a match, such
+            // as `0..`, never pass one that misses a value.
+            TyKind::Prim(Prim::U128) => Universe::Infinite,
             _ => match self.int_range(ty) {
                 Some(range) => Universe::Ranges(vec![range]),
                 None => Universe::Infinite,
