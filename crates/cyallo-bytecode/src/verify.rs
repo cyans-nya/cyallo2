@@ -9,7 +9,7 @@ use std::fmt;
 
 use crate::decode::{DecodeError, Insn, instructions};
 use crate::module::{Function, Module, SLOT_BYTES, Trace, TrapCode};
-use crate::op::{Op, OperandKind};
+use crate::op::{BorrowMode, Op, OperandKind};
 
 /// A problem the verifier found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,6 +61,9 @@ pub enum VerifyErrorKind {
     /// A stack map tracing a slot beyond the frame, or a call's map that
     /// isn't after a call, in order.
     StackMap,
+    /// A shadow instruction naming a mode that doesn't exist, or registers
+    /// beyond the frame.
+    Shadow,
 }
 
 impl fmt::Display for VerifyError {
@@ -91,6 +94,9 @@ impl fmt::Display for VerifyError {
             VerifyErrorKind::Data => f.write_str("an `addr.data` beyond the module's data"),
             VerifyErrorKind::StackMap => {
                 f.write_str("a stack map tracing a slot beyond the frame, or not after a call")
+            }
+            VerifyErrorKind::Shadow => {
+                f.write_str("a shadow instruction with a bad mode, size or registers")
             }
         }
     }
@@ -205,6 +211,23 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                     .any(|(slot, &kind)| kind == OperandKind::Imm && insn.operand(slot) < 0);
                 if negative {
                     return Err(fail(insn.offset, VerifyErrorKind::Negative));
+                }
+            }
+            Op::ShadowBorrow | Op::ShadowBorrowN => {
+                let slots = insn.op.operands().len();
+                let bad_mode = BorrowMode::from_value(insn.operand(slots - 1)).is_none();
+                // The size, or the stride, can't be negative.
+                if bad_mode || insn.operand(slots - 2) < 0 {
+                    return Err(fail(insn.offset, VerifyErrorKind::Shadow));
+                }
+            }
+            Op::ShadowMove | Op::ShadowDead if insn.operand(2) < 0 => {
+                return Err(fail(insn.offset, VerifyErrorKind::Shadow));
+            }
+            Op::ShadowMoveReg | Op::ShadowDeadReg => {
+                let end = insn.operand(0) + insn.operand(1);
+                if insn.operand(1) < 0 || end > i64::from(function.registers) {
+                    return Err(fail(insn.offset, VerifyErrorKind::Shadow));
                 }
             }
             Op::BrCase => {

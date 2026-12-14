@@ -337,6 +337,47 @@ opcodes! { $
     BrCallRt = "br.call.rt" (Runtime);
     /// Stops with what the operand says went wrong.
     Trap = "trap" (Trap);
+
+    /// Shadow mode only, a no-op to the plain interpreter: register `ptr`
+    /// now holds a new reference to the `size` bytes it points to, in the
+    /// [`BorrowMode`] given. Its tag derives from the one `ptr` held.
+    ShadowBorrow = "shadow.borrow" (Reg, Imm, Imm);
+    /// As `shadow.borrow`, for a slice: `len` is a register, the items are
+    /// `stride` bytes each.
+    ShadowBorrowN = "shadow.borrow.n" (Reg, Reg, Imm, Imm);
+    /// The `size` bytes at `ptr + offset` were moved out of.
+    ShadowMove = "shadow.move" (Reg, Imm, Imm);
+    /// The `count` registers from `first` were moved out of.
+    ShadowMoveReg = "shadow.move.reg" (Reg, Imm);
+    /// The storage of the `size` bytes at `ptr + offset` ended.
+    ShadowDead = "shadow.dead" (Reg, Imm, Imm);
+    /// The storage of the `count` registers from `first` ended.
+    ShadowDeadReg = "shadow.dead.reg" (Reg, Imm);
+}
+
+/// How a `shadow.borrow` borrows. The immediate operand says which.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BorrowMode {
+    /// `&`.
+    Shared,
+    /// `&mut`.
+    Mutable,
+    /// A two-phase `&mut`: shared until its first write (B2.6).
+    TwoPhase,
+}
+
+impl BorrowMode {
+    /// The operand that says it.
+    pub fn value(self) -> i64 {
+        self as i64
+    }
+
+    /// The mode an operand says, if it says one.
+    pub fn from_value(value: i64) -> Option<Self> {
+        [Self::Shared, Self::Mutable, Self::TwoPhase]
+            .into_iter()
+            .find(|mode| mode.value() == value)
+    }
 }
 
 /// The byte before an instruction whose operands are 16 bits each.

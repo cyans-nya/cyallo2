@@ -471,7 +471,7 @@ impl<'a> BodyLowerer<'_, 'a> {
     /// `&place`: its address. Whatever has its address taken lives in
     /// memory.
     /// A slice's reference also takes its length.
-    pub(super) fn address(&mut self, dest: &Regs, place: &Place) -> Result<(), Unlowered> {
+    pub(super) fn address(&mut self, dest: &Regs, place: &Place) -> Result<At, Unlowered> {
         let at = self.place(place)?;
         let Loc::Mem { ptr, offset } = at.loc else {
             return Err(Unlowered::Place);
@@ -485,7 +485,7 @@ impl<'a> BodyLowerer<'_, 'a> {
             let array = self.types.array(&at.ty).map_err(Unlowered::Type)?;
             self.asm.load(dest.first + 1, array.len);
         }
-        Ok(())
+        Ok(at)
     }
 
     /// Copies a value of type `ty` that lives in memory, from `src` to

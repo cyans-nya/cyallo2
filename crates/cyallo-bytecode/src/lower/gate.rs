@@ -46,6 +46,18 @@ pub fn gate<'a>(
     mir: &Mir,
 ) -> Result<(), Rejected> {
     let analysis = analysis.into();
+    gate_earlier(program, analysis)?;
+    gate_mir(mir)
+}
+
+/// Fails if any stage before MIR found an error in `program`: what stops
+/// a program even when [`MirChecks::LetThrough`](super::MirChecks) lets
+/// MIR's problems pass.
+pub fn gate_earlier<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+) -> Result<(), Rejected> {
+    let analysis = analysis.into();
     let syntax: usize = program
         .files
         .iter()
@@ -61,6 +73,11 @@ pub fn gate<'a>(
     if errors > 0 {
         return Err(Rejected::Earlier { errors });
     }
+    Ok(())
+}
+
+/// Fails if MIR's checks found a problem.
+fn gate_mir(mir: &Mir) -> Result<(), Rejected> {
     let found: Vec<MirError> = mir
         .errors
         .iter()

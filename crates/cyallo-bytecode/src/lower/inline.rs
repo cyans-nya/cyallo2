@@ -52,7 +52,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         dest: &Place,
     ) -> Result<bool, Unlowered> {
         let types = self.types;
-        if types.checking || self.inline_depth >= MAX_DEPTH {
+        if types.checking || self.driver.shadow || self.inline_depth >= MAX_DEPTH {
             return Ok(false);
         }
         let Some(&index) = self.driver.index.body_of.get(&def) else {

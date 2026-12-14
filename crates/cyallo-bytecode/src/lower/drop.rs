@@ -132,18 +132,19 @@ impl BodyLowerer<'_, '_> {
         Ok(())
     }
 
-    /// Drops the value at `place`, if its type needs it.
-    pub(super) fn drop_place(&mut self, place: &Place) -> Result<(), Unlowered> {
+    /// Drops the value at `place`, if its type needs it; true if it ran
+    /// something.
+    pub(super) fn drop_place(&mut self, place: &Place) -> Result<bool, Unlowered> {
         let types = self.types;
         let ty = place_ty(types, &self.tys, place).0;
         if !needs_drop(types, self.driver.index, &ty) {
-            return Ok(());
+            return Ok(false);
         }
         let at = self.place(place)?;
         // An `Int` in a register needs no glue.
         if let (Loc::Regs(r), true) = (at.loc, types.is_int(&ty)) {
             self.asm.emit(Op::IntRelease, &[Arg::Reg(r)]);
-            return Ok(());
+            return Ok(true);
         }
         let glue = self.driver.helper(Helper::Drop(ty.clone()))?;
         let window = self.region;
@@ -169,7 +170,7 @@ impl BodyLowerer<'_, '_> {
             .emit(Op::BrCall, &[Arg::Func(glue), Arg::Reg(window)]);
         self.mark_call();
         self.scratch = 0;
-        Ok(())
+        Ok(true)
     }
 }
 

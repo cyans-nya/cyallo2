@@ -49,7 +49,11 @@ pub(super) fn lower_instance(
     // them. Both inline the same calls. A promoted local that a virtual
     // reference to it gives up goes back to memory, and the body is
     // lowered again.
-    let candidates = super::vref::promotable(types, body, &tys);
+    let candidates = if driver.shadow {
+        HashSet::new()
+    } else {
+        super::vref::promotable(types, body, &tys)
+    };
     let mut denied: HashSet<usize> = HashSet::new();
     let mut reserve = 0u32;
     let (mut lowerer, mut frame, area_start) = loop {
@@ -149,14 +153,18 @@ pub(super) fn lower_instance(
         .collect();
     let known = !live_in.is_empty() && std::env::var_os("CYALLO_KEEP_LOCALS").is_none();
     let poison = known && std::env::var_os("CYALLO_POISON_LOCALS").is_some();
-    lowerer.asm.optimize(crate::peephole::Limits {
-        registers: lowerer.region + lowerer.region_size,
-        returns: frame.returns,
-        temps_from: frame.registers,
-        needs: known.then_some(&needs),
-        locals: &all,
-        poison,
-    });
+    // Shadow mode keeps every instruction: the checks follow the values
+    // the peephole would fold away.
+    if !lowerer.driver.shadow {
+        lowerer.asm.optimize(crate::peephole::Limits {
+            registers: lowerer.region + lowerer.region_size,
+            returns: frame.returns,
+            temps_from: frame.registers,
+            needs: known.then_some(&needs),
+            locals: &all,
+            poison,
+        });
+    }
     let code = lowerer
         .asm
         .finish()
@@ -253,13 +261,13 @@ impl<'a> BodyLowerer<'_, 'a> {
     }
 }
 
-/// True if a block's statements emit nothing: storage markers only.
-fn only_markers(block: &cyallo_mir::mir::BlockData) -> bool {
-    block.statements.iter().all(|s| {
-        matches!(
-            s.kind,
-            StatementKind::StorageLive(_) | StatementKind::StorageDead(_)
-        )
+/// True if a block's statements emit nothing: storage markers only. In
+/// shadow mode the end of storage is an instruction.
+fn only_markers(block: &cyallo_mir::mir::BlockData, shadow: bool) -> bool {
+    block.statements.iter().all(|s| match s.kind {
+        StatementKind::StorageLive(_) => true,
+        StatementKind::StorageDead(_) => !shadow,
+        _ => false,
     })
 }
 
@@ -295,9 +303,19 @@ impl BodyLowerer<'_, '_> {
 
     fn statement(&mut self, kind: &StatementKind) -> Result<(), Unlowered> {
         match kind {
-            StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => Ok(()),
+            StatementKind::StorageLive(_) => Ok(()),
+            StatementKind::StorageDead(local) => self.shadow_dead(*local),
             StatementKind::SetProp { .. } => Err(Unlowered::SetProp),
-            StatementKind::Assign(place, rvalue) => self.assign_place(place, rvalue),
+            StatementKind::Assign(place, rvalue) => {
+                self.assign_place(place, rvalue)?;
+                let mut result = Ok(());
+                super::shadow::each_operand(rvalue, &mut |operand| {
+                    if result.is_ok() {
+                        result = self.shadow_moves([operand], Some(place));
+                    }
+                });
+                result
+            }
         }
     }
 
@@ -405,7 +423,14 @@ impl BodyLowerer<'_, '_> {
             } => self.downcast(dest, ty, operand),
             Rvalue::ToDyn { operand, .. } => self.coerce_dyn(dest, ty, operand),
             Rvalue::Aggregate(kind, operands) => self.aggregate(dest, ty, kind, operands),
-            Rvalue::Ref { place, .. } => self.address(dest, place),
+            Rvalue::Ref {
+                place,
+                mutable,
+                two_phase,
+            } => {
+                let at = self.address(dest, place)?;
+                self.shadow_borrow(dest, &at, *mutable, *two_phase)
+            }
             Rvalue::Discriminant(place) => {
                 // The tag is an enum's first register, and first in memory.
                 match self.place(place)?.loc {
@@ -564,7 +589,9 @@ impl BodyLowerer<'_, '_> {
                 Ok(())
             }
             TerminatorKind::Drop { place, target } => {
-                self.drop_place(place)?;
+                if self.drop_place(place)? && self.shadow() {
+                    self.shadow_moved(place)?;
+                }
                 self.goto(block, *target);
                 Ok(())
             }
@@ -624,7 +651,7 @@ impl BodyLowerer<'_, '_> {
             let data = self.body.block(target);
             match data.terminator.kind {
                 TerminatorKind::Goto(next)
-                    if only_markers(data)
+                    if only_markers(data, self.driver.shadow)
                         && next != target
                         && !self.back_edges.contains(&(target.0, next.0)) =>
                 {
@@ -647,7 +674,9 @@ impl BodyLowerer<'_, '_> {
         if !self.back_edges.contains(&(from.0, target.0)) && !matches!(self.homes[0], Home::Area(_))
         {
             let data = self.body.block(target);
-            if only_markers(data) && matches!(data.terminator.kind, TerminatorKind::Return) {
+            if only_markers(data, self.driver.shadow)
+                && matches!(data.terminator.kind, TerminatorKind::Return)
+            {
                 match self.inline_exit {
                     Some(exit) => self.asm.emit(Op::Br, &[Arg::Target(exit)]),
                     None => self.asm.emit(Op::BrRet, &[]),
@@ -680,6 +709,7 @@ impl BodyLowerer<'_, '_> {
         let scalar = value
             .scalar()
             .ok_or(Unlowered::Rvalue(Built::CompoundMatch))?;
+        self.shadow_moves([discr], None)?;
         if scalar == Scalar::Bool {
             // One `br.if`: to where `true` goes, then on to where `false`
             // goes.

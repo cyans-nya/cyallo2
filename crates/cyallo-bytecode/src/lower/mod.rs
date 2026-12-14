@@ -66,6 +66,7 @@ mod layout;
 mod ops;
 mod owned;
 mod place;
+mod shadow;
 mod stub;
 mod trace;
 pub mod type_value;
@@ -86,7 +87,7 @@ use cyallo_mir::Mir;
 use cyallo_mir::mir::BodyOwner;
 
 pub use cty::{CArg, CTy, Subst, Types};
-pub use gate::{Rejected, gate};
+pub use gate::{Rejected, gate, gate_earlier};
 pub use layout::{Layouts, Scalar, Scalars, TAG, Unlaid};
 pub use owned::Owned;
 
@@ -302,6 +303,10 @@ struct Driver<'a> {
     vtables: vtable::Vtables,
     /// The helpers made so far, each with its function's index.
     helpers: HashMap<Helper, u32>,
+    /// True when lowering for shadow mode: bodies carry the `shadow.*`
+    /// instructions, and nothing is done that would hide a value from
+    /// them (inlining, virtual references, the peephole).
+    shadow: bool,
 }
 
 /// Paths of native routines, by the index a stub names them by.
@@ -554,6 +559,17 @@ impl Driver<'_> {
     }
 }
 
+/// What [`lower_shadow`] does with the problems MIR found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirChecks {
+    /// Stops at them, as [`lower`] does.
+    Enforce,
+    /// Lowers the program though MIR's borrow and move checks rejected it,
+    /// so that shadow mode can run what the checker should have stopped.
+    /// Only for testing the checker: the program may be unsound.
+    LetThrough,
+}
+
 /// Lowers the routines written in `files` (all, if `None`), and every
 /// instance they call. `mir` must hold the bodies of every routine called,
 /// `core`'s included.
@@ -565,8 +581,36 @@ pub fn lower<'a>(
     mir: &Mir,
     files: Option<&[FileId]>,
 ) -> Result<Lowered, Rejected> {
-    let analysis = analysis.into();
-    gate(program, analysis, mir)?;
+    lower_with(program, analysis.into(), mir, files, None)
+}
+
+/// As [`lower`], for shadow mode: the code carries the `shadow.*`
+/// instructions the shadow interpreter checks borrows and moves with, and
+/// is lowered without inlining, virtual references or the peephole, which
+/// would hide values from them. `checks` says whether MIR's problems stop
+/// it; errors before MIR always do.
+pub fn lower_shadow<'a>(
+    program: &'a Program,
+    analysis: impl Into<AnalysisRef<'a>>,
+    mir: &Mir,
+    files: Option<&[FileId]>,
+    checks: MirChecks,
+) -> Result<Lowered, Rejected> {
+    lower_with(program, analysis.into(), mir, files, Some(checks))
+}
+
+/// [`lower`], or [`lower_shadow`] where `shadow` is given.
+fn lower_with<'a>(
+    program: &'a Program,
+    analysis: AnalysisRef<'a>,
+    mir: &Mir,
+    files: Option<&[FileId]>,
+    shadow: Option<MirChecks>,
+) -> Result<Lowered, Rejected> {
+    match shadow {
+        Some(MirChecks::LetThrough) => gate_earlier(program, analysis)?,
+        Some(MirChecks::Enforce) | None => gate(program, analysis, mir)?,
+    }
     let layouts = Layouts::default();
     let types = Types {
         program,
@@ -597,7 +641,7 @@ pub fn lower<'a>(
             subst: root_subst(types, &index, def),
         })
         .collect();
-    Ok(lower_from(types, mir, &index, &roots))
+    Ok(lower_from(types, mir, &index, &roots, shadow.is_some()))
 }
 
 /// Lowers `roots`, routines with no generic parameters or `const` items,
@@ -630,12 +674,12 @@ pub fn lower_roots(
             other => other.clone(),
         })
         .collect();
-    lower_from(types, mir, &index, &roots)
+    lower_from(types, mir, &index, &roots, false)
 }
 
 /// Lowers `roots` and every instance they call, dropping what fails until
 /// what is left lowers.
-fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Lowered {
+fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow: bool) -> Lowered {
     let mut bad: HashMap<Key, LowerError> = HashMap::new();
     // Lowering one instance fails if one it calls did; drop what fails
     // until what is left lowers.
@@ -654,6 +698,7 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root]) -> Low
             runtime: Paths::default(),
             vtables: vtable::Vtables::default(),
             helpers: HashMap::new(),
+            shadow,
         };
         // A root that failed before is reported already.
         let root_functions: Vec<Option<u32>> = roots

@@ -27,5 +27,5 @@ pub use module::{
     AREA_ALIGN, Function, LocalArea, LocalRegs, MirLocation, Module, SLOT_BYTES, StackMap,
     StackMaps, SwitchTable, Trace, TrapCode,
 };
-pub use op::Op;
+pub use op::{BorrowMode, Op};
 pub use verify::{VerifyError, verify};

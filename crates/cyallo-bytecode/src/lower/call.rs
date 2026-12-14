@@ -82,11 +82,13 @@ impl BodyLowerer<'_, '_> {
             }
             Target::Builtin(builtin) => {
                 let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
-                self.builtin(builtin, &self_ty, &resolved.ret, args, dest)
+                self.builtin(builtin, &self_ty, &resolved.ret, args, dest)?;
+                self.shadow_moves(args, Some(dest))
             }
             Target::Native(native) => {
                 let self_ty = resolved.self_ty.unwrap_or(CTy::Unknown);
-                self.native(native, &self_ty, args, dest)
+                self.native(native, &self_ty, args, dest)?;
+                self.shadow_moves(args, Some(dest))
             }
         }
     }
@@ -148,6 +150,7 @@ impl BodyLowerer<'_, '_> {
             };
             self.set_address(window, ptr, offset);
         }
+        self.shadow_moves(args, Some(dest))?;
         self.asm.emit(
             Op::BrCallDyn,
             &[
@@ -287,6 +290,7 @@ impl BodyLowerer<'_, '_> {
         dest: &Place,
     ) -> Result<(), Unlowered> {
         let types = self.types;
+        let given = args;
         // A `const` argument made the instance; it isn't passed.
         let consts = const_positions(types, def);
         let args = args
@@ -338,6 +342,8 @@ impl BodyLowerer<'_, '_> {
             };
             self.set_address(window, ptr, offset);
         }
+        // The arguments are the callee's from here.
+        self.shadow_moves(given, Some(dest))?;
         self.asm
             .emit(Op::BrCall, &[Arg::Func(function), Arg::Reg(window)]);
         self.mark_call();
