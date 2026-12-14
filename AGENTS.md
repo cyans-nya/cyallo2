@@ -1,5 +1,19 @@
 Before writing code, read [docs/code_quality_enforcements.md](docs/code_quality_enforcements.md) and follow it. Also read [docs/design_note.md](docs/design_note.md) for the language and its pipeline, and the doc for the area you touch: [syntax](docs/syntax.md) for the parser, [borrow checking](docs/borrow_check.md) for the borrow checker, and [open questions](docs/open_questions.md) before a design decision. [docs/README.md](docs/README.md) lists every doc.
 
+## Allocation: check it before every commit
+
+**Don't allocate on demand.** It is the easiest rule to break unnoticed: `cargo clippy` and the tests pass either way. Read [Allocation and generic outputs](docs/code_quality_enforcements.md#allocation-and-generic-outputs) before writing code, and check your diff against it before committing:
+
+```bash
+git diff -U0 -- 'crates/*/src/*' | rg '^\+.*(Vec::|vec!|HashMap::|HashSet::|collect\b|clone\(|cloned\(|to_vec|to_string|to_owned|format!|Box::new|Arc::from|-> .*Vec<)'
+```
+
+Each hit must be a result that outlives the call, something made once per file or run, a cold path or a test. Anything else is a bug here, even when it is small:
+
+- A list built per node, token, name or call: take `&mut impl Extend<T>`, or return an iterator.
+- `.clone()` or `.collect()` only to get past the borrow checker: copy the shared reference, or borrow the fields separately.
+- A temporary needed again and again: a buffer on its owner, cleared and refilled.
+
 ## Debug output: never stderr or stdout
 
 `cyallo check` and `cyallo run` hold the locks on stdout and stderr for the whole command (`src/main.rs`), while the compiler works on another thread. An `eprintln!`, `println!` or `dbg!` added to a compiler crate for debugging blocks forever: the command hangs with no output. Write debug output to a file instead, and remove it when done:
