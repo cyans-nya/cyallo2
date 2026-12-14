@@ -10,6 +10,8 @@ use cyallo_run::{Limits, Ran, Returned, RunError, run};
 mod overload;
 #[path = "run/projections.rs"]
 mod projections;
+#[path = "run/trait_paths.rs"]
+mod trait_paths;
 
 /// Loads `source` as `main.ya` and runs it within `limits`.
 fn run_with(source: &str, limits: Limits) -> Result<Ran, RunError> {

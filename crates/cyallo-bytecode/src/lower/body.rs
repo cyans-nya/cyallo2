@@ -27,7 +27,9 @@ use crate::op::Op;
 pub(in crate::lower) mod typing;
 
 use typing::{has_unknown, is_comparison};
-pub(super) use typing::{local_types, operand_ty, place_ty, resolve, signature_types};
+pub(super) use typing::{
+    local_types, operand_ty, place_ty, resolve, signature_types, trait_path_member,
+};
 
 /// Why a body doesn't lower, and where.
 pub(super) type Failure = (Span, Unlowered);

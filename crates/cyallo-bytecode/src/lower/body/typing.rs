@@ -1,6 +1,8 @@
 //! The types of a body's locals, operands and places, for an instance,
 //! and the instance a call resolves to.
 
+use cyallo_air::program::FileId;
+use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
 use crate::lower::layout::is_run;
 use cyallo_mir::mir::LocalDecl;
@@ -10,7 +12,8 @@ use super::{
     StatementKind, Subst, TerminatorKind, Types, Unlowered, const_positions, literal, param_ty,
     signature_params,
 };
-use cyallo_hir::hir::LitKind;
+use cyallo_hir::ExprId;
+use cyallo_hir::hir::{ExprKind, LitKind, PathRef, SegmentName};
 use std::sync::Arc;
 
 /// How many times array lengths are worked out again from what is
@@ -446,7 +449,8 @@ pub(in crate::lower) fn resolve(
                 .operator(driver.types, name, method)
                 .ok_or(Unlowered::Callee(CallKind::Initializer))?
         }
-        Callee::Path(..) => return Err(Unlowered::Callee(CallKind::UnresolvedPath)),
+        Callee::Path(file, expr) => trait_path_member(driver.types, (*file, *expr))
+            .ok_or(Unlowered::Callee(CallKind::UnresolvedPath))?,
     };
     let mut consts = vec![None; operands.len()];
     for (arg, _) in const_positions(driver.types, def) {
@@ -464,6 +468,30 @@ pub(in crate::lower) fn resolve(
     driver
         .index
         .resolve(driver.types, def, (args, dest, &given), &consts)
+}
+
+/// The trait's member a path such as `Iterator::next` names, which MIR
+/// leaves as written; the `impl` is chosen per instance.
+pub(in crate::lower) fn trait_path_member(
+    types: Types<'_>,
+    (file, path): (FileId, ExprId),
+) -> Option<DefId> {
+    let hir = &types.program.file(file).hir;
+    let ExprKind::Path(PathRef::Written(written)) = hir.expr(path).kind else {
+        return None;
+    };
+    let SegmentName::Ident(name) = hir.list(written.segments).last()?.name else {
+        return None;
+    };
+    let &Res::Deferred { base: Some(def) } = types.analysis.resolution.exprs.get(&(file, path))?
+    else {
+        return None;
+    };
+    let item = cyallo_air::scope::trait_member(types.program, def, name)?;
+    Some(DefId {
+        file: def.file,
+        item,
+    })
 }
 
 /// The value `operand` gives a `const` parameter: what checking

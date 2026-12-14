@@ -14,7 +14,7 @@ use cyallo_hir::hir::BinaryOp;
 use cyallo_mir::mir::{Callee, Constant, Operand, Place};
 
 use super::Unlowered;
-use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types};
+use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types, trait_path_member};
 use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
 use super::layout::{FAT_REF, Scalar, Scalars, TAG};
@@ -58,13 +58,18 @@ impl BodyLowerer<'_, '_> {
             .collect();
         let dest_ty = place_ty(types, &self.tys, dest).0;
         // A trait's method on a trait object: through its vtable.
-        if let Callee::Routine(def) = callee
-            && self.driver.index.trait_of(*def).is_some()
+        let named = match *callee {
+            Callee::Routine(def) => Some(def),
+            Callee::Path(file, expr) => trait_path_member(types, (file, expr)),
+            _ => None,
+        };
+        if let Some(def) = named
+            && self.driver.index.trait_of(def).is_some()
             && let Some(CTy::Ref { inner, .. }) = arg_tys.first()
             && let CTy::Dyn(traits) = &**inner
         {
             let traits = traits.clone();
-            return self.call_dyn(*def, &traits, args, (&arg_tys, &dest_ty), dest);
+            return self.call_dyn(def, &traits, args, (&arg_tys, &dest_ty), dest);
         }
         let types_of = (&arg_tys[..], &dest_ty, generics);
         let resolved = resolve(self.driver, callee, args, &self.subst, types_of)?;
