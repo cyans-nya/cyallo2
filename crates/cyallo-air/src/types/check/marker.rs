@@ -353,9 +353,12 @@ impl Checker<'_, '_, '_> {
     fn impl_file(&mut self, ty: TyId, trait_def: DefId) -> Option<FileId> {
         let mut found = None;
         self.probe(|c| {
-            found = c
-                .impl_for(ty, trait_def, &super::traits::Inst::default())
-                .map(|(index, _)| c.b.impls.all[index].def.file);
+            found = match c.impl_for(ty, trait_def, &super::traits::Inst::default()) {
+                super::traits::ImplFor::One(index, _) => Some(index),
+                super::traits::ImplFor::Several(indices) => indices.first().copied(),
+                super::traits::ImplFor::None => None,
+            }
+            .map(|index| c.b.impls.all[index].def.file);
             false
         });
         found

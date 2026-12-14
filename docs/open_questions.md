@@ -8,6 +8,7 @@ The options listed are a starting point. Where one is marked *Suggestion*, it is
 
 **Language and front end**
 
+- **Choosing an `impl` by the argument (was Q51).** Where one trait has several `impl`s for a use, as `From(i32)` and `From(u8)`, the arguments that tell them apart are typed first and pick those that take them, then the type expected of the result narrows, and then a number literal is taken as its default type, `i64` or `f64`, if one `impl` takes that. Several left is an error; Rust's rule, except that it is decided at the use, so a later use can't settle it. The receiver of a trait path is chosen the same way: with only `impl Each for i32`, the `1` of `Each::each(1)` is an `i32`. Operators follow it too.
 - **Overlapping `impl`s (was Q53).** Two `impl`s of one trait are rejected if their headers unify, whatever their bounds say, unless a bound is certainly false for the unified type: nothing meets it, and the orphan rule lets no later component add what would. So two blanket `impl`s of one trait are always rejected, as in Rust, while `core`'s `impl[I: Iterator] IntoIterator for I` stands beside its `impl` for `&[]T`. The checker does this (`types/check/traits/coherence.rs`). Not yet checked: the orphan rule, and two inherent members of one name.
 - **Types of MIR temporaries (was Q49).** MIR gives every local a type in the body's own parameters, one that holds a reference MIR takes itself saying so, and lowering only substitutes. The one exception left is an array length a value argument gives (Q57).
 - **Generic arguments of a call (was Q56).** The checker records what it takes each generic parameter of a call to be, and lowering substitutes it, so a parameter no operand says, as an unused literal's, is still filled.
@@ -569,14 +570,6 @@ The result's type already names every region it can hold, and the closure was pr
 ### Q57. Value arguments in a call's result type
 
 A call's value arguments aren't put into its result type: `make(K)`, for `fn make(const N: usize) -> [N]u8`, has the type `[N]u8` in the caller, so lowering takes the length from what is assigned (`typing::local_types`, up to `LENGTH_PASSES` times). The fix is for the checker to substitute them, as it does for a type-building `fn`, which needs their values while checking the body that calls.
-
-### Q51. Choosing an `impl` by the argument's type
-
-With one generic trait implemented twice for a type, as `impl G(bool) for u8` and `impl G(i64) for u8`, or bounded twice, as `T: From(i32) + From(u8)`, a method call takes the first and checks its arguments against that, so `a.take(5i64)` is rejected with "expected `bool`, found `i64`". Rust picks by the argument's type and reports an ambiguity if several fit.
-
-The receiver is chosen the same way: with only `impl Each for i32`, Rust takes the `1` of `Each::each(1)` for an `i32`, where here the literal stays `i64` and the call is rejected.
-
-*Suggestion, not decided:* keep the candidates until the call's arguments are typed, then take the one they fit. It changes when a method is selected, which also decides what type the arguments are checked against (a literal gets its type from the parameter), so it needs a rule for a literal that fits several.
 
 ### Q54. An associated type of a type that isn't a parameter
 

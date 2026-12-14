@@ -629,7 +629,29 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         left: TyId,
         right: TyId,
     ) -> TyId {
-        match self.operator_output(trait_name, left, Some(right)) {
+        let output = match self.operator_output(trait_name, left, Some(right)) {
+            Ok(output) => output,
+            // What isn't known yet may choose.
+            Err(indices) => match self.known(right) {
+                Known::Unbound(var) => {
+                    return self.wait(
+                        span,
+                        var,
+                        Wait::Operator {
+                            trait_name,
+                            text,
+                            left,
+                            right,
+                        },
+                    );
+                }
+                _ => {
+                    self.report_ambiguous_impls(span, &indices);
+                    return self.reported();
+                }
+            },
+        };
+        match output {
             Some(out) => {
                 self.note_operator(span, text, left);
                 out
@@ -679,14 +701,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         ty: TyId,
     ) -> TyId {
         match self.operator_output(trait_name, ty, None) {
-            Some(out) => {
+            Ok(Some(out)) => {
                 let span = self.span(expr);
                 self.note_operator(span, op, ty);
                 out
             }
-            None => {
+            Ok(None) => {
                 let resolved = self.resolve(ty);
                 self.bad_operand(expr, op, resolved)
+            }
+            Err(indices) => {
+                let span = self.span(expr);
+                self.report_ambiguous_impls(span, &indices);
+                self.reported()
             }
         }
     }

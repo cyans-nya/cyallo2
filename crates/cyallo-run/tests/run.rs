@@ -6,6 +6,9 @@ use cyallo_eval::analyze;
 use cyallo_interp::Trap;
 use cyallo_run::{Limits, Ran, Returned, RunError, run};
 
+#[path = "run/overload.rs"]
+mod overload;
+
 /// Loads `source` as `main.ya` and runs it within `limits`.
 fn run_with(source: &str, limits: Limits) -> Result<Ran, RunError> {
     let loader = MemoryLoader::new().file("main.ya", source);

@@ -25,6 +25,9 @@ mod coherence;
 mod implements;
 mod instantiate;
 mod members;
+mod overload;
+
+pub(in crate::types::check) use overload::{Candidate, ImplFor, Lookup};
 
 use crate::types::{GenericSig, Region};
 use cyallo_hir::hir::SelfMode;
@@ -531,39 +534,6 @@ pub(super) struct Found {
 }
 
 impl Checker<'_, '_, '_> {
-    /// The `impl` of `trait_def` for `ty`, if one matches, with what its
-    /// generic parameters are; its trait is unified with the one asked for.
-    pub(super) fn impl_for(
-        &mut self,
-        ty: TyId,
-        trait_def: DefId,
-        asked: &Inst,
-    ) -> Option<(usize, Inst)> {
-        if matches!(
-            self.kind(ty),
-            TyKind::Var(_) | TyKind::Unknown | TyKind::Error
-        ) {
-            return None;
-        }
-        let want = self.trait_as_asked(trait_def, asked);
-        for index in self.candidates(ty).iter() {
-            let entry = self.b.impls.all[index].clone();
-            if entry.trait_def != Some(trait_def) {
-                continue;
-            }
-            let mut inst = Inst {
-                impl_index: Some(index),
-                ..Inst::default()
-            };
-            let ok = self.probe(|c| c.match_impl(&entry, ty, want, &mut inst, 0));
-            if ok {
-                inst.self_ty = Some(ty);
-                return Some((index, inst));
-            }
-        }
-        None
-    }
-
     /// The type an associated item path starts with: `Point` in
     /// `Point::new`, `i32` in `i32::MAX`, or `Self`. `expr` is the path,
     /// or a literal of it.
@@ -722,22 +692,26 @@ impl Checker<'_, '_, '_> {
         trait_name: &str,
         left: TyId,
         right: Option<TyId>,
-    ) -> Option<TyId> {
+    ) -> Result<Option<TyId>, Vec<usize>> {
         self.proc_operator = false;
-        let trait_def = self.operator_trait(trait_name)?;
+        let (Some(trait_def), Some(output)) = (
+            self.operator_trait(trait_name),
+            self.intern_symbol("Output"),
+        ) else {
+            return Ok(None);
+        };
         let left = self.shallow(left);
-        let output = self.intern_symbol("Output")?;
         // A generic parameter: through its bounds.
         if let TyKind::Param { def, index } = self.kind(left) {
             if let Some(b) = self.bounds_of(def, index)
                 && self.trait_includes(b, trait_def)
             {
-                return Some(match self.project(left, output, Some(trait_def)) {
+                return Ok(Some(match self.project(left, output, Some(trait_def)) {
                     Some(t) => t,
                     None => self.fresh(VarKind::Any),
-                });
+                }));
             }
-            return None;
+            return Ok(None);
         }
         let mut asked = Inst::default();
         let is_fn_trait = matches!(
@@ -753,14 +727,18 @@ impl Checker<'_, '_, '_> {
             let rhs = right.unwrap_or_else(|| self.fresh(VarKind::Any));
             asked.const_params.insert((trait_def, 0), rhs);
         }
-        let (index, inst) = self.impl_for(left, trait_def, &asked)?;
+        let (index, inst) = match self.impl_for(left, trait_def, &asked) {
+            ImplFor::One(index, inst) => (index, inst),
+            ImplFor::Several(indices) => return Err(indices),
+            ImplFor::None => return Ok(None),
+        };
         // An operator `impl` may be a `proc` (Q35.4); the use reports it
         // in a pure context.
         self.proc_operator = self.impl_has_proc(index);
         match self.impl_const(index, output, &inst) {
-            Some(t) => Some(t),
+            Some(t) => Ok(Some(t)),
             // `PartialEq` and the assignment traits have no `Output`.
-            None => Some(self.unit()),
+            None => Ok(Some(self.unit())),
         }
     }
 
@@ -784,9 +762,11 @@ impl Checker<'_, '_, '_> {
     pub(super) fn operator_is_proc(&mut self, ty: TyId, trait_def: DefId) -> bool {
         let mut found = false;
         self.probe(|c| {
-            found = c
-                .impl_for(ty, trait_def, &Inst::default())
-                .is_some_and(|(index, _)| c.impl_has_proc(index));
+            found = match c.impl_for(ty, trait_def, &Inst::default()) {
+                ImplFor::One(index, _) => c.impl_has_proc(index),
+                ImplFor::Several(indices) => indices.iter().any(|&i| c.impl_has_proc(i)),
+                ImplFor::None => false,
+            };
             false
         });
         found

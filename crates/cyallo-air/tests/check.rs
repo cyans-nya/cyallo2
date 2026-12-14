@@ -10,6 +10,8 @@ mod coherence;
 mod impls;
 #[path = "check/markers.rs"]
 mod markers;
+#[path = "check/overload.rs"]
+mod overload;
 #[path = "check/places.rs"]
 mod places;
 #[path = "check/reports.rs"]

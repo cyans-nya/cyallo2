@@ -346,6 +346,8 @@ struct Checker<'c, 'b, 'a> {
     /// The traits in scope for the method or associated item being looked
     /// up; `None` considers every trait.
     scope: Option<Vec<DefId>>,
+    /// The member a call chose by its arguments, for the path it calls.
+    chosen_member: Option<(ExprId, traits::Found)>,
     /// The traits that gave the last method looked up, when more than one.
     ambiguous: Vec<DefId>,
     /// What the assignments being typed write to, innermost last: a
@@ -569,6 +571,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             projections: buffers.projections,
             view_notes: buffers.view_notes,
             scope: None,
+            chosen_member: None,
             ambiguous: buffers.ambiguous,
             targets: buffers.targets,
             bound_checks: buffers.bound_checks,

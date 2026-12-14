@@ -1,8 +1,8 @@
 //! Finding a trait member for a call, and settling which `impl` answers it.
 
 use super::{
-    Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, ParamSig, Symbol,
-    TraitCall, TyArg, TyId, TyKind, VarKind,
+    Candidate, Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, ParamSig, Symbol,
+    ImplFor, Lookup, TraitCall, TyArg, TyId, TyKind, VarKind,
 };
 use crate::AirError;
 use crate::types::Span;
@@ -12,7 +12,7 @@ impl Checker<'_, '_, '_> {
     /// The method or associated routine `name` for a value of type `ty`:
     /// its own first, then from traits it implements, then from a generic
     /// parameter's bounds.
-    pub(in crate::types::check) fn lookup(&mut self, ty: TyId, name: Symbol) -> Option<Found> {
+    pub(in crate::types::check) fn lookup(&mut self, ty: TyId, name: Symbol) -> Option<Lookup> {
         let ty = self.shallow(ty);
         match self.kind(ty) {
             TyKind::Param { def, index } => {
@@ -38,9 +38,14 @@ impl Checker<'_, '_, '_> {
             self.ambiguous = traits;
         }
         for pass in [true, false] {
+            // Those of one trait that declare the member, or leave it to
+            // the trait's default. Inherent ones are taken one at a time.
+            let mut found: Vec<(usize, DefId)> = Vec::new();
+            let mut of: Option<DefId> = None;
             for index in candidates.iter() {
                 let entry = self.b.impls.all[index].clone();
-                if entry.trait_def.is_none() != pass {
+                if entry.trait_def.is_none() != pass || of.is_some_and(|t| entry.trait_def != Some(t))
+                {
                     continue;
                 }
                 if let (Some(t), Some(scope)) = (entry.trait_def, scope.as_deref())
@@ -48,38 +53,41 @@ impl Checker<'_, '_, '_> {
                 {
                     continue;
                 }
-                let member = self.member_named(&entry, name);
-                // A trait `impl` may leave the method to the trait's default.
-                let default = match (member, entry.trait_def) {
-                    (None, Some(t)) => self.trait_member(t, name),
-                    _ => None,
-                };
-                if member.is_none() && default.is_none() {
-                    continue;
-                }
-                let mut inst = Inst {
-                    impl_index: Some(index),
-                    trait_def: entry.trait_def,
-                    ..Inst::default()
-                };
-                if !self.probe(|c| c.match_impl(&entry, ty, None, &mut inst, 0)) {
-                    continue;
-                }
-                inst.self_ty = Some(ty);
-                if let Some(written) = entry.trait_ty
-                    && let Some(t) = entry.trait_def
-                {
-                    self.bind_trait_args(written, t, &mut inst);
-                }
-                let def = match member {
-                    Some(item) => DefId {
+                let member = match (self.member_named(&entry, name), entry.trait_def) {
+                    (Some(item), _) => DefId {
                         file: entry.def.file,
                         item,
                     },
-                    None => default?,
+                    (None, Some(t)) => match self.trait_member(t, name) {
+                        Some(default) => default,
+                        None => continue,
+                    },
+                    (None, None) => continue,
                 };
-                return Some(Found { def, inst });
+                let mut matched = false;
+                self.probe(|c| {
+                    matched = c.match_impl(&entry, ty, None, &mut Inst::default(), 0);
+                    false
+                });
+                if !matched {
+                    continue;
+                }
+                of = entry.trait_def;
+                found.push((index, member));
+                if pass {
+                    break;
+                }
             }
+            let mut found = found
+                .into_iter()
+                .map(|(index, member)| Candidate::Impl { index, member });
+            let Some(first) = found.next() else { continue };
+            return match found.next() {
+                None => self.found(first, ty).map(Lookup::One),
+                Some(second) => Some(Lookup::Several(
+                    [first, second].into_iter().chain(found).collect(),
+                )),
+            };
         }
         // A primitive's built-in traits give no routines here.
         None
@@ -152,8 +160,10 @@ impl Checker<'_, '_, '_> {
         bounds: &[TyId],
         ty: TyId,
         name: Symbol,
-    ) -> Option<Found> {
-        let mut found = None;
+    ) -> Option<Lookup> {
+        // Every way the first trait that has the member is named.
+        let mut found: Vec<Candidate> = Vec::new();
+        let mut named: Vec<TyId> = Vec::new();
         for &bound in bounds {
             for &written in self.bound_traits(bound).iter() {
                 let supers = self.b.supertraits(written);
@@ -161,21 +171,19 @@ impl Checker<'_, '_, '_> {
                     let Some(trait_def) = self.trait_def_of(at) else {
                         continue;
                     };
-                    if self.ambiguous.contains(&trait_def) {
-                        continue;
-                    }
-                    let Some(def) = self.trait_member(trait_def, name) else {
+                    let Some(member) = self.trait_member(trait_def, name) else {
                         continue;
                     };
-                    self.ambiguous.push(trait_def);
-                    if found.is_none() {
-                        let mut inst = Inst {
-                            self_ty: Some(ty),
-                            trait_def: Some(trait_def),
-                            ..Inst::default()
-                        };
-                        self.bind_trait_args(at, trait_def, &mut inst);
-                        found = Some(Found { def, inst });
+                    if !self.ambiguous.contains(&trait_def) {
+                        self.ambiguous.push(trait_def);
+                    }
+                    if self.ambiguous.first() == Some(&trait_def) && !named.contains(&at) {
+                        named.push(at);
+                        found.push(Candidate::Bound {
+                            written: at,
+                            trait_def,
+                            member,
+                        });
                     }
                 }
             }
@@ -183,7 +191,11 @@ impl Checker<'_, '_, '_> {
         if self.ambiguous.len() < 2 {
             self.ambiguous.clear();
         }
-        found
+        match found[..] {
+            [] => None,
+            [one] => self.found(one, ty).map(Lookup::One),
+            _ => Some(Lookup::Several(found)),
+        }
     }
 
     /// The routine member `name` of the trait `def`.
@@ -546,7 +558,11 @@ impl Checker<'_, '_, '_> {
             return None;
         };
         let name = r.name.name;
-        let (index, mut inst) = self.impl_for(s, trait_def, asked)?;
+        // Several is reported where the call's `impl` is asked for again,
+        // once inference is over.
+        let ImplFor::One(index, mut inst) = self.impl_for(s, trait_def, asked) else {
+            return None;
+        };
         let entry = self.b.impls.all[index].clone();
         inst.trait_def = Some(trait_def);
         let def = match self.member_named(&entry, name) {

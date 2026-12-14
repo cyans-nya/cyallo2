@@ -36,9 +36,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.exprs.push((callee, unknown));
             return self.trait_member_call(expr, trait_def, member, args, expected);
         }
+        let choosing = self.choose_callee(callee, args, expected);
         let callee_ty = self.expr(callee, expected);
         match self.known(callee_ty) {
-            Known::Is(_) => self.call_with(expr, callee, callee_ty, Args::Written(args), expected),
+            Known::Is(_) => {
+                let args = match &choosing {
+                    Some(typed) => Args::Mixed(typed),
+                    None => Args::Written(args),
+                };
+                self.call_with(expr, callee, callee_ty, args, expected)
+            }
             Known::Unbound(var) => {
                 let typed = self.typed_args(args);
                 let span = self.span(expr);
@@ -64,6 +71,49 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
     }
 
+    /// Chooses among several for a routine named as a value, which only
+    /// the type expected of it can tell apart.
+    fn choose_value(
+        &mut self,
+        expr: ExprId,
+        candidates: &[traits::Candidate],
+        base: TyId,
+        expected: Option<TyId>,
+    ) -> Option<traits::Found> {
+        let (args, ret) = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
+            Some(TyKind::Routine { params, ret, .. }) => (
+                params.iter().map(|&p| (expr, Some(p))).collect(),
+                Some(ret),
+            ),
+            _ => (Vec::new(), None),
+        };
+        self.choose(expr, candidates, base, Args::Mixed(&args), ret)
+            .0
+    }
+
+    /// For a callee such as `W::from` that several `impl`s give, chooses
+    /// by the arguments, for the path to name; gives the arguments as that
+    /// left them.
+    fn choose_callee(
+        &mut self,
+        callee: ExprId,
+        args: &[ExprId],
+        expected: Option<TyId>,
+    ) -> Option<Vec<(ExprId, Option<TyId>)>> {
+        let (base, name) = self.path_base(callee)?;
+        self.scope = self.member_scope(callee);
+        let found = self.lookup(base, name);
+        self.scope = None;
+        // Anything else the path's own checking finds again, and reports.
+        self.ambiguous.clear();
+        let Some(traits::Lookup::Several(candidates)) = found else {
+            return None;
+        };
+        let (found, typed) = self.choose(callee, &candidates, base, Args::Written(args), expected);
+        self.chosen_member = found.map(|found| (callee, found));
+        Some(typed)
+    }
+
     /// Each argument with its type, checked with nothing expected, for a
     /// call that waits for its callee's or receiver's type. Kept with the
     /// waiting question, so allocated only then.
@@ -74,6 +124,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// The argument at `i`, checked against `param` if there is one.
     pub(super) fn arg(&mut self, args: Args<'_>, i: usize, param: Option<TyId>) -> TyId {
         match args {
+            Args::Mixed(typed) => match (typed[i], param) {
+                ((arg, Some(ty)), Some(p)) => {
+                    let span = self.span(arg);
+                    self.coercing = Some(arg);
+                    self.coerce(ty, p, span);
+                    ty
+                }
+                ((_, Some(ty)), None) => ty,
+                ((arg, None), Some(p)) => self.expect(arg, p),
+                ((arg, None), None) => self.expr(arg, None),
+            },
             Args::Written(written) => match param {
                 Some(p) => self.expect(written[i], p),
                 None => self.expr(written[i], None),
@@ -273,6 +334,16 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         self.scope = None;
         self.report_ambiguous(expr, name);
+        let choosing;
+        let (found, args) = match found {
+            None => (None, args),
+            Some(traits::Lookup::One(found)) => (Some(found), args),
+            Some(traits::Lookup::Several(candidates)) => {
+                let (found, typed) = self.choose(expr, &candidates, step, args, expected);
+                choosing = typed;
+                (found, Args::Mixed(&choosing))
+            }
+        };
         let Some(found) = found else {
             return self.not_found(expr, (receiver, recv), step, name, args, expected);
         };
@@ -335,13 +406,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `T` taking `&self` has exactly that receiver type, so it comes before
     /// any `impl` for the reference itself. The same for `&mut T` and `&mut
     /// self`. Gives `T` with the method.
-    fn lookup_through_ref(&mut self, step: TyId, name: Symbol) -> Option<(TyId, traits::Found)> {
+    fn lookup_through_ref(&mut self, step: TyId, name: Symbol) -> Option<(TyId, traits::Lookup)> {
         let TyKind::Ref { mutable, inner, .. } = self.kind(step) else {
             return None;
         };
         let inner = self.shallow(inner);
         if let Some(found) = self.lookup(inner, name)
-            && self.takes_self_by_ref(found.def, mutable)
+            && found
+                .member()
+                .is_some_and(|def| self.takes_self_by_ref(def, mutable))
         {
             return Some((inner, found));
         }
@@ -403,14 +476,22 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     continue;
                 }
                 Wanted::Impl { trait_def, asked } => {
-                    self.record_impl(check.expr, check.of, check.ty, trait_def, &asked);
+                    // An operator: where several fit, checking it said so.
+                    let _ = self.record_impl(check.expr, check.of, check.ty, trait_def, &asked);
                     continue;
                 }
                 Wanted::Called { trait_def, asked } => {
-                    if !self.record_impl(check.expr, check.of, check.ty, trait_def, &asked) {
-                        self.record_bound_call(check.expr, check.ty);
-                        let ty = self.defaulted(check.ty);
-                        self.check_implemented(check.expr, ty, trait_def, &asked, &mut needed);
+                    match self.record_impl(check.expr, check.of, check.ty, trait_def, &asked) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.record_bound_call(check.expr, check.ty);
+                            let ty = self.defaulted(check.ty);
+                            self.check_implemented(check.expr, ty, trait_def, &asked, &mut needed);
+                        }
+                        Err(indices) => {
+                            let span = self.span(check.expr);
+                            self.report_ambiguous_impls(span, &indices);
+                        }
                     }
                     continue;
                 }
@@ -500,15 +581,17 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         ty: TyId,
         trait_def: DefId,
         asked: &traits::Inst,
-    ) -> bool {
+    ) -> Result<bool, Vec<usize>> {
         let ty = self.shallow(ty);
-        let Some((index, inst)) = self.impl_for(ty, trait_def, asked) else {
-            return false;
+        let (index, inst) = match self.impl_for(ty, trait_def, asked) {
+            traits::ImplFor::One(index, inst) => (index, inst),
+            traits::ImplFor::Several(indices) => return Err(indices),
+            traits::ImplFor::None => return Ok(false),
         };
         let def = self.b.impls.all[index].def;
         let nested = self.chosen_for(def, &inst, 0);
         self.record_chosen(at, of, def, nested);
-        true
+        Ok(true)
     }
 
     /// True if `ty`, which bounds are about to be checked on, is known.
@@ -698,6 +781,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let typed = match args {
                     Args::Written(written) => self.typed_args(written),
                     Args::Typed(typed) => typed.into(),
+                    Args::Mixed(typed) => typed
+                        .iter()
+                        .map(|&(a, t)| (a, t.unwrap_or_else(|| self.expr(a, None))))
+                        .collect(),
                 };
                 let span = self.span(expr);
                 return self.wait(
@@ -825,10 +912,23 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             // something that isn't a type is left, which it reported.
             return self.reported();
         };
-        self.scope = self.member_scope(expr);
-        let found = self.lookup(base, name);
-        self.scope = None;
-        self.report_ambiguous(expr, name);
+        let found = match self.chosen_member.take() {
+            // The call of this path chose it by its arguments.
+            Some((at, found)) if at == expr => Some(found),
+            _ => {
+                self.scope = self.member_scope(expr);
+                let found = self.lookup(base, name);
+                self.scope = None;
+                self.report_ambiguous(expr, name);
+                match found {
+                    None => None,
+                    Some(traits::Lookup::One(found)) => Some(found),
+                    Some(traits::Lookup::Several(candidates)) => {
+                        self.choose_value(expr, &candidates, base, expected)
+                    }
+                }
+            }
+        };
         if let Some(found) = found {
             self.record_bound_call(expr, base);
             self.b.table.resolved.insert(
@@ -897,6 +997,9 @@ pub(super) enum Args<'x> {
     Written(&'x [ExprId]),
     /// Checked with nothing expected, each with its type.
     Typed(&'x [(ExprId, TyId)]),
+    /// Those with a type were checked, with nothing expected, to choose
+    /// the callee by.
+    Mixed(&'x [(ExprId, Option<TyId>)]),
 }
 
 impl Args<'_> {
@@ -904,6 +1007,7 @@ impl Args<'_> {
         match self {
             Self::Written(args) => args.len(),
             Self::Typed(args) => args.len(),
+            Self::Mixed(args) => args.len(),
         }
     }
 
@@ -911,6 +1015,7 @@ impl Args<'_> {
         match self {
             Self::Written(args) => args[i],
             Self::Typed(args) => args[i].0,
+            Self::Mixed(args) => args[i].0,
         }
     }
 }

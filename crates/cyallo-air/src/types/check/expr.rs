@@ -418,9 +418,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     // seen as.
                     let slice = self.intern(TyKind::Slice(elem));
                     self.want_operator(expr, "Index", slice, Some(index_ty));
-                    match self.operator_output("Index", slice, Some(index_ty)) {
-                        Some(out) => out,
-                        None => self.bad_operand(expr, "[]", slice),
+                    let output = self.operator_output("Index", slice, Some(index_ty));
+                    match output {
+                        Ok(Some(out)) => out,
+                        Ok(None) => self.bad_operand(expr, "[]", slice),
+                        Err(indices) => self.ambiguous_index(expr, base_ty, index, index_ty, &indices),
                     }
                 } else {
                     let usize = self.prim(Prim::Usize);
@@ -432,18 +434,48 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             _ => {
                 self.want_operator(expr, "Index", t, Some(index_ty));
                 match self.operator_output("Index", t, Some(index_ty)) {
-                    Some(out) => {
+                    Ok(Some(out)) => {
                         let span = self.span(expr);
                         self.note_operator(span, "[]", t);
                         out
                     }
-                    None => {
+                    Ok(None) => {
                         let resolved = self.resolve(t);
                         self.bad_operand(expr, "[]", resolved)
+                    }
+                    Err(indices) => {
+                        self.ambiguous_index(expr, base_ty, index, index_ty, &indices)
                     }
                 }
             }
         }
+    }
+
+    /// Several `Index` `impl`s for an indexing: what isn't known of the
+    /// index yet may choose, and otherwise it is ambiguous.
+    fn ambiguous_index(
+        &mut self,
+        expr: ExprId,
+        base: TyId,
+        index: ExprId,
+        index_ty: TyId,
+        indices: &[usize],
+    ) -> TyId {
+        let span = self.span(expr);
+        if let Known::Unbound(var) = self.known(index_ty) {
+            return self.wait(
+                span,
+                var,
+                Wait::Index {
+                    expr,
+                    index,
+                    base,
+                    index_ty,
+                },
+            );
+        }
+        self.report_ambiguous_impls(span, indices);
+        self.reported()
     }
 
     /// The expressions of `list`, for the program's lifetime, so they can

@@ -83,6 +83,7 @@ impl AirError {
             | Self::MatchNeedsCatchAll { file, span, .. }
             | Self::BoundNotMet { file, span, .. }
             | Self::OverlappingImpls { file, span, .. }
+            | Self::AmbiguousImpl { file, span, .. }
             | Self::NotSized { file, span, .. }
             | Self::NotImplemented { file, span, .. }
             | Self::MissingMember { file, span, .. }
@@ -376,6 +377,15 @@ impl fmt::Display for Shown<'_, AirError> {
             AirError::UnsafeCall { .. } => f.write_str(
                 "this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check"
             ),
+            AirError::AmbiguousImpl { impls, .. } => {
+                f.write_str("several `impl`s fit here: ")?;
+                for (i, &(trait_ty, self_ty)) in impls.iter().enumerate() {
+                    let and = if i == 0 { "" } else { " and " };
+                    let trait_ty = words.ty(trait_ty);
+                    write!(f, "{and}`{trait_ty}` for `{}`", words.ty(self_ty))?;
+                }
+                f.write_str("; write the types, so that one does")
+            }
             AirError::OverlappingImpls { ty, trait_ty, .. } => {
                 let ty = words.ty(*ty);
                 let trait_ty = words.ty(*trait_ty);

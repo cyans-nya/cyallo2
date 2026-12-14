@@ -494,6 +494,15 @@ pub enum AirError {
         /// What it does.
         why: Impurity,
     },
+    /// Several `impl`s of one trait fit a use, and nothing says which.
+    AmbiguousImpl {
+        /// The file.
+        file: FileId,
+        /// The use.
+        span: Span,
+        /// Each one's trait and self type, as written.
+        impls: Box<[(TyId, TyId)]>,
+    },
     /// An `impl` of a trait for a type an earlier `impl` of it may be for.
     OverlappingImpls {
         /// The file of the later one.
