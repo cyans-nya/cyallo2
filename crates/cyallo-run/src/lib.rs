@@ -19,7 +19,9 @@ use std::io;
 
 use cyallo_air::types::TyKind;
 use cyallo_air::{Analysis, ComponentId, Program, Res, ThreadError};
-use cyallo_bytecode::lower::{LowerError, Rejected, Scalar, Unlowered, gate, lower};
+use cyallo_bytecode::lower::{
+    LowerError, MirChecks, Rejected, Scalar, Unlowered, gate, gate_earlier, lower, lower_shadow,
+};
 use cyallo_hir::hir::RoutineKind;
 use cyallo_interp::{
     DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
@@ -37,14 +39,20 @@ pub struct Limits {
     /// How much work a run may do, in bytes of code as the interpreter's
     /// budgets count them ([`Vm::with_work_limit`]).
     pub work: u64,
+    /// True to run in shadow mode: lowered with the instructions that tell
+    /// the interpreter of each borrow, move and end of storage, and run on
+    /// the shadow interpreter, which stops with [`Trap::Unsound`] at what
+    /// no accepted program may do (`docs/shadow_mode.md`). Much slower.
+    pub shadow: bool,
 }
 
 impl Default for Limits {
-    /// The interpreter's stack limit, and no work limit.
+    /// The interpreter's stack limit, no work limit, and no shadow mode.
     fn default() -> Self {
         Self {
             stack_registers: DEFAULT_STACK_REGISTERS,
             work: u64::MAX,
+            shadow: false,
         }
     }
 }
@@ -148,6 +156,15 @@ impl fmt::Display for RunError {
     }
 }
 
+/// How a run is lowered and what stops it before it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    /// Plain bytecode, on the plain interpreter.
+    Plain,
+    /// Shadow mode, with MIR's problems stopping the run or not.
+    Shadow(MirChecks),
+}
+
 /// Runs `main` from `component` of `program` within `limits`. What it
 /// prints through `debug` is written to `debug` as it runs.
 pub fn run(
@@ -157,10 +174,45 @@ pub fn run(
     limits: Limits,
     debug: &mut dyn io::Write,
 ) -> Result<Ran, RunError> {
+    let mode = if limits.shadow {
+        Mode::Shadow(MirChecks::Enforce)
+    } else {
+        Mode::Plain
+    };
+    run_in(program, analysis, component, limits, debug, mode)
+}
+
+/// As [`run`] in shadow mode, but a program MIR's borrow and move checks
+/// reject is run all the same, to see what it does: this is how the
+/// checker is tested, by the programs it should have stopped. An error
+/// before MIR still stops it. Not for running a program: what MIR rejected
+/// may be unsound, and the shadow interpreter is what says so.
+pub fn run_rejected(
+    program: &Program,
+    analysis: &Analysis,
+    component: ComponentId,
+    limits: Limits,
+    debug: &mut dyn io::Write,
+) -> Result<Ran, RunError> {
+    let mode = Mode::Shadow(MirChecks::LetThrough);
+    run_in(program, analysis, component, limits, debug, mode)
+}
+
+fn run_in(
+    program: &Program,
+    analysis: &Analysis,
+    component: ComponentId,
+    limits: Limits,
+    debug: &mut dyn io::Write,
+    mode: Mode,
+) -> Result<Ran, RunError> {
     // First whether the program checks, which says more than a missing
     // `main` when both are so.
     let mir = cyallo_mir::build(program, analysis)?;
-    gate(program, analysis, &mir)?;
+    match mode {
+        Mode::Shadow(MirChecks::LetThrough) => gate_earlier(program, analysis)?,
+        Mode::Plain | Mode::Shadow(MirChecks::Enforce) => gate(program, analysis, &mir)?,
+    }
     let root = analysis.scopes.module(program.component(component).root);
     let main = match program.intern(MAIN).and_then(|name| root.get(name)) {
         Some(Res::Def(def)) => def,
@@ -175,7 +227,11 @@ pub fn run(
     if sig.kind != RoutineKind::Proc || !sig.params.is_empty() || !sig.generics.is_empty() {
         return Err(RunError::BadMain);
     }
-    let lowered = lower(program, analysis, &mir, Some(&[main.file]))?;
+    let files = Some(&[main.file][..]);
+    let lowered = match mode {
+        Mode::Plain => lower(program, analysis, &mir, files)?,
+        Mode::Shadow(checks) => lower_shadow(program, analysis, &mir, files, checks)?,
+    };
     let Some(function) = lowered.routines.iter().position(|&def| def == main) else {
         return Err(RunError::NotLowered(why_not_lowered(&lowered.errors, MAIN)));
     };
@@ -185,6 +241,9 @@ pub fn run(
         .map_err(RunError::Load)?
         .with_stack_limit(limits.stack_registers)
         .with_work_limit(limits.work);
+    if mode != Mode::Plain {
+        vm = vm.with_shadow();
+    }
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
     let result = match analysis.types.kind(sig.ret) {
         TyKind::Tuple(items) if items.is_empty() => Returned::Unit,
