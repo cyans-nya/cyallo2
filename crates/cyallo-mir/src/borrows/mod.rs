@@ -58,9 +58,9 @@ pub fn check(
     };
     let mut facts = types::TypeFacts::new(types, destructors);
     let points = Points::new(body);
-    let (regions, needs) =
+    let (regions, needs, flows) =
         regions::solve(program, (id, body), &points, &mut facts, closures, errors);
-    closures.record(id, needs);
+    closures.record(id, needs, flows);
     check::run(program, body, &points, &regions, &mut facts, errors);
 }
 

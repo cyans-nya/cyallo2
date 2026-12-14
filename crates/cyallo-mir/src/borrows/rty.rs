@@ -122,6 +122,13 @@ pub(super) struct RoutineRTy {
     /// Bound lifetimes of the result that no rule of elision gave: each
     /// call makes every argument's regions outlive them.
     pub loose: Vec<u32>,
+    /// The region of the captures a closure's body puts in its result
+    /// (B4.8), which must outlive what a declared type says the result
+    /// holds.
+    pub leak: Lt,
+    /// True if a declaration wrote the type, so its result holds only the
+    /// regions it names: a call adds nothing to them (B4.5).
+    pub written: bool,
 }
 
 impl RTy {
@@ -174,11 +181,24 @@ impl RTy {
             Self::Node { parts, .. } => parts.iter().for_each(|(_, p)| p.collect(out)),
             Self::Routine(r) => {
                 out.extend(var(&r.capture));
+                out.extend(var(&r.leak));
                 r.params.iter().for_each(|p| p.collect(out));
                 r.ret.collect(out);
             }
             Self::Opaque(v) => out.extend([*v]),
         }
+    }
+
+    /// Each lifetime of it, bound ones too, in the order [`Self::map_lt`]
+    /// meets them: the same place in two layouts of one type.
+    pub fn lifetimes(&self) -> Vec<Lt> {
+        let mut out = Vec::new();
+        // Only the walk is wanted, not the copy it makes.
+        let _ = self.map_lt(&mut |lt| {
+            out.push(lt);
+            lt
+        });
+        out
     }
 
     /// `Some(mutable)` if it is a reference.
@@ -212,6 +232,8 @@ impl RTy {
                 params: r.params.iter().map(|p| p.map_lt(f)).collect(),
                 ret: r.ret.map_lt(f),
                 loose: r.loose.clone(),
+                leak: f(r.leak),
+                written: r.written,
             })),
         }
     }
@@ -279,6 +301,8 @@ impl RTy {
                 params: r.params.iter().map(|p| p.rewrite(f)).collect(),
                 ret: r.ret.rewrite(f),
                 loose: r.loose.clone(),
+                leak: r.leak,
+                written: r.written,
             })),
         }
     }
@@ -444,12 +468,29 @@ impl Graph {
     /// `sub` a subtype of `sup`, both routine types: `sup`'s bound
     /// lifetimes become placeholders, `sub`'s fresh variables (B4.5).
     fn relate_routines(&mut self, sub: &RoutineRTy, sup: &RoutineRTy) {
-        let sub = self.instantiate(sub, false);
+        // The placeholders before `sub`'s variables, which may hold them:
+        // an older variable may not (`Universals::violations`).
         let sup = self.instantiate(sup, true);
+        let sub = self.instantiate(sub, false);
         for (a, b) in sub.params.iter().zip(&sup.params) {
             self.relate(b, a, Variance::Co);
         }
         self.relate(&sub.ret, &sup.ret, Variance::Co);
+        self.leak_into(&sub, &sup);
+    }
+
+    /// What `sub`'s body puts in its result of what it captured goes where
+    /// `sup`'s result may hold it: each region of a declared type's result
+    /// must be outlived by it, and another type carries it on.
+    pub(super) fn leak_into(&mut self, sub: &RoutineRTy, sup: &RoutineRTy) {
+        if sup.written {
+            let Lt::Var(leak) = sub.leak else { return };
+            for v in sup.ret.vars() {
+                self.outlives(leak, v);
+            }
+        } else {
+            self.relate_lt(sub.leak, sup.leak, Variance::Co);
+        }
     }
 
     /// `r` with each bound lifetime given a variable: a placeholder, or a
@@ -485,6 +526,8 @@ impl Graph {
             params,
             ret,
             loose: Vec::new(),
+            leak: r.leak,
+            written: r.written,
         }
     }
 }
@@ -572,7 +615,10 @@ impl Unify {
             (RTy::Routine(a), RTy::Routine(b)) if a.params.len() == b.params.len() => {
                 g.relate_lt(a.capture, b.capture, v);
                 let (a, b) = match v {
-                    Variance::Co => (g.instantiate(a, false), g.instantiate(b, true)),
+                    Variance::Co => {
+                        let b = g.instantiate(b, true);
+                        (g.instantiate(a, false), b)
+                    }
                     Variance::Contra => (g.instantiate(a, true), g.instantiate(b, false)),
                     Variance::Inv => (g.instantiate(a, false), g.instantiate(b, false)),
                 };
@@ -580,6 +626,18 @@ impl Unify {
                     self.unify(g, pa, pb, v.then(Variance::Contra));
                 }
                 self.unify(g, &a.ret, &b.ret, v);
+                if v == Variance::Co {
+                    g.leak_into(&a, &b);
+                    // A generic result, as `U` in `f: proc() -> U`, takes
+                    // the value's own result, leak and all.
+                    if let Lt::Var(leak) = a.leak
+                        && template_has_hole(&b.ret)
+                    {
+                        for r in a.ret.vars() {
+                            g.outlives(leak, r);
+                        }
+                    }
+                }
             }
             (RTy::None, _) => {}
             _ if !template_has_hole(template) => g.relate(concrete, template, v),

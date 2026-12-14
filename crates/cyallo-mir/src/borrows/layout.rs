@@ -26,6 +26,11 @@ pub(super) trait Cx {
     fn param(&mut self, g: &mut Graph, key: Key) -> RTy;
     /// A type whose structure isn't known.
     fn unknown(&mut self, g: &mut Graph) -> RTy;
+    /// True if this lays out a type a declaration wrote, whose routine
+    /// types' results hold only what they name.
+    fn written(&self) -> bool {
+        true
+    }
     /// The capture bound of a routine type outside any other: an elided
     /// lifetime (Q45.5).
     fn capture(&mut self, g: &mut Graph) -> Var {
@@ -336,6 +341,8 @@ impl<'a> Layouts<'a> {
                     params,
                     ret,
                     loose: inner.loose.into_iter().collect(),
+                    leak: Lt::Var(g.fresh()),
+                    written: cx.written(),
                 }))
             }
             TyKind::Param { def, index } => cx.param(g, Key::Param(*def, *index)),

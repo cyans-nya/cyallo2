@@ -299,7 +299,7 @@ impl<'a> Builder<'a, '_> {
                     .of(self.cx.file, ty)
                     .unwrap_or(TyId::NONE),
             },
-            ExprKind::Closure(closure) => self.closure(expr, closure),
+            ExprKind::Closure(_) => Rvalue::Use(self.as_operand(expr)),
             // A generic routine specialized, `id.[i32]`: checking gave the
             // base its instance, as for `id::[i32]` (Q21.2).
             ExprKind::Specialize { base, .. } => Rvalue::Use(self.as_operand(base)),
@@ -391,6 +391,14 @@ impl<'a> Builder<'a, '_> {
         }
         let node = *self.cx.hir.expr(expr);
         match node.kind {
+            // Always in a temporary of its own, whose regions the borrow
+            // checker reads off the closure's body.
+            ExprKind::Closure(closure) => {
+                let value = self.closure(expr, closure);
+                let temp = self.temp(self.cx.ty(expr), node.span);
+                self.assign(Place::local(temp), value, node.span);
+                Operand::Move(Place::local(temp))
+            }
             ExprKind::Lit(kind) => Operand::Constant(self.lit_constant(expr, kind)),
             ExprKind::Tuple(items) if items.is_empty() => Operand::Constant(Constant::Unit),
             ExprKind::Path(path) => match self.path_value(expr, path) {

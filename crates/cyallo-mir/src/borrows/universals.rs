@@ -101,7 +101,46 @@ impl Universals<'_> {
                 });
             }
         }
+        self.escapes(&mut seen, &mut out);
         (out, needs)
+    }
+
+    /// Reports a routine type's own lifetime, a placeholder, that must
+    /// outlive a region chosen outside the type: that region would have to
+    /// be chosen for the lifetime, which is any one (B4.5).
+    fn escapes(&self, seen: &mut Vec<Span>, out: &mut Vec<MirError>) {
+        for &(placeholder, kind) in self.universals {
+            if kind != Universal::Placeholder {
+                continue;
+            }
+            let mut visited = vec![placeholder];
+            let mut next = 0;
+            while let Some(&v) = visited.get(next) {
+                next += 1;
+                for &held in &self.regions.outlives[v] {
+                    if !visited.contains(&held) {
+                        visited.push(held);
+                    }
+                }
+            }
+            // One another lifetime already reports is one mistake.
+            let Some(&outside) = visited.iter().find(|&&v| {
+                v < placeholder && !self.universals.iter().any(|&(u, _)| u == v)
+            }) else {
+                continue;
+            };
+            let span = self.blame(placeholder, outside).unwrap_or(self.body.span);
+            if seen.contains(&span) {
+                continue;
+            }
+            seen.push(span);
+            out.push(MirError::LifetimeTooShort {
+                file: self.body.file,
+                span,
+                longer: self.name(kind),
+                shorter: self.name(kind),
+            });
+        }
     }
 
     /// The code that made `from` outlive `to`: the first spanned edge on

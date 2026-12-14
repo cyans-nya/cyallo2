@@ -95,6 +95,15 @@ impl Builder<'_, '_, '_> {
                 Slot::Lifetime(name) => names.get(&name).copied().into_iter().collect(),
             }
         };
+        if let RTy::Routine(r) = d
+            && let Lt::Var(leak) = r.leak
+        {
+            for slot in &self.closures.flows(body).leaks {
+                for v in at(slot) {
+                    self.g.outlives(v, leak);
+                }
+            }
+        }
         let facts: Vec<(Vec<Var>, Vec<Var>)> = self
             .closures
             .needs(body)
@@ -228,8 +237,11 @@ impl Builder<'_, '_, '_> {
                         self.g.relate(arg, param, Variance::Co);
                     }
                     self.g.relate(&inst.ret, &d, Variance::Co);
-                    // The result may hold what the routine captured.
-                    if let Lt::Var(c) = inst.capture {
+                    // A declared type's result holds only what it names;
+                    // another's may hold what the routine captured (B4.5).
+                    if let Lt::Var(c) = inst.capture
+                        && !r.written
+                    {
                         for v in inst.ret.vars() {
                             self.g.outlives(c, v);
                         }

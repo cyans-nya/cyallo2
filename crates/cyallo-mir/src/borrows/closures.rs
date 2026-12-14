@@ -58,11 +58,22 @@ pub(super) struct Need {
     pub shorter: Slot,
 }
 
+/// What a closure's body puts in its result.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Flows {
+    /// Lifetimes of its parameters: the parameter, the lifetime's place in
+    /// its layout, and the place in the result's layout it goes to.
+    pub params: Vec<(usize, usize, usize)>,
+    /// Regions of its captures, and lifetimes of the routine around it.
+    pub leaks: Vec<Slot>,
+}
+
 /// Each closure's captures and needs, by its body.
 #[derive(Debug, Default)]
 pub struct Closures {
     captured: HashMap<BodyId, HashMap<Symbol, Captured>>,
     needs: HashMap<BodyId, Vec<Need>>,
+    flows: HashMap<BodyId, Flows>,
     /// The routine each closure is written in, however deep.
     routines: HashMap<BodyId, DefId>,
 }
@@ -143,8 +154,21 @@ impl Closures {
         self.needs.get(&body).map_or(&[], Vec::as_slice)
     }
 
-    /// Keeps what the closure whose body is `body` needs.
-    pub(super) fn record(&mut self, body: BodyId, needs: Vec<Need>) {
+    /// What the closure whose body is `body` returns of what it is given;
+    /// nothing if it hasn't been checked.
+    pub(super) fn flows(&self, body: BodyId) -> &Flows {
+        static NOTHING: Flows = Flows {
+            params: Vec::new(),
+            leaks: Vec::new(),
+        };
+        self.flows.get(&body).unwrap_or(&NOTHING)
+    }
+
+    /// Keeps what the closure whose body is `body` needs and returns.
+    pub(super) fn record(&mut self, body: BodyId, needs: Vec<Need>, flows: Flows) {
+        if flows != Flows::default() {
+            self.flows.insert(body, flows);
+        }
         if !needs.is_empty() {
             self.needs.insert(body, needs);
         }

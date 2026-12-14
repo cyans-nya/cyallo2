@@ -5,6 +5,8 @@ mod borrows;
 #[path = "mir/chosen.rs"]
 mod chosen;
 mod common;
+#[path = "mir/routines.rs"]
+mod routines;
 #[path = "mir/signatures.rs"]
 mod signatures;
 #[path = "mir/traits.rs"]
@@ -206,7 +208,7 @@ fn closures_are_bodies_of_their_own() {
                   }";
     let outer = body(source, "clos");
     assert!(
-        outer.contains("_2 = clos::{closure#0} [k: copy _1];"),
+        outer.contains("_3 = clos::{closure#0} [k: copy _1];") && outer.contains("_2 = move _3;"),
         "{outer}"
     );
     let inner = body(source, "clos::{closure#0}");
@@ -611,7 +613,7 @@ fn a_piped_value_moves_as_a_local_does() {
         .lines()
         .find(|l| l.contains("closure#0"))
         .map(str::trim),
-        Some("_1 = f::{closure#0} [<_1>: copy _2];")
+        Some("_3 = f::{closure#0} [<_1>: copy _2];")
     );
 }
 

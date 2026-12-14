@@ -19,10 +19,10 @@ use cyallo_air::program::Program;
 use cyallo_air::types::{Chosen, ChosenFor, Region, TyId};
 use cyallo_lexer::{Span, Symbol};
 
-use super::closures::{Closures, Need, SELF, Slot};
+use super::closures::{Closures, Flows, Need, SELF, Slot};
 use super::layout::{Cx, Layouts};
 use super::liveness::liveness;
-use super::rty::{Graph, Head, Key, Lt, RTy, Unify, Universal, Variance};
+use super::rty::{Graph, Head, Key, Lt, RTy, RoutineRTy, Unify, Universal, Variance};
 use super::sig::{self, Mode};
 use super::types::TypeFacts;
 use super::universals::{Universals, known_facts, region_name};
@@ -106,7 +106,7 @@ pub(super) fn solve(
     facts: &mut TypeFacts<'_>,
     closures: &Closures,
     errors: &mut impl Extend<MirError>,
-) -> (Regions, Vec<Need>) {
+) -> (Regions, Vec<Need>, Flows) {
     let mut errors = NotesElision {
         out: errors,
         seen: false,
@@ -188,6 +188,10 @@ pub(super) fn solve(
             }
         }
     }
+    let flows = match body.owner {
+        BodyOwner::Closure { .. } => flows(body, &builder.locals, &builder.slots, &outlives),
+        _ => Flows::default(),
+    };
     let regions = Regions {
         locals: builder.locals,
         borrows: builder.borrows,
@@ -252,7 +256,99 @@ pub(super) fn solve(
                 }
             )
     }));
-    (regions, needs)
+    (regions, needs, flows)
+}
+
+/// What a closure's body returns of its parameters and captures: those of
+/// their regions that must outlive one of the result's.
+fn flows(
+    body: &Body,
+    locals: &[LocalRegions],
+    slots: &HashMap<Var, Slot>,
+    outlives: &[Vec<Var>],
+) -> Flows {
+    let mut out = Flows::default();
+    let Some(ret) = locals.first() else {
+        return out;
+    };
+    let results = ret.rty.lifetimes();
+    // The places of the result that `from` must outlive.
+    let reaches = |from: Var| {
+        let mut seen = vec![false; outlives.len()];
+        let mut stack = vec![from];
+        while let Some(v) = stack.pop() {
+            if !std::mem::replace(&mut seen[v], true) {
+                stack.extend(&outlives[v]);
+            }
+        }
+        results
+            .iter()
+            .enumerate()
+            .filter_map(move |(at, lt)| match lt {
+                Lt::Var(v) if seen[*v] => Some(at),
+                _ => None,
+            })
+    };
+    // `_1` is the closure itself; its parameters follow.
+    let params = locals.iter().skip(2);
+    for (index, local) in params.take(body.arg_count.saturating_sub(1) as usize).enumerate() {
+        for (place, lt) in local.rty.lifetimes().into_iter().enumerate() {
+            if let Lt::Var(v) = lt {
+                out.params
+                    .extend(reaches(v).map(|result| (index, place, result)));
+            }
+        }
+    }
+    for (&var, &slot) in slots {
+        if reaches(var).next().is_some() && !out.leaks.contains(&slot) {
+            out.leaks.push(slot);
+        }
+    }
+    out
+}
+
+/// A closure value's layout with its result tied to the parameters its body
+/// returns, whatever its type says, so that wherever it goes, a type that
+/// ties them otherwise rejects it (B4.8).
+fn tie(routine: &mut RoutineRTy, flows: &Flows) {
+    let params: Vec<Vec<Lt>> = routine.params.iter().map(RTy::lifetimes).collect();
+    // Parameters that go to one place are one lifetime.
+    let mut same: HashMap<u32, Lt> = HashMap::new();
+    let mut at: HashMap<usize, Lt> = HashMap::new();
+    for &(param, place, result) in &flows.params {
+        let Some(&lt) = params.get(param).and_then(|p| p.get(place)) else {
+            continue;
+        };
+        match at.get(&result) {
+            None => {
+                at.insert(result, lt);
+            }
+            Some(&first) => {
+                if let Lt::Bound(k) = lt
+                    && first != lt
+                {
+                    same.insert(k, first);
+                }
+            }
+        }
+    }
+    let renamed = |mut lt: Lt| {
+        while let Lt::Bound(k) = lt
+            && let Some(&to) = same.get(&k)
+        {
+            lt = to;
+        }
+        lt
+    };
+    for param in &mut routine.params {
+        *param = param.map_lt(&mut |lt| renamed(lt));
+    }
+    let mut place = 0;
+    routine.ret = routine.ret.map_lt(&mut |lt| {
+        let lt = at.get(&place).copied().unwrap_or(lt);
+        place += 1;
+        renamed(lt)
+    });
 }
 
 /// Passes errors on, and notes whether one said a result needs a name.
@@ -278,6 +374,10 @@ struct LocalCx<'n> {
 }
 
 impl Cx for LocalCx<'_> {
+    fn written(&self) -> bool {
+        false
+    }
+
     fn region(&mut self, g: &mut Graph, region: &Region) -> Var {
         match region {
             Region::Named(name) => self.names.get(name).copied().unwrap_or_else(|| g.fresh()),
@@ -301,6 +401,10 @@ struct CaptureCx {
 }
 
 impl Cx for CaptureCx {
+    fn written(&self) -> bool {
+        false
+    }
+
     fn region(&mut self, g: &mut Graph, _: &Region) -> Var {
         g.universal(Universal::Captures(self.name))
     }
@@ -518,6 +622,27 @@ impl Builder<'_, '_, '_> {
                 reference: rty.reference(),
                 rty,
             });
+        }
+        self.tie_closures();
+    }
+
+    /// Ties the result of each closure value to what its body returns. MIR
+    /// makes one in a temporary of its own.
+    fn tie_closures(&mut self) {
+        let body = self.body;
+        for statement in body.blocks.iter().flat_map(|b| &b.statements) {
+            let StatementKind::Assign(dest, Rvalue::Closure { body: closure, .. }) =
+                &statement.kind
+            else {
+                continue;
+            };
+            let Some(local) = self.locals.get_mut(dest.local.index()) else {
+                continue;
+            };
+            if let RTy::Routine(routine) = &mut local.rty {
+                tie(routine, self.closures.flows(*closure));
+                local.vars = local.rty.vars();
+            }
         }
     }
 

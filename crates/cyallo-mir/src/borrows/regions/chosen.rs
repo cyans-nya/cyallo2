@@ -93,6 +93,8 @@ impl Builder<'_, '_, '_> {
             params,
             ret,
             loose: Vec::new(),
+            leak: Lt::Var(self.g.fresh()),
+            written: true,
         }))
     }
 
