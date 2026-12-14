@@ -99,6 +99,31 @@ What the run checks:
 - the share of programs accepted is printed (`--nocapture`), and the run fails if it is too low, since a generator whose programs are all rejected finds nothing;
 - a second test runs the same programs past the checker's rejections (`run_rejected`), and fails unless it finds one that is unsound.
 
+### When a property fails
+
+The failure says what is needed to make it again:
+
+```
+A property failed: unsound: a reference was used after another access invalidated it
+seed: 42 (PROPTEST_RNG_SEED=42), program number 0 of the run
+to make it again: cargo run -p cyallo-run --example soundness -- source 42 0
+to run it:        cargo run -p cyallo-run --example soundness -- check target/soundness/failure-42.ya
+the shrunk source is in target/soundness/failure-42.ya
+```
+
+Every run has a seed, a `u64` (what `PROPTEST_RNG_SEED` takes), printed with the report: the one in the environment, or else a new one. The same seed makes the same programs in the same order, in the test and in the command line. The shrunk program's source is kept in `target/soundness/failure-<seed>.ya`.
+
+The command line is `crates/cyallo-run/examples/soundness.rs`:
+
+| Command | What it does |
+| --- | --- |
+| `soundness source <seed> <n>` | prints program number `n` (from 0) that the seed makes, as it was before shrinking |
+| `soundness run <cases> [seed]` | makes and runs that many programs, with a new seed if none is given, and keeps and prints the first that fails |
+| `soundness check <file> [--through]` | runs a source in shadow mode; `--through` runs it past the checker's rejections |
+| `soundness check --seed <seed>` | the same for the source a failure of that seed kept |
+
+The second test, which runs past the checker's rejections, fails on purpose: it is the practice of a failing property, and what it reports is what a real failure reports.
+
 ```
 just test                                              # 48 programs
 PROPTEST_CASES=100000 cargo test --release -p cyallo-run --test soundness -- --nocapture

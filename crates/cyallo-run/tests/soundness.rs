@@ -17,15 +17,16 @@
 //! A small number of programs runs with `just test`; set `PROPTEST_CASES`
 //! for a long run, and `--nocapture` to see the report.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use cyallo_air::{MemoryLoader, Options, load_with_core};
-use cyallo_eval::analyze;
-use cyallo_interp::Trap;
-use cyallo_run::{Limits, RunError, run, run_rejected};
 use proptest::prelude::*;
-use proptest::test_runner::{Config, FileFailurePersistence, TestError, TestRunner};
+use proptest::test_runner::{Config, FileFailurePersistence, TestError};
 
+use harness::{Verdict, judge};
+
+#[path = "soundness/harness.rs"]
+mod harness;
 #[path = "soundness/prelude.rs"]
 mod prelude;
 #[path = "soundness/program.rs"]
@@ -39,50 +40,6 @@ const DEFAULT_CASES: u32 = 48;
 /// The share of programs, in percent, that the checker accepts, below
 /// which the generator is taken to find nothing.
 const MIN_ACCEPTED_PERCENT: usize = 10;
-
-/// What came of one program.
-#[derive(Debug)]
-enum Verdict {
-    /// The checker accepted it and it ran clean.
-    Clean,
-    /// The checker rejected it.
-    Rejected,
-    /// Something before the checker did: the generator made a program that
-    /// doesn't type.
-    IllTyped,
-    /// It ran, and was found unsound, or didn't run when it should have.
-    Fails(String),
-}
-
-/// Loads `source` as `main.ya` and runs it in shadow mode; `through` runs
-/// it past what the borrow checker rejects.
-fn judge(source: &str, through: bool) -> Verdict {
-    let loader = MemoryLoader::new().file("main.ya", source);
-    let (program, root) = load_with_core(&loader, "main.ya", Options::default());
-    let Some(component) = root else {
-        return Verdict::Fails("the entry file doesn't load".to_owned());
-    };
-    let Ok(analysis) = analyze(&program) else {
-        return Verdict::Fails("a thread to analyse on doesn't start".to_owned());
-    };
-    let limits = Limits {
-        shadow: true,
-        ..Limits::default()
-    };
-    let sink = &mut std::io::sink();
-    let ran = if through {
-        run_rejected(&program, &analysis, component, limits, sink)
-    } else {
-        run(&program, &analysis, component, limits, sink)
-    };
-    match ran {
-        Ok(_) => Verdict::Clean,
-        Err(RunError::Mir(_)) => Verdict::Rejected,
-        Err(RunError::Unchecked { .. }) => Verdict::IllTyped,
-        Err(RunError::Trap(Trap::Unsound(why))) => Verdict::Fails(format!("unsound: {why}")),
-        Err(other) => Verdict::Fails(format!("not run: {other}")),
-    }
-}
 
 /// How the programs of a run came out.
 #[derive(Default)]
@@ -136,30 +93,65 @@ fn config() -> Config {
     config
 }
 
-#[test]
-fn what_the_borrow_checker_accepts_is_sound() {
-    let tally = Tally::default();
-    let mut runner = TestRunner::new(config());
+/// Makes the programs of `seed`, runs `judging` on each, and says what
+/// to do to make the first failure again. Returns the failure, shrunk, as
+/// its source and why.
+fn fuzz(config: Config, seed: u64, through: bool, tally: &Tally) -> Result<(), (String, String)> {
+    let mut runner = harness::runner(config, seed);
+    let case = Cell::new(0usize);
+    let first_failure = Cell::new(None);
     let result = runner.run(&program::program(), |generated| {
+        case.set(case.get() + 1);
         let source = render::render(&generated);
-        match judge(&source, false) {
+        match judge(&source, through) {
             Verdict::Clean => tally.clean.fetch_add(1, Ordering::Relaxed),
             Verdict::Rejected => tally.rejected.fetch_add(1, Ordering::Relaxed),
             Verdict::IllTyped => tally.ill_typed.fetch_add(1, Ordering::Relaxed),
             Verdict::Fails(why) => {
-                return Err(TestCaseError::fail(format!("{why}\n{source}")));
+                // The first failure is the program the seed made; what
+                // follows is it shrinking.
+                if first_failure.get().is_none() {
+                    first_failure.set(Some(case.get() - 1));
+                }
+                return Err(TestCaseError::fail(why));
             }
         };
         Ok(())
     });
-    println!("{}", tally.report());
-    if let Err(TestError::Fail(why, generated)) = &result {
-        panic!("{why}\n{generated:#?}");
+    match result {
+        Ok(()) => Ok(()),
+        Err(TestError::Fail(why, shrunk)) => {
+            let source = render::render(&shrunk);
+            let kept = harness::keep_failure(seed, &source);
+            let at = first_failure.get().unwrap_or(0);
+            let mut report = format!(
+                "A property failed: {why}\nseed: {seed} (PROPTEST_RNG_SEED={seed}), program number {at} of the run\n"
+            );
+            report.push_str(&harness::replay_hint(seed, at));
+            match kept {
+                Some(path) => {
+                    report.push_str(&format!("\nthe shrunk source is in {}", path.display()))
+                }
+                None => report.push_str("\nthe shrunk source could not be kept"),
+            }
+            Err((report, source))
+        }
+        Err(TestError::Abort(why)) => Err((format!("the run was aborted: {why}"), String::new())),
     }
-    result.expect("every accepted program is sound");
+}
+
+#[test]
+fn what_the_borrow_checker_accepts_is_sound() {
+    let tally = Tally::default();
+    let seed = harness::seed_of_run();
+    let result = fuzz(config(), seed, false, &tally);
+    println!("seed {seed}: {}", tally.report());
+    if let Err((report, source)) = result {
+        panic!("{report}\n{source}");
+    }
     assert!(
         tally.accepted_percent() >= MIN_ACCEPTED_PERCENT,
-        "too few programs accepted to find anything: {}",
+        "too few programs accepted to find anything (seed {seed}): {}",
         tally.report()
     );
 }
@@ -168,6 +160,8 @@ fn what_the_borrow_checker_accepts_is_sound() {
 fn the_fuzzer_finds_what_the_checker_lets_through() {
     // The same programs, past the checker's rejections: some of them are
     // unsound, and the fuzzer must say so, or it finds nothing at all.
+    // It is also the practice of a failing property: what it reports is
+    // what a real failure reports.
     const CASES: u32 = 256;
     let config = Config {
         cases: CASES,
@@ -176,16 +170,14 @@ fn the_fuzzer_finds_what_the_checker_lets_through() {
         max_shrink_iters: 128,
         ..Config::default()
     };
-    let mut runner = TestRunner::new(config);
-    let found = runner.run(&program::program(), |generated| {
-        match judge(&render::render(&generated), true) {
-            Verdict::Fails(why) if why.starts_with("unsound") => Err(TestCaseError::fail(why)),
-            Verdict::Fails(why) => panic!("{why}"),
-            Verdict::Clean | Verdict::Rejected | Verdict::IllTyped => Ok(()),
-        }
-    });
-    let Err(TestError::Fail(why, shrunk)) = found else {
-        panic!("no program of {CASES} past the checker was found unsound: {found:?}");
+    let seed = harness::seed_of_run();
+    let Err((report, source)) = fuzz(config, seed, true, &Tally::default()) else {
+        panic!("no program of {CASES} past the checker was found unsound (seed {seed})");
     };
-    println!("found, and shrunk to: {why}\n{}", render::render(&shrunk));
+    println!("{report}\n{source}");
+    assert!(report.contains(&format!("seed: {seed}")));
+    // The source it kept is the one reported, and it fails again.
+    let kept = std::fs::read_to_string(harness::failure_path(seed)).expect("the source is kept");
+    assert_eq!(kept, source);
+    assert!(matches!(judge(&kept, true), Verdict::Fails(_)));
 }
