@@ -2,6 +2,7 @@
 //! rules.
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use super::{
     Candidates, Checker, DefId, ImplEntry, Inst, ItemKind, MAX_GOAL_DEPTH, Prim, PrimClass,
@@ -128,9 +129,11 @@ impl Checker<'_, '_, '_> {
             }
             let bound = self.b.ty(def.file, bound);
             let bound = self.inst(bound, inst);
+            let unmet = self.unmet_constraint(ty, bound);
             let bound = self.resolve(bound);
-            for trait_ty in self.bound_traits(bound).iter().copied() {
-                if self.implementing(ty, trait_ty, 0).is_some() {
+            let traits = self.bound_traits(bound);
+            for trait_ty in traits.iter().copied().chain(unmet) {
+                if Some(trait_ty) != unmet && self.implementing(ty, trait_ty, 0).is_some() {
                     continue;
                 }
                 let shown = self.resolve(ty);
@@ -194,6 +197,9 @@ impl Checker<'_, '_, '_> {
             // the type matched for `T`.
             let bound = self.b.ty(def.file, bound);
             let bound = self.inst(bound, inst);
+            if self.unmet_constraint(var, bound).is_some() {
+                return false;
+            }
             for &trait_ty in self.bound_traits(bound).iter() {
                 let t = self.defaulted(var);
                 // A variable not yet known meets any bound for now:
@@ -207,6 +213,41 @@ impl Checker<'_, '_, '_> {
             }
         }
         true
+    }
+
+    /// The first constraint of `bound` that `ty` doesn't meet, as the
+    /// bound that fixes it, `It[Item = i64]`. What the constraint names
+    /// and checking hasn't bound yet, as `T` in `Item = T`, is bound.
+    pub(in crate::types::check) fn unmet_constraint(
+        &mut self,
+        ty: TyId,
+        bound: TyId,
+    ) -> Option<TyId> {
+        let constraints = self.b.constraints(bound);
+        for c in constraints.iter() {
+            let inst = Inst {
+                self_ty: Some(ty),
+                ..Inst::default()
+            };
+            let want = self.inst(c.ty, &inst);
+            let trait_def = self.trait_def_of(c.trait_ty);
+            let base = self.shallow(ty);
+            // Not inferred: its own check reports it.
+            if matches!(self.kind(base), TyKind::Var(_)) {
+                continue;
+            }
+            let have = self
+                .project(base, c.name, trait_def)
+                .unwrap_or_else(|| self.intern(TyKind::Projection { base, name: c.name }));
+            if !self.unify(have, want) {
+                let want = self.resolve(want);
+                return Some(self.intern(TyKind::Constrained {
+                    base: c.trait_ty,
+                    constraints: Arc::from([(c.name, want)]),
+                }));
+            }
+        }
+        None
     }
 
     /// The traits a bound names: `A + B`, or one, with any constraints

@@ -37,6 +37,7 @@ use crate::ty::place_ty;
 
 mod calls;
 mod chosen;
+mod constraints;
 
 use chosen::peel_refs;
 use cyallo_hir::Receiver;
@@ -133,6 +134,8 @@ pub(super) fn solve(
         drop_unproven: Vec::new(),
         captures: HashMap::new(),
         slots: HashMap::new(),
+        keys: Vec::new(),
+        fixed: Vec::new(),
     };
     let signature = builder.signature(&mut errors);
     builder.shapes(signature);
@@ -469,6 +472,11 @@ struct Builder<'b, 'f, 'a> {
     captures: HashMap<Symbol, RTy>,
     /// Where each of those regions is in its capture's layout.
     slots: HashMap<Var, Slot>,
+    /// The holes of the signature a call is matched against, one call's
+    /// at a time.
+    keys: Vec<Option<Key>>,
+    /// The associated types a bound fixed at that call.
+    fixed: Vec<Key>,
 }
 
 impl Builder<'_, '_, '_> {
@@ -939,6 +947,9 @@ impl Builder<'_, '_, '_> {
                     head: Head::Trait(trait_def),
                     parts,
                 } => Some(sig::Bound {
+                    // A trait with an associated `const` makes no object,
+                    // so a coercion has none to prove.
+                    consts: Vec::new(),
                     key: Key::SelfTy,
                     trait_def: *trait_def,
                     args: parts.iter().map(|(_, a)| a.clone()).collect(),

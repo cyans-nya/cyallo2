@@ -375,12 +375,12 @@ impl Checker<'_, '_, '_> {
         let Some(sig) = self.b.table.routines.get(&def) else {
             return;
         };
-        let types: Vec<u32> = (0u32..)
-            .zip(&sig.params)
-            .filter(|(_, p)| matches!(p, ParamSig::Const { is_type: true, .. }))
-            .map(|(index, _)| index)
-            .collect();
-        for index in types {
+        // By index: making each parameter's type changes the table.
+        for index in 0..crate::program::to_index(sig.params.len()) {
+            let param = self.b.table.routines[&def].params.get(index as usize);
+            if !matches!(param, Some(ParamSig::Const { is_type: true, .. })) {
+                continue;
+            }
             let param = self.intern(TyKind::ConstParam { def, index });
             inst.const_params.insert((def, index), param);
         }
@@ -447,13 +447,7 @@ impl Checker<'_, '_, '_> {
             self.kind(base),
             TyKind::Param { .. } | TyKind::ConstParam { .. }
         ) {
-            if let Some(bound) = self.param_bound(base)
-                && let TyKind::Constrained { constraints, .. } = self.kind(bound)
-                && let Some(&(_, t)) = constraints.iter().find(|(n, _)| *n == name)
-            {
-                return Some(t);
-            }
-            return None;
+            return self.bound_value(base, name, trait_def);
         }
         for index in self.candidates(base).iter() {
             let entry = self.b.impls.all[index].clone();
@@ -477,6 +471,24 @@ impl Checker<'_, '_, '_> {
             None => self.builtin_output(base, name, None),
             Some(_) => None,
         }
+    }
+
+    /// What a bound of the parameter `param` fixes its `const` `name` to:
+    /// through `trait_def`, where two traits fix one of that name.
+    pub(super) fn bound_value(
+        &mut self,
+        param: TyId,
+        name: Symbol,
+        trait_def: Option<DefId>,
+    ) -> Option<TyId> {
+        let bound = self.param_bound(param)?;
+        let constraints = self.b.constraints(bound);
+        let mut named = constraints.iter().filter(|c| c.name == name);
+        let first = named.clone().next()?;
+        named
+            .find(|c| trait_def.is_some() && self.trait_def_of(c.trait_ty) == trait_def)
+            .or(Some(first))
+            .map(|c| c.ty)
     }
 
     pub(super) fn has_const(&self, entry: &ImplEntry, name: Symbol) -> bool {

@@ -6,6 +6,7 @@ use std::collections::HashMap;
 
 use cyallo_air::DefId;
 use cyallo_air::types::{Chosen, ChosenFor};
+use cyallo_lexer::Symbol;
 
 use super::Builder;
 use crate::borrows::regions::Var;
@@ -53,7 +54,8 @@ impl Builder<'_, '_, '_> {
             };
             let chosen_key = key(def, c.of);
             let asked: Vec<&Bound> = inst.bounds.iter().filter(|b| b.key == chosen_key).collect();
-            let Some(rty) = self.chosen_layout(c.impl_def, &c.nested, &asked, &mut facts) else {
+            let Some((rty, _)) = self.chosen_layout(c.impl_def, &c.nested, &asked, &mut facts)
+            else {
                 continue;
             };
             // What no `impl` here tells, one opaque variable per parameter.
@@ -105,7 +107,8 @@ impl Builder<'_, '_, '_> {
     /// own bounds.
     pub(super) fn chosen_impl(&mut self, chosen: &Chosen, given: &RTy, bounds: &[&Bound]) {
         let mut facts = Vec::new();
-        let Some(rty) = self.chosen_layout(chosen.impl_def, &chosen.nested, bounds, &mut facts)
+        let Some((rty, consts)) =
+            self.chosen_layout(chosen.impl_def, &chosen.nested, bounds, &mut facts)
         else {
             return;
         };
@@ -117,6 +120,12 @@ impl Builder<'_, '_, '_> {
         };
         let filled = rty.fill(&fill);
         self.layouts.implied(&mut self.g, &filled, &mut facts);
+        // What the bound fixes is what this `impl` gives.
+        for (name, wanted) in bounds.iter().flat_map(|b| &b.consts) {
+            for (_, given) in consts.iter().filter(|(n, _)| n == name) {
+                self.g.relate(&given.fill(&fill), wanted, Variance::Inv);
+            }
+        }
         for (sup, sub) in facts {
             self.g.outlives(sup, sub);
         }
@@ -134,8 +143,8 @@ impl Builder<'_, '_, '_> {
         nested: &[Chosen],
         bounds: &[&Bound],
         facts: &mut impl Extend<(Var, Var)>,
-    ) -> Option<RTy> {
-        let header = sig::impl_header(&mut self.layouts, &mut self.g, def)?;
+    ) -> Option<(RTy, Vec<(Symbol, RTy)>)> {
+        let mut header = sig::impl_header(&mut self.layouts, &mut self.g, def)?;
         facts.extend(header.facts);
         let mut unify = Unify::default();
         if let Some((trait_def, params)) = &header.trait_of {
@@ -157,7 +166,7 @@ impl Builder<'_, '_, '_> {
                 .map(|b| b.filled(&inner))
                 .collect();
             let asked: Vec<&Bound> = asked.iter().collect();
-            let Some(r) = self.chosen_layout(c.impl_def, &c.nested, &asked, facts) else {
+            let Some((r, _)) = self.chosen_layout(c.impl_def, &c.nested, &asked, facts) else {
                 continue;
             };
             match inner.get(&key) {
@@ -168,10 +177,14 @@ impl Builder<'_, '_, '_> {
                 }
             }
         }
-        Some(header.self_rty.fill(&|k| {
+        let fill = |k: Option<Key>| {
             k.and_then(|k| inner.get(&k).cloned())
                 .unwrap_or(RTy::Hole(k))
-        }))
+        };
+        for (_, value) in &mut header.consts {
+            *value = value.fill(&fill);
+        }
+        Some((header.self_rty.fill(&fill), header.consts))
     }
 }
 

@@ -250,6 +250,17 @@ impl Checker<'_, '_, '_> {
             });
         }
         let Some(bound) = bound else { return };
+        if !self.names_const_param(bound)
+            && let Some(unmet) = self.unmet_constraint(u.ty, bound)
+        {
+            self.b.errors.push(AirError::BoundNotMet {
+                file: u.file,
+                span: u.span,
+                ty: shown,
+                bound: unmet,
+                param,
+            });
+        }
         for trait_ty in self.bound_traits(bound).iter().copied() {
             // A bound naming another parameter, as `From(T)`, waits for
             // the call's other arguments; not checked yet.

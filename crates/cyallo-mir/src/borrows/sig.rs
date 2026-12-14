@@ -286,6 +286,8 @@ pub(super) struct Bound {
     pub key: Key,
     pub trait_def: DefId,
     pub args: Vec<RTy>,
+    /// The associated `const`s the bound fixes through this trait.
+    pub consts: Vec<(Symbol, RTy)>,
 }
 
 impl Bound {
@@ -296,6 +298,11 @@ impl Bound {
             key: self.key,
             trait_def: self.trait_def,
             args: self.args.iter().map(|a| a.fill(&fill)).collect(),
+            consts: self
+                .consts
+                .iter()
+                .map(|(name, value)| (*name, value.fill(&fill)))
+                .collect(),
         }
     }
 }
@@ -311,11 +318,17 @@ fn lay_bounds(
 ) {
     let mut traits = Vec::new();
     layouts.bound_traits(g, bound, cx, &mut traits);
-    out.extend(traits.into_iter().map(|(trait_def, args)| Bound {
-        key,
-        trait_def,
-        args,
-    }));
+    for (trait_def, args) in traits {
+        let mut consts = Vec::new();
+        let through = (bound, Some(trait_def));
+        layouts.constants(g, through, cx, |name, value| (name, value), &mut consts);
+        out.extend([Bound {
+            key,
+            trait_def,
+            args,
+            consts,
+        }]);
+    }
 }
 
 /// The bounds a body of the routine `def`, or of a closure in it, is
@@ -479,6 +492,8 @@ pub(super) struct ImplHeader {
     pub trait_of: Option<(DefId, Vec<RTy>)>,
     /// Each trait its own type parameters are bounded by.
     pub bounds: Vec<Bound>,
+    /// Each associated `const` it gives, as its value is laid out.
+    pub consts: Vec<(Symbol, RTy)>,
     /// The facts its brackets write.
     pub facts: Vec<(Var, Var)>,
 }
@@ -496,7 +511,7 @@ pub(super) fn impl_header(
         generics,
         trait_ref,
         self_ty,
-        ..
+        items,
     } = hir.item(def.item).kind
     else {
         return None;
@@ -521,6 +536,23 @@ pub(super) fn impl_header(
             lay_bounds(layouts, g, &mut cx, key, bound, &mut bounds);
         }
     }
+    let mut consts = Vec::new();
+    for &item in hir.list(items) {
+        if let ItemKind::Const {
+            name,
+            value: Some(value),
+            ..
+        } = hir.item(item).kind
+        {
+            let ty = match hir.expr(value).kind {
+                ExprKind::Type(t) => types.table.of(def.file, t),
+                _ => types.table.expr_type(def.file, value),
+            };
+            if let Some(ty) = ty {
+                consts.push((name.name, layouts.layout(g, ty, &mut cx)));
+            }
+        }
+    }
     let mut facts = Vec::new();
     for (name, outlives) in impl_written(layouts, def) {
         let sup = cx.region(g, &Region::Named(name));
@@ -533,6 +565,7 @@ pub(super) fn impl_header(
         self_rty,
         trait_of,
         bounds,
+        consts,
         facts,
     })
 }

@@ -44,7 +44,7 @@ pub use comptime::{ConstValue, MAX_CALL_DEPTH, Value};
 pub use eval::children;
 use eval::children as eval_children;
 pub use eval::{Expansion, FUEL, MAX_NESTING};
-pub use table::{Chosen, ChosenFor, DynCoercion, Resolved, TypeTable};
+pub use table::{Chosen, ChosenFor, Constraint, DynCoercion, Resolved, TypeTable};
 
 /// A type in a [`TypeTable`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

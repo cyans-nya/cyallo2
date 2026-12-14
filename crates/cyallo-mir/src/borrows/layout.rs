@@ -159,6 +159,7 @@ impl<'a> Layouts<'a> {
         binder: &mut Option<&mut Binder>,
     ) -> RTy {
         let mut parts = vec![(Variance::Co, RTy::Lifetime(bound))];
+        // What its bounds fix comes after the traits.
         let mut found = Vec::new();
         for &t in traits {
             self.traits(g, t, cx, binder, &mut found);
@@ -168,6 +169,16 @@ impl<'a> Layouts<'a> {
             let parts = args.into_iter().map(|a| (Variance::Inv, a)).collect();
             (Variance::Inv, RTy::Node { head, parts })
         }));
+        for &t in traits {
+            let fixed = |name, value| {
+                let part = RTy::Node {
+                    head: Head::Const(name),
+                    parts: vec![(Variance::Inv, value)],
+                };
+                (Variance::Inv, part)
+            };
+            self.constants(g, (t, None), cx, fixed, &mut parts);
+        }
         RTy::Node {
             head: Head::Dyn,
             parts,
@@ -242,6 +253,31 @@ impl<'a> Layouts<'a> {
         out: &mut impl Extend<(DefId, Vec<RTy>)>,
     ) {
         self.traits(g, ty, cx, &mut None, out);
+    }
+
+    /// Each associated `const` `bound` fixes, through the trait
+    /// `through` if given, its value laid out with `cx`, as `wrap` makes
+    /// it, to `out`.
+    pub fn constants<T>(
+        &mut self,
+        g: &mut Graph,
+        (bound, through): (TyId, Option<DefId>),
+        cx: &mut dyn Cx,
+        wrap: impl Fn(Symbol, RTy) -> T,
+        out: &mut impl Extend<T>,
+    ) {
+        let table = self.types.table;
+        let Some(constraints) = table.constraints.get(&bound) else {
+            return;
+        };
+        for c in constraints.iter() {
+            let named = matches!(table.kind(c.trait_ty),
+                TyKind::Named(def) | TyKind::Apply { def, .. } if through.is_none_or(|t| t == *def));
+            if named {
+                let value = self.build(g, c.ty, cx, &mut None);
+                out.extend([wrap(c.name, value)]);
+            }
+        }
     }
 
     fn build(

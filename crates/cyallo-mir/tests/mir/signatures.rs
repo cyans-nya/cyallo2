@@ -452,3 +452,70 @@ fn a_body_knows_nothing_of_what_a_type_parameter_borrows() {
     accepts("fn keep['a, T](x: &'a T) -> &'a T { let y = x; y }");
     accepts("fn pass[T](x: T) -> T { let y = x; let z = (y, 1); z.0 }");
 }
+
+/// Traits with an associated `const`, and a type that gives one borrowing.
+const CONSTRAINED: &str = "const It = trait { const Item: type; fn item(&self) -> Self::Item;\n\
+         fn put(&self, x: Self::Item); };\n\
+     const Sub = trait: It {};\n\
+     fn H('a) -> type { record { r: &'a i64 } }\n\
+     impl['b] It for H('b) {\n\
+         const Item = &'b i64;\n\
+         fn item(&self) -> &'b i64 { self.r }\n\
+         fn put(&self, x: &'b i64) {}\n\
+     }\n\
+     fn need['a, S: It[Item = &'a i64]](s: &S) -> &'a i64 { s.item() }\n";
+
+#[test]
+fn a_bound_s_constraint_gives_a_call_its_lifetimes() {
+    for body in [
+        "fn g['a, I: It[Item = &'a i64]](i: &I) -> &'a i64 { i.item() }",
+        "fn g['a, I: It[Item = &'a i64]](i: &I) -> &'a i64 { let y: I::Item = i.item(); y }",
+        "fn g['a, I: It[Item = &'a i64]](i: &I) -> I::Item { It::item(i) }",
+        "fn g['a, I: It[Item = &'a i64]](i: &I) -> &'a i64 { I::item(i) }",
+        "fn g['a, I: It[Item = &'a i64]](i: &I) -> &'a i64 { need(i) }",
+        "fn t[J: It](j: &J) -> J::Item { j.item() }\n\
+         fn g['a, I: It[Item = &'a i64]](i: &I) -> &'a i64 { t(i) }",
+        "fn g['a, S: Sub + It[Item = &'a i64]](s: &S) -> &'a i64 { s.item() }",
+        "fn g['a, I: It[Item = &'a i64]](i: I, x: &'a i64) { i.put(x); It::put(&i, x) }",
+        "fn g['s](h: &H('s)) -> &'s i64 { need(h) }",
+    ] {
+        accepts(&format!("{CONSTRAINED}{body}"));
+    }
+}
+
+#[test]
+fn a_bound_s_constraint_is_no_other_lifetime() {
+    const SHORT: &str = "lifetime may not live long enough:";
+    for (body, problem) in [
+        (
+            "fn g['a, 'b, I: It[Item = &'a i64]](i: &I) -> &'b i64 { i.item() }",
+            format!("`i.item()`: {SHORT} `'a` must outlive `'b`"),
+        ),
+        (
+            "fn g['a, I: It[Item = &'a i64]](i: I, x: &i64) { i.put(x) }",
+            format!("`i.put(x)`: {SHORT} `'1` must outlive `'a`"),
+        ),
+        (
+            "fn g['a, I: It[Item = &'a i64]](i: I, x: &i64) { It::put(&i, x) }",
+            format!("`It::put(&i, x)`: {SHORT} `'1` must outlive `'a`"),
+        ),
+        (
+            "fn g['s, 't](h: &H('s), w: &'t i64) -> &'t i64 { need(h) }",
+            format!("`need(h)`: {SHORT} `'s` must outlive `'t`"),
+        ),
+        (
+            "fn g['b, 'c, I: It[Item = &'b i64]](i: &I) -> &'c i64 { need(i) }",
+            format!("`need(i)`: {SHORT} `'b` must outlive `'c`"),
+        ),
+        // Nothing shows what `S` gives, so it may borrow nothing.
+        (
+            "fn make['a, S: It[Item = &'a i64]](x: &'a i64) -> &'a i64 { x }\n\
+             fn g['s, 't](w: &'t i64) -> &'t i64 { make::['_, H('s)](w) }",
+            "`make::['_, H('s)](w)`: `'t` would have to outlive every lifetime: a `fn` or `proc` \
+             value here may borrow nothing"
+                .to_owned(),
+        ),
+    ] {
+        rejects(&format!("{CONSTRAINED}{body}"), &[&problem]);
+    }
+}

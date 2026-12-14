@@ -83,6 +83,9 @@ pub(super) enum Head {
     Dyn,
     /// One trait of a trait object; its parts are the trait's arguments.
     Trait(DefId),
+    /// An associated `const` a trait object's bound fixes, as `Item` in
+    /// `dyn It[Item = &'a i64]`; its one part is the value.
+    Const(Symbol),
 }
 
 /// A value's regions, laid out as its type is.
@@ -245,7 +248,7 @@ impl RTy {
         out
     }
 
-    fn holes_into(&self, out: &mut impl Extend<Option<Key>>) {
+    pub fn holes_into(&self, out: &mut impl Extend<Option<Key>>) {
         match self {
             Self::Hole(k) => out.extend([*k]),
             Self::None | Self::Opaque(_) | Self::Lifetime(_) => {}
@@ -389,6 +392,14 @@ impl Graph {
             self.params.insert(key, var);
             var
         }
+    }
+
+    /// The type parameter or `Self` whose own region `var` is, if any.
+    pub fn param_of(&self, var: Var) -> Option<Key> {
+        self.params
+            .iter()
+            .find(|&(_, &v)| v == var)
+            .map(|(&key, _)| key)
     }
 
     /// True if `var` is the associated types' region.

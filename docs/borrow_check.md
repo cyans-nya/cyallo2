@@ -241,8 +241,11 @@ A trait member's signature is generic over its trait's parameters. A call gives 
 
 - A type the `impl` or a bound gives (`It[Item = &'a i64]`) is laid out as that type, with its lifetimes.
 - One the body can't see into holds no region it can name, as a type parameter does, so `fn keep[I: It](x: I::Item) -> I::Item { x }` is accepted.
-  *Not built:* a call doesn't apply a bound's `Item = &'a i64` to a member's result, so a result used as that type is rejected, as holding what the arguments hold.
+- A bound's constraint, `I: It[Item = &'a i64]`, its own or a supertrait's, holds at every call: a member's `Self::Item`, through a method or a path, and another routine's `J::Item` for this `I` are that type, with its lifetimes, as an argument as much as a result.
 - At a call, the same base and name in the arguments and the result are the same type. What it holds may also be anything the other arguments and lifetimes of the call hold, since it comes from the `impl` for its base, which isn't followed.
+- Whoever uses a routine with such a bound proves it: the type given for the parameter gives that `const` with those lifetimes, whether its own bound says so or its `impl` does (B0).
+  *Not built:* where neither an argument nor the result is of the parameter's type, the constraint's lifetimes must borrow nothing.
+  *Not built:* a routine made a value doesn't take a bound's constraint into account, and no trait object fixes one, since a trait with an associated `const` makes none.
 
 **B4.7. Variance.** Computed from structure, as Rust computes it ([dev guide: variance](https://rustc-dev-guide.rust-lang.org/variance.html)), for each parameter of a type-building `fn`:
 

@@ -46,7 +46,7 @@ use crate::prim::{Prim, PrimClass};
 use crate::program::FileId;
 use crate::res::{DefId, Local, Res};
 use crate::types::eval::{Subst, children};
-use crate::types::{Builder, ParamSig, TyArg, TyId, TyKind, Written};
+use crate::types::{Builder, Constraint, ParamSig, TyArg, TyId, TyKind, Written};
 
 /// How a type implements a trait: `Some(Some(impl))` by an `impl` item,
 /// with the `impl`s that met its own bounds, `Some(None)` by a bound, a
@@ -438,11 +438,63 @@ impl Builder<'_> {
         }
         let mut traits = Vec::new();
         for bound in bounds {
+            self.constraints(bound);
             self.table.bound_traits(bound, &mut traits);
         }
         for t in traits {
             self.supertraits(t);
         }
+    }
+
+    /// What `bound` fixes: the constraints written in it, and those on
+    /// the supertraits of the traits it names, their arguments put in.
+    pub(in crate::types) fn constraints(&mut self, bound: TyId) -> Arc<[Constraint]> {
+        if let Some(known) = self.table.constraints.get(&bound) {
+            return known.clone();
+        }
+        // Once per bound, and kept: `work` also holds what was seen, read
+        // from `next`, once each.
+        let mut out = Vec::new();
+        let mut work = vec![bound];
+        let mut next = 0;
+        let add = |work: &mut Vec<TyId>, t: TyId| {
+            if !work.contains(&t) {
+                work.push(t);
+            }
+        };
+        while let Some(&t) = work.get(next) {
+            next += 1;
+            // A copy of a kind shares its lists.
+            match self.table.kind(t).clone() {
+                TyKind::Bounds(list) => list.iter().for_each(|&b| add(&mut work, b)),
+                TyKind::Constrained { base, constraints } => {
+                    out.extend(constraints.iter().map(|&(name, ty)| Constraint {
+                        trait_ty: base,
+                        name,
+                        ty,
+                    }));
+                    add(&mut work, base);
+                }
+                TyKind::Named(def) => {
+                    for &s in self.trait_parts(def).1.iter() {
+                        add(&mut work, s);
+                    }
+                }
+                TyKind::Apply { def, args } => {
+                    let subst = Subst::new(self, def, &args);
+                    for &s in self.trait_parts(def).1.iter() {
+                        let s = self.subst(&subst, s);
+                        add(&mut work, s);
+                    }
+                }
+                // Nothing else names a trait: `type`, `?Sized`, or a type
+                // already reported.
+                _ => {}
+            }
+        }
+        let list: Arc<[Constraint]> = out.into();
+        self.table.constraints.insert(bound, list.clone());
+        list
     }
 
     /// The members of the trait `def` defines, a `const` or a trait-building
