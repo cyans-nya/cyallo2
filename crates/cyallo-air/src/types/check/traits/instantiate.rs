@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use cyallo_hir::hir::ParamKind;
 
-use crate::types::TyArg;
+use crate::types::ParamSig;
 use crate::types::Region;
+use crate::types::TyArg;
 use super::{
     Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, SegmentName, Symbol, TyId,
     TyKind, TypeId, TypeKind, VarKind,
@@ -195,13 +196,23 @@ impl Checker<'_, '_, '_> {
         let base = match first.name {
             SegmentName::SelfType => inst.self_ty?,
             SegmentName::Ident(name_of) => {
-                // A generic parameter of the `impl` or routine, by name.
-                let (&key, &found) = inst
+                // A type parameter of the `impl` or routine, by name: in
+                // brackets, or a `const` one.
+                let generic = inst
                     .params
                     .iter()
-                    .find(|((def, index), _)| self.generic_name(*def, *index) == Some(name_of))?;
-                param = Some(key);
-                found
+                    .find(|((def, index), _)| self.generic_name(*def, *index) == Some(name_of));
+                if let Some((&(def, index), &found)) = generic {
+                    param = Some(self.intern(TyKind::Param { def, index }));
+                    found
+                } else {
+                    let (&(def, index), &found) = inst
+                        .const_params
+                        .iter()
+                        .find(|((def, i), _)| self.const_param_name(*def, *i) == Some(name_of))?;
+                    param = Some(self.intern(TyKind::ConstParam { def, index }));
+                    found
+                }
             }
             _ => return None,
         };
@@ -213,8 +224,8 @@ impl Checker<'_, '_, '_> {
             return Some(t);
         }
         // The trait a parameter's bound means it through.
-        let via = param.and_then(|(def, index)| {
-            let found = self.bound_traits_with(def, index, name);
+        let via = param.and_then(|param| {
+            let found = self.bound_traits_with(param, name);
             (found.len() == 1).then(|| found[0])
         });
         if let (Some(via), Some(id)) = (via, written) {
@@ -225,7 +236,7 @@ impl Checker<'_, '_, '_> {
             Some(via)
                 if !matches!(
                     self.kind(concrete),
-                    TyKind::Param { .. } | TyKind::Projection { .. }
+                    TyKind::Param { .. } | TyKind::ConstParam { .. } | TyKind::Projection { .. }
                 ) =>
             {
                 let via = self.inst(via, inst);
@@ -265,6 +276,14 @@ impl Checker<'_, '_, '_> {
             .unwrap_or_else(|| self.intern(TyKind::Projection { base, name }))
     }
 
+    /// The type written at `at` in the body being checked, its paths
+    /// through parameters checked against their bounds.
+    pub(in crate::types::check) fn annotation(&mut self, at: TypeId) -> TyId {
+        let ty = self.b.ty(self.file, at);
+        self.record_projections(ty);
+        ty
+    }
+
     /// Records in the table what each `Self::Item` and `I::Item` in `ty`, a
     /// type of this item's signature, means there, for the borrow checker to
     /// lay out in its place (Q55).
@@ -280,9 +299,12 @@ impl Checker<'_, '_, '_> {
             return;
         };
         if let TyKind::Projection { base, name } = self.kind(to)
-            && let TyKind::Param { def, index } = self.kind(base)
+            && matches!(
+                self.kind(base),
+                TyKind::Param { .. } | TyKind::ConstParam { .. }
+            )
         {
-            self.check_bound_projection((file, written), (def, index), base, name);
+            self.check_bound_projection((file, written), base, name);
         }
         // A lifetime another declaration wrote says nothing here.
         if !self.leaves_a_region_open(to) {
@@ -326,6 +348,18 @@ impl Checker<'_, '_, '_> {
             ..Inst::default()
         };
         let def = self.def;
+        // Its `const` parameters that stand for types.
+        if let Some(sig) = self.b.table.routines.get(&def) {
+            let types: Vec<u32> = (0u32..)
+                .zip(&sig.params)
+                .filter(|(_, p)| matches!(p, ParamSig::Const { is_type: true, .. }))
+                .map(|(index, _)| index)
+                .collect();
+            for index in types {
+                let param = self.intern(TyKind::ConstParam { def, index });
+                inst.const_params.insert((def, index), param);
+            }
+        }
         // The routine's generic parameters, and its `impl`'s.
         inst.impl_index = self
             .b
@@ -402,8 +436,11 @@ impl Checker<'_, '_, '_> {
         if matches!(self.kind(base), TyKind::Var(_)) {
             return None;
         }
-        if let TyKind::Param { def, index } = self.kind(base) {
-            if let Some(bound) = self.bounds_of(def, index)
+        if matches!(
+            self.kind(base),
+            TyKind::Param { .. } | TyKind::ConstParam { .. }
+        ) {
+            if let Some(bound) = self.param_bound(base)
                 && let TyKind::Constrained { constraints, .. } = self.kind(bound)
                 && let Some(&(_, t)) = constraints.iter().find(|(n, _)| *n == name)
             {

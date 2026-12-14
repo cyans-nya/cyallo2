@@ -278,7 +278,7 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The name of the routine `def`'s parameter `index`.
-    fn const_param_name(&self, def: DefId, index: u32) -> Option<Symbol> {
+    pub(super) fn const_param_name(&self, def: DefId, index: u32) -> Option<Symbol> {
         let hir = &self.b.program.file(def.file).hir;
         let ItemKind::Routine(r) = hir.item(def.item).kind else {
             return None;

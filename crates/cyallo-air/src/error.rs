@@ -1033,6 +1033,15 @@ pub enum AirError {
         /// The alias's name.
         span: Span,
     },
+    /// A field or variant of a type-building `fn`'s type written as a path
+    /// through one of its parameters, `T::Item`, which a call of the `fn`
+    /// can't work out yet.
+    ProjectionInBuiltType {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+    },
     /// A type in a header's `: !..` that isn't a computed marker (Q34.4).
     UnknownMarker {
         /// The file.

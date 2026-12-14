@@ -260,12 +260,11 @@ impl Checker<'_, '_, '_> {
     /// associated `const` `name` through, each as the bound names it.
     pub(super) fn bound_traits_with(
         &mut self,
-        def: DefId,
-        index: u32,
+        param: TyId,
         name: cyallo_lexer::Symbol,
     ) -> Vec<TyId> {
         let mut found = Vec::new();
-        let Some(bound) = self.bounds_of(def, index) else {
+        let Some(bound) = self.param_bound(param) else {
             return found;
         };
         for &written in self.bound_traits(bound).iter() {
@@ -282,16 +281,24 @@ impl Checker<'_, '_, '_> {
         found
     }
 
+    /// The bound of the type parameter `param`, in brackets or `const`.
+    pub(super) fn param_bound(&mut self, param: TyId) -> Option<TyId> {
+        match self.kind(param) {
+            TyKind::Param { def, index } => self.bounds_of(def, index),
+            TyKind::ConstParam { def, index } => self.const_bound_of(def, index),
+            _ => None,
+        }
+    }
+
     /// Reports `T::name`, written at `at`, where the bounds of `T`, the
-    /// parameter `index` of `def`, give `name` in no trait, or in several.
+    /// parameter `base`, give `name` in no trait, or in several.
     pub(super) fn check_bound_projection(
         &mut self,
         (file, at): (FileId, TypeId),
-        (def, index): (DefId, u32),
         base: TyId,
         name: cyallo_lexer::Symbol,
     ) {
-        let found = self.bound_traits_with(def, index, name);
+        let found = self.bound_traits_with(base, name);
         let span = self.b.program.file(file).hir.ty(at).span;
         let error = match found[..] {
             [_] => return,

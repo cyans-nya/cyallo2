@@ -26,6 +26,7 @@
 //! A body that runs statements or branches, such as an `if` on a known
 //! argument, is checked and run as bytecode ([`super::comptime`], Q44.8).
 
+use cyallo_hir::TypeId;
 use cyallo_hir::hir::{ExprKind, ItemKind, ParamKind, ShapeKind, TypeKind};
 use cyallo_lexer::{Span, Symbol};
 use rustc_hash::FxHashMap as HashMap;
@@ -441,6 +442,17 @@ impl Builder<'_> {
                 _ => ty,
             };
         }
+        // Left as written it would be a type nothing checks, so the call
+        // gets none. One on a type named outright is resolved before any
+        // body.
+        if let TyKind::Deferred(file, written) = kind
+            && subst.full
+            && self.goes_through(subst, file, written)
+        {
+            let span = self.hir(file).ty(written).span;
+            self.report_once(AirError::ProjectionInBuiltType { file, span });
+            return self.error();
+        }
         let mut with = With {
             builder: self,
             subst,
@@ -448,6 +460,35 @@ impl Builder<'_> {
         match fold_kind(kind, &mut with) {
             Some(new) => self.table.intern(new),
             None => ty,
+        }
+    }
+
+    /// True if the path written at `written` goes through a parameter of
+    /// the call being expanded: `T::Item` or `<T as Tr>::Item`.
+    fn goes_through(&mut self, subst: &Subst, file: FileId, written: TypeId) -> bool {
+        match self.hir(file).ty(written).kind {
+            TypeKind::Qualified {
+                self_ty, trait_ref, ..
+            } => {
+                let parts = [self.ty(file, self_ty), self.ty(file, trait_ref)];
+                parts
+                    .iter()
+                    .any(|&part| self.names_param_of(subst.def, part))
+            }
+            // A path resolution left to checking starts with a parameter,
+            // unless it names what it starts with.
+            _ => matches!(
+                self.resolution.types.get(&(file, written)),
+                Some(Res::Deferred { base: None })
+            ),
+        }
+    }
+
+    /// True if `ty` names a `const` parameter of `def`.
+    fn names_param_of(&self, def: DefId, ty: TyId) -> bool {
+        match self.table.kind(ty) {
+            TyKind::ConstParam { def: of, .. } => *of == def,
+            kind => children(kind).any(|t| self.names_param_of(def, t)),
         }
     }
 

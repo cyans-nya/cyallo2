@@ -63,3 +63,47 @@ fn a_path_that_names_nothing_or_two_things_is_reported() {
         assert_eq!(found, [want], "{item}");
     }
 }
+
+#[test]
+fn a_path_through_a_const_type_parameter_is_checked_against_its_bound() {
+    for (item, want) in [
+        (
+            "fn f(const T: type, x: T::Item) {}",
+            vec!["`T::Item`: `T` has no associated type `Item`"],
+        ),
+        (
+            "fn f(const T: It) { let x: T::Nope; }",
+            vec!["`T::Nope`: `T` has no associated type `Nope`"],
+        ),
+        (
+            "fn f[T: It](x: T) { let y: Option(T::Nope) = Option::None; }",
+            vec!["`T::Nope`: `T` has no associated type `Nope`"],
+        ),
+        (
+            "fn f(const T: It, x: T::Item) -> bool { x }",
+            vec!["`x`: expected `bool`, found `T::Item`"],
+        ),
+        // A call doesn't put its type in the signature yet, so the path
+        // stays one nothing shows to be `bool`.
+        (
+            "fn g(const T: It) -> T::Item { loop {} } proc h() -> bool { g(R) }",
+            vec!["`g(R)`: expected `bool`, found `T::Item`"],
+        ),
+    ] {
+        assert_eq!(reports(&format!("{DECLS}{item}")), want, "{item}");
+    }
+}
+
+#[test]
+fn a_type_a_fn_builds_cant_name_an_associated_type_of_its_parameter_yet() {
+    for path in ["T::Item", "<T as It>::Item"] {
+        let source = format!(
+            "{DECLS} fn W(const T: It) -> type {{ record {{ x: {path} }} }} \
+             fn g(w: W(R)) -> bool {{ w.x }}"
+        );
+        let want = format!(
+            "`{path}`: an associated type of a parameter isn't supported yet in a type a `fn` builds"
+        );
+        assert_eq!(reports(&source), vec![want], "{path}");
+    }
+}

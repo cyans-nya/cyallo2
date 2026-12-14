@@ -365,7 +365,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             };
             let wrong = match (g, arg) {
                 (GenericSig::Type { is_type: true, .. }, ConstArg::Type(t)) => {
-                    let ty = self.b.ty(self.file, t);
+                    let ty = self.annotation(t);
                     if let Some(&var) = fresh.get(&index) {
                         self.coerce(ty, var, span);
                     }

@@ -41,7 +41,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let mut tys = Vec::new();
         for (i, p) in params.iter().enumerate() {
             let ty = match p.ty {
-                Some(t) => self.b.ty(self.file, t),
+                Some(t) => self.annotation(t),
                 None => match hint_params.get(i) {
                     Some(&t) => t,
                     None => self.fresh(VarKind::Any),
@@ -51,7 +51,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             tys.push(ty);
         }
         let ret = match closure.ret {
-            Some(t) => self.b.ty(self.file, t),
+            Some(t) => self.annotation(t),
             None => hint_ret.unwrap_or_else(|| self.fresh(VarKind::Any)),
         };
         // `return` inside returns from the closure.

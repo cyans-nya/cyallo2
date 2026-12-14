@@ -134,6 +134,7 @@ impl AirError {
             | Self::NotAValue { file, span }
             | Self::GenericArgumentCount { file, span, .. }
             | Self::UnknownMarker { file, span }
+            | Self::ProjectionInBuiltType { file, span }
             | Self::WithoutNamedType { file, span, .. }
             | Self::NativeOutsideBuiltin { file, span }
             | Self::ReturnOutsideRoutine { file, span }
@@ -747,6 +748,9 @@ impl fmt::Display for Shown<'_, AirError> {
                 "`without` gives up a marker only on a record, object, view or enum written in place, not on `{ty}`: a named type gives it up in its own header"
             )
             }
+            AirError::ProjectionInBuiltType { .. } => f.write_str(
+                "an associated type of a parameter isn't supported yet in a type a `fn` builds",
+            ),
             AirError::UnknownMarker { .. } => f.write_str(
                 "not a computed marker: a type's header can give up `!Plain`, `!Owned`, `!Send` or `!Sync`",
             ),

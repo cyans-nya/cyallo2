@@ -190,7 +190,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.unit()
             }
             ExprKind::Cast { kind, value, ty } => {
-                let target = self.b.ty(self.file, ty);
+                let target = self.annotation(ty);
                 let from = self.expr(value, None);
                 match kind {
                     CastKind::As => {
@@ -375,7 +375,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 self.prim(Prim::Never)
             }
             ExprKind::Type(t) => {
-                let ty = self.b.ty(self.file, t);
+                let ty = self.annotation(t);
                 let prim = self.type_or_constraint(ty);
                 self.prim(prim)
             }
@@ -503,7 +503,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     init,
                     otherwise,
                 } => {
-                    let annotated = ty.map(|t| self.b.ty(self.file, t));
+                    let annotated = ty.map(|t| self.annotation(t));
                     let ty = match (annotated, init) {
                         (Some(t), Some(init)) => {
                             self.expect(init, t);

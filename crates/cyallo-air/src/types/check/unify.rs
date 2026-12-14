@@ -145,10 +145,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             (TyKind::Projection { base: x, name: n }, TyKind::Projection { base: y, name: m }) => {
                 n == m && self.unify(*x, *y)
             }
-            // Types only evaluation or stage 3b can tell apart. One written
-            // here that names nothing is reported where it is written.
-            (TyKind::Deferred(..) | TyKind::Const(_), _)
-            | (_, TyKind::Deferred(..) | TyKind::Const(_)) => true,
+            // Anything else differs. So does a path or a `const`'s type
+            // still unresolved here: nothing shows what it is, so taking
+            // it for the other type could only accept too much.
             _ => false,
         }
     }

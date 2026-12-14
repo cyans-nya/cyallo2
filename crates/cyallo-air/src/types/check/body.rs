@@ -55,7 +55,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
 
     pub(super) fn const_value(&mut self, value: ExprId, ty: Option<cyallo_hir::TypeId>) {
         self.pure = Some("const");
-        let expected = ty.map(|t| self.b.ty(self.file, t));
+        let expected = ty.map(|t| self.annotation(t));
         let found = self.expr(value, expected);
         if let Some(expected) = expected {
             let span = self.b.program.file(self.file).hir.expr(value).span;
