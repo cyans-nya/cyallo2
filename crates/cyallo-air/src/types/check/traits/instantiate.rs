@@ -348,18 +348,7 @@ impl Checker<'_, '_, '_> {
             ..Inst::default()
         };
         let def = self.def;
-        // Its `const` parameters that stand for types.
-        if let Some(sig) = self.b.table.routines.get(&def) {
-            let types: Vec<u32> = (0u32..)
-                .zip(&sig.params)
-                .filter(|(_, p)| matches!(p, ParamSig::Const { is_type: true, .. }))
-                .map(|(index, _)| index)
-                .collect();
-            for index in types {
-                let param = self.intern(TyKind::ConstParam { def, index });
-                inst.const_params.insert((def, index), param);
-            }
-        }
+        self.own_const_params(def, &mut inst);
         // The routine's generic parameters, and its `impl`'s.
         inst.impl_index = self
             .b
@@ -377,6 +366,24 @@ impl Checker<'_, '_, '_> {
             }
         }
         self.projection(file, written, &inst)
+    }
+
+    /// Puts each `const` parameter of the routine `def` that stands for a
+    /// type into `inst` as itself, for a path through it to mean that
+    /// parameter's.
+    pub(in crate::types::check) fn own_const_params(&mut self, def: DefId, inst: &mut Inst) {
+        let Some(sig) = self.b.table.routines.get(&def) else {
+            return;
+        };
+        let types: Vec<u32> = (0u32..)
+            .zip(&sig.params)
+            .filter(|(_, p)| matches!(p, ParamSig::Const { is_type: true, .. }))
+            .map(|(index, _)| index)
+            .collect();
+        for index in types {
+            let param = self.intern(TyKind::ConstParam { def, index });
+            inst.const_params.insert((def, index), param);
+        }
     }
 
     /// How many generic parameters the `impl` or routine `def` declares,

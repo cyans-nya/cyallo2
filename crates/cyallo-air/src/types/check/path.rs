@@ -498,10 +498,14 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         // `I::Item` follows its `I`, as in any other instantiation.
         if let TyKind::Deferred(file, written) = self.kind(ty) {
-            let inst = super::traits::Inst {
+            let mut inst = super::traits::Inst {
                 params: fresh.iter().map(|(&i, &var)| ((def, i), var)).collect(),
                 ..super::traits::Inst::default()
             };
+            // A call doesn't put its types in `const` parameters, so a path
+            // through one is the callee's own, opaque where it is used.
+            // Left as written, it would be read as the caller's.
+            self.own_const_params(def, &mut inst);
             // One that isn't of these parameters stays as written.
             return self.projection(file, written, &inst).unwrap_or(ty);
         }

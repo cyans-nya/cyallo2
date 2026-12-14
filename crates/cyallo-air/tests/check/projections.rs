@@ -84,10 +84,14 @@ fn a_path_through_a_const_type_parameter_is_checked_against_its_bound() {
             vec!["`x`: expected `bool`, found `T::Item`"],
         ),
         // A call doesn't put its type in the signature yet, so the path
-        // stays one nothing shows to be `bool`.
+        // stays the callee's own, which nothing shows to be `bool`.
         (
             "fn g(const T: It) -> T::Item { loop {} } proc h() -> bool { g(R) }",
             vec!["`g(R)`: expected `bool`, found `T::Item`"],
+        ),
+        (
+            "fn g(const T: It) -> T::Item { loop {} } proc h() { g(R).zzz(); }",
+            vec!["`g(R).zzz()`: `T::Item` has no method `zzz`"],
         ),
     ] {
         assert_eq!(reports(&format!("{DECLS}{item}")), want, "{item}");
