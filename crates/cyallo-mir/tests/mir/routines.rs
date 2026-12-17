@@ -85,3 +85,33 @@ fn a_closure_that_returns_what_its_type_leaves_out_is_rejected() {
         );
     }
 }
+
+#[test]
+fn a_fn_closure_captures_only_what_it_can_copy() {
+    // By copy, so a `Vec` is in the closure and in the routine at once:
+    // moved out when called, or freed under a closure that outlived it.
+    for body in [
+        "let v: Vec(i64) = Vec::[1]; let f: fn() -> usize = fn || v.len();",
+        "let v: Vec(i64) = Vec::[1]; let f = fn || take(v); let n = f();",
+    ] {
+        let source = format!(
+            "use core::vec::Vec; fn take(v: Vec(i64)) -> i64 {{ 1 }} proc main() {{ {body} }}"
+        );
+        let found = mir_errors(&source);
+        assert!(
+            found.iter().any(|e| e.contains("captures `v` by copy")),
+            "{body}: {found:?}"
+        );
+    }
+    // A `Copy` value, a reference, and a `proc` taking a `Vec` by value.
+    for body in [
+        "let n = 1i64; let f = fn || n + 1; let x = f();",
+        "let n = 1i64; let r = &n; let f = fn || r.*; let x = f();",
+        "let v: Vec(i64) = Vec::[1]; let f = proc [v] || take(v); let n = f();",
+    ] {
+        let source = format!(
+            "use core::vec::Vec; fn take(v: Vec(i64)) -> i64 {{ 1 }} proc main() {{ {body} }}"
+        );
+        assert_eq!(mir_errors(&source), Vec::<String>::new(), "{body}");
+    }
+}

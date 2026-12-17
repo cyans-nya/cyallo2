@@ -15,6 +15,7 @@ use cyallo_hir::ExprId;
 use cyallo_hir::hir::{CaptureMode, CaptureTarget, Closure, ClosureKind};
 
 use super::Builder;
+use crate::error::MirError;
 use crate::mir::{
     BodyOwner, Capture, LocalId, LocalKind, LocalName, Operand, Place, Projection, Rvalue,
 };
@@ -95,7 +96,10 @@ impl Builder<'_, '_> {
                         Operand::Move(Place::local(temp))
                     }
                     CaptureMode::Weak => Operand::Copy(place),
-                    CaptureMode::Value if fn_closure => Operand::Copy(place),
+                    CaptureMode::Value if fn_closure => {
+                        self.must_copy(name, &place, span);
+                        Operand::Copy(place)
+                    }
                     CaptureMode::Value => {
                         let ty = self.place_ty(&place);
                         self.read(place, ty)
@@ -112,6 +116,28 @@ impl Builder<'_, '_> {
             body,
             captures: operands,
         }
+    }
+
+    /// A `fn` closure takes what it reads by copy, so what it reads must be
+    /// `Copy`: a value that isn't would be in the closure and in the
+    /// routine that made it at once.
+    fn must_copy(&mut self, name: LocalName, place: &Place, span: cyallo_lexer::Span) {
+        let ty = self.place_ty(place);
+        if ty == TyId::NONE || self.cx.types.is_copy(ty) {
+            return;
+        }
+        let name = match name {
+            LocalName::Ident(sym) => self.cx.program.name(sym),
+            LocalName::SelfValue => "self".to_owned(),
+            LocalName::Generated(_) => "$".to_owned(),
+        };
+        let ty = self.cx.types.table.display(self.cx.program, ty);
+        self.error(MirError::CaptureNotCopy {
+            file: self.cx.file,
+            span,
+            name,
+            ty,
+        });
     }
 
     fn closure_body(&mut self, expr: ExprId, closure: Closure) {

@@ -151,6 +151,18 @@ pub enum MirError {
         /// Its type, as Cyallo writes it.
         ty: String,
     },
+    /// A `fn` closure reads a variable that isn't `Copy`: it captures by
+    /// copy, so it may hold only what can be copied.
+    CaptureNotCopy {
+        /// The file.
+        file: FileId,
+        /// The closure.
+        span: Span,
+        /// The variable, as written.
+        name: String,
+        /// Its type, as Cyallo writes it.
+        ty: String,
+    },
     /// An access that conflicts with a loan still in scope (B2.3).
     Borrowed {
         /// The file.
@@ -259,6 +271,7 @@ impl MirError {
             Self::UseAfterMove { file, span, .. }
             | Self::Uninitialized { file, span, .. }
             | Self::MoveOutOfBorrow { file, span, .. }
+            | Self::CaptureNotCopy { file, span, .. }
             | Self::Borrowed { file, span, .. }
             | Self::NotMutable { file, span, .. }
             | Self::LifetimeTooShort { file, span, .. }
@@ -299,6 +312,10 @@ impl fmt::Display for MirError {
                 f,
                 "a `{ty}` can't be moved out from behind {}: it isn't `Copy`",
                 behind.describe()
+            ),
+            Self::CaptureNotCopy { name, ty, .. } => write!(
+                f,
+                "this `fn` closure captures `{name}` by copy, but a `{ty}` isn't `Copy`; a `proc` closure can take it by value"
             ),
             Self::Borrowed {
                 name, access, loan, ..

@@ -125,7 +125,7 @@ Two forms let a type say how it is built from what is written. Which trait or la
 
 **Captures are explicit for `proc` closures, implicit for `fn` closures:**
 
-- **A `fn` closure captures implicitly, by copy.** It can't read `gc`, `rc`, `dynamic` or `object`, or take `&mut`, so it can only capture plain data, and there's no authority in it to audit.
+- **A `fn` closure captures implicitly, by copy.** What it reads must be `Copy`, or it is an error (a `Vec` would be in the closure and in the routine at once). It can't read `gc`, `rc`, `dynamic` or `object`, or take `&mut`, so it can only capture plain data, and there's no authority in it to audit.
 - **A `proc` closure lists every capture**, each with its mode: `x` (by value), `&x`, `&mut x`, or `weak x` (for a `gc` or `rc` pointer). A variable not in the list can't be used in the body, and the list names each one once, whatever the mode. An empty list is written `[]`.
 
 ```rust
