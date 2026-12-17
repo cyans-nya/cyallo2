@@ -17,13 +17,16 @@ use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types, trait_path_member};
 use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
-use super::layout::{FAT_REF, Scalar, Scalars, TAG};
+use super::layout::{FAT_REF, Mem, Scalar, Scalars, TAG};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use super::stub::native_signature;
 use super::unlowered::{Built, CallKind};
 use crate::encode::Arg;
 use crate::op::Op;
+
+/// The bytes of a word.
+const WORD_BYTES: u64 = size_of::<u64>() as u64;
 
 /// How a result or argument passes.
 pub(super) enum Pass {
@@ -51,6 +54,10 @@ impl BodyLowerer<'_, '_> {
         dest: &Place,
         generics: &[TyId],
     ) -> Result<(), Unlowered> {
+        // A routine value: through its vtable.
+        if let Callee::Value(value) = callee {
+            return self.call_value(value, args, dest);
+        }
         let types = self.types;
         let arg_tys: Vec<CTy> = args
             .iter()
@@ -110,8 +117,30 @@ impl BodyLowerer<'_, '_> {
             .iter()
             .position(|&m| m == member)
             .ok_or(Unlowered::Callee(CallKind::MissingDynMethod))?;
+        self.call_vtable(
+            &args[0],
+            (i64::from(to_u32(slot)), &args[1..]),
+            (&arg_tys[1..], dest_ty),
+            dest,
+            false,
+        )
+    }
+
+    /// A call of slot `slot` of the vtable of `object`, a reference to a
+    /// trait object or a routine value, with its address first: `br.call.dyn`.
+    /// With `consumed`, the call takes the routine value, whose block is
+    /// freed after it.
+    pub(super) fn call_vtable(
+        &mut self,
+        object: &Operand,
+        (slot, args): (i64, &[Operand]),
+        (arg_tys, dest_ty): (&[CTy], &CTy),
+        dest: &Place,
+        consumed: bool,
+    ) -> Result<(), Unlowered> {
+        let types = self.types;
         let mut passes = Vec::with_capacity(args.len() + 1);
-        for ty in std::iter::once(dest_ty).chain(&arg_tys[1..]) {
+        for ty in std::iter::once(dest_ty).chain(arg_tys) {
             passes.push(match types.layout(ty) {
                 Ok(scalars) => Pass::Regs(scalars),
                 Err(unlaid) => {
@@ -126,12 +155,30 @@ impl BodyLowerer<'_, '_> {
         self.region_size = self.region_size.max(returns + params);
         self.scratch = returns + params;
         self.call_area.clear();
-        let object = self.operand(&args[0], &FAT_REF)?;
+        let object_regs = self.operand(object, &FAT_REF)?;
         let vtable = self.scratch(1);
-        self.copy(vtable, object.first + 1, 1);
-        self.copy(window + returns, object.first, 1);
+        self.copy(vtable, object_regs.first + 1, 1);
+        self.copy(window + returns, object_regs.first, 1);
+        // The block's address, kept in the frame's area for after the
+        // call, when the registers above the window are the callee's.
+        let kept = if consumed {
+            let slot = self.area_slot(Mem {
+                size: WORD_BYTES,
+                align: WORD_BYTES,
+            });
+            let at = self.scratch(1);
+            self.asm
+                .emit(Op::AddrFrame, &[Arg::Reg(at), Arg::Imm(slot)]);
+            self.asm.emit(
+                Op::MemStoreI64,
+                &[Arg::Reg(at), Arg::Imm(0), Arg::Reg(object_regs.first)],
+            );
+            Some(slot)
+        } else {
+            None
+        };
         let mut at = window + returns + 1;
-        for ((arg, pass), ty) in args[1..].iter().zip(&passes[1..]).zip(&arg_tys[1..]) {
+        for ((arg, pass), ty) in args.iter().zip(&passes[1..]).zip(arg_tys) {
             match pass {
                 Pass::Regs(scalars) => {
                     let regs = Regs {
@@ -150,18 +197,21 @@ impl BodyLowerer<'_, '_> {
             };
             self.set_address(window, ptr, offset);
         }
-        self.shadow_moves(args, Some(dest))?;
+        self.shadow_moves(std::iter::once(object).chain(args), Some(dest))?;
         self.asm.emit(
             Op::BrCallDyn,
             &[
                 Arg::Reg(vtable),
-                Arg::Imm(i64::from(to_u32(slot))),
+                Arg::Imm(slot),
                 Arg::Reg(window),
                 Arg::Imm(i64::from(returns + params)),
             ],
         );
         self.mark_call();
         self.scratch = returns;
+        if let Some(slot) = kept {
+            self.free_kept(slot);
+        }
         let Pass::Regs(scalars) = &passes[0] else {
             return Ok(());
         };
@@ -175,6 +225,32 @@ impl BodyLowerer<'_, '_> {
             Loc::Mem { .. } => self.commit(&at, &result)?,
         }
         Ok(())
+    }
+
+    /// Frees the block whose address is kept in the area at `slot`, if
+    /// there is one: a routine value that captured nothing has none.
+    fn free_kept(&mut self, slot: i64) {
+        let (at, block, zero, there) = (
+            self.scratch(1),
+            self.scratch(1),
+            self.scratch(1),
+            self.scratch(1),
+        );
+        let (free, done) = (self.asm.label(), self.asm.label());
+        self.asm
+            .emit(Op::AddrFrame, &[Arg::Reg(at), Arg::Imm(slot)]);
+        self.asm.emit(
+            Op::MemLoadI64,
+            &[Arg::Reg(block), Arg::Reg(at), Arg::Imm(0)],
+        );
+        self.asm.load(zero, 0);
+        self.asm
+            .emit(Op::CmpNe, &[Arg::Reg(there), Arg::Reg(block), Arg::Reg(zero)]);
+        self.asm.emit(Op::BrIf, &[Arg::Reg(there), Arg::Target(free)]);
+        self.asm.emit(Op::Br, &[Arg::Target(done)]);
+        self.asm.bind(free);
+        self.asm.emit(Op::HeapFree, &[Arg::Reg(block)]);
+        self.asm.bind(done);
     }
 
     /// A `#[cyallo::runtime]` member, as instructions.

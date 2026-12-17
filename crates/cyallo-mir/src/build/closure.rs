@@ -24,6 +24,10 @@ use crate::mir::{
 pub(crate) struct ClosureEnv {
     /// Each capture: its name, its mode, and its type outside.
     captures: Vec<(LocalName, CaptureMode, TyId)>,
+    /// Each capture taken by value that isn't `Copy`, moved out of the
+    /// closure's record into a local of its own, which the body drops (and
+    /// may move out of) as it does any other.
+    owned: Vec<(LocalName, LocalId)>,
 }
 
 impl Builder<'_, '_> {
@@ -42,7 +46,7 @@ impl Builder<'_, '_> {
                             CaptureTarget::Ident(sym) => LocalName::Ident(sym),
                             CaptureTarget::SelfValue => LocalName::SelfValue,
                         };
-                        (name, c.mode, TyId::NONE)
+                        (name, c.mode, self.captured_ty(c.target))
                     })
                     .collect()
             })
@@ -55,7 +59,10 @@ impl Builder<'_, '_> {
                 BodyOwner::Closure { parent, expr },
                 span,
             );
-            child.env = Some(ClosureEnv { captures: listed });
+            child.env = Some(ClosureEnv {
+                captures: listed,
+                owned: Vec::new(),
+            });
             child.closure_body(expr, closure);
             let captures = child.env.take().map(|e| e.captures).unwrap_or_default();
             (child.finish(), captures)
@@ -118,6 +125,55 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The type of the variable a capture list names, from where the closure
+    /// is written; [`TyId::NONE`] where it isn't known.
+    fn captured_ty(&self, target: CaptureTarget) -> TyId {
+        let local = match target {
+            CaptureTarget::Ident(sym) => self
+                .names
+                .iter()
+                .rev()
+                .find(|(s, _)| *s == sym)
+                .map(|&(_, local)| local),
+            CaptureTarget::SelfValue => None,
+        };
+        match local.map(|l| self.body.local(l)) {
+            Some(decl) if decl.borrow.is_none() => decl.ty,
+            _ => TyId::NONE,
+        }
+    }
+
+    /// A `proc` closure is consumed by its call, so what its body leaves of
+    /// what it captured by value is dropped when it ends. Each such capture
+    /// that isn't `Copy` is moved out of the record `env` into a local the
+    /// body's scope drops.
+    fn own_captures(&mut self, env: LocalId, span: cyallo_lexer::Span) {
+        let count = self.env.as_ref().map_or(0, |e| e.captures.len());
+        for i in 0..count {
+            let Some(&(name, mode, ty)) = self.env.as_ref().and_then(|e| e.captures.get(i)) else {
+                continue;
+            };
+            if mode != CaptureMode::Value || ty == TyId::NONE || self.cx.types.is_copy(ty) {
+                continue;
+            }
+            let LocalName::Ident(sym) = name else {
+                continue;
+            };
+            let local = self.new_local(LocalKind::User, ty, Some(name), span);
+            self.body.locals[local.index()].mutable = true;
+            self.scope_local(local);
+            let field = Place::local(env).project(Projection::Field(sym));
+            self.assign(
+                Place::local(local),
+                Rvalue::Use(Operand::Move(field)),
+                span,
+            );
+            if let Some(e) = self.env.as_mut() {
+                e.owned.push((name, local));
+            }
+        }
+    }
+
     /// A `fn` closure takes what it reads by copy, so what it reads must be
     /// `Copy`: a value that isn't would be in the closure and in the
     /// routine that made it at once.
@@ -152,11 +208,6 @@ impl Builder<'_, '_> {
         self.body.locals[env.index()].copy = false;
         self.body.arg_count = 1;
         self.push_scope(true);
-        // A `proc` closure is consumed by its call, so what the body leaves
-        // of its captures is dropped here. A `fn` closure's are `Copy`.
-        if closure.kind != ClosureKind::Fn {
-            self.scope_local(env);
-        }
         let mut patterns = Vec::new();
         for (i, param) in self.cx.hir.list(closure.params).iter().copied().enumerate() {
             let pty = match self.cx.local_ty(param.pat) {
@@ -183,6 +234,9 @@ impl Builder<'_, '_> {
         for (pat, local, ty) in patterns {
             self.irrefutable(pat, Place::local(local), ty, None);
         }
+        if closure.kind != ClosureKind::Fn {
+            self.own_captures(env, span);
+        }
         self.into(Place::local(LocalId::RETURN), closure.body);
         let body_span = self.cx.hir.expr(closure.body).span;
         self.pop_scope(body_span);
@@ -195,6 +249,9 @@ impl Builder<'_, '_> {
     /// a closure.
     pub(crate) fn capture(&mut self, name: LocalName, ty: TyId) -> Option<Place> {
         let env = self.env.as_mut()?;
+        if let Some(&(_, local)) = env.owned.iter().find(|(n, _)| *n == name) {
+            return Some(Place::local(local));
+        }
         let index = match env.captures.iter().position(|c| c.0 == name) {
             Some(i) => i,
             None => {

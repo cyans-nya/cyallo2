@@ -137,6 +137,11 @@ pub enum CallKind {
     RangeWithoutFields,
     /// A routine value.
     RoutineValue,
+    /// A routine named as a value whose parameters or result go in memory.
+    RoutineItemInMemory,
+    /// A routine named as a value that lowering makes itself, or a
+    /// built-in rule.
+    RoutineItemTarget,
     /// A trait object's method.
     TraitObjectMethod,
     /// A path not resolved yet.
@@ -161,6 +166,10 @@ impl fmt::Display for CallKind {
             Self::PropertyMethod => "a method of an object or view",
             Self::RangeWithoutFields => "a range without its fields",
             Self::RoutineValue => "a routine value",
+            Self::RoutineItemInMemory => {
+                "a routine named as a value whose parameters or result go in memory"
+            }
+            Self::RoutineItemTarget => "a routine named as a value that lowering makes itself",
             Self::TraitObjectMethod => "a trait object's method",
             Self::UnresolvedPath => "a path not resolved yet",
         })

@@ -10,6 +10,8 @@ use cyallo_run::{Limits, Ran, Returned, RunError, run};
 mod overload;
 #[path = "run/projections.rs"]
 mod projections;
+#[path = "run/routines.rs"]
+mod routines;
 #[path = "run/shadow.rs"]
 mod shadow;
 #[path = "run/trait_paths.rs"]

@@ -54,7 +54,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                     Err(Unlowered::Const)
                 }
             }
-            Constant::Routine(..) => Err(Unlowered::Rvalue(Built::RoutineValue)),
+            Constant::Routine(def, _) => self.routine_item(*def, dest),
             Constant::Param {
                 def,
                 index,

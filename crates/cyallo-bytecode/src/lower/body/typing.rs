@@ -62,11 +62,19 @@ pub(in crate::lower) fn local_types(
 ) -> Vec<CTy> {
     let types = driver.types;
     let sig = signature_types(types, body, def, subst);
+    let env = subst.closure_env.as_ref();
     let mut tys: Vec<CTy> = body
         .locals
         .iter()
         .enumerate()
         .map(|(i, d)| match sig.get(i) {
+            // A closure's own value is where its captures are: a reference
+            // to their record.
+            _ if i == 1 && env.is_some() => CTy::Ref {
+                mutable: true,
+                inner: Arc::new(env.cloned().unwrap_or(CTy::Unknown)),
+                sized: true,
+            },
             Some(t) => t.clone(),
             // MIR gives a drop flag no type: it is a `bool`.
             None if d.kind == LocalKind::DropFlag => CTy::Prim(Prim::Bool),
@@ -394,6 +402,12 @@ pub(in crate::lower) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -
             ) => (Arc::unwrap_or_clone(inner), true),
             // MIR's receiver adjustment `&xs.*` views an array as a slice.
             (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
+            // A field of a reference is a field of what it points to (see
+            // `BodyLowerer::place`).
+            (Projection::Field(name), CTy::Ref { inner, .. }) => (
+                types.field(&inner, *name).map_or(CTy::Unknown, |f| f.1),
+                true,
+            ),
             (Projection::Field(name), t) => {
                 (types.field(&t, *name).map_or(CTy::Unknown, |f| f.1), true)
             }

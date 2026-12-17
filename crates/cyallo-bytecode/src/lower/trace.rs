@@ -55,8 +55,9 @@ impl Types<'_> {
                 *at += FAT_REF_WORDS;
             }
             // An `rc` value, a `Vec` and a `Box` are on the heap, which never
-            // moves.
+            // moves, and so are what a routine value captured.
             _ if self.owned(ty).is_some() => *at += self.width(ty)?,
+            CTy::Routine { .. } => *at += self.width(ty)?,
             CTy::Prim(_)
             | CTy::Pointer {
                 kind: PointerKind::Rc,
@@ -122,6 +123,7 @@ impl Types<'_> {
                 ..
             } => {}
             _ if self.owned(ty).is_some() => {}
+            CTy::Routine { .. } => {}
             CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth)?,
             CTy::Array {
                 elem,

@@ -105,6 +105,9 @@ pub struct Subst {
     pub self_ty: Option<CTy>,
     /// The `impl` the code is in, for `Self::Item`.
     pub impl_def: Option<DefId>,
+    /// For a closure's body, the record of its captures, which its first
+    /// parameter points to.
+    pub closure_env: Option<CTy>,
 }
 
 /// One `impl` block, as lowering selects them.

@@ -275,6 +275,9 @@ impl Types<'_> {
             // A slice or text carries its length beside the address, and
             // a trait object its vtable's index.
             _ if is_fat_ref(ty) => out.extend(FAT_REF),
+            // A routine value the same: the address of what it captured,
+            // and the vtable of its code.
+            CTy::Routine { .. } => out.extend(FAT_REF),
             _ if self.is_int(ty) => out.extend([Scalar::Int]),
             _ if let Some(words) = self.owned_words(ty) => out.extend(words.iter().copied()),
             _ => match self.expand(ty) {
@@ -366,7 +369,8 @@ impl Types<'_> {
                 ..
             } => Mem::scalar(Scalar::Word),
             _ if self.is_int(ty) => Mem::scalar(Scalar::Int),
-            _ if is_fat_ref(ty) => {
+            // A routine value is two words too: its block and its vtable.
+            _ if is_fat_ref(ty) || matches!(ty, CTy::Routine { .. }) => {
                 sequence(FAT_REF.map(Mem::scalar), &mut Vec::new()).ok_or_else(unlaid)?
             }
             _ if let Some(words) = self.owned_words(ty) => {

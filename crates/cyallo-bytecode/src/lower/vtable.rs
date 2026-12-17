@@ -33,6 +33,9 @@ const MAX_SUPERTRAITS: usize = 256;
 pub(super) struct Vtables {
     tables: Vec<Box<[u32]>>,
     index: HashMap<(CTy, CTy), u32>,
+    /// The vtables of routine values, by the function that is their code
+    /// and the record of captures they own.
+    routines: HashMap<(u32, Option<CTy>), u32>,
 }
 
 impl Vtables {
@@ -83,6 +86,24 @@ pub(super) fn slots(types: Types<'_>, traits: &[DefId]) -> Vec<DefId> {
 }
 
 impl Driver<'_> {
+    /// The vtable of a routine value whose code is the function `call`, and
+    /// which owns a record of captures of type `env`, if it has any.
+    pub(super) fn routine_vtable(
+        &mut self,
+        call: u32,
+        env: Option<&CTy>,
+    ) -> Result<u32, Unlowered> {
+        let key = (call, env.cloned());
+        if let Some(&at) = self.vtables.routines.get(&key) {
+            return Ok(at);
+        }
+        let drop = self.helper(super::Helper::EnvDrop(env.cloned()))?;
+        let at = to_u32(self.vtables.tables.len());
+        self.vtables.tables.push(Box::new([call, drop]));
+        self.vtables.routines.insert(key, at);
+        Ok(at)
+    }
+
     /// The index of the vtable of `concrete` seen as `object`, a
     /// `CTy::Dyn`, built if it isn't yet.
     pub(super) fn vtable(&mut self, concrete: &CTy, object: &CTy) -> Result<u32, Unlowered> {

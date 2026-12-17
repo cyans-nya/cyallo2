@@ -477,6 +477,8 @@ x.map(proc [&log] |v| ..)     // an impure call
 
 **Every `fn` value is pure.** A `fn` closure captures only plain data, so it never holds a `proc`. A parameter of type `proc(T) -> U` takes any callable, since a `fn` can be used wherever a `proc` is expected, and one of type `fn(T) -> U` takes only a pure one; there is no separate `Callable` trait. A `const` may hold a `proc` value: holding it is pure, and only calling it is not.
 
+**A routine value has one owner.** It is moved, never copied, and what it captured lives on the heap and is freed once: a `proc` value is consumed by its call, whose body drops what it left, and a `fn` value is only used by its calls and freed when its owner drops it. A `fn` closure captures by copy, so what it reads must be `Copy`. *Built* in the interpreter: a routine value is two words, as `&dyn Trait` is, the address of its captures (0 for none) and the index of a vtable with two slots, its code and the code that drops it. A call is `br.call.dyn`, with the address as the first parameter; a routine named as a value has a thunk that drops it. A closure's body is that code, and reaches a capture as `_1.name`.
+
 **A closure can be `unsafe` too:** `unsafe proc [..] |x| ..`, as a routine can be an `unsafe proc`. A host never accepts an `unsafe proc main`. The rule may be replaced if a better design is found.
 
 ### Types built by functions

@@ -160,6 +160,12 @@ impl<'a> BodyLowerer<'_, 'a> {
             ),
         };
         for step in steps {
+            // A closure's body reaches a capture as `_1.name`, though `_1`
+            // is a reference to the record of them: a field of a reference
+            // is a field of what it points to.
+            if matches!(step, Projection::Field(_)) && matches!(ty, CTy::Ref { .. }) {
+                (loc, ty, len) = self.deref_loc(loc, &ty)?;
+            }
             let mut next_len = None;
             let (next_loc, next_ty) = match (step, loc) {
                 (Projection::Field(name), Loc::Regs(r)) => {
@@ -226,43 +232,9 @@ impl<'a> BodyLowerer<'_, 'a> {
                     )
                 }
                 (Projection::Deref, loc) => {
-                    // An `rc` value is reached as a reference to a sized
-                    // value is: its one register is the address.
-                    let (inner, sized) = match &ty {
-                        CTy::Ref { inner, sized, .. } => (inner, sized),
-                        CTy::Pointer {
-                            kind: PointerKind::Rc,
-                            inner,
-                        } => (inner, &true),
-                        _ => return Err(Unlowered::Place),
-                    };
-                    // A reference to a slice holds its length after the
-                    // address; any other unsized target isn't reached yet.
-                    let words = if *sized {
-                        1
-                    } else if is_fat_ref(&ty) {
-                        FAT_REF.len()
-                    } else {
-                        return Err(Unlowered::Place);
-                    };
-                    let first = match loc {
-                        Loc::Regs(r) => r,
-                        Loc::Mem { ptr, offset } => {
-                            let s = self.scratch(words);
-                            self.transfer(Dir::Load, s, ptr, offset, &ty)?;
-                            s
-                        }
-                    };
-                    if !*sized {
-                        next_len = Some(first + 1);
-                    }
-                    (
-                        Loc::Mem {
-                            ptr: first,
-                            offset: 0,
-                        },
-                        (**inner).clone(),
-                    )
+                    let (loc, inner, len) = self.deref_loc(loc, &ty)?;
+                    next_len = len;
+                    (loc, inner)
                 }
                 (Projection::Index(index), Loc::Mem { ptr, offset }) => {
                     let i = self.index_register(*index)?;
@@ -303,6 +275,47 @@ impl<'a> BodyLowerer<'_, 'a> {
             len = next_len;
         }
         Ok(At { loc, ty, len })
+    }
+
+    /// What the reference or `rc` value of type `ty` at `loc` points to:
+    /// where, its type, and the register of its length if it has one.
+    fn deref_loc(&mut self, loc: Loc, ty: &CTy) -> Result<(Loc, CTy, Option<u32>), Unlowered> {
+        // An `rc` value is reached as a reference to a sized value is:
+        // its one register is the address.
+        let (inner, sized) = match ty {
+            CTy::Ref { inner, sized, .. } => (inner, sized),
+            CTy::Pointer {
+                kind: PointerKind::Rc,
+                inner,
+            } => (inner, &true),
+            _ => return Err(Unlowered::Place),
+        };
+        // A reference to a slice holds its length after the address; any
+        // other unsized target isn't reached yet.
+        let words = if *sized {
+            1
+        } else if is_fat_ref(ty) {
+            FAT_REF.len()
+        } else {
+            return Err(Unlowered::Place);
+        };
+        let first = match loc {
+            Loc::Regs(r) => r,
+            Loc::Mem { ptr, offset } => {
+                let s = self.scratch(words);
+                self.transfer(Dir::Load, s, ptr, offset, ty)?;
+                s
+            }
+        };
+        let len = (!*sized).then_some(first + 1);
+        Ok((
+            Loc::Mem {
+                ptr: first,
+                offset: 0,
+            },
+            (**inner).clone(),
+            len,
+        ))
     }
 
     /// The register holding the index in local `local`.
@@ -711,8 +724,10 @@ pub(super) fn transfer(
             // One scalar, or a slice's address and length, a word each.
             flat(asm, reg, offset, &scalars, scalar);
         }
-        // A `Vec` or `Box` is words, as Rust's are.
+        // A `Vec` or `Box` is words, as Rust's are, and so is a routine
+        // value.
         _ if types.owned(ty).is_some() => flat(asm, reg, offset, &scalars, scalar),
+        CTy::Routine { .. } => flat(asm, reg, offset, &scalars, scalar),
         CTy::Tuple(items) => {
             for i in 0..to_u32(items.len()) {
                 let (r, t) = types.element(ty, i).map_err(Unlowered::Type)?;

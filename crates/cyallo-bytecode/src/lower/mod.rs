@@ -15,8 +15,9 @@
 //! arrays, references to sized values and to slices, with arithmetic,
 //! comparisons, casts, branches, `match`, loops, `?`, `for` over ranges,
 //! indexing, calls, trait objects ([`vtable`]), and `core`'s `Vec` and
-//! `Box`, whose methods lowering writes per instance ([`owned`]). A body
-//! using anything else (text, `gc` values, objects and views, closures, a
+//! `Box`, whose methods lowering writes per instance ([`owned`]), and
+//! routine values, closures and routines named as values ([`closure`]). A body
+//! using anything else (text, `gc` values, objects and views, a
 //! `const` item, a value with a destructor) is reported as not lowered yet, with what stopped it, and
 //! so is a body that calls one.
 //!
@@ -56,6 +57,7 @@
 mod body;
 mod call;
 mod cty;
+mod closure;
 mod drop;
 mod frame;
 mod gate;
@@ -78,6 +80,7 @@ use cyallo_air::types::{TyArg, TyKind};
 use cyallo_hir::hir::ItemKind;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 pub use unlowered::{Built, CallKind};
 
 use cyallo_air::program::{FileId, Program};
@@ -230,6 +233,8 @@ type Key = (
     Vec<((DefId, u32), u64)>,
     // The MIR body, for a root that is a body of no routine's.
     Option<usize>,
+    // The record of captures of a closure's body.
+    Option<CTy>,
 );
 
 fn key(def: DefId, subst: &Subst) -> Key {
@@ -240,7 +245,15 @@ fn key(def: DefId, subst: &Subst) -> Key {
     consts.sort_by_key(|(k, _)| order(k));
     let mut values: Vec<_> = subst.values.iter().map(|(k, v)| (*k, *v)).collect();
     values.sort_by_key(|(k, _)| order(k));
-    (def, params, subst.self_ty.clone(), consts, values, None)
+    (
+        def,
+        params,
+        subst.self_ty.clone(),
+        consts,
+        values,
+        None,
+        subst.closure_env.clone(),
+    )
 }
 
 /// One instance to lower.
@@ -263,6 +276,16 @@ pub(super) enum Helper {
     Intrinsic(IntrinsicStub),
     /// The drop glue of a type (Q44.7).
     Drop(CTy),
+    /// What a call through the value of a routine named as one runs: the
+    /// function `callee`, without the address of captures a call passes.
+    Thunk {
+        callee: u32,
+        params: Arc<[CTy]>,
+        ret: CTy,
+    },
+    /// What drops a routine value's block: its record of captures, if it
+    /// has one, and the block.
+    EnvDrop(Option<CTy>),
 }
 
 /// A stub of an intrinsic: what [`Helper::Intrinsic`] calls.
@@ -376,6 +399,11 @@ impl Driver<'_> {
         let name = match &helper {
             Helper::Intrinsic(stub) => stub.path.to_owned(),
             Helper::Drop(ty) => format!("drop[{}]", self.types.show(ty)),
+            Helper::Thunk { callee, .. } => format!("thunk[{callee}]"),
+            Helper::EnvDrop(env) => match env {
+                Some(env) => format!("drop_env[{}]", self.types.show(env)),
+                None => "drop_env".to_owned(),
+            },
         };
         let index = ops::to_u32(self.instances.len());
         self.helpers.insert(helper.clone(), index);
@@ -721,6 +749,12 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow
                     stub::lower_helper(&mut driver, &instance, *stub)
                 }
                 (Some(Helper::Drop(ty)), _) => drop::lower_glue(&mut driver, &instance, ty),
+                (Some(Helper::Thunk { callee, params, ret }), _) => {
+                    closure::lower_thunk(&mut driver, &instance, (*callee, params, ret))
+                }
+                (Some(Helper::EnvDrop(env)), _) => {
+                    closure::lower_env_drop(&mut driver, &instance, env.as_ref())
+                }
                 (None, Some(body)) => body::lower_instance(&mut driver, &instance, body),
                 (None, None)
                     if owned::is_owned_native(

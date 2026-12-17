@@ -64,6 +64,7 @@ pub(super) fn lower_instance(
             types,
             driver: &mut *driver,
             body,
+            def: instance.def,
             subst: instance.subst.clone(),
             tys: tys.clone(),
             asm: Assembler::new(),
@@ -202,6 +203,8 @@ pub(super) struct BodyLowerer<'d, 'a> {
     pub(super) types: Types<'a>,
     pub(super) driver: &'d mut Driver<'a>,
     pub(super) body: &'a Body,
+    /// The routine the body is written in.
+    pub(super) def: DefId,
     /// What fills the instance's parameters.
     pub(super) subst: Subst,
     /// Each local's type.
@@ -456,7 +459,7 @@ impl BodyLowerer<'_, '_> {
             Rvalue::GetProp { .. } | Rvalue::DeleteProp { .. } => {
                 Err(Unlowered::Rvalue(Built::Property))
             }
-            Rvalue::Closure { .. } => Err(Unlowered::Rvalue(Built::Closure)),
+            Rvalue::Closure { body, captures } => self.closure_value(dest, *body, captures),
             Rvalue::Specialize(_) => Err(Unlowered::Rvalue(Built::Specialization)),
         }
     }

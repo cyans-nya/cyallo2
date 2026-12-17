@@ -17,7 +17,7 @@
 //! owner frees the block.
 
 use cyallo_hir::hir::{PointerKind, ShapeKind};
-use cyallo_mir::mir::{Operand, Place};
+use cyallo_mir::mir::{LocalId, Operand, Place, Projection};
 
 use super::body::{BodyLowerer, Failure, place_ty};
 use super::cty::{CTy, Subst, Types};
@@ -46,6 +46,9 @@ const T2: u32 = 2;
 const T3: u32 = 3;
 const WINDOW: u32 = 4;
 
+/// The bytes in a word: where a routine value's vtable index is.
+const WORD: i64 = size_of::<u64>() as i64;
+
 /// True if a value of type `ty` does something when dropped: it has a
 /// `Drop` impl, is an `rc` value, or holds one of those.
 pub(super) fn needs_drop(types: Types<'_>, index: &Index, ty: &CTy) -> bool {
@@ -70,8 +73,8 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
         CTy::Prim(_) | CTy::Ref { .. } | CTy::Pointer { .. } => false,
         // Unsized, so never held by value.
         CTy::Slice(_) | CTy::Dyn(_) => false,
-        // A `fn` item holds nothing, and closures aren't lowered yet.
-        CTy::Routine { .. } => false,
+        // It owns what it captured.
+        CTy::Routine { .. } => true,
         // Reported where the type is laid out.
         CTy::Unknown => false,
         CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => match types.expand(ty) {
@@ -136,6 +139,13 @@ impl BodyLowerer<'_, '_> {
     /// something.
     pub(super) fn drop_place(&mut self, place: &Place) -> Result<bool, Unlowered> {
         let types = self.types;
+        // A closure's value is a reference to the record of its captures:
+        // dropping it drops them.
+        let env = (self.subst.closure_env.is_some()
+            && place.local == LocalId(1)
+            && place.projection.is_empty())
+        .then(|| place.clone().project(Projection::Deref));
+        let place = env.as_ref().unwrap_or(place);
         let ty = place_ty(types, &self.tys, place).0;
         if !needs_drop(types, self.driver.index, &ty) {
             return Ok(false);
@@ -269,6 +279,9 @@ impl<'a> Glue<'_, 'a> {
         if let Some(owned) = types.owned(ty) {
             return self.owned(&owned);
         }
+        if let CTy::Routine { .. } = ty {
+            return self.routine();
+        }
         if let Some((def, subst)) = self.driver.index.drop_impl(types, ty) {
             let function = self.driver.request(def, subst)?;
             self.asm
@@ -330,6 +343,25 @@ impl<'a> Glue<'_, 'a> {
         );
         self.asm.emit(Op::HeapFree, &[Arg::Reg(T3)]);
         self.asm.bind(end);
+        Ok(())
+    }
+
+    /// Drops a routine value: calls the drop slot of its vtable on the
+    /// address of its block.
+    fn routine(&mut self) -> Result<(), Unlowered> {
+        self.load_word(T1, 0);
+        self.load_word(T2, WORD);
+        self.asm
+            .emit(Op::MoveReg, &[Arg::Reg(WINDOW), Arg::Reg(T1)]);
+        self.asm.emit(
+            Op::BrCallDyn,
+            &[
+                Arg::Reg(T2),
+                Arg::Imm(super::closure::DROP_SLOT),
+                Arg::Reg(WINDOW),
+                Arg::Imm(1),
+            ],
+        );
         Ok(())
     }
 
