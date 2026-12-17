@@ -61,6 +61,10 @@ pub enum Stmt {
     Call { helper: Sel, args: [Sel; 3] },
     /// `let d: &dyn Get(&i64) = &h; let r = d.get();`
     Dyn(Sel),
+    /// `let f = proc [r] || r;`: a closure that holds a reference.
+    LetClosure(Sel),
+    /// `let r = f();`: calls a closure made by `LetClosure`, once.
+    CallClosure(Sel),
     /// `{ .. }`
     Block(Vec<Stmt>),
     /// `if c { .. } else { .. }`
@@ -112,6 +116,8 @@ fn leaf() -> impl Strategy<Value = Stmt> {
         1 => sel().prop_map(Stmt::Pop),
         8 => (sel(), [sel(), sel(), sel()]).prop_map(|(helper, args)| Stmt::Call { helper, args }),
         2 => sel().prop_map(Stmt::Dyn),
+        3 => sel().prop_map(Stmt::LetClosure),
+        3 => sel().prop_map(Stmt::CallClosure),
     ]
 }
 

@@ -44,6 +44,10 @@ pub struct Limits {
     /// the shadow interpreter, which stops with [`Trap::Unsound`] at what
     /// no accepted program may do (`docs/shadow_mode.md`). Much slower.
     pub shadow: bool,
+    /// True to keep the frame block where it is when it grows
+    /// ([`Vm::with_stable_frames`]), so a reference to a frame held in the
+    /// heap stays good (Q58).
+    pub stable_frames: bool,
 }
 
 impl Default for Limits {
@@ -53,6 +57,7 @@ impl Default for Limits {
             stack_registers: DEFAULT_STACK_REGISTERS,
             work: u64::MAX,
             shadow: false,
+            stable_frames: false,
         }
     }
 }
@@ -243,6 +248,9 @@ fn run_in(
         .with_work_limit(limits.work);
     if mode != Mode::Plain {
         vm = vm.with_shadow();
+    }
+    if limits.stable_frames {
+        vm = vm.with_stable_frames();
     }
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
     let result = match analysis.types.kind(sig.ret) {

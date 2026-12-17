@@ -336,3 +336,68 @@ fn what_an_earlier_stage_rejects_is_not_run_either() {
     let rejected = rejected("proc main() -> i64 { true }");
     assert_eq!(rejected, Err(RunError::Unchecked { errors: 1 }));
 }
+
+#[test]
+fn routine_values_run_clean() {
+    // Closures, routines named as values, and what they own, in each of
+    // the ways they are called, passed on and dropped.
+    for (source, want) in [
+        (
+            "fn double(x: i64) -> i64 { x * 2 }
+             fn apply(f: fn(i64) -> i64, x: i64) -> i64 { f(x) }
+             proc main() -> i64 {
+                 let k = 10i64;
+                 let f = fn |x: i64| x + k;
+                 apply(double, 4) + apply(fn |x| x + k, 1) + f(1) + apply(f, 7)
+             }",
+            "47",
+        ),
+        (
+            "fn adder(n: i64) -> fn(i64) -> i64 { fn |x| x + n }
+             proc main() -> i64 { let f = adder(5); f(1) + f(2) }",
+            "13",
+        ),
+        (
+            "use core::vec::Vec;
+             proc run(f: proc() -> usize) -> usize { f() }
+             proc main() -> usize {
+                 let v: Vec(i64) = Vec::[1, 2];
+                 let w: Vec(i64) = Vec::[1];
+                 let unused = proc [w] || w.len();
+                 run(proc [v] || { let u = v; u.len() + 10 })
+             }",
+            "12",
+        ),
+        (
+            "proc main() -> i64 {
+                 let mut n = 1i64;
+                 let f = proc [&mut n] || { n = n + 1; n };
+                 let a = f();
+                 a * 10 + n
+             }",
+            "22",
+        ),
+    ] {
+        assert_eq!(returns(source), want, "{source}");
+    }
+}
+
+#[test]
+fn a_closure_that_keeps_a_borrow_past_its_owner_is_stopped() {
+    // The checker rejects these; run anyway, the shadow interpreter finds
+    // the reference to what no longer exists, or to what changed.
+    let found = unsound(
+        "proc main() -> i64 {
+             let f;
+             {
+                 let n = 5i64;
+                 f = proc [&n] || n;
+             }
+             f()
+         }",
+    );
+    assert!(
+        matches!(found, Unsound::UseAfterStorageEnd | Unsound::InvalidatedBorrow),
+        "{found:?}"
+    );
+}

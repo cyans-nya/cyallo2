@@ -308,6 +308,16 @@ impl<'m> Vm<'m> {
         self
     }
 
+    /// Keeps the frame block where it is when it grows, in room reserved for
+    /// the area limit, so an address into it stays good. By default it is
+    /// copied to a bigger block, as Go copies a goroutine's stack, and the
+    /// stack maps shift what points into it, which they don't reach in the
+    /// heap: a reference to a frame held in a `Vec` is left behind.
+    pub fn with_stable_frames(mut self) -> Self {
+        self.parts.area.keep_in_place();
+        self
+    }
+
     /// Sets how many bytes the heap's pages may take; past it, an
     /// allocation traps with [`Trap::OutOfMemory`].
     pub fn with_heap_limit(mut self, bytes: usize) -> Self {

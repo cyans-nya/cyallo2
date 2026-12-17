@@ -34,8 +34,14 @@ pub fn judge(source: &str, through: bool) -> Verdict {
     let Ok(analysis) = analyze(&program) else {
         return Verdict::Fails("a thread to analyse on doesn't start".to_owned());
     };
+    // A bad workaround, for Q58: a reference to a frame held in a `Vec` is
+    // not shifted when the frame block moves, which a call deeper than any
+    // before it makes it do, and shadow mode inlines nothing. So the block
+    // stays where it is here, and what the fuzzer finds is what the
+    // checker lets through, not that.
     let limits = Limits {
         shadow: true,
+        stable_frames: true,
         ..Limits::default()
     };
     let sink = &mut std::io::sink();

@@ -43,6 +43,9 @@ impl Moved {
 #[derive(Default)]
 pub(crate) struct Block {
     chunks: Vec<Chunk>,
+    /// True to grow in place, in room reserved for the whole limit, so
+    /// that an address into the block stays good.
+    in_place: bool,
 }
 
 impl Block {
@@ -77,6 +80,12 @@ impl Block {
         self.chunks.as_mut_ptr().cast::<u8>().wrapping_add(offset)
     }
 
+    /// Makes it grow in place from now on: an address into it stays good
+    /// while it fits the limit it first grows to.
+    pub(crate) fn keep_in_place(&mut self) {
+        self.in_place = true;
+    }
+
     /// Its first `end` bytes, or all of them if it has fewer.
     pub(crate) fn bytes(&self, end: usize) -> &[u8] {
         let len = end.min(self.len());
@@ -105,6 +114,15 @@ impl Block {
             .max(len.saturating_mul(2))
             .min(limit.max(bytes))
             .div_ceil(CHUNK);
+        if self.in_place {
+            if self.chunks.capacity() == 0 {
+                self.chunks.reserve_exact(limit.max(bytes).div_ceil(CHUNK));
+            }
+            if chunks <= self.chunks.capacity() {
+                self.chunks.resize(chunks, Chunk([0; CHUNK]));
+                return None;
+            }
+        }
         let mut bigger = Vec::with_capacity(chunks);
         bigger.extend_from_slice(&self.chunks);
         bigger.resize(chunks, Chunk([0; CHUNK]));

@@ -36,6 +36,8 @@ enum Ty {
     Own(Pointee),
     /// A reference, mutable or not.
     Ref { mutable: bool, to: Pointee },
+    /// A `proc` closure that gives back a reference to an `i64`.
+    Closure,
 }
 
 #[derive(Debug)]
@@ -196,6 +198,19 @@ impl Env {
             }
         }
         found
+    }
+
+    /// The names of the variables that are a shared reference to an `i64`.
+    fn shared_ints(&self) -> Vec<String> {
+        self.live()
+            .filter(|v| {
+                v.ty == Ty::Ref {
+                    mutable: false,
+                    to: Pointee::Int,
+                }
+            })
+            .map(|v| v.name.clone())
+            .collect()
     }
 
     /// An expression for a reference as picked.
@@ -423,6 +438,31 @@ impl Env {
                         self.out,
                         "let {d}: &dyn Get(&i64) = {h}; let mut {r} = {d}.get();"
                     );
+                    self.declare(
+                        r,
+                        Ty::Ref {
+                            mutable: false,
+                            to: Pointee::Int,
+                        },
+                    );
+                }
+            }
+            Stmt::LetClosure(sel) => {
+                let shared = self.shared_ints();
+                if let Some(r) = pick(&shared, *sel).cloned() {
+                    let f = self.fresh();
+                    let _ = writeln!(self.out, "let {f} = proc [{r}] || {r};");
+                    self.declare(f, Ty::Closure);
+                }
+            }
+            Stmt::CallClosure(sel) => {
+                let closures: Vec<usize> = (0..self.vars.len())
+                    .filter(|&i| self.vars[i].ty == Ty::Closure && !self.vars[i].moved)
+                    .collect();
+                if let Some(&i) = pick(&closures, *sel) {
+                    self.vars[i].moved = true;
+                    let (f, r) = (self.vars[i].name.clone(), self.fresh());
+                    let _ = writeln!(self.out, "let mut {r} = {f}();");
                     self.declare(
                         r,
                         Ty::Ref {
@@ -703,6 +743,53 @@ impl Env {
                     return;
                 };
                 let _ = writeln!(self.out, "{recv}.{name}({x});");
+                return;
+            }
+            Shape::FnTwo => {
+                let (Some(x), Some(y)) = (shared_int(self, a), shared_int(self, b)) else {
+                    return;
+                };
+                let keeps = if c % 2 == 0 { "x" } else { "y" };
+                (
+                    format!("{name}(fn |x: &i64, y: &i64| {keeps}, {x}, {y})"),
+                    Some(Ty::Ref {
+                        mutable: false,
+                        to: Pointee::Int,
+                    }),
+                )
+            }
+            Shape::ProcRef => {
+                let shared = self.shared_ints();
+                let Some(r) = pick(&shared, a) else { return };
+                (
+                    format!("{name}(proc [{r}] || {r})"),
+                    Some(Ty::Ref {
+                        mutable: false,
+                        to: Pointee::Int,
+                    }),
+                )
+            }
+            Shape::ProcVec => {
+                let owners = self.owners(Pointee::Vec);
+                let Some(&i) = pick(&owners, a) else { return };
+                self.vars[i].moved = true;
+                let moved = self.vars[i].name.clone();
+                self.helpers.insert(helper.name);
+                let _ = writeln!(
+                    self.out,
+                    "acc += {name}(proc [{moved}] || {moved}.len()).truncate_into();"
+                );
+                return;
+            }
+            Shape::FnCopy => {
+                let ints: Vec<String> = self
+                    .live()
+                    .filter(|v| v.ty == Ty::Own(Pointee::Int))
+                    .map(|v| v.name.clone())
+                    .collect();
+                let Some(n) = pick(&ints, a) else { return };
+                self.helpers.insert(helper.name);
+                let _ = writeln!(self.out, "acc += {name}(fn || {n});");
                 return;
             }
             Shape::SwapRef => {

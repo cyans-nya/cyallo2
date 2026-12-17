@@ -66,6 +66,15 @@ pub enum Shape {
     MethodMut,
     /// `p.f(&i64)`, `&mut self`
     MethodTake,
+    /// `f(fn |x, y| .., &i64, &i64) -> &i64`: a closure that gives back
+    /// one of its two parameters
+    FnTwo,
+    /// `f(proc [r] || r) -> &i64`: a closure that holds a reference
+    ProcRef,
+    /// `f(proc [v] || v.len()) -> usize`: a closure that owns a `Vec`
+    ProcVec,
+    /// `f(fn || n) -> i64`: a closure that copied an `i64`
+    FnCopy,
 }
 
 /// One helper: its name, its definition (none for a method, which `START`
@@ -207,6 +216,31 @@ pub const HELPERS: &[Helper] = &[
     helper!(MethodRef, "a_ref", ""),
     helper!(MethodMut, "a_mut", ""),
     helper!(MethodTake, "take", ""),
+    helper!(
+        FnTwo,
+        "apply_fn",
+        "fn apply_fn['a](f: fn(&'a i64, &i64) -> &'a i64, x: &'a i64, y: &i64) -> &'a i64 { f(x, y) }"
+    ),
+    helper!(
+        ProcRef,
+        "apply_proc",
+        "proc apply_proc['a](f: proc() -> &'a i64) -> &'a i64 { f() }"
+    ),
+    helper!(
+        ProcRef,
+        "apply_gen",
+        "proc apply_gen[U](f: proc() -> U) -> U { f() }"
+    ),
+    helper!(
+        ProcVec,
+        "run_vec",
+        "proc run_vec(f: proc() -> usize) -> usize { f() }"
+    ),
+    helper!(
+        FnCopy,
+        "apply_copy",
+        "fn apply_copy(f: fn() -> i64) -> i64 { f() }"
+    ),
     helper!(
         SwapRef,
         "swap_ref",

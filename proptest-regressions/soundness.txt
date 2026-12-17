@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f008220aa7303d486a7e93e1f0763b31d52a1ea1b7b837e82bd962df2382353a # shrinks to Program { body: [PushRef { vec: 0, from: 0 }, Call { helper: 1, args: [0, 0, 0] }, Pop(1), LetInt(0)] }
