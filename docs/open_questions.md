@@ -570,6 +570,19 @@ Options: **(a)** never move the block: reserve room for the whole limit once, as
 
 *Worked around:* the soundness fuzzer runs with `Limits::stable_frames`. That is a bad workaround: it hides the bug from every program the fuzzer makes, and the default run still has it.
 
+### Q59. An opaque routine type, `impl fn() -> i64`
+
+A routine value of type `fn() -> i64` or `proc() -> i64` is erased: two words, the address of a heap block of what it captured and the index of a vtable ([design note](./design_note.md)). So it has one owner, which frees the block, and moves; a `fn` value is no longer `Copy`; and a reference into the frame that a closure captured is safe only because the block isn't moved by the heap (Q58 is the other half).
+
+`impl fn() -> i64` would be an opaque type, as Rust's `impl Fn() -> i64` is: each closure keeps a type of its own, so its size is known (its captures, inline), there is no block or vtable, a call is direct and may be inlined, and a closure whose captures are `Copy` is `Copy`. The erased `fn() -> i64` stays for where one type must hold many closures (a field, a `Vec`), and an `impl` value converts to it by boxing, which is today's representation.
+
+- **What it asks of the compiler.** A new kind of type: opaque, with a hidden type that checking infers from the body. A generic routine taking `impl fn()` is lowered once per closure type, so a closure's type must be part of an instance's key, as a type argument is. Borrow checking must carry what the hidden type captured through the opaque type, as Rust does since 2024, so `impl fn() -> &'a i64` names the lifetimes it holds.
+- **Syntax.** `impl` in a type, which is S43 if it is taken.
+
+Options: **(a)** `impl` in argument position only: shorthand for a generic parameter `[F: fn() -> i64]`, with no hidden type to infer; **(b)** (a), and in return position, with the hidden type; **(c)** neither: keep the erased type and make a closure cheap another way (a closure that captured nothing needs no block today). *Suggestion, not decided:* (a) first, since it needs only a bound on a type parameter, then (b) once the borrow checker can carry captured lifetimes through an opaque type.
+
+*Not changed:* nothing in the compiler, and nothing is worked around.
+
 ### Q57. Value arguments in a call's result type
 
 A call's value arguments aren't put into its result type: `make(K)`, for `fn make(const N: usize) -> [N]u8`, has the type `[N]u8` in the caller, so lowering takes the length from what is assigned (`typing::local_types`, up to `LENGTH_PASSES` times). The fix is for the checker to substitute them, as it does for a type-building `fn`, which needs their values while checking the body that calls.
