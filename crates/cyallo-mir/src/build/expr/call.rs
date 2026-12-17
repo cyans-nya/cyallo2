@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use cyallo_air::DefId;
+use cyallo_hir::hir::RoutineKind;
 
 use crate::mir::Borrow;
 
@@ -288,9 +289,25 @@ impl<'a> Builder<'a, '_> {
                 _ => {}
             }
         }
-        let callee = self.as_operand(target);
+        let callee = self.callee_value(target);
         let args = self.arguments(args);
         self.call(dest, Callee::Value(callee), args, span);
+    }
+
+    /// The routine value `target` calls. A `proc` value is consumed by its
+    /// call, which frees what it captured; a `fn` value is only used by
+    /// one, so it stays.
+    fn callee_value(&mut self, target: ExprId) -> Operand {
+        let ty = self.cx.ty(target);
+        let operand = self.as_operand(target);
+        let borrowed = matches!(
+            self.cx.types.kind(ty),
+            TyKind::Routine { kind: RoutineKind::Fn, .. }
+        );
+        match operand {
+            Operand::Move(place) if borrowed => Operand::Copy(place),
+            other => other,
+        }
     }
 
     /// The bound a member called at `expr`, or named at `path`, came from.

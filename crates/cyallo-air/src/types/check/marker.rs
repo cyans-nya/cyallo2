@@ -137,11 +137,14 @@ impl Checker<'_, '_, '_> {
                 (_, M::Copy) => false,
                 (_, M::Sized) => true,
             },
-            // A `fn` value captures only plain data; a `proc` value may
-            // hold anything but a reference.
-            TyKind::Routine { kind, .. } => {
-                kind == RoutineKind::Fn || matches!(m, M::Owned | M::Sized)
-            }
+            // A routine value owns what it captured, so it is moved, not
+            // copied. A `fn` value captures only plain data; a `proc` value
+            // may hold anything but a reference.
+            TyKind::Routine { kind, .. } => match m {
+                M::Copy => false,
+                M::Owned | M::Sized => true,
+                _ => kind == RoutineKind::Fn,
+            },
             // A marker its header gives up (Q34.4). `Sized` and `Copy`
             // can't be: the first follows from the fields, the second is
             // opted into.

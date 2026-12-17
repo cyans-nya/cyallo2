@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::types::{TyArg, TyId, TyKind};
 use cyallo_air::{AnalysisRef, DefId};
-use cyallo_hir::hir::{ItemKind, PointerKind, RoutineKind};
+use cyallo_hir::hir::{ItemKind, PointerKind};
 
 use crate::ty::Types;
 
@@ -143,9 +143,8 @@ impl<'a> TypeFacts<'a> {
         let types = self.types;
         match types.kind(ty) {
             TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Ref { .. } => false,
-            // A `proc` value may be a closure owning what it captured; a
-            // `fn` closure only copies plain data.
-            TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
+            // A routine value may be a closure owning what it captured.
+            TyKind::Routine { .. } => true,
             // `gc` values have no destructors (Q28).
             TyKind::Pointer {
                 kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc,
@@ -175,7 +174,7 @@ impl<'a> TypeFacts<'a> {
         }
         match self.types.kind(ty) {
             TyKind::Ref { .. } => true,
-            TyKind::Routine { kind, .. } => *kind == RoutineKind::Fn,
+            TyKind::Routine { .. } => false,
             TyKind::Pointer {
                 kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc,
                 ..

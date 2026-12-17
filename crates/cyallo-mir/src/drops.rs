@@ -23,7 +23,7 @@ use std::collections::HashMap;
 use cyallo_air::program::Program;
 use cyallo_air::types::{TyId, TyKind};
 use cyallo_air::{AnalysisRef, DefId};
-use cyallo_hir::hir::{LitKind, PointerKind, RoutineKind};
+use cyallo_hir::hir::{LitKind, PointerKind};
 
 use crate::borrows::Destructors;
 use crate::dataflow::{self, Event, Flow, PathId, State};
@@ -94,7 +94,8 @@ impl Inert<'_> {
         match self.types.kind(ty) {
             TyKind::Prim(p) => !p.is_text() && self.types.is_copy(ty),
             TyKind::Ref { .. } => true,
-            TyKind::Routine { kind, .. } => *kind == RoutineKind::Fn,
+            // A routine value owns what it captured, and frees it.
+            TyKind::Routine { .. } => false,
             // `gc` values have no destructors (Q28); `rc` ones count.
             TyKind::Pointer { kind, .. } => matches!(
                 kind,

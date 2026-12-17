@@ -152,6 +152,11 @@ impl Builder<'_, '_> {
         self.body.locals[env.index()].copy = false;
         self.body.arg_count = 1;
         self.push_scope(true);
+        // A `proc` closure is consumed by its call, so what the body leaves
+        // of its captures is dropped here. A `fn` closure's are `Copy`.
+        if closure.kind != ClosureKind::Fn {
+            self.scope_local(env);
+        }
         let mut patterns = Vec::new();
         for (i, param) in self.cx.hir.list(closure.params).iter().copied().enumerate() {
             let pty = match self.cx.local_ty(param.pat) {
