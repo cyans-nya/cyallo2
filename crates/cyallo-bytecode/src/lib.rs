@@ -24,8 +24,8 @@ mod peephole;
 pub mod verify;
 
 pub use module::{
-    AREA_ALIGN, Function, LocalArea, LocalRegs, MirLocation, Module, SLOT_BYTES, StackMap,
-    StackMaps, SwitchTable, Trace, TrapCode,
+    AREA_ALIGN, Function, GC_HEADER, GcType, LocalArea, LocalRegs, MirLocation, Module, SLOT_BYTES,
+    StackMap, StackMaps, SwitchTable, Trace, TrapCode,
 };
 pub use op::{BorrowMode, Op};
 pub use verify::{VerifyError, verify};

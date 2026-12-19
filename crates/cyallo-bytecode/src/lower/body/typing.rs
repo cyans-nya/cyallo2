@@ -5,12 +5,12 @@ use cyallo_air::program::FileId;
 use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
 use crate::lower::layout::is_run;
+use crate::lower::place::derefs_as_address;
 use cyallo_mir::mir::LocalDecl;
 use super::{
     Aggregate, BinaryOp, Body, CArg, CTy, CallKind, Callee, ConstValue, Constant, DefId, Driver,
-    LocalKind, Operand, Place, PointerKind, Prim, Projection, Resolved, Rvalue, Scalar,
-    StatementKind, Subst, TerminatorKind, Types, Unlowered, const_positions, literal, param_ty,
-    signature_params,
+    LocalKind, Operand, Place, Prim, Projection, Resolved, Rvalue, Scalar, StatementKind, Subst,
+    TerminatorKind, Types, Unlowered, const_positions, literal, param_ty, signature_params,
 };
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::{ExprKind, LitKind, PathRef, SegmentName};
@@ -393,13 +393,9 @@ pub(in crate::lower) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -
             (Projection::Deref, CTy::Ref { inner, sized, .. }) => {
                 (Arc::unwrap_or_clone(inner), sized)
             }
-            (
-                Projection::Deref,
-                CTy::Pointer {
-                    kind: PointerKind::Rc,
-                    inner,
-                },
-            ) => (Arc::unwrap_or_clone(inner), true),
+            (Projection::Deref, CTy::Pointer { kind, inner }) if derefs_as_address(kind) => {
+                (Arc::unwrap_or_clone(inner), true)
+            }
             // MIR's receiver adjustment `&xs.*` views an array as a slice.
             (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             // A field of a reference is a field of what it points to (see

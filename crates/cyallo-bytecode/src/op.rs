@@ -12,7 +12,8 @@
 //! `addr` works out an address and touches no memory, `mem` reads and
 //! writes bytes, `math` and `bits` compute, `cmp` compares, `conv`
 //! changes type, `trap` traps unless something holds, `move` puts a
-//! value in a register, `heap` allocates and frees, and `rc` and `int`
+//! value in a register, `heap` allocates and frees, `gc` allocates what
+//! the collector frees, and `rc` and `int`
 //! count the owners of a value on the heap. Every instruction that moves
 //! the program counter anywhere but to the next instruction is in `br`,
 //! except `trap`, which stops and has no domain. There is no `nop`: bytecode is never patched
@@ -140,6 +141,15 @@ opcodes! { $
     /// `ptr` holds, as much of it as fits`, the rest zero; that block is
     /// freed. A `ptr` of zero is no block: then it allocates (Q43.16).
     HeapResize = "heap.resize" (Reg, Reg, Reg);
+    /// `dst = the address of the payload of a new `gc` object` of the
+    /// module's `gc` type `type`, all zero, its header written (Q60.2).
+    /// It may collect first, so it is a stack-map site as a call is: the
+    /// running frame's registers and area hold what their maps say.
+    GcAlloc = "gc.alloc" (Reg, Imm);
+    /// Follows a store through the `gc` pointer `ptr`: where a write
+    /// barrier goes once marking runs beside the program; nothing yet
+    /// (Q60.7).
+    GcBarrier = "gc.barrier" (Reg);
     /// Counts one more owner of the `rc` value `ptr` points to: its strong
     /// count is the word 16 bytes before it (Q44.7).
     RcRetain = "rc.retain" (Reg);

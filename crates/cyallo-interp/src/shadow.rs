@@ -425,7 +425,8 @@ impl Shadow {
                     }
                 }
             }
-            Op::HeapAlloc => self.set(at(0), None),
+            Op::HeapAlloc | Op::GcAlloc => self.set(at(0), None),
+            Op::GcBarrier => self.used(at(0))?,
             Op::HeapFree => {
                 let ptr = at(0);
                 self.used(ptr)?;
@@ -542,6 +543,11 @@ impl Shadow {
             Op::HeapAlloc => {
                 let address = cx.stack[base + insn.operand(0) as usize];
                 self.mem.alloc(address, insn.operand(1) as usize, &[]);
+            }
+            Op::GcAlloc => {
+                let address = cx.stack[base + insn.operand(0) as usize];
+                let size = cx.module().gc_types[insn.operand(1) as usize].size;
+                self.mem.alloc(address, size as usize, &[]);
             }
             Op::HeapResize => {
                 let address = cx.stack[base + insn.operand(0) as usize];

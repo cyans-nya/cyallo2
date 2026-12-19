@@ -64,6 +64,10 @@ pub enum VerifyErrorKind {
     /// A shadow instruction naming a mode that doesn't exist, or registers
     /// beyond the frame.
     Shadow,
+    /// A `gc.alloc` naming a `gc` type beyond the module's, or a `gc` type
+    /// tracing a slot beyond its payload; for the latter, `function` is
+    /// the type's index.
+    GcType,
 }
 
 impl fmt::Display for VerifyError {
@@ -98,6 +102,9 @@ impl fmt::Display for VerifyError {
             VerifyErrorKind::Shadow => {
                 f.write_str("a shadow instruction with a bad mode, size or registers")
             }
+            VerifyErrorKind::GcType => {
+                f.write_str("a `gc` type beyond the module's, or tracing beyond its payload")
+            }
         }
     }
 }
@@ -110,6 +117,15 @@ pub fn verify(module: &Module) -> Result<(), VerifyError> {
                 function: cyallo_lexer::error::to_offset(index),
                 offset: 0,
                 kind: VerifyErrorKind::Vtable,
+            });
+        }
+    }
+    for (index, ty) in module.gc_types.iter().enumerate() {
+        if !Trace::span(&ty.traces, SLOT_BYTES).is_some_and(|end| end <= u64::from(ty.size)) {
+            return Err(VerifyError {
+                function: cyallo_lexer::error::to_offset(index),
+                offset: 0,
+                kind: VerifyErrorKind::GcType,
             });
         }
     }
@@ -176,6 +192,9 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
         match insn.op {
             Op::AddrData if !(0..=len(module.data.len())).contains(&insn.operand(1)) => {
                 return Err(fail(insn.offset, VerifyErrorKind::Data));
+            }
+            Op::GcAlloc if !(0..len(module.gc_types.len())).contains(&insn.operand(1)) => {
+                return Err(fail(insn.offset, VerifyErrorKind::GcType));
             }
             Op::BrLoop if insn.operand(0) > 0 => {
                 return Err(fail(insn.offset, VerifyErrorKind::LoopForward));

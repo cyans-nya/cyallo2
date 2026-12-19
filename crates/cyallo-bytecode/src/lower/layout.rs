@@ -23,7 +23,7 @@ use std::sync::Arc;
 use cyallo_air::prim::{Prim, PrimClass};
 use cyallo_lexer::Symbol;
 
-use cyallo_hir::hir::PointerKind;
+use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
 
@@ -268,10 +268,7 @@ impl Types<'_> {
                 }
             }
             CTy::Ref { sized: true, .. } => out.extend([Scalar::Word]),
-            CTy::Pointer {
-                kind: PointerKind::Rc,
-                ..
-            } => out.extend([Scalar::Word]),
+            _ if is_word_pointer(ty) => out.extend([Scalar::Word]),
             // A slice or text carries its length beside the address, and
             // a trait object its vtable's index.
             _ if is_fat_ref(ty) => out.extend(FAT_REF),
@@ -363,11 +360,8 @@ impl Types<'_> {
             CTy::Prim(Prim::Never) => Mem::EMPTY,
             CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => Mem::scalar(Scalar::Word),
             CTy::Prim(p) => Mem::scalar(Scalar::of(*p).ok_or_else(unlaid)?),
-            CTy::Ref { sized: true, .. }
-            | CTy::Pointer {
-                kind: PointerKind::Rc,
-                ..
-            } => Mem::scalar(Scalar::Word),
+            CTy::Ref { sized: true, .. } => Mem::scalar(Scalar::Word),
+            _ if is_word_pointer(ty) => Mem::scalar(Scalar::Word),
             _ if self.is_int(ty) => Mem::scalar(Scalar::Int),
             // A routine value is two words too: its block and its vtable.
             _ if is_fat_ref(ty) || matches!(ty, CTy::Routine { .. }) => {
@@ -491,5 +485,35 @@ impl Types<'_> {
         let mut offsets = Vec::with_capacity(mems.len());
         sequence(mems, &mut offsets).ok_or_else(|| self.unlaid(ty))?;
         offsets.get(index).copied().ok_or_else(|| self.unlaid(ty))
+    }
+}
+
+/// True if `ty` is a pointer laid out as one word: an `rc` value's or a
+/// `gc` object's address, or for `indirect gc` the index of its root
+/// (Q60). One to an unsized value, as `gc string`, isn't lowered yet.
+pub(super) fn is_word_pointer(ty: &CTy) -> bool {
+    let CTy::Pointer { kind, inner } = ty else {
+        return false;
+    };
+    let unsized_target = is_run(inner)
+        || matches!(
+            **inner,
+            CTy::Dyn(_)
+                | CTy::Prim(Prim::String)
+                | CTy::Shape(ShapeKind::Object | ShapeKind::Dynamic, _)
+        );
+    word_pointer(*kind) && !unsized_target
+}
+
+fn word_pointer(kind: PointerKind) -> bool {
+    match kind {
+        PointerKind::Rc
+        | PointerKind::Gc
+        | PointerKind::FrozenGc
+        | PointerKind::WeakGc
+        | PointerKind::PinnedGc
+        | PointerKind::IndirectGc => true,
+        // Not lowered yet: reported where it is laid out.
+        PointerKind::WeakRc => false,
     }
 }

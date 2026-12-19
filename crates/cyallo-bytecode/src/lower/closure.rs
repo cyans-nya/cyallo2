@@ -65,6 +65,9 @@ impl BodyLowerer<'_, '_> {
             fields.push((name, operand_ty(types, &self.tys, &capture.operand)));
         }
         let env = CTy::Shape(ShapeKind::Record, fields.into());
+        // What a closure captured is in a block of the heap's own: a `gc`
+        // object there would need the block to be one too.
+        super::gc::not_in_heap(types, &env)?;
         let mem = types.mem(&env).map_err(Unlowered::Type)?;
         let mut subst = self.subst.clone();
         subst.closure_env = Some(env.clone());
@@ -158,7 +161,13 @@ impl BodyLowerer<'_, '_> {
         // A `proc` value is consumed by its call, which leaves its block
         // for the caller to free.
         let consumed = kind != RoutineKind::Fn && matches!(callee, Operand::Move(_));
-        self.call_vtable(callee, (CALL_SLOT, args), (&arg_tys, &dest_ty), dest, consumed)
+        self.call_vtable(
+            callee,
+            (CALL_SLOT, args),
+            (&arg_tys, &dest_ty),
+            dest,
+            consumed,
+        )
     }
 }
 
@@ -200,7 +209,10 @@ pub(super) fn lower_thunk(
     let in_registers = |ty: &CTy| types.layout(ty).map(|s| to_u32(s.len())).ok();
     let (Some(returns), Some(widths)) = (
         in_registers(ret),
-        params.iter().map(in_registers).collect::<Option<Vec<u32>>>(),
+        params
+            .iter()
+            .map(in_registers)
+            .collect::<Option<Vec<u32>>>(),
     ) else {
         return Err(fail(Unlowered::Callee(CallKind::RoutineItemInMemory)));
     };
@@ -268,11 +280,9 @@ pub(super) fn lower_env_drop(
         .span;
     let fail = |what| (span, what);
     let glue = match env {
-        Some(env) if needs_drop(types, driver.index, env) => Some(
-            driver
-                .helper(Helper::Drop(env.clone()))
-                .map_err(fail)?,
-        ),
+        Some(env) if needs_drop(types, driver.index, env) => {
+            Some(driver.helper(Helper::Drop(env.clone())).map_err(fail)?)
+        }
         _ => None,
     };
     let mut asm = Assembler::new();

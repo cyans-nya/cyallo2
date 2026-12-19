@@ -11,72 +11,22 @@
 //! shifted by the distance it moved; one that points elsewhere, as into
 //! the module's data, is left as it is.
 
-use cyallo_bytecode::{SLOT_BYTES, Trace};
+use cyallo_bytecode::Trace;
 
 use crate::area::Moved;
 use crate::cx::Cx;
+use crate::slots::{Slots, Strength, walk};
 
-/// Slots a trace names: registers, or bytes of a frame area.
-trait Slots {
-    fn get(&self, slot: usize) -> Option<u64>;
-    fn set(&mut self, slot: usize, value: u64);
-}
-
-/// A frame's registers.
-impl Slots for [u64] {
-    fn get(&self, slot: usize) -> Option<u64> {
-        <[u64]>::get(self, slot).copied()
-    }
-
-    fn set(&mut self, slot: usize, value: u64) {
-        if let Some(r) = self.get_mut(slot) {
-            *r = value;
-        }
-    }
-}
-
-/// Bytes of the frame block, a slot's 8 bytes little-endian, as
-/// `mem.store.i64` writes them.
-impl Slots for [u8] {
-    fn get(&self, slot: usize) -> Option<u64> {
-        let bytes = self.get(slot..slot.checked_add(SLOT_BYTES as usize)?)?;
-        Some(u64::from_le_bytes(bytes.try_into().ok()?))
-    }
-
-    fn set(&mut self, slot: usize, value: u64) {
-        let end = slot.saturating_add(SLOT_BYTES as usize);
-        if let Some(bytes) = self.get_mut(slot..end) {
-            bytes.copy_from_slice(&value.to_le_bytes());
-        }
-    }
-}
-
-/// Shifts each address `traces` name, from slot `at`.
+/// Shifts each address `traces` name, from slot `at`. A weak `gc` pointer
+/// never points into the frame block.
 fn shift<S: Slots + ?Sized>(traces: &[Trace], at: usize, slots: &mut S, moved: Moved) {
-    for trace in traces {
-        match trace {
-            Trace::Addr(slot) => {
-                let slot = at + *slot as usize;
-                if let Some(address) = slots.get(slot) {
-                    slots.set(slot, moved.shift(address));
-                }
-            }
-            Trace::Case { tag, value, items } => {
-                if slots.get(at + *tag as usize) == Some(*value) {
-                    shift(items, at, slots, moved);
-                }
-            }
-            Trace::Repeat {
-                count,
-                stride,
-                items,
-            } => {
-                for i in 0..*count as usize {
-                    shift(items, at + i * *stride as usize, slots, moved);
-                }
-            }
+    walk(traces, at, slots, &mut |slots, slot, strength| {
+        if strength == Strength::Strong
+            && let Some(address) = slots.get(slot)
+        {
+            slots.set(slot, moved.shift(address));
         }
-    }
+    });
 }
 
 impl Cx<'_> {

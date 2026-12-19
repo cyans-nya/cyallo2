@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_air::types::ConstValue;
-use cyallo_hir::hir::{AllocKind, BinaryOp, CastKind, PointerKind, UnaryOp};
+use cyallo_hir::hir::{AllocKind, BinaryOp, CastKind, UnaryOp};
 use cyallo_lexer::Span;
 use cyallo_mir::mir::{
     Aggregate, BlockId, Body, Callee, Constant, LocalKind, Operand, Place, Projection, Rvalue,
@@ -347,13 +347,16 @@ impl BodyLowerer<'_, '_> {
                 Loc::Regs(first) if apart => self.copy(first, dest.first, dest.scalars.len()),
                 _ => self.commit(&at, &dest)?,
             }
+            self.barrier(&at);
             return Ok(());
         }
         let Loc::Mem { ptr, offset } = at.loc else {
             return Err(Unlowered::Place);
         };
         if !apart {
-            return self.rvalue_in_memory(ptr, offset, &at.ty, rvalue);
+            self.rvalue_in_memory(ptr, offset, &at.ty, rvalue)?;
+            self.barrier(&at);
+            return Ok(());
         }
         let mem = self.types.mem(&at.ty).map_err(Unlowered::Type)?;
         let slot = self.area_slot(mem);
@@ -368,8 +371,19 @@ impl BodyLowerer<'_, '_> {
             },
             ty: at.ty.clone(),
             len: None,
+            gc: None,
         };
-        self.copy_memory(ptr, offset, &built, &at.ty)
+        self.copy_memory(ptr, offset, &built, &at.ty)?;
+        self.barrier(&at);
+        Ok(())
+    }
+
+    /// Follows a write to `at` with `gc.barrier` if it lies in a `gc`
+    /// object (Q60.7).
+    fn barrier(&mut self, at: &At) {
+        if let Some(object) = at.gc {
+            self.asm.emit(Op::GcBarrier, &[Arg::Reg(object)]);
+        }
     }
 
     /// Before the first block: the frame area's address into its register,
@@ -455,7 +469,9 @@ impl BodyLowerer<'_, '_> {
                 Ok(())
             }
             Rvalue::Alloc(AllocKind::Rc, operand) => self.alloc_rc(dest, ty, operand),
-            Rvalue::Alloc(..) => Err(Unlowered::Rvalue(Built::Gc)),
+            Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, operand) => {
+                self.alloc_gc(dest, ty, operand)
+            }
             Rvalue::GetProp { .. } | Rvalue::DeleteProp { .. } => {
                 Err(Unlowered::Rvalue(Built::Property))
             }

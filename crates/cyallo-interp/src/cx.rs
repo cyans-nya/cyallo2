@@ -9,6 +9,7 @@ use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 
 use crate::Trap;
 use crate::area::Block;
+use crate::collect::Collector;
 use crate::heap::Heap;
 use crate::intrinsic::Intrinsic;
 use crate::runtime::{Memory, Runtime, RuntimeRoutine};
@@ -76,6 +77,8 @@ pub(crate) struct Cx<'m> {
     pub(crate) area_base: usize,
     /// The task's heap (Q44.7).
     pub(crate) heap: Heap,
+    /// What the collector keeps between cycles (Q60).
+    pub(crate) collector: Collector,
     /// How many bytes the frame areas may take.
     area_limit: usize,
     /// How much work the run may do, in bytes of code, as budgets count.
@@ -148,6 +151,7 @@ pub(crate) struct Parts {
     pub(crate) stack: Vec<u64>,
     pub(crate) area: Block,
     pub(crate) heap: Heap,
+    pub(crate) collector: Collector,
     /// Kept between runs so it is allocated once; empty between them.
     pub(crate) frames: Vec<Frame>,
     pub(crate) budgets: Box<[i64]>,
@@ -166,6 +170,7 @@ impl<'m> Cx<'m> {
             stack,
             area,
             heap,
+            collector,
             mut frames,
             budgets,
         } = parts;
@@ -188,6 +193,7 @@ impl<'m> Cx<'m> {
             area,
             area_base: 0,
             heap,
+            collector,
             area_limit: limits.area,
             work_limit: limits.work,
             interrupts: 0,
@@ -203,6 +209,7 @@ impl<'m> Cx<'m> {
             stack: self.stack,
             area: self.area,
             heap: self.heap,
+            collector: self.collector,
             frames: self.frames,
             budgets: self.budgets,
         }

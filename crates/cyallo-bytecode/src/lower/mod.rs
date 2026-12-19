@@ -56,11 +56,12 @@
 
 mod body;
 mod call;
-mod cty;
 mod closure;
+mod cty;
 mod drop;
 mod frame;
 mod gate;
+mod gc;
 mod inline;
 mod instance;
 mod int;
@@ -189,6 +190,10 @@ pub enum Unlowered {
     Encode(EncodeError),
     /// Its frame area would be too large to address.
     TooLarge,
+    /// A value of this type, which holds a plain `gc` pointer, would be
+    /// put where the collector doesn't look: in an `rc` value, a `Vec`, a
+    /// `Box`, or what a closure captured (Q60.8).
+    GcOutsideGc(String),
 }
 
 impl fmt::Display for LowerError {
@@ -219,6 +224,11 @@ impl fmt::Display for LowerError {
             Unlowered::Cast => f.write_str("it casts between types with no instruction for it"),
             Unlowered::Encode(e) => write!(f, "{e}"),
             Unlowered::TooLarge => f.write_str("its frame area would be too large"),
+            Unlowered::GcOutsideGc(ty) => write!(
+                f,
+                "it puts a `{ty}`, which holds a `gc` pointer, in memory the collector doesn't \
+                 trace; use `pinned gc` or `indirect gc` there"
+            ),
         }
     }
 }
@@ -324,6 +334,8 @@ struct Driver<'a> {
     /// The vtables built, and each one's index by its concrete type and
     /// trait object.
     vtables: vtable::Vtables,
+    /// The `gc` types objects were allocated with.
+    gc_types: gc::GcTypes,
     /// The helpers made so far, each with its function's index.
     helpers: HashMap<Helper, u32>,
     /// True when lowering for shadow mode: bodies carry the `shadow.*`
@@ -725,6 +737,7 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow
             intrinsics: Paths::default(),
             runtime: Paths::default(),
             vtables: vtable::Vtables::default(),
+            gc_types: gc::GcTypes::default(),
             helpers: HashMap::new(),
             shadow,
         };
@@ -749,9 +762,14 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow
                     stub::lower_helper(&mut driver, &instance, *stub)
                 }
                 (Some(Helper::Drop(ty)), _) => drop::lower_glue(&mut driver, &instance, ty),
-                (Some(Helper::Thunk { callee, params, ret }), _) => {
-                    closure::lower_thunk(&mut driver, &instance, (*callee, params, ret))
-                }
+                (
+                    Some(Helper::Thunk {
+                        callee,
+                        params,
+                        ret,
+                    }),
+                    _,
+                ) => closure::lower_thunk(&mut driver, &instance, (*callee, params, ret)),
                 (Some(Helper::EnvDrop(env)), _) => {
                     closure::lower_env_drop(&mut driver, &instance, env.as_ref())
                 }
@@ -793,6 +811,7 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow
             let intrinsics = std::mem::take(&mut driver.intrinsics.paths).into_boxed_slice();
             let runtime = std::mem::take(&mut driver.runtime.paths).into_boxed_slice();
             let vtables = std::mem::take(&mut driver.vtables).into_module();
+            let gc_types = std::mem::take(&mut driver.gc_types).into_module();
             for (function, instance) in functions.iter_mut().zip(&driver.instances) {
                 function.name = driver.function_name(instance);
             }
@@ -808,6 +827,7 @@ fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow
                     intrinsics,
                     runtime,
                     vtables,
+                    gc_types,
                 },
                 errors,
                 routines,

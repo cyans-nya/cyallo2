@@ -48,6 +48,12 @@ pub struct Limits {
     /// ([`Vm::with_stable_frames`]), so a reference to a frame held in the
     /// heap stays good (Q58).
     pub stable_frames: bool,
+    /// True to collect at every `gc` allocation ([`Vm::with_gc_stress`]),
+    /// which shows a `gc` pointer the stack maps miss. Slow.
+    pub gc_stress: bool,
+    /// How many bytes the heap may take, if not the interpreter's default
+    /// ([`Vm::with_heap_limit`]).
+    pub heap: Option<usize>,
 }
 
 impl Default for Limits {
@@ -58,6 +64,8 @@ impl Default for Limits {
             work: u64::MAX,
             shadow: false,
             stable_frames: false,
+            gc_stress: false,
+            heap: None,
         }
     }
 }
@@ -72,6 +80,8 @@ pub struct Ran {
     /// How many heap blocks were still live when `main` returned: what it
     /// leaked, as dropping everything it owned frees every block.
     pub live_blocks: usize,
+    /// How many times the collector ran.
+    pub gc_cycles: u64,
 }
 
 /// What `main` returned, as a run shows it.
@@ -252,6 +262,12 @@ fn run_in(
     if limits.stable_frames {
         vm = vm.with_stable_frames();
     }
+    if limits.gc_stress {
+        vm = vm.with_gc_stress();
+    }
+    if let Some(bytes) = limits.heap {
+        vm = vm.with_heap_limit(bytes);
+    }
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
     let result = match analysis.types.kind(sig.ret) {
         TyKind::Tuple(items) if items.is_empty() => Returned::Unit,
@@ -265,6 +281,7 @@ fn run_in(
         result,
         interrupts: vm.stats.interrupts,
         live_blocks: vm.live_blocks(),
+        gc_cycles: vm.gc_cycles(),
     })
 }
 

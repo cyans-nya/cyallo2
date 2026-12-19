@@ -278,6 +278,7 @@ struct Saved {
 fn shifted(trace: &Trace, by: u32) -> Trace {
     match trace {
         Trace::Addr(at) => Trace::Addr(at + by),
+        Trace::Weak(at) => Trace::Weak(at + by),
         Trace::Case { tag, value, items } => Trace::Case {
             tag: tag + by,
             value: *value,

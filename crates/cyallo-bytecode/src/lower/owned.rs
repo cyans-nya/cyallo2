@@ -194,6 +194,8 @@ pub(super) fn lower_native(
         .as_ref()
         .and_then(|t| types.owned(t))
         .ok_or_else(|| fail(Unlowered::NoBody(instance.name.clone())))?;
+    let (Owned::Vec(held) | Owned::Box(held)) = &owned;
+    super::gc::not_in_heap(types, held).map_err(fail)?;
     let mut native = Native::new(driver, instance).map_err(fail)?;
     let name = types.name(instance.def);
     match (&owned, name.as_str()) {

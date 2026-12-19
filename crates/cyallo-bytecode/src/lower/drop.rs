@@ -109,6 +109,7 @@ impl BodyLowerer<'_, '_> {
             return Err(Unlowered::Rvalue(Built::RcOfType));
         };
         let types = self.types;
+        super::gc::not_in_heap(types, inner)?;
         let mem = types.mem(inner).map_err(Unlowered::Type)?;
         let scalars = types.layout(inner).map_err(Unlowered::Type)?;
         let value = Regs {

@@ -54,15 +54,16 @@ impl Types<'_> {
                 out.extend([Trace::Addr(*at)]);
                 *at += FAT_REF_WORDS;
             }
-            // An `rc` value, a `Vec` and a `Box` are on the heap, which never
-            // moves, and so are what a routine value captured.
+            // A `Vec` and a `Box` are on the heap, which never moves, and so
+            // is what a routine value captured.
             _ if self.owned(ty).is_some() => *at += self.width(ty)?,
             CTy::Routine { .. } => *at += self.width(ty)?,
-            CTy::Prim(_)
-            | CTy::Pointer {
-                kind: PointerKind::Rc,
-                ..
-            } => *at += self.width(ty)?,
+            CTy::Prim(_) => *at += self.width(ty)?,
+            CTy::Pointer { kind, .. } => {
+                let width = self.width(ty)?;
+                out.extend(pointer_trace(*kind, *at));
+                *at += width;
+            }
             _ => match self.expand(ty) {
                 Some(CTy::Shape(ShapeKind::Record, fields)) => {
                     for (_, field) in fields.iter() {
@@ -117,11 +118,12 @@ impl Types<'_> {
             CTy::Ref { sized: true, .. } => out.extend([Trace::Addr(slot(at)?)]),
             // The address comes first, at the value's own offset.
             _ if is_fat_ref(ty) => out.extend([Trace::Addr(slot(at)?)]),
-            CTy::Prim(_)
-            | CTy::Pointer {
-                kind: PointerKind::Rc,
-                ..
-            } => {}
+            CTy::Prim(_) => {}
+            CTy::Pointer { kind, .. } => {
+                // Laid out first, so a kind not lowered yet is reported.
+                self.mem(ty)?;
+                out.extend(pointer_trace(*kind, slot(at)?));
+            }
             _ if self.owned(ty).is_some() => {}
             CTy::Routine { .. } => {}
             CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth)?,
@@ -179,6 +181,20 @@ impl Types<'_> {
             self.mem_trace_at(field, at + offset, out, depth + 1)?;
         }
         Ok(())
+    }
+}
+
+/// How a pointer of kind `kind` in slot `at` is traced: a `gc` object's
+/// address is a root, and a `weak gc` one is cleared once its object is
+/// gone (Q60.4, Q60.5). An `rc` value is on the heap, which never moves,
+/// and holds no plain `gc` pointer (Q60.8); a `pinned gc` object is a
+/// root already, but tracing it costs nothing and needs no case; an
+/// `indirect gc` is the index of a root, not an address.
+fn pointer_trace(kind: PointerKind, at: u32) -> Option<Trace> {
+    match kind {
+        PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => Some(Trace::Addr(at)),
+        PointerKind::WeakGc => Some(Trace::Weak(at)),
+        PointerKind::Rc | PointerKind::WeakRc | PointerKind::IndirectGc => None,
     }
 }
 

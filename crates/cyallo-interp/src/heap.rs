@@ -11,6 +11,11 @@
 //! Each page knows which of its blocks are live, so freeing checks that a
 //! block is, in any build, and a debug build checks every access outside
 //! the frame block against the live blocks.
+//!
+//! A `gc` object is a block too, marked as one in its page (Q60.1), with a
+//! mark bit the collector sets. Sweeping frees the `gc` blocks it didn't
+//! mark and leaves every other block alone. Pages never move, so an
+//! address anywhere inside a block finds the block.
 
 use std::collections::BTreeMap;
 
@@ -49,17 +54,24 @@ struct Page {
     used: usize,
     /// Which blocks are live, one bit each.
     live: Vec<u64>,
+    /// Which blocks are `gc` objects.
+    gc: Vec<u64>,
+    /// Which `gc` objects the collector reached in this cycle.
+    marked: Vec<u64>,
 }
 
 impl Page {
     fn new(bytes: usize, class: Option<usize>) -> Self {
         let chunks = vec![Chunk([0; CHUNK]); bytes.div_ceil(CHUNK)];
         let blocks = class.map_or(1, |c| chunks.len() * CHUNK / CLASSES[c]);
+        let words = blocks.div_ceil(BITS);
         Self {
             chunks,
             class,
             used: 0,
-            live: vec![0; blocks.div_ceil(BITS)],
+            live: vec![0; words],
+            gc: vec![0; words],
+            marked: vec![0; words],
         }
     }
 
@@ -77,21 +89,39 @@ impl Page {
     }
 
     fn is_live(&self, block: usize) -> bool {
-        self.live[block / BITS] & (1 << (block % BITS)) != 0
+        bit(&self.live, block)
     }
 
     fn set_live(&mut self, block: usize, live: bool) {
-        let bit = 1 << (block % BITS);
-        if live {
-            self.live[block / BITS] |= bit;
-        } else {
-            self.live[block / BITS] &= !bit;
+        set_bit(&mut self.live, block, live);
+        if !live {
+            set_bit(&mut self.gc, block, false);
+            set_bit(&mut self.marked, block, false);
         }
+    }
+
+    /// How many blocks it has room for.
+    fn blocks(&self) -> usize {
+        self.len() / self.block()
     }
 
     /// A pointer to byte `offset`, to write through.
     fn ptr_mut(&mut self, offset: usize) -> *mut u8 {
         self.chunks.as_mut_ptr().cast::<u8>().wrapping_add(offset)
+    }
+}
+
+/// Bit `i` of a page's set.
+fn bit(set: &[u64], i: usize) -> bool {
+    set[i / BITS] & (1 << (i % BITS)) != 0
+}
+
+fn set_bit(set: &mut [u64], i: usize, value: bool) {
+    let mask = 1 << (i % BITS);
+    if value {
+        set[i / BITS] |= mask;
+    } else {
+        set[i / BITS] &= !mask;
     }
 }
 
@@ -108,6 +138,9 @@ pub(crate) struct Heap {
     bytes: usize,
     /// How many bytes they may take.
     limit: usize,
+    /// The `gc` blocks a sweep frees, gathered first since freeing a large
+    /// one removes its page; kept to be refilled.
+    dead: Vec<usize>,
 }
 
 impl Default for Heap {
@@ -125,6 +158,7 @@ impl Heap {
             open: [None; CLASSES.len()],
             bytes: 0,
             limit,
+            dead: Vec::new(),
         }
     }
 
@@ -300,6 +334,76 @@ impl Heap {
         // SAFETY: the bytes are in a live block of a page, all
         // initialized, and nothing writes them while `self` is borrowed.
         Some(unsafe { std::slice::from_raw_parts(std::ptr::with_exposed_provenance(at), len) })
+    }
+
+    /// The start of a new `gc` block of at least `size` bytes, all zero,
+    /// and how many bytes it has; [`Trap::OutOfMemory`] past the limit.
+    pub(crate) fn alloc_gc(&mut self, size: usize) -> Result<(usize, usize), Trap> {
+        let at = usize::try_from(self.alloc(size)?).map_err(|_| Trap::BadAddress)?;
+        let (start, block) = self.find(at).ok_or(Trap::BadAddress)?;
+        let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
+        set_bit(&mut page.gc, block, true);
+        Ok((at, page.block()))
+    }
+
+    /// The start of the live `gc` block that `at` points into, if it
+    /// points into one: anything else, such as an address in the frame
+    /// block, the data or an `rc` block, or a stale value, is none.
+    pub(crate) fn gc_block(&self, at: u64) -> Option<usize> {
+        let at = usize::try_from(at).ok()?;
+        let (start, block) = self.find(at)?;
+        let page = self.pages.get(&start)?;
+        (page.is_live(block) && bit(&page.gc, block)).then(|| start + block * page.block())
+    }
+
+    /// Marks the `gc` block starting at `start`, which [`Self::gc_block`]
+    /// gave; true if it wasn't marked yet.
+    pub(crate) fn mark(&mut self, start: usize) -> bool {
+        let Some((page_start, block)) = self.find(start) else {
+            return false;
+        };
+        let Some(page) = self.pages.get_mut(&page_start) else {
+            return false;
+        };
+        let new = !bit(&page.marked, block);
+        set_bit(&mut page.marked, block, true);
+        new
+    }
+
+    /// True if the `gc` block starting at `start` is marked.
+    pub(crate) fn is_marked(&self, start: usize) -> bool {
+        self.find(start)
+            .and_then(|(page_start, block)| Some(bit(&self.pages.get(&page_start)?.marked, block)))
+            .unwrap_or(false)
+    }
+
+    /// Frees every `gc` block not marked, and unmarks the rest; gives how
+    /// many bytes the kept ones take.
+    pub(crate) fn sweep(&mut self) -> usize {
+        let mut kept = 0;
+        self.dead.clear();
+        for (&start, page) in &mut self.pages {
+            let size = page.block();
+            for block in 0..page.blocks() {
+                if !bit(&page.gc, block) {
+                    continue;
+                }
+                if bit(&page.marked, block) {
+                    kept += size;
+                    set_bit(&mut page.marked, block, false);
+                } else {
+                    self.dead.push(start + block * size);
+                }
+            }
+        }
+        let mut dead = std::mem::take(&mut self.dead);
+        for &at in &dead {
+            let freed = self.free(at as u64);
+            debug_assert!(freed.is_ok(), "a swept block is the start of a live one");
+        }
+        dead.clear();
+        self.dead = dead;
+        kept
     }
 
     /// How many blocks are live: what a test counts to find a leak.

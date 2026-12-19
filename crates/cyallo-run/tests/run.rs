@@ -6,6 +6,8 @@ use cyallo_eval::analyze;
 use cyallo_interp::Trap;
 use cyallo_run::{Limits, Ran, Returned, RunError, run};
 
+#[path = "run/gc.rs"]
+mod gc;
 #[path = "run/overload.rs"]
 mod overload;
 #[path = "run/projections.rs"]
@@ -132,8 +134,9 @@ fn main_may_be_imported_into_the_root_module() {
 
 #[test]
 fn what_main_calls_that_isnt_lowered_is_followed() {
-    let source = "fn first(n: gc i64) -> i64 { 1 }
-                  proc second() -> i64 { first(gc 5) }
+    // A closure capturing a `gc` pointer isn't lowered (Q60.8).
+    let source = "proc first(n: i64) -> i64 { let p = gc n; let f = proc [p] || p.*; f() }
+                  proc second() -> i64 { first(5) }
                   proc main() -> i64 { second() }";
     let Err(RunError::NotLowered(chain)) = run_with(source, Limits::default()) else {
         panic!("main isn't lowered");

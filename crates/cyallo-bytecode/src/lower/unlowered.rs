@@ -35,8 +35,8 @@ pub enum Built {
     ConstParamOfType,
     /// An expression with an error.
     ErrorExpr,
-    /// A `gc` value.
-    Gc,
+    /// A `gc` value of this type.
+    GcOfType,
     /// A helper without `core`.
     HelperWithoutCore,
     /// This operator on an `Int`.
@@ -85,7 +85,7 @@ impl fmt::Display for Built {
             Self::ConstArgKind => "a `const` argument of this kind",
             Self::ConstParamOfType => "a `const` parameter of this type",
             Self::ErrorExpr => "an expression with an error",
-            Self::Gc => "a `gc` value",
+            Self::GcOfType => "a `gc` value of this type",
             Self::HelperWithoutCore => "a helper without `core`",
             Self::IntOperator => "this operator on an `Int`",
             Self::Literal => "a literal",

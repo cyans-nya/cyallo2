@@ -18,7 +18,7 @@ use std::sync::Arc;
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
-use super::layout::{FAT_REF, Mem, Scalar, Scalars, TAG, is_fat_ref};
+use super::layout::{FAT_REF, Mem, Scalar, Scalars, TAG, is_fat_ref, is_word_pointer};
 use super::ops::{const_bits, literal, to_u32};
 use super::unlowered::Built;
 use crate::encode::{Arg, Assembler, Label};
@@ -46,13 +46,16 @@ pub(super) enum Loc {
     Mem { ptr: u32, offset: i64 },
 }
 
-/// A place: where it is, its type, and for a slice, the register holding
-/// its length.
+/// A place: where it is, its type, for a slice, the register holding its
+/// length, and if it lies in a `gc` object that may change, the register
+/// holding where it was reached through that object's pointer: a write
+/// there is followed by `gc.barrier` (Q60.7).
 #[derive(Clone, Debug)]
 pub(super) struct At {
     pub(super) loc: Loc,
     pub(super) ty: CTy,
     pub(super) len: Option<u32>,
+    pub(super) gc: Option<u32>,
 }
 
 /// Registers of the frame and what each holds.
@@ -144,8 +147,10 @@ impl<'a> BodyLowerer<'_, 'a> {
         let local = place.local.index();
         // A virtual reference stands for what it points to; `r.*` starts
         // there, and any other use of it needs an address it hasn't.
+        let mut gc = None;
         let (mut loc, mut ty, mut len, steps) = match &self.vrefs[local] {
             Some(v) if place.projection.first() == Some(&Projection::Deref) => {
+                gc = v.at.gc;
                 (v.at.loc, v.at.ty.clone(), v.at.len, &place.projection[1..])
             }
             Some(v) => {
@@ -233,6 +238,11 @@ impl<'a> BodyLowerer<'_, 'a> {
                 }
                 (Projection::Deref, loc) => {
                     let (loc, inner, len) = self.deref_loc(loc, &ty)?;
+                    if let (CTy::Pointer { kind, .. }, Loc::Mem { ptr, .. }) = (&ty, loc)
+                        && changes(*kind)
+                    {
+                        gc = Some(ptr);
+                    }
                     next_len = len;
                     (loc, inner)
                 }
@@ -274,20 +284,18 @@ impl<'a> BodyLowerer<'_, 'a> {
             ty = next_ty;
             len = next_len;
         }
-        Ok(At { loc, ty, len })
+        Ok(At { loc, ty, len, gc })
     }
 
-    /// What the reference or `rc` value of type `ty` at `loc` points to:
-    /// where, its type, and the register of its length if it has one.
+    /// What the reference, `rc` value or `gc` pointer of type `ty` at
+    /// `loc` points to: where, its type, and the register of its length if
+    /// it has one.
     fn deref_loc(&mut self, loc: Loc, ty: &CTy) -> Result<(Loc, CTy, Option<u32>), Unlowered> {
-        // An `rc` value is reached as a reference to a sized value is:
-        // its one register is the address.
+        // An `rc` value or a `gc` pointer is reached as a reference to a
+        // sized value is: its one register is the address.
         let (inner, sized) = match ty {
             CTy::Ref { inner, sized, .. } => (inner, sized),
-            CTy::Pointer {
-                kind: PointerKind::Rc,
-                inner,
-            } => (inner, &true),
+            CTy::Pointer { kind, inner } if derefs_as_address(*kind) => (inner, &true),
             _ => return Err(Unlowered::Place),
         };
         // A reference to a slice holds its length after the address; any
@@ -715,13 +723,11 @@ pub(super) fn transfer(
         transfer(asm, types, at, dir, t)
     };
     match ty {
-        CTy::Prim(_)
-        | CTy::Ref { .. }
-        | CTy::Pointer {
-            kind: PointerKind::Rc,
-            ..
-        } => {
+        CTy::Prim(_) | CTy::Ref { .. } => {
             // One scalar, or a slice's address and length, a word each.
+            flat(asm, reg, offset, &scalars, scalar);
+        }
+        _ if is_word_pointer(ty) => {
             flat(asm, reg, offset, &scalars, scalar);
         }
         // A `Vec` or `Box` is words, as Rust's are, and so is a routine
@@ -812,4 +818,25 @@ fn transfer_payload(
     }
     asm.bind(end);
     Ok(())
+}
+
+/// True if a pointer of kind `kind` holds the address of what it points
+/// to, so a dereference reads through it as through a reference. A `weak
+/// gc` is upgraded first, and an `indirect gc` holds the index of a root.
+pub(super) fn derefs_as_address(kind: PointerKind) -> bool {
+    match kind {
+        PointerKind::Rc | PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => true,
+        PointerKind::WeakGc | PointerKind::WeakRc | PointerKind::IndirectGc => false,
+    }
+}
+
+/// True if a pointer of kind `kind` reaches a `gc` object that may be
+/// written, so a write through it is followed by `gc.barrier`.
+fn changes(kind: PointerKind) -> bool {
+    match kind {
+        PointerKind::Gc | PointerKind::PinnedGc | PointerKind::IndirectGc => true,
+        PointerKind::FrozenGc | PointerKind::WeakGc | PointerKind::Rc | PointerKind::WeakRc => {
+            false
+        }
+    }
 }

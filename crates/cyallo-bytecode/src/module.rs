@@ -26,7 +26,26 @@ pub struct Module {
     /// function for each of the object's methods, in the order of its
     /// traits, each trait's supertraits after it.
     pub vtables: Box<[Box<[u32]>]>,
+    /// The types of `gc` objects, by the index `gc.alloc` names and an
+    /// object's header holds (Q60.2).
+    pub gc_types: Box<[GcType]>,
 }
+
+/// A type of `gc` object: what the collector reads through an object's
+/// header (Q60.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GcType {
+    /// How many bytes its payload has.
+    pub size: u32,
+    /// Where the payload holds `gc` pointers, strong and weak, by offset
+    /// from its start.
+    pub traces: Box<[Trace]>,
+}
+
+/// How many bytes come before a `gc` object's payload: the index of its
+/// [`GcType`], then a word kept free, so the payload is aligned as a
+/// frame area is (Q60.2).
+pub const GC_HEADER: u32 = 16;
 
 impl Module {
     /// The function named `name`, if one is.
@@ -181,9 +200,12 @@ pub struct StackMap {
 /// in memory, counted from where the trace applies.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trace {
-    /// An address: a reference, or the address half of one to a slice,
-    /// text or a trait object.
+    /// An address: a reference, a `gc` pointer, or the address half of
+    /// one to a slice, text or a trait object.
     Addr(u32),
+    /// A `weak gc` pointer: the collector sets it to zero once what it
+    /// points to is gone (Q60.5). It never points into the frame block.
+    Weak(u32),
     /// What `items` trace, where the enum tag in slot `tag` is `value`:
     /// the payload of that variant. A tag in memory takes 8 bytes.
     Case {
@@ -208,7 +230,7 @@ impl Trace {
     /// offset with `slot` bytes for each slot. `None` if it overflows.
     pub fn end(&self, slot: u32) -> Option<u64> {
         match self {
-            Self::Addr(at) => u64::from(*at).checked_add(u64::from(slot)),
+            Self::Addr(at) | Self::Weak(at) => u64::from(*at).checked_add(u64::from(slot)),
             Self::Case { tag, items, .. } => {
                 let tag_end = u64::from(*tag).checked_add(u64::from(slot))?;
                 Some(tag_end.max(Self::span(items, slot)?))

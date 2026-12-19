@@ -47,6 +47,7 @@
 
 mod area;
 mod bigint;
+mod collect;
 mod cx;
 mod dispatch;
 mod exec;
@@ -56,6 +57,7 @@ mod intrinsic;
 mod relocate;
 mod runtime;
 mod shadow;
+mod slots;
 
 use std::fmt;
 
@@ -270,6 +272,7 @@ impl<'m> Vm<'m> {
                 stack: Vec::new(),
                 area: area::Block::default(),
                 heap: heap::Heap::default(),
+                collector: collect::Collector::default(),
                 frames: Vec::new(),
                 budgets: module.functions.iter().map(full_budget).collect(),
             },
@@ -323,6 +326,18 @@ impl<'m> Vm<'m> {
     pub fn with_heap_limit(mut self, bytes: usize) -> Self {
         self.parts.heap.set_limit(bytes);
         self
+    }
+
+    /// Collects at every `gc` allocation: slow, and meant for tests, where
+    /// it shows a `gc` pointer the stack maps miss.
+    pub fn with_gc_stress(mut self) -> Self {
+        self.parts.collector.stress = true;
+        self
+    }
+
+    /// How many times the collector has run.
+    pub fn gc_cycles(&self) -> u64 {
+        self.parts.collector.cycles
     }
 
     /// How many blocks on the heap are live: what is left once a run

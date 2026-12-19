@@ -481,6 +481,15 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             Ok(at) => set(cx, fp, operand!(0), at),
             Err(trap) => trap!(trap),
         },
+        Op::GcAlloc => {
+            let base = cx.index_of(fp);
+            match cx.gc_alloc(operand!(1), base) {
+                Ok(at) => set(cx, fp, operand!(0), at),
+                Err(trap) => trap!(trap),
+            }
+        }
+        // No barrier while marking stops the task (Q60.7).
+        Op::GcBarrier => {}
         Op::HeapFree => {
             let pointer = get(cx, fp, operand!(0));
             try_trap!(cx.heap.free(pointer));
