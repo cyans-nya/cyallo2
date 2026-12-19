@@ -426,7 +426,11 @@ impl Shadow {
                 }
             }
             Op::HeapAlloc | Op::GcAlloc => self.set(at(0), None),
-            Op::GcBarrier => self.used(at(0))?,
+            Op::GcBarrier | Op::GcPin | Op::GcUnpin | Op::GcRootFree => self.used(at(0))?,
+            Op::GcRootNew | Op::GcRootGet => {
+                self.used(at(1))?;
+                self.set(at(0), None);
+            }
             Op::HeapFree => {
                 let ptr = at(0);
                 self.used(ptr)?;

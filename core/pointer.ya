@@ -2,6 +2,12 @@
 //! (`docs/design_note.md`, "Memory"). Upgrading is always explicit, and
 //! gives `None` once the target is gone. It is a `proc`: whether the
 //! target is still there changes, and a `fn` can't read through `gc`.
+//!
+//! And registering a `gc` object as a root, so its pointer may be kept in
+//! memory the collector doesn't trace, as an `rc` value or a `Vec`'s
+//! items (Q60.6): `pinned gc T` holds the object's address, `indirect gc
+//! T` the index of a slot holding it. Both are move-only, and dropping one
+//! takes its registration back. `get` gives the plain pointer again.
 
 use crate::option::Option;
 
@@ -15,4 +21,28 @@ impl[T] weak rc T {
     /// The target, if it is still alive, counting one more strong owner.
     #[cyallo::runtime]
     pub proc upgrade(&self) -> Option(rc T);
+}
+
+impl[T] gc T {
+    /// Registers the object as a root, held by its address.
+    #[cyallo::runtime]
+    pub proc pin(self) -> pinned gc T;
+
+    /// Registers the object as a root, held through a slot of the root
+    /// table.
+    #[cyallo::runtime]
+    pub proc indirect(self) -> indirect gc T;
+}
+
+impl[T] pinned gc T {
+    /// The object, as a plain pointer. A `fn`: while the root is held it
+    /// always gives the same pointer, and reads nothing through it.
+    #[cyallo::runtime]
+    pub fn get(&self) -> gc T;
+}
+
+impl[T] indirect gc T {
+    /// The object, as a plain pointer. A `fn`, as `pinned gc T::get` is.
+    #[cyallo::runtime]
+    pub fn get(&self) -> gc T;
 }

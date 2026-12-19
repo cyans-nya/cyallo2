@@ -158,14 +158,26 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
         | Op::AddrOffset => def_uses(true),
         // `gc.alloc` is never dropped: it may collect, and the stack maps
         // say what it sees there.
-        Op::AddrElemN | Op::AddrElem | Op::AddrStep | Op::HeapAlloc | Op::GcAlloc => {
-            def_uses(false)
-        }
+        // The root table changes, so reading it is not pure either.
+        Op::AddrElemN
+        | Op::AddrElem
+        | Op::AddrStep
+        | Op::HeapAlloc
+        | Op::GcAlloc
+        | Op::GcRootNew
+        | Op::GcRootGet => def_uses(false),
         Op::MemCopy => Effect {
             uses: reg_args(0..2),
             ..Effect::default()
         },
-        Op::MemFill | Op::HeapFree | Op::GcBarrier | Op::BrIf | Op::BrCase => Effect {
+        Op::MemFill
+        | Op::HeapFree
+        | Op::GcBarrier
+        | Op::GcPin
+        | Op::GcUnpin
+        | Op::GcRootFree
+        | Op::BrIf
+        | Op::BrCase => Effect {
             uses: Operands::one(0),
             ..Effect::default()
         },

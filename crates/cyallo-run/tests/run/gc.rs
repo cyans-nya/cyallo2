@@ -158,3 +158,65 @@ fn a_weak_pointer_upgrades_while_its_target_lives() {
     );
     both_ways(&source, "22");
 }
+
+/// A `pinned gc` or `indirect gc` is a registered root, so it may be kept
+/// where the collector doesn't look, and what it holds stays alive.
+#[test]
+fn registered_roots_keep_objects_alive() {
+    let source = format!(
+        "use core::vec::Vec;
+        const Node = record {{ val: i64 }};
+        const Holder = record {{ node: indirect gc Node }};
+        {CHURN}
+        proc main() -> i64 {{
+            let mut pins: Vec(pinned gc Node) = Vec::new();
+            let mut i: i64 = 0;
+            while i < 10 {{
+                pins.push((gc Node {{ val: i }}).pin());
+                i = i + 1;
+            }}
+            let held = rc Holder {{ node: (gc Node {{ val: 100 }}).indirect() }};
+            churn();
+            let mut sum: i64 = 0;
+            while let Some(p) = pins.pop() {{
+                sum = sum + p.get().val;
+            }}
+            sum + held.node.get().val
+        }}"
+    );
+    both_ways(&source, "145");
+}
+
+/// Dropping a `pinned gc` takes its registration back, so the object goes
+/// once nothing else holds it.
+#[test]
+fn dropping_a_pin_lets_its_object_go() {
+    let source = format!(
+        "const Node = record {{ val: i64 }};
+        {CHURN}
+        proc make() -> (weak gc Node, pinned gc Node) {{
+            let a = gc Node {{ val: 5 }};
+            let w: weak gc Node = a;
+            (w, a.pin())
+        }}
+        // The loop keeps it from being inlined into `main`, where its dead
+        // locals would hold the object for as long as `main` runs: a
+        // frame's stack maps trace every local at every call, live or not.
+        proc pinned_while() -> (i64, weak gc Node) {{
+            let mut once: i64 = 0;
+            while once < 1 {{ once = once + 1; }}
+            let pair = make();
+            churn();
+            let w = pair.0;
+            let alive = match w.upgrade() {{ Some(n) => n.val, None => 100 }};
+            (alive, w)
+        }}
+        proc main() -> i64 {{
+            let (alive, w) = pinned_while();
+            churn();
+            let gone = match w.upgrade() {{ Some(n) => n.val, None => 100 }};
+            alive * 1000 + gone
+        }}"
+    );
+    both_ways(&source, "5100");
+}

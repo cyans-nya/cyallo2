@@ -12,9 +12,14 @@
 //! dead value can only keep an object alive a cycle longer: nothing
 //! moves, so that is safe.
 //!
+//! The registered roots are marked too: each object a `pinned gc` holds,
+//! and each slot of the root table an `indirect gc` names (Q60.6).
+//!
 //! Weak slots are gathered as marking passes them and cleared afterwards
 //! if their object wasn't reached. Then the unmarked `gc` blocks are
 //! freed.
+
+use std::collections::HashMap;
 
 use cyallo_bytecode::{GC_HEADER, Module};
 
@@ -55,6 +60,13 @@ pub(crate) struct Collector {
     threshold: usize,
     /// Collect at every allocation, to find a missing root.
     pub(crate) stress: bool,
+    /// How many times each object is pinned, by its block's start.
+    pins: HashMap<usize, u32>,
+    /// The root table: the `gc` pointer of each `indirect gc`, by its
+    /// index; zero for a free slot.
+    roots: Vec<u64>,
+    /// The free slots of the root table.
+    free_roots: Vec<usize>,
     /// How many cycles ran.
     pub(crate) cycles: u64,
 }
@@ -67,6 +79,9 @@ impl Default for Collector {
             since: 0,
             threshold: FLOOR,
             stress: false,
+            pins: HashMap::new(),
+            roots: Vec::new(),
+            free_roots: Vec::new(),
             cycles: 0,
         }
     }
@@ -145,6 +160,62 @@ impl Cx<'_> {
         Ok((start + GC_HEADER as usize) as u64)
     }
 
+    /// `gc.pin`: registers the object `ptr` points to once more.
+    pub(crate) fn gc_pin(&mut self, ptr: u64) -> Result<(), Trap> {
+        let start = self.heap.gc_block(ptr).ok_or(Trap::BadAddress)?;
+        *self.collector.pins.entry(start).or_default() += 1;
+        Ok(())
+    }
+
+    /// `gc.unpin`: takes back one registration of the object `ptr` points
+    /// to; [`Trap::BadAddress`] if it has none.
+    pub(crate) fn gc_unpin(&mut self, ptr: u64) -> Result<(), Trap> {
+        let start = self.heap.gc_block(ptr).ok_or(Trap::BadAddress)?;
+        let pins = &mut self.collector.pins;
+        let count = pins.get_mut(&start).ok_or(Trap::BadAddress)?;
+        *count -= 1;
+        if *count == 0 {
+            pins.remove(&start);
+        }
+        Ok(())
+    }
+
+    /// `gc.root.new`: a slot of the root table holding `ptr`, a `gc`
+    /// pointer; gives its index.
+    pub(crate) fn gc_root_new(&mut self, ptr: u64) -> Result<u64, Trap> {
+        self.heap.gc_block(ptr).ok_or(Trap::BadAddress)?;
+        let gc = &mut self.collector;
+        let index = match gc.free_roots.pop() {
+            Some(index) => {
+                gc.roots[index] = ptr;
+                index
+            }
+            None => {
+                gc.roots.push(ptr);
+                gc.roots.len() - 1
+            }
+        };
+        Ok(index as u64)
+    }
+
+    /// `gc.root.get`: the `gc` pointer root table slot `index` holds.
+    pub(crate) fn gc_root_get(&self, index: u64) -> Result<u64, Trap> {
+        let index = usize::try_from(index).map_err(|_| Trap::BadAddress)?;
+        match self.collector.roots.get(index) {
+            Some(&ptr) if ptr != 0 => Ok(ptr),
+            _ => Err(Trap::BadAddress),
+        }
+    }
+
+    /// `gc.root.free`: frees root table slot `index`.
+    pub(crate) fn gc_root_free(&mut self, index: u64) -> Result<(), Trap> {
+        self.gc_root_get(index)?;
+        let index = usize::try_from(index).map_err(|_| Trap::BadAddress)?;
+        self.collector.roots[index] = 0;
+        self.collector.free_roots.push(index);
+        Ok(())
+    }
+
     /// Runs a cycle, the running frame's registers starting at stack index
     /// `base`.
     #[cold]
@@ -159,9 +230,21 @@ impl Cx<'_> {
             frames,
             ..
         } = self;
-        let Collector { gray, weak, .. } = collector;
+        let Collector {
+            gray,
+            weak,
+            pins,
+            roots,
+            ..
+        } = collector;
         gray.clear();
         weak.clear();
+        for &start in pins.keys() {
+            mark(heap, gray, start as u64);
+        }
+        for &ptr in roots.iter() {
+            mark(heap, gray, ptr);
+        }
         let bytes = area.bytes_mut();
         let waiting = frames
             .iter()

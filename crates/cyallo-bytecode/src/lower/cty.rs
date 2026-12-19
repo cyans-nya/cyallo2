@@ -989,7 +989,7 @@ impl<'a> Types<'a> {
             CTy::Ref { mutable, inner, .. } => {
                 format!("&{}{}", if *mutable { "mut " } else { "" }, show(inner))
             }
-            CTy::Pointer { inner, .. } => format!("gc {}", show(inner)),
+            CTy::Pointer { kind, inner } => format!("{} {}", pointer_word(*kind), show(inner)),
             CTy::Array { elem, len } => match len {
                 Some(n) => format!("[{n}]{}", show(elem)),
                 None => format!("[_]{}", show(elem)),
@@ -1172,3 +1172,16 @@ impl Types<'_> {
 }
 
 use cyallo_lexer::error::to_offset as to_u32;
+
+/// How a pointer of kind `kind` is written, before what it points to.
+fn pointer_word(kind: PointerKind) -> &'static str {
+    match kind {
+        PointerKind::Gc => "gc",
+        PointerKind::Rc => "rc",
+        PointerKind::WeakGc => "weak gc",
+        PointerKind::WeakRc => "weak rc",
+        PointerKind::PinnedGc => "pinned gc",
+        PointerKind::IndirectGc => "indirect gc",
+        PointerKind::FrozenGc => "frozen gc",
+    }
+}

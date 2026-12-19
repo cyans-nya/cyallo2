@@ -6,8 +6,9 @@
 //! index beside it where `T` is unsized, as a reference to `T` has. Their
 //! blocks are on the heap, which never moves, so neither is traced.
 //!
-//! `weak gc T::upgrade` is lowered here too: a native method on a pointer
-//! that reads a word, as theirs read their words (Q60.5).
+//! The native methods of `gc` pointers are lowered here too, as theirs:
+//! `weak gc T::upgrade` (Q60.5), and `pin`, `indirect` and `get`, which
+//! register and read roots (Q60.6).
 //!
 //! Their `#[cyallo::runtime]` methods are lowered per instance, as code lowering
 //! writes itself for the instance's item layout: items move by the same
@@ -154,18 +155,21 @@ pub(super) fn lower_conversion(
 /// `Vec`'s `from_list`, which lowering writes itself.
 pub(super) fn is_owned_native(types: Types<'_>, def: DefId, self_ty: Option<&CTy>) -> bool {
     cyallo_air::native::is_native(types.program, def)
-        && self_ty.is_some_and(|t| types.owned(t).is_some() || is_weak_gc(t))
+        && self_ty.is_some_and(|t| types.owned(t).is_some() || gc_pointer(t).is_some())
 }
 
-/// True if `ty` is `weak gc T`.
-fn is_weak_gc(ty: &CTy) -> bool {
-    matches!(
-        ty,
-        CTy::Pointer {
-            kind: PointerKind::WeakGc,
-            ..
-        }
-    )
+/// The kind of `ty` if it is a `gc` pointer with native methods.
+fn gc_pointer(ty: &CTy) -> Option<PointerKind> {
+    match ty {
+        CTy::Pointer { kind, .. } => match kind {
+            PointerKind::Gc
+            | PointerKind::WeakGc
+            | PointerKind::PinnedGc
+            | PointerKind::IndirectGc => Some(*kind),
+            PointerKind::FrozenGc | PointerKind::Rc | PointerKind::WeakRc => None,
+        },
+        _ => None,
+    }
 }
 
 /// How a result or parameter reaches a function.
@@ -203,10 +207,14 @@ pub(super) fn lower_native(
         .item(instance.def.item)
         .span;
     let fail = |what| (span, what);
-    if instance.subst.self_ty.as_ref().is_some_and(is_weak_gc) {
+    if let Some(kind) = instance.subst.self_ty.as_ref().and_then(gc_pointer) {
         let mut native = Native::new(driver, instance).map_err(fail)?;
-        match types.name(instance.def).as_str() {
-            "upgrade" => native.weak_upgrade(),
+        match (kind, types.name(instance.def).as_str()) {
+            (PointerKind::WeakGc, "upgrade") => native.weak_upgrade(),
+            (PointerKind::Gc, "pin") => native.gc_pin(),
+            (PointerKind::Gc, "indirect") => native.gc_indirect(),
+            (PointerKind::PinnedGc, "get") => native.pinned_get(),
+            (PointerKind::IndirectGc, "get") => native.indirect_get(),
             _ => Err(Unlowered::NoBody(instance.name.clone())),
         }
         .map_err(fail)?;
@@ -520,6 +528,38 @@ impl<'d, 'a> Native<'d, 'a> {
         self.branch_if_zero(1, end);
         self.asm.load(0, u64::from(SOME));
         self.asm.bind(end);
+        Ok(())
+    }
+
+    /// `x.pin()`: registers the object, and gives the same address.
+    fn gc_pin(&mut self) -> Result<(), Unlowered> {
+        let ptr = self.param(0)?;
+        self.asm.emit(Op::GcPin, &[Arg::Reg(ptr)]);
+        self.asm.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(ptr)]);
+        Ok(())
+    }
+
+    /// `x.indirect()`: a slot of the root table holding the object.
+    fn gc_indirect(&mut self) -> Result<(), Unlowered> {
+        let ptr = self.param(0)?;
+        self.asm.emit(Op::GcRootNew, &[Arg::Reg(0), Arg::Reg(ptr)]);
+        Ok(())
+    }
+
+    /// `p.get()` on a `pinned gc`: the address it holds.
+    fn pinned_get(&mut self) -> Result<(), Unlowered> {
+        let pinned = self.param(0)?;
+        self.load_word(0, pinned, 0);
+        Ok(())
+    }
+
+    /// `i.get()` on an `indirect gc`: what its slot of the root table holds.
+    fn indirect_get(&mut self) -> Result<(), Unlowered> {
+        let indirect = self.param(0)?;
+        let index = self.temp();
+        self.load_word(index, indirect, 0);
+        self.asm
+            .emit(Op::GcRootGet, &[Arg::Reg(0), Arg::Reg(index)]);
         Ok(())
     }
 

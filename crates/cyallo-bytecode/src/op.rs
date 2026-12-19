@@ -150,6 +150,19 @@ opcodes! { $
     /// barrier goes once marking runs beside the program; nothing yet
     /// (Q60.7).
     GcBarrier = "gc.barrier" (Reg);
+    /// Registers the `gc` object `ptr` points to as a root, once more:
+    /// `pinned gc` (Q60.6). Its pointer may then be kept anywhere.
+    GcPin = "gc.pin" (Reg);
+    /// Takes back one registration `gc.pin` made of the object `ptr`
+    /// points to: dropping a `pinned gc`.
+    GcUnpin = "gc.unpin" (Reg);
+    /// `dst = the index of a new slot of the root table` holding the `gc`
+    /// pointer `ptr`: `indirect gc` (Q60.6).
+    GcRootNew = "gc.root.new" (Reg, Reg);
+    /// `dst = the `gc` pointer root table slot `index` holds`.
+    GcRootGet = "gc.root.get" (Reg, Reg);
+    /// Frees root table slot `index`: dropping an `indirect gc`.
+    GcRootFree = "gc.root.free" (Reg);
     /// Counts one more owner of the `rc` value `ptr` points to: its strong
     /// count is the word 16 bytes before it (Q44.7).
     RcRetain = "rc.retain" (Reg);

@@ -70,7 +70,11 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
     match ty {
         CTy::Array { elem, .. } => inner(elem),
         CTy::Tuple(items) => items.iter().any(inner),
-        CTy::Prim(_) | CTy::Ref { .. } | CTy::Pointer { .. } => false,
+        // Dropping a registered root takes its registration back (Q60.6).
+        CTy::Pointer { kind, .. } => {
+            matches!(kind, PointerKind::PinnedGc | PointerKind::IndirectGc)
+        }
+        CTy::Prim(_) | CTy::Ref { .. } => false,
         // Unsized, so never held by value.
         CTy::Slice(_) | CTy::Dyn(_) => false,
         // It owns what it captured.
@@ -294,6 +298,21 @@ impl<'a> Glue<'_, 'a> {
                 kind: PointerKind::Rc,
                 inner,
             } => self.rc(inner),
+            CTy::Pointer {
+                kind: kind @ (PointerKind::PinnedGc | PointerKind::IndirectGc),
+                ..
+            } => {
+                self.asm.emit(
+                    Op::MemLoadI64,
+                    &[Arg::Reg(T1), Arg::Reg(VALUE), Arg::Imm(0)],
+                );
+                let op = match kind {
+                    PointerKind::PinnedGc => Op::GcUnpin,
+                    _ => Op::GcRootFree,
+                };
+                self.asm.emit(op, &[Arg::Reg(T1)]);
+                Ok(())
+            }
             CTy::Tuple(items) => {
                 for i in 0..to_u32(items.len()) {
                     let (at, item) = types.mem_element(ty, i).map_err(Unlowered::Type)?;
