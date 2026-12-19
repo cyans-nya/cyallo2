@@ -6,12 +6,16 @@
 //! index beside it where `T` is unsized, as a reference to `T` has. Their
 //! blocks are on the heap, which never moves, so neither is traced.
 //!
+//! `weak gc T::upgrade` is lowered here too: a native method on a pointer
+//! that reads a word, as theirs read their words (Q60.5).
+//!
 //! Their `#[cyallo::runtime]` methods are lowered per instance, as code lowering
 //! writes itself for the instance's item layout: items move by the same
 //! rules a body moves values by ([`transfer`]), and are dropped by their
 //! drop glue. The interpreter has no code of its own per collection.
 
 use cyallo_air::DefId;
+use cyallo_hir::hir::PointerKind;
 
 use super::body::Failure;
 use super::cty::{CArg, CTy, Types};
@@ -150,7 +154,18 @@ pub(super) fn lower_conversion(
 /// `Vec`'s `from_list`, which lowering writes itself.
 pub(super) fn is_owned_native(types: Types<'_>, def: DefId, self_ty: Option<&CTy>) -> bool {
     cyallo_air::native::is_native(types.program, def)
-        && self_ty.is_some_and(|t| types.owned(t).is_some())
+        && self_ty.is_some_and(|t| types.owned(t).is_some() || is_weak_gc(t))
+}
+
+/// True if `ty` is `weak gc T`.
+fn is_weak_gc(ty: &CTy) -> bool {
+    matches!(
+        ty,
+        CTy::Pointer {
+            kind: PointerKind::WeakGc,
+            ..
+        }
+    )
 }
 
 /// How a result or parameter reaches a function.
@@ -188,6 +203,15 @@ pub(super) fn lower_native(
         .item(instance.def.item)
         .span;
     let fail = |what| (span, what);
+    if instance.subst.self_ty.as_ref().is_some_and(is_weak_gc) {
+        let mut native = Native::new(driver, instance).map_err(fail)?;
+        match types.name(instance.def).as_str() {
+            "upgrade" => native.weak_upgrade(),
+            _ => Err(Unlowered::NoBody(instance.name.clone())),
+        }
+        .map_err(fail)?;
+        return native.finish(&instance.name).map_err(fail);
+    }
     let owned = instance
         .subst
         .self_ty
@@ -480,6 +504,21 @@ impl<'d, 'a> Native<'d, 'a> {
                     .emit(Op::MemCopy, &[Arg::Reg(to), Arg::Reg(at), Arg::Imm(stride)]);
             }
         }
+        self.asm.bind(end);
+        Ok(())
+    }
+
+    /// `w.upgrade()`: `Some` of the `gc` pointer the weak one holds, or
+    /// `None` once the collector cleared it (Q60.5). Nothing between the
+    /// read and the return collects.
+    fn weak_upgrade(&mut self) -> Result<(), Unlowered> {
+        let weak = self.param(0)?;
+        let end = self.asm.label();
+        // `Option(gc T)` is the tag, then the pointer.
+        self.load_word(1, weak, 0);
+        self.asm.load(0, u64::from(NONE));
+        self.branch_if_zero(1, end);
+        self.asm.load(0, u64::from(SOME));
         self.asm.bind(end);
         Ok(())
     }

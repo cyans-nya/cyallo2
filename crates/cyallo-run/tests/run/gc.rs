@@ -108,3 +108,53 @@ fn a_closure_capturing_a_gc_pointer_is_stopped() {
         "{ran:?}"
     );
 }
+
+/// Allocates until the collector has run, whatever the limits.
+const CHURN: &str = "
+    proc churn() {
+        let mut i: i64 = 0;
+        while i < 100000 {
+            let g = gc Node { val: i };
+            i = i + 1;
+        }
+    }";
+
+#[test]
+fn a_weak_pointer_is_cleared_once_its_target_is_gone() {
+    let source = format!(
+        "const Node = record {{ val: i64 }};
+        {CHURN}
+        proc make() -> weak gc Node {{
+            let a = gc Node {{ val: 5 }};
+            a
+        }}
+        proc main() -> i64 {{
+            let w = make();
+            churn();
+            match w.upgrade() {{ Some(n) => n.val, None => 100 }}
+        }}"
+    );
+    both_ways(&source, "100");
+}
+
+#[test]
+fn a_weak_pointer_upgrades_while_its_target_lives() {
+    let source = format!(
+        "const Node = record {{ val: i64 }};
+        const Pair = record {{ strong: gc Node, weak: weak gc Node }};
+        {CHURN}
+        proc main() -> i64 {{
+            let a = gc Node {{ val: 5 }};
+            let w: weak gc Node = a;
+            let held = gc Pair {{ strong: gc Node {{ val: 7 }}, weak: a }};
+            churn();
+            let x = match w.upgrade() {{ Some(n) => n.val, None => 100 }};
+            // A reference into a `gc` object can't go to a `proc` (B5), so
+            // the weak pointer is copied out first.
+            let hw = held.weak;
+            let y = match hw.upgrade() {{ Some(n) => n.val, None => 100 }};
+            x + y + held.strong.val + a.val
+        }}"
+    );
+    both_ways(&source, "22");
+}
