@@ -583,6 +583,21 @@ Options: **(a)** `impl` in argument position only: shorthand for a generic param
 
 *Not changed:* nothing in the compiler, and nothing is worked around.
 
+### Q60. The interpreter's collector
+
+`gc` values run in the interpreter under the first collector of [Collector](#settled): precise, non-moving, mark-sweep, stopping the task while it runs. The whole pointer family is in scope (`gc`, `frozen gc`, `weak gc`, `pinned gc`, `indirect gc`); `gc string`, `object`, `dynamic`, concurrent marking, moving and tasks are not. Decided (the user's choices, with the plan):
+
+1. **Where objects live.** In the interpreter's arena (Q44.7), beside `rc` blocks: a `gc` block is marked as one in its page, and only such blocks are swept. Pages never move, so any address inside a block finds the block's start through its page, and a reference into a `gc` object keeps the object alive without derived-pointer bookkeeping. Moving will need the base and offset (see [References into `gc` objects](#settled)); not before.
+2. **The header.** One word before the payload: the index of the object's type in the module's table of `gc` types, which gives its size, where it holds strong pointers, and where it holds weak ones. A mark bit per block lives in the page, beside the live bits. `frozen gc` objects are laid out the same way.
+3. **When it collects.** Allocating a `gc` value is a `br.call.rt`, so it is a call with a stack map, and the only safepoint the interpreter needs: every other frame waits at a call, as when the frame block grows (Q43.14). It collects when the `gc` bytes allocated since the last cycle pass the larger of a floor and a factor of what the last cycle kept, and before an allocation that would pass the heap limit traps. A stress mode collects at every allocation, to find a missing root.
+4. **Roots.** Every frame's stack maps, as `relocate.rs` walks them (registers, area, each call's arguments, a host's result), and the VM's root table, which holds `pinned gc` and `indirect gc` roots. A traced slot that points into a `gc` block marks it; one pointing anywhere else (the frame block, the data, an `rc` block) is skipped.
+5. **Weak pointers.** The same bits as the strong pointer (see [Weak pointers](#settled)). Stack maps and type tables list weak slots apart from strong ones; after marking, a weak slot whose target is unmarked is set to null, and upgrading checks for null. A `weak gc` held in non-gc memory is a weak registered root.
+6. **`pinned` and `indirect`.** `std::gc::pin(x)` registers the object in the root table and gives the same address; `std::gc::indirect(x)` gives the index of a table slot, read through on each use. Both are move-only, and their drop glue unregisters.
+7. **The barrier hook.** A write through a `gc` pointer lowers to the store and a `gc.barrier` instruction, which does nothing until marking runs alongside the program (Go's hybrid barrier, [Collector](#settled)). MIR's `Deref` of a `gc`-typed pointer is the distinct operation the design asks for, so MIR gets no new one.
+8. **Non-gc memory.** The checker rejects `rc X`, `Box(X)` and `Vec(X)` where `X` holds a plain `gc` pointer ([design note](./design_note.md#gc-pointers-in-non-gc-memory)). A generic parameter can't be checked there, so lowering checks the instance and reports it as an error, not as something not yet lowered.
+
+*Not built yet.*
+
 ### Q57. Value arguments in a call's result type
 
 A call's value arguments aren't put into its result type: `make(K)`, for `fn make(const N: usize) -> [N]u8`, has the type `[N]u8` in the caller, so lowering takes the length from what is assigned (`typing::local_types`, up to `LENGTH_PASSES` times). The fix is for the checker to substitute them, as it does for a type-building `fn`, which needs their values while checking the body that calls.
