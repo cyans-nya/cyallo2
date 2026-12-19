@@ -377,9 +377,10 @@ impl Heap {
             .unwrap_or(false)
     }
 
-    /// Frees every `gc` block not marked, and unmarks the rest; gives how
-    /// many bytes the kept ones take.
-    pub(crate) fn sweep(&mut self) -> usize {
+    /// Frees every `gc` block not marked, handing each one's start to
+    /// `freed`, and unmarks the rest; gives how many bytes the kept ones
+    /// take.
+    pub(crate) fn sweep(&mut self, freed: &mut impl Extend<usize>) -> usize {
         let mut kept = 0;
         self.dead.clear();
         for (&start, page) in &mut self.pages {
@@ -397,6 +398,7 @@ impl Heap {
             }
         }
         let mut dead = std::mem::take(&mut self.dead);
+        freed.extend(dead.iter().copied());
         for &at in &dead {
             let freed = self.free(at as u64);
             debug_assert!(freed.is_ok(), "a swept block is the start of a live one");

@@ -22,7 +22,7 @@ use std::fmt;
 
 use cyallo_bytecode::decode::{Insn, decode};
 use cyallo_bytecode::encode::Width;
-use cyallo_bytecode::{BorrowMode, Op};
+use cyallo_bytecode::{BorrowMode, GC_HEADER, Op};
 
 use crate::Trap;
 use crate::cx::{Cx, Fp, Ip, Step};
@@ -549,6 +549,11 @@ impl Shadow {
                 self.mem.alloc(address, insn.operand(1) as usize, &[]);
             }
             Op::GcAlloc => {
+                // What the collector freed is dead: a reference into it
+                // used again would be the collector's bug.
+                for &start in &cx.collector.swept {
+                    self.mem.free((start + GC_HEADER as usize) as u64);
+                }
                 let address = cx.stack[base + insn.operand(0) as usize];
                 let size = cx.module().gc_types[insn.operand(1) as usize].size;
                 self.mem.alloc(address, size as usize, &[]);

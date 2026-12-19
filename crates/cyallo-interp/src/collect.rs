@@ -67,6 +67,9 @@ pub(crate) struct Collector {
     roots: Vec<u64>,
     /// The free slots of the root table.
     free_roots: Vec<usize>,
+    /// The starts of the blocks freed by the cycles the last `gc.alloc`
+    /// ran, for shadow mode to mark dead.
+    pub(crate) swept: Vec<usize>,
     /// How many cycles ran.
     pub(crate) cycles: u64,
 }
@@ -82,6 +85,7 @@ impl Default for Collector {
             pins: HashMap::new(),
             roots: Vec::new(),
             free_roots: Vec::new(),
+            swept: Vec::new(),
             cycles: 0,
         }
     }
@@ -142,6 +146,7 @@ impl Cx<'_> {
         let module = self.module;
         // The verifier checked the index.
         let size = GC_HEADER as usize + module.gc_types[ty].size as usize;
+        self.collector.swept.clear();
         let gc = &self.collector;
         if gc.stress || gc.since.saturating_add(size) > gc.threshold {
             self.collect(base);
@@ -235,6 +240,7 @@ impl Cx<'_> {
             weak,
             pins,
             roots,
+            swept,
             ..
         } = collector;
         gray.clear();
@@ -310,7 +316,7 @@ impl Cx<'_> {
         for &slot in weak.iter() {
             clear_weak(heap, stack, bytes, slot);
         }
-        let kept = heap.sweep();
+        let kept = heap.sweep(swept);
         collector.since = 0;
         collector.threshold = kept.saturating_mul(GROWTH).max(FLOOR);
         collector.cycles += 1;

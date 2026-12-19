@@ -5,16 +5,22 @@ use cyallo_run::{Limits, RunError};
 
 use super::{run_with, value};
 
-/// Runs `source` normally, then collecting at every `gc` allocation, and
-/// checks that both give `expected`.
+/// Runs `source` normally, collecting at every `gc` allocation, and so in
+/// shadow mode too, where using an object the collector freed traps, and
+/// checks that each gives `expected`.
 fn both_ways(source: &str, expected: &str) {
-    for gc_stress in [false, true] {
+    for (gc_stress, shadow) in [(false, false), (true, false), (true, true)] {
         let limits = Limits {
             gc_stress,
+            shadow,
             ..Limits::default()
         };
         let ran = run_with(source, limits).expect("it runs");
-        assert_eq!(ran.result, value(expected), "gc_stress: {gc_stress}");
+        assert_eq!(
+            ran.result,
+            value(expected),
+            "gc_stress: {gc_stress}, shadow: {shadow}"
+        );
         assert!(!gc_stress || ran.gc_cycles > 0, "{ran:?}");
     }
 }
