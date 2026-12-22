@@ -426,12 +426,14 @@ impl<'m> Vm<'m> {
         };
         let mut cx = Cx::new(self.module, calls, function, parts, self.limits);
         let result = run(&mut cx, args, self.shadow);
-        let out = cx.stack[..returns].to_vec();
+        // Only a run that returned has them: one refused its first frame
+        // never made the stack.
+        let out = result.map(|()| cx.stack[..returns].to_vec());
         self.trapped_at = std::mem::take(&mut cx.trapped_at);
         self.stats.interrupts += cx.interrupts;
         self.stats.work += cx.work;
         self.parts = cx.into_parts();
-        result.map(|()| out)
+        out
     }
 
     /// The memory the last call left: its frame block, a result in memory

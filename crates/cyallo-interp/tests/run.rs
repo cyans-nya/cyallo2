@@ -948,3 +948,13 @@ fn an_impls_value_parameter_is_found_from_the_length() {
                   }";
     assert_eq!(run(source, "lengths", &[]), Ok(vec![314]));
 }
+
+#[test]
+fn a_stack_too_small_for_the_first_frame_traps() {
+    let (_, lowered) = lowered("fn id(x: i64) -> i64 { x }");
+    let id = lowered.module.function("id").expect("lowered");
+    let mut vm = Vm::new(&lowered.module)
+        .expect("the bytecode verifies")
+        .with_stack_limit(0);
+    assert_eq!(vm.call(id, &[1]), Err(Trap::StackOverflow));
+}
