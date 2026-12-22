@@ -3,8 +3,8 @@
 //! signature instantiated where it is called (B4.4) or made a value
 //! (B4.5).
 
-use std::collections::HashMap;
-
+use crate::map::{Map, map_in};
+use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::program::FileId;
 use cyallo_air::types::{GenericSig, ParamSig, Region, RoutineSig, TyId, TyKind};
@@ -32,11 +32,11 @@ pub(super) enum Mode {
 }
 
 /// A signature, its lifetimes given variables.
-pub(super) struct Instance {
+pub(super) struct Instance<A: MirAlloc> {
     pub params: Vec<RTy>,
     pub ret: RTy,
     /// The variable of each lifetime by name.
-    pub names: HashMap<Symbol, Var>,
+    pub names: Map<Symbol, Var, A>,
     /// Written facts, `(sup, sub)`: the routine's own and its `impl`'s.
     pub written: Vec<(Var, Var)>,
     /// The facts written in the routine's own brackets.
@@ -48,16 +48,16 @@ pub(super) struct Instance {
     /// Each trait the routine's own parameters are bounded by.
     pub bounds: Vec<Bound>,
     /// In [`Mode::Value`], the opaque variable of each generic parameter.
-    pub keyed: HashMap<Key, Var>,
+    pub keyed: Map<Key, Var, A>,
     /// True if an elided lifetime of the result had no rule to give it
     /// one (B4.2).
     pub needs_name: bool,
 }
 
 /// Lays out a signature's types (B4.2).
-struct SigCx {
+struct SigCx<A: MirAlloc> {
     mode: Mode,
-    names: HashMap<Symbol, Var>,
+    names: Map<Symbol, Var, A>,
     /// The distinct lifetimes of the parameters.
     inputs: Vec<Var>,
     output: bool,
@@ -67,29 +67,29 @@ struct SigCx {
     /// The result's lifetime when no rule gives one, in a call.
     loose: Option<Var>,
     /// Each generic parameter's opaque variable, for [`Mode::Value`].
-    keyed: HashMap<Key, Var>,
+    keyed: Map<Key, Var, A>,
     owned: Var,
     /// `Self`, in a method of an `impl`.
     self_rty: Option<RTy>,
 }
 
-impl SigCx {
-    fn new(mode: Mode, owned: Var) -> Self {
+impl<A: MirAlloc> SigCx<A> {
+    fn new(mode: Mode, owned: Var, alloc: A) -> Self {
         Self {
             mode,
-            names: HashMap::new(),
+            names: map_in(alloc.clone()),
             inputs: Vec::new(),
             output: false,
             choice: None,
             needs_name: false,
             loose: None,
-            keyed: HashMap::new(),
+            keyed: map_in(alloc),
             owned,
             self_rty: None,
         }
     }
 
-    fn new_var(&self, g: &mut Graph, kind: Universal) -> Var {
+    fn new_var(&self, g: &mut Graph<A>, kind: Universal) -> Var {
         match self.mode {
             Mode::Body => g.universal(kind),
             Mode::Call | Mode::Value => g.fresh(),
@@ -104,7 +104,7 @@ impl SigCx {
     }
 
     /// An elided lifetime of the result with no rule to give it one.
-    fn unnamed(&mut self, g: &mut Graph, report: bool) -> Var {
+    fn unnamed(&mut self, g: &mut Graph<A>, report: bool) -> Var {
         match self.mode {
             Mode::Body => {
                 self.needs_name |= report;
@@ -115,8 +115,8 @@ impl SigCx {
     }
 }
 
-impl Cx for SigCx {
-    fn region(&mut self, g: &mut Graph, region: &Region) -> Var {
+impl<A: MirAlloc> Cx<A> for SigCx<A> {
+    fn region(&mut self, g: &mut Graph<A>, region: &Region) -> Var {
         match region {
             Region::Named(name) => {
                 let v = match self.names.get(name) {
@@ -141,7 +141,7 @@ impl Cx for SigCx {
         }
     }
 
-    fn param(&mut self, g: &mut Graph, key: Key) -> RTy {
+    fn param(&mut self, g: &mut Graph<A>, key: Key) -> RTy {
         if key == Key::SelfTy
             && let Some(rty) = self.self_rty.clone()
         {
@@ -157,7 +157,7 @@ impl Cx for SigCx {
         }
     }
 
-    fn unknown(&mut self, g: &mut Graph) -> RTy {
+    fn unknown(&mut self, g: &mut Graph<A>) -> RTy {
         match self.mode {
             Mode::Call => RTy::Hole(None),
             Mode::Body | Mode::Value if self.output => match self.choice {
@@ -171,7 +171,7 @@ impl Cx for SigCx {
         }
     }
 
-    fn capture(&mut self, g: &mut Graph) -> Var {
+    fn capture(&mut self, g: &mut Graph<A>) -> Var {
         // Q45.5: a routine type's capture bound is an elided lifetime,
         // but where elision gives none it borrows nothing, unreported.
         if !self.output {
@@ -189,16 +189,16 @@ impl Cx for SigCx {
 
 /// Instantiates `def`'s signature, or `None` if it has none, or its
 /// parameters aren't `arity` arguments.
-pub(super) fn instantiate(
-    layouts: &mut Layouts<'_>,
-    g: &mut Graph,
+pub(super) fn instantiate<A: MirAlloc>(
+    layouts: &mut Layouts<'_, A>,
+    g: &mut Graph<A>,
     def: DefId,
     mode: Mode,
     arity: Option<usize>,
-) -> Option<Instance> {
+) -> Option<Instance<A>> {
     let types = layouts.types;
     let sig: &RoutineSig = types.table.routines.get(&def)?;
-    let mut cx = SigCx::new(mode, layouts.owned);
+    let mut cx = SigCx::new(mode, layouts.owned, layouts.alloc.clone());
     // `Self` is the `impl`'s self type; AIR's `self_types` holds the type
     // of the `self` value, which may be `&Self`.
     if let Some((_, Some(ty))) = impl_of(layouts.types, def) {
@@ -206,7 +206,7 @@ pub(super) fn instantiate(
         cx.self_rty = Some(rty);
     }
     let (own, header) = written_facts(layouts, def, sig);
-    let mut facts = |list: Vec<(Symbol, Vec<Symbol>)>, cx: &mut SigCx| {
+    let mut facts = |list: Vec<(Symbol, Vec<Symbol>)>, cx: &mut SigCx<A>| {
         let mut out = Vec::new();
         for (name, outlives) in list {
             let sup = cx.region(g, &Region::Named(name));
@@ -293,7 +293,7 @@ pub(super) struct Bound {
 
 impl Bound {
     /// This bound with each parameter in `known` put in its arguments.
-    pub fn filled(&self, known: &HashMap<Key, RTy>) -> Self {
+    pub fn filled<A: MirAlloc>(&self, known: &Map<Key, RTy, A>) -> Self {
         let fill = |k: Option<Key>| k.and_then(|k| known.get(&k).cloned()).unwrap_or(RTy::None);
         Self {
             key: self.key,
@@ -309,10 +309,10 @@ impl Bound {
 }
 
 /// Each trait `bound`, on the parameter `key`, names.
-fn lay_bounds(
-    layouts: &mut Layouts<'_>,
-    g: &mut Graph,
-    cx: &mut SigCx,
+fn lay_bounds<A: MirAlloc>(
+    layouts: &mut Layouts<'_, A>,
+    g: &mut Graph<A>,
+    cx: &mut SigCx<A>,
     key: Key,
     bound: TyId,
     out: &mut Vec<Bound>,
@@ -335,15 +335,15 @@ fn lay_bounds(
 /// The bounds a body of the routine `def`, or of a closure in it, is
 /// checked under: its own type parameters' and its `impl`'s, their
 /// lifetimes the body's, by name.
-pub(super) fn body_bounds(
-    layouts: &mut Layouts<'_>,
-    g: &mut Graph,
+pub(super) fn body_bounds<A: MirAlloc>(
+    layouts: &mut Layouts<'_, A>,
+    g: &mut Graph<A>,
     def: DefId,
-    names: &mut HashMap<Symbol, Var>,
+    names: &mut Map<Symbol, Var, A>,
 ) -> Vec<Bound> {
     let types = layouts.types;
-    let mut cx = SigCx::new(Mode::Body, layouts.owned);
-    cx.names = std::mem::take(names);
+    let mut cx = SigCx::new(Mode::Body, layouts.owned, layouts.alloc.clone());
+    cx.names = std::mem::replace(names, map_in(layouts.alloc.clone()));
     let mut out = Vec::new();
     if let Some(sig) = types.table.routines.get(&def) {
         for (index, generic) in sig.generics.iter().enumerate() {
@@ -380,7 +380,11 @@ type Written = Vec<(Symbol, Vec<Symbol>)>;
 
 /// The lifetimes written in the brackets of `def`, and in those of its
 /// `impl`.
-fn written_facts(layouts: &Layouts<'_>, def: DefId, sig: &RoutineSig) -> (Written, Written) {
+fn written_facts<A: MirAlloc>(
+    layouts: &Layouts<'_, A>,
+    def: DefId,
+    sig: &RoutineSig,
+) -> (Written, Written) {
     let own: Written = sig
         .generics
         .iter()
@@ -403,7 +407,7 @@ fn written_facts(layouts: &Layouts<'_>, def: DefId, sig: &RoutineSig) -> (Writte
 }
 
 /// Every lifetime the routine `def` and its `impl` declare.
-pub(super) fn declared_lifetimes(layouts: &Layouts<'_>, def: DefId) -> Vec<Symbol> {
+pub(super) fn declared_lifetimes<A: MirAlloc>(layouts: &Layouts<'_, A>, def: DefId) -> Vec<Symbol> {
     let Some(sig) = layouts.types.table.routines.get(&def) else {
         return Vec::new();
     };
@@ -415,7 +419,7 @@ pub(super) fn declared_lifetimes(layouts: &Layouts<'_>, def: DefId) -> Vec<Symbo
 }
 
 /// The lifetimes written in the brackets of the `impl` item `def`.
-fn impl_written(layouts: &Layouts<'_>, def: DefId) -> Written {
+fn impl_written<A: MirAlloc>(layouts: &Layouts<'_, A>, def: DefId) -> Written {
     let mut out = Vec::new();
     let program = layouts.types.program;
     let file = program.file(def.file);
@@ -501,9 +505,9 @@ pub(super) struct ImplHeader {
 
 /// B4.6: the `impl` item `def` where it is chosen: its lifetimes fresh
 /// variables and its type parameters holes.
-pub(super) fn impl_header(
-    layouts: &mut Layouts<'_>,
-    g: &mut Graph,
+pub(super) fn impl_header<A: MirAlloc>(
+    layouts: &mut Layouts<'_, A>,
+    g: &mut Graph<A>,
     def: DefId,
 ) -> Option<ImplHeader> {
     let types = layouts.types;
@@ -517,7 +521,7 @@ pub(super) fn impl_header(
     else {
         return None;
     };
-    let mut cx = SigCx::new(Mode::Call, layouts.owned);
+    let mut cx = SigCx::new(Mode::Call, layouts.owned, layouts.alloc.clone());
     let self_rty = layouts.layout(g, types.table.of(def.file, self_ty)?, &mut cx);
     let trait_of = trait_ref
         .and_then(|t| types.table.of(def.file, t))
@@ -573,7 +577,7 @@ pub(super) fn impl_header(
 
 /// The `impl` that `def` is an item of, with its self type.
 /// The `impl` item `def` is a member of.
-pub(super) fn impl_item(layouts: &Layouts<'_>, def: DefId) -> Option<DefId> {
+pub(super) fn impl_item<A: MirAlloc>(layouts: &Layouts<'_, A>, def: DefId) -> Option<DefId> {
     impl_of(layouts.types, def).map(|(item, _)| DefId {
         file: def.file,
         item,
@@ -597,14 +601,14 @@ fn impl_of(types: Types<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> {
 
 /// A body's parameters from their types alone, as universal regions
 /// (B4.1): a closure's, or a routine's whose signature isn't known.
-pub(super) fn from_types(
-    layouts: &mut Layouts<'_>,
-    g: &mut Graph,
+pub(super) fn from_types<A: MirAlloc>(
+    layouts: &mut Layouts<'_, A>,
+    g: &mut Graph<A>,
     params: &[TyId],
-    names: &mut HashMap<Symbol, Var>,
+    names: &mut Map<Symbol, Var, A>,
 ) -> Vec<RTy> {
-    let mut cx = SigCx::new(Mode::Body, layouts.owned);
-    cx.names = std::mem::take(names);
+    let mut cx = SigCx::new(Mode::Body, layouts.owned, layouts.alloc.clone());
+    cx.names = std::mem::replace(names, map_in(layouts.alloc.clone()));
     let layouts = params
         .iter()
         .map(|&ty| layouts.layout(g, ty, &mut cx))
@@ -615,7 +619,10 @@ pub(super) fn from_types(
 
 /// For a member of a trait `impl`, the trait's member it implements:
 /// `Some(None)` if that can't be found.
-pub(super) fn trait_member(layouts: &Layouts<'_>, def: DefId) -> Option<Option<DefId>> {
+pub(super) fn trait_member<A: MirAlloc>(
+    layouts: &Layouts<'_, A>,
+    def: DefId,
+) -> Option<Option<DefId>> {
     let program = layouts.types.program;
     let hir = &program.file(def.file).hir;
     let (item, _) = impl_of(layouts.types, def)?;
@@ -666,9 +673,9 @@ pub(super) fn trait_member(layouts: &Layouts<'_>, def: DefId) -> Option<Option<D
 /// member whose own layouts are `params` and `ret`, as `(sup, sub)` among
 /// the `impl` member's regions. A fact about a region the two signatures
 /// don't line up is left out, which only gives the member less.
-pub(super) fn trait_facts(
-    layouts: &mut Layouts<'_>,
-    g: &mut Graph,
+pub(super) fn trait_facts<A: MirAlloc>(
+    layouts: &mut Layouts<'_, A>,
+    g: &mut Graph<A>,
     trait_def: DefId,
     params: &[RTy],
     ret: &RTy,
@@ -676,7 +683,7 @@ pub(super) fn trait_facts(
     let Some(inst) = instantiate(layouts, g, trait_def, Mode::Call, Some(params.len())) else {
         return Vec::new();
     };
-    let mut pairing = Pairing::default();
+    let mut pairing = Pairing::new_in(layouts.alloc.clone());
     for (concrete, template) in params.iter().zip(&inst.params).chain([(ret, &inst.ret)]) {
         pairing.pair(concrete, template);
     }
@@ -701,15 +708,21 @@ pub(super) fn trait_facts(
 }
 
 /// Lines up an `impl` member's layouts with its trait member's.
-#[derive(Default)]
-struct Pairing {
+struct Pairing<A: MirAlloc> {
     /// Each of the trait's variables, by the `impl`'s it stands for.
-    map: HashMap<Var, Var>,
+    map: Map<Var, Var, A>,
     /// What each generic parameter of the trait, and `Self`, is.
-    bindings: HashMap<Key, RTy>,
+    bindings: Map<Key, RTy, A>,
 }
 
-impl Pairing {
+impl<A: MirAlloc> Pairing<A> {
+    fn new_in(alloc: A) -> Self {
+        Self {
+            map: map_in(alloc.clone()),
+            bindings: map_in(alloc),
+        }
+    }
+
     fn lt(&mut self, mine: Lt, theirs: Lt) {
         if let (Lt::Var(m), Lt::Var(t)) = (mine, theirs) {
             self.map.entry(t).or_insert(m);

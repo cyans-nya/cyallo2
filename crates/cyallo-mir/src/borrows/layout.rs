@@ -2,8 +2,8 @@
 //! a type stands for ([`Cx`]), and what layouts need of built types:
 //! their variance (B4.7), their fields, and the facts they imply (B4.3).
 
-use std::collections::HashMap;
-
+use crate::map::{Map, map_in};
+use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::types::{Expansion, ParamSig, Region, TyArg, TyId, TyKind};
 use cyallo_hir::hir::{ExprKind, ItemKind, PointerKind, ShapeKind};
@@ -19,13 +19,13 @@ const MAX_FIELD_DEPTH: u32 = 8;
 
 /// What lifetimes and generic parameters stand for, while a layout is
 /// built.
-pub(super) trait Cx {
+pub(super) trait Cx<A: MirAlloc> {
     /// A lifetime outside any routine type.
-    fn region(&mut self, g: &mut Graph, region: &Region) -> Var;
+    fn region(&mut self, g: &mut Graph<A>, region: &Region) -> Var;
     /// A generic parameter, or `Self`.
-    fn param(&mut self, g: &mut Graph, key: Key) -> RTy;
+    fn param(&mut self, g: &mut Graph<A>, key: Key) -> RTy;
     /// A type whose structure isn't known.
-    fn unknown(&mut self, g: &mut Graph) -> RTy;
+    fn unknown(&mut self, g: &mut Graph<A>) -> RTy;
     /// True if this lays out a type a declaration wrote, whose routine
     /// types' results hold only what they name.
     fn written(&self) -> bool {
@@ -33,7 +33,7 @@ pub(super) trait Cx {
     }
     /// The capture bound of a routine type outside any other: an elided
     /// lifetime (Q45.5).
-    fn capture(&mut self, g: &mut Graph) -> Var {
+    fn capture(&mut self, g: &mut Graph<A>) -> Var {
         self.region(g, &Region::Elided)
     }
 }
@@ -69,37 +69,40 @@ struct Solving {
 
 /// Builds layouts, and answers what they need of built types: their
 /// variance and fields.
-pub(super) struct Layouts<'a> {
+pub(super) struct Layouts<'a, A: MirAlloc> {
     pub types: Types<'a>,
     /// The body's [`Universal::Owned`] region.
     pub owned: Var,
     /// Each built type's variance in its parameters, once solved.
-    variance: HashMap<DefId, Vec<Variance>>,
+    variance: Map<DefId, Vec<Variance>, A>,
     /// The types whose variance is being solved together: those one of
     /// them reaches that aren't solved yet.
     solving: Vec<Solving>,
+    /// What the body's maps are allocated with.
+    pub alloc: A,
 }
 
-impl<'a> Layouts<'a> {
-    pub fn new(types: Types<'a>, owned: Var) -> Self {
+impl<'a, A: MirAlloc> Layouts<'a, A> {
+    pub fn new(types: Types<'a>, owned: Var, alloc: A) -> Self {
         Self {
             types,
             owned,
-            variance: HashMap::new(),
+            variance: map_in(alloc.clone()),
             solving: Vec::new(),
+            alloc,
         }
     }
 
     /// The layout of `ty`.
-    pub fn layout(&mut self, g: &mut Graph, ty: TyId, cx: &mut dyn Cx) -> RTy {
+    pub fn layout(&mut self, g: &mut Graph<A>, ty: TyId, cx: &mut dyn Cx<A>) -> RTy {
         self.build(g, ty, cx, &mut None)
     }
 
     fn lt(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         region: &Region,
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         binder: &mut Option<&mut Binder>,
     ) -> Lt {
         let Some(b) = binder else {
@@ -131,8 +134,8 @@ impl<'a> Layouts<'a> {
     /// The bound of a routine value or trait object that writes none.
     fn unwritten_bound(
         &mut self,
-        g: &mut Graph,
-        cx: &mut dyn Cx,
+        g: &mut Graph<A>,
+        cx: &mut dyn Cx<A>,
         binder: &mut Option<&mut Binder>,
     ) -> Lt {
         match binder {
@@ -152,10 +155,10 @@ impl<'a> Layouts<'a> {
     /// which are invariant.
     fn object(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         traits: &[TyId],
         bound: Lt,
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         binder: &mut Option<&mut Binder>,
     ) -> RTy {
         let mut parts = vec![(Variance::Co, RTy::Lifetime(bound))];
@@ -189,9 +192,9 @@ impl<'a> Layouts<'a> {
     /// its arguments laid out.
     fn traits(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         ty: TyId,
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         binder: &mut Option<&mut Binder>,
         out: &mut impl Extend<(DefId, Vec<RTy>)>,
     ) {
@@ -221,9 +224,9 @@ impl<'a> Layouts<'a> {
     /// The trait `ty` names, with its arguments laid out.
     fn one_trait(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         ty: TyId,
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         binder: &mut Option<&mut Binder>,
     ) -> Option<(DefId, Vec<RTy>)> {
         let types = self.types;
@@ -247,9 +250,9 @@ impl<'a> Layouts<'a> {
     /// The traits the bound `ty` names, laid out with `cx`.
     pub fn bound_traits(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         ty: TyId,
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         out: &mut impl Extend<(DefId, Vec<RTy>)>,
     ) {
         self.traits(g, ty, cx, &mut None, out);
@@ -260,9 +263,9 @@ impl<'a> Layouts<'a> {
     /// it, to `out`.
     pub fn constants<T>(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         (bound, through): (TyId, Option<DefId>),
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         wrap: impl Fn(Symbol, RTy) -> T,
         out: &mut impl Extend<T>,
     ) {
@@ -282,9 +285,9 @@ impl<'a> Layouts<'a> {
 
     fn build(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         ty: TyId,
-        cx: &mut dyn Cx,
+        cx: &mut dyn Cx<A>,
         binder: &mut Option<&mut Binder>,
     ) -> RTy {
         if ty == TyId::NONE {
@@ -451,7 +454,7 @@ impl<'a> Layouts<'a> {
     /// parameters replaced by `parts`.
     fn substituted(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         def: DefId,
         parts: &[(Variance, RTy)],
         ty: TyId,
@@ -470,7 +473,7 @@ impl<'a> Layouts<'a> {
     /// `None` if its structure isn't known.
     pub fn part(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         def: DefId,
         parts: &[(Variance, RTy)],
         step: &Projection,
@@ -694,13 +697,13 @@ impl<'a> Layouts<'a> {
     /// B4.3: the facts a value laid out as `rty` needs to be well-formed,
     /// as `(sup, sub)`: `&'a T` needs `T: 'a`, and a built type what its
     /// fields need.
-    pub fn implied(&mut self, g: &mut Graph, rty: &RTy, out: &mut impl Extend<(Var, Var)>) {
+    pub fn implied(&mut self, g: &mut Graph<A>, rty: &RTy, out: &mut impl Extend<(Var, Var)>) {
         self.implied_at(g, rty, out, 0);
     }
 
     fn implied_at(
         &mut self,
-        g: &mut Graph,
+        g: &mut Graph<A>,
         rty: &RTy,
         out: &mut impl Extend<(Var, Var)>,
         depth: u32,
@@ -758,8 +761,8 @@ impl FieldCx {
     }
 }
 
-impl Cx for FieldCx {
-    fn region(&mut self, g: &mut Graph, region: &Region) -> Var {
+impl<A: MirAlloc> Cx<A> for FieldCx {
+    fn region(&mut self, g: &mut Graph<A>, region: &Region) -> Var {
         let Region::Named(name) = region else {
             return self.owned;
         };
@@ -778,7 +781,7 @@ impl Cx for FieldCx {
         }
     }
 
-    fn param(&mut self, g: &mut Graph, key: Key) -> RTy {
+    fn param(&mut self, g: &mut Graph<A>, key: Key) -> RTy {
         match key {
             Key::ConstParam(def, index) if def == self.def => {
                 self.parts.get(index as usize).cloned().unwrap_or(RTy::None)
@@ -787,7 +790,7 @@ impl Cx for FieldCx {
         }
     }
 
-    fn unknown(&mut self, g: &mut Graph) -> RTy {
+    fn unknown(&mut self, g: &mut Graph<A>) -> RTy {
         // What it holds can only come from the arguments.
         let v = g.fresh();
         let all = self.every_var();

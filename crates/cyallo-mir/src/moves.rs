@@ -10,8 +10,8 @@
 //! Only variables the user named (and a closure's captures) are reported:
 //! temporaries are set and used by construction.
 
+use crate::map::{Map, Set, map_in, set_in};
 use crate::mir::MirAlloc;
-use std::collections::{HashMap, HashSet};
 
 use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
@@ -40,7 +40,7 @@ pub fn check<A: MirAlloc>(
         body,
         paths: &flow.paths,
         moved_at: first_moves(body, &flow.paths),
-        reported: HashSet::new(),
+        reported: set_in(body.alloc()),
         errors,
         base: body.place(LocalId(0)),
     };
@@ -63,8 +63,8 @@ pub fn check<A: MirAlloc>(
 }
 
 /// Where each path is first moved, in block order, for messages.
-fn first_moves<A: MirAlloc>(body: &Body<A>, paths: &MovePaths<A>) -> HashMap<PathId, Span> {
-    let mut out = HashMap::new();
+fn first_moves<A: MirAlloc>(body: &Body<A>, paths: &MovePaths<A>) -> Map<PathId, Span, A> {
+    let mut out = map_in(body.alloc());
     let mut note = |e: &Event<'_, A>, span: Span| {
         if let Event::Read { place, moves: true } = e
             && let Some(l) = paths.lookup(place)
@@ -93,8 +93,8 @@ struct Checker<'a, 'e, A: MirAlloc, E: Extend<MirError>> {
     types: Types<'a>,
     body: &'a Body<A>,
     paths: &'a MovePaths<A>,
-    moved_at: HashMap<PathId, Span>,
-    reported: HashSet<(u32, u32)>,
+    moved_at: Map<PathId, Span, A>,
+    reported: Set<(u32, u32), A>,
     errors: &'e mut E,
     /// A prefix of the place at hand, refilled for each.
     base: Place<A>,

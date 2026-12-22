@@ -33,6 +33,7 @@ use super::Builder;
 use super::expr::Access;
 use crate::error::MirError;
 use crate::exhaustive::{self, variant_index};
+use crate::map::map_in;
 use crate::mir::{
     BlockId, Constant, LocalId, LocalKind, Operand, Place, Projection, Rvalue, TerminatorKind,
 };
@@ -388,7 +389,7 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                 };
                 overrides.push((pat, place));
             }
-            let saved = std::mem::take(&mut self.guard_places);
+            let saved = std::mem::replace(&mut self.guard_places, map_in(self.alloc.clone()));
             self.guard_places.extend(overrides);
             let holds = self.new_block();
             self.cond(guard, holds, next);

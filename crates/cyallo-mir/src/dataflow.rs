@@ -15,9 +15,9 @@
 //! never set. Setting a path sets the paths inside it, and moving it moves
 //! them.
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
 use derive_where::derive_where;
-use std::collections::HashMap;
 
 use crate::mir::{
     BlockId, Body, Callee, LocalId, LocalKind, Operand, Place, Projection, Rvalue, StatementKind,
@@ -38,7 +38,7 @@ pub(crate) struct PathData {
 pub(crate) struct MovePaths<A: MirAlloc> {
     pub paths: Vec<PathData>,
     alloc: A,
-    by_place: HashMap<Place<A>, PathId>,
+    by_place: Map<Place<A>, PathId, A>,
 }
 
 /// Where a place is, as move paths see it.
@@ -59,7 +59,7 @@ impl<A: MirAlloc> MovePaths<A> {
         let mut paths = Self {
             paths: Vec::new(),
             alloc: body.alloc(),
-            by_place: HashMap::new(),
+            by_place: map_in(body.alloc()),
         };
         for local in 0..body.locals.len() {
             paths.add(&body.place(LocalId(local as u32)));

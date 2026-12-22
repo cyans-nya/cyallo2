@@ -6,8 +6,8 @@
 //! may hold references and may have a destructor: the answers err towards
 //! more checking, never less.
 
-use std::collections::{HashMap, HashSet};
-
+use crate::map::{Map, Set, map_in, set_in};
+use crate::mir::MirAlloc;
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::types::{TyArg, TyId, TyKind};
 use cyallo_air::{AnalysisRef, DefId};
@@ -26,22 +26,24 @@ const PLAIN: &str = "Plain";
 
 /// The types with a `Drop` impl: a named type, or a type-building routine
 /// whose every instance has one; and those `impl` items.
-#[derive(Debug, Default)]
-pub struct Destructors {
-    heads: HashSet<DefId>,
-    impls: HashSet<DefId>,
+#[derive(Debug)]
+pub struct Destructors<A: MirAlloc> {
+    heads: Set<DefId, A>,
+    impls: Set<DefId, A>,
     /// True if one is for no named type, so it may be for any.
     open: bool,
     /// The `Owned` marker: a type bounded by it holds no references.
     owned_marker: Option<DefId>,
 }
 
-impl Destructors {
+impl<A: MirAlloc> Destructors<A> {
     /// Finds every `impl Drop for ..` in `program`.
-    pub fn find(program: &Program, analysis: AnalysisRef<'_>) -> Self {
+    pub fn find(program: &Program, analysis: AnalysisRef<'_>, alloc: A) -> Self {
         let mut found = Self {
             owned_marker: analysis.lang.decls.get(OWNED).copied(),
-            ..Self::default()
+            heads: set_in(alloc.clone()),
+            impls: set_in(alloc),
+            open: false,
         };
         let Some(&drop) = analysis.lang.decls.get(DROP) else {
             return found;
@@ -89,25 +91,27 @@ impl Destructors {
 }
 
 /// The answers for one body's types, remembered.
-pub(super) struct TypeFacts<'a> {
+pub(super) struct TypeFacts<'a, A: MirAlloc> {
     pub types: Types<'a>,
-    destructors: &'a Destructors,
-    destructor: HashMap<TyId, bool>,
+    destructors: &'a Destructors<A>,
+    destructor: Map<TyId, bool, A>,
     /// Whether each type is not plain (B5.1), as `destructor`.
-    impure: HashMap<TyId, bool>,
+    impure: Map<TyId, bool, A>,
     /// The types one search for what isn't plain has entered, kept for
     /// the next.
-    impure_seen: HashSet<TyId>,
+    impure_seen: Set<TyId, A>,
+    alloc: A,
 }
 
-impl<'a> TypeFacts<'a> {
-    pub fn new(types: Types<'a>, destructors: &'a Destructors) -> Self {
+impl<'a, A: MirAlloc> TypeFacts<'a, A> {
+    pub fn new(types: Types<'a>, destructors: &'a Destructors<A>, alloc: A) -> Self {
         Self {
             types,
             destructors,
-            destructor: HashMap::new(),
-            impure: HashMap::new(),
-            impure_seen: HashSet::new(),
+            destructor: map_in(alloc.clone()),
+            impure: map_in(alloc.clone()),
+            impure_seen: set_in(alloc.clone()),
+            alloc,
         }
     }
 
@@ -128,7 +132,7 @@ impl<'a> TypeFacts<'a> {
     /// itself is being walked, nothing is known about the types on the
     /// way, so a `false` among them is not an answer yet.
     pub fn has_destructor(&mut self, ty: TyId) -> bool {
-        let mut seen = HashSet::new();
+        let mut seen = set_in(self.alloc.clone());
         let found = self.reaches_destructor(ty, &mut seen);
         if found {
             self.destructor.insert(ty, true);
@@ -140,7 +144,7 @@ impl<'a> TypeFacts<'a> {
     }
 
     /// Searches what `ty` holds, entering each type once.
-    fn reaches_destructor(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> bool {
+    fn reaches_destructor(&mut self, ty: TyId, seen: &mut Set<TyId, A>) -> bool {
         if ty == TyId::NONE {
             return true;
         }
@@ -184,7 +188,7 @@ impl<'a> TypeFacts<'a> {
     /// Only finished searches are remembered, as for
     /// [`has_destructor`](Self::has_destructor).
     pub fn is_plain(&mut self, ty: TyId) -> bool {
-        let mut seen = std::mem::take(&mut self.impure_seen);
+        let mut seen = std::mem::replace(&mut self.impure_seen, set_in(self.alloc.clone()));
         seen.clear();
         let impure = self.reaches_impure(ty, &mut seen);
         if impure {
@@ -198,7 +202,7 @@ impl<'a> TypeFacts<'a> {
 
     /// Searches what `ty` holds for what isn't plain, entering each type
     /// once.
-    fn reaches_impure(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> bool {
+    fn reaches_impure(&mut self, ty: TyId, seen: &mut Set<TyId, A>) -> bool {
         if ty == TyId::NONE {
             return true;
         }
@@ -262,14 +266,14 @@ impl<'a> TypeFacts<'a> {
     /// not known, or only known through its bounds, may hold one: that
     /// only rejects more.
     pub fn may_hold_proc(&mut self, ty: TyId) -> bool {
-        let mut seen = std::mem::take(&mut self.impure_seen);
+        let mut seen = std::mem::replace(&mut self.impure_seen, set_in(self.alloc.clone()));
         seen.clear();
         let found = self.reaches_proc(ty, &mut seen);
         self.impure_seen = seen;
         found
     }
 
-    fn reaches_proc(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> bool {
+    fn reaches_proc(&mut self, ty: TyId, seen: &mut Set<TyId, A>) -> bool {
         if ty == TyId::NONE {
             return true;
         }
@@ -313,7 +317,7 @@ impl<'a> TypeFacts<'a> {
     }
 
     /// As [`Self::impure_parts`], for a `proc`.
-    fn proc_parts(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> Option<bool> {
+    fn proc_parts(&mut self, ty: TyId, seen: &mut Set<TyId, A>) -> Option<bool> {
         let types = self.types;
         if let Some(fields) = types.fields(ty) {
             return Some(fields.iter().any(|f| self.reaches_proc(f.ty, seen)));
@@ -329,7 +333,7 @@ impl<'a> TypeFacts<'a> {
 
     /// True if a field or variant payload of `ty` isn't plain; `None` if
     /// its parts aren't known.
-    fn impure_parts(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> Option<bool> {
+    fn impure_parts(&mut self, ty: TyId, seen: &mut Set<TyId, A>) -> Option<bool> {
         let types = self.types;
         if let Some(fields) = types.fields(ty) {
             return Some(fields.iter().any(|f| self.reaches_impure(f.ty, seen)));
@@ -364,7 +368,7 @@ impl<'a> TypeFacts<'a> {
 
     /// True if a field or variant payload of `ty` reaches a destructor;
     /// `None` if its parts aren't known, as for a native type.
-    fn parts(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> Option<bool> {
+    fn parts(&mut self, ty: TyId, seen: &mut Set<TyId, A>) -> Option<bool> {
         let types = self.types;
         if let Some(fields) = types.fields(ty) {
             return Some(fields.iter().any(|f| self.reaches_destructor(f.ty, seen)));
@@ -380,7 +384,7 @@ impl<'a> TypeFacts<'a> {
 
     /// For a type a call builds: its parts if they are known, or else its
     /// type arguments, as for `Vec(T)`.
-    fn applied(&mut self, ty: TyId, args: &[TyArg], seen: &mut HashSet<TyId>) -> bool {
+    fn applied(&mut self, ty: TyId, args: &[TyArg], seen: &mut Set<TyId, A>) -> bool {
         if let Some(answer) = self.parts(ty, seen) {
             return answer;
         }

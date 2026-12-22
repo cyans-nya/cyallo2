@@ -10,8 +10,8 @@
 //! closure is made, its captures' layouts are known, and each need is
 //! proven between the regions at those positions.
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
-use std::collections::HashMap;
 
 use cyallo_air::program::Program;
 use cyallo_air::types::TyId;
@@ -70,28 +70,34 @@ pub(super) struct Flows {
 }
 
 /// Each closure's captures and needs, by its body.
-#[derive(Debug, Default)]
-pub struct Closures {
-    captured: HashMap<BodyId, HashMap<Symbol, Captured>>,
-    needs: HashMap<BodyId, Vec<Need>>,
-    flows: HashMap<BodyId, Flows>,
+#[derive(Debug)]
+pub struct Closures<A: MirAlloc> {
+    captured: Map<BodyId, Map<Symbol, Captured, A>, A>,
+    needs: Map<BodyId, Vec<Need>, A>,
+    flows: Map<BodyId, Flows, A>,
     /// The routine each closure is written in, however deep.
-    routines: HashMap<BodyId, DefId>,
+    routines: Map<BodyId, DefId, A>,
 }
 
-impl Closures {
+impl<A: MirAlloc> Closures<A> {
     /// Reads each closure's captures where it is made, in `bodies`,
     /// whose closures come after the bodies they are written in.
-    pub fn find<A: MirAlloc>(
+    pub fn find(
         program: &Program,
         analysis: AnalysisRef<'_>,
         bodies: &[Body<A>],
+        alloc: A,
     ) -> Self {
         let types = Types {
             program,
             table: analysis.types,
         };
-        let mut out = Self::default();
+        let mut out = Self {
+            captured: map_in(alloc.clone()),
+            needs: map_in(alloc.clone()),
+            flows: map_in(alloc.clone()),
+            routines: map_in(alloc.clone()),
+        };
         for (index, body) in bodies.iter().enumerate() {
             let id = BodyId(index as u32);
             // A body comes before the closures written in it.
@@ -114,7 +120,7 @@ impl Closures {
                     else {
                         continue;
                     };
-                    let mut found = HashMap::new();
+                    let mut found = map_in(alloc.clone());
                     for c in captures {
                         let name = match c.name {
                             LocalName::Ident(sym) => Some(sym),
@@ -181,7 +187,7 @@ impl Closures {
 
     /// What a temporary `&place` points to: the capture by reference
     /// whose operand is `temp`.
-    fn referent<A: MirAlloc>(
+    fn referent(
         &self,
         types: Types<'_>,
         id: BodyId,
@@ -214,7 +220,7 @@ impl Closures {
     ///
     /// The place is `local` then `steps`, so a prefix of one is typed with
     /// no place built for it.
-    pub(super) fn place<A: MirAlloc>(
+    pub(super) fn place(
         &self,
         types: Types<'_>,
         id: BodyId,

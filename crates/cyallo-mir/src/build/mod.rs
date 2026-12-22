@@ -25,9 +25,9 @@ mod closure;
 mod expr;
 mod matches;
 
+use crate::map::{Map, Set, map_in, set_in};
 use crate::mir::MirAlloc;
 use derive_where::derive_where;
-use std::collections::{HashMap, HashSet};
 
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::res::DefId;
@@ -254,9 +254,9 @@ pub(crate) struct Builder<'a, 'm, A: MirAlloc> {
     /// Blocks whose branch is set.
     ended: Vec<bool>,
     /// The local of each binding pattern.
-    bindings: HashMap<PatId, LocalId>,
+    bindings: Map<PatId, LocalId, A>,
     /// The local of each generated binding `<_n>`.
-    generated: HashMap<u32, LocalId>,
+    generated: Map<u32, LocalId, A>,
     /// Where `self` is.
     self_place: Option<Place<A>>,
     /// User variables in scope, newest last, for a closure's captures.
@@ -269,12 +269,12 @@ pub(crate) struct Builder<'a, 'm, A: MirAlloc> {
     env: Option<ClosureEnv>,
     /// Where each binding is read from while a guard runs: the matched
     /// place, through a reference unless it is `Copy`.
-    guard_places: HashMap<PatId, Place<A>>,
+    guard_places: Map<PatId, Place<A>, A>,
     /// While a `match`'s tests are built: the places whose variant it
     /// read once, before its arms, and the local holding each tag.
     tags: Vec<(Place<A>, LocalId)>,
     /// The temporaries [`Self::discard`] made.
-    discards: HashSet<LocalId>,
+    discards: Set<LocalId, A>,
     /// A `match` arm that only gives back a binding: that binding's local,
     /// where the arm's value goes, and whether it was put there.
     pub(crate) give: Option<(LocalId, Place<A>, bool)>,
@@ -305,23 +305,23 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
         mir.bodies.push(body.clone());
         let mut b = Self {
             cx,
-            alloc,
+            alloc: alloc.clone(),
             mir,
             id,
             body,
             current: BlockId::START,
             ended: Vec::new(),
-            bindings: HashMap::new(),
-            generated: HashMap::new(),
+            bindings: map_in(alloc.clone()),
+            generated: map_in(alloc.clone()),
             self_place: None,
             names: Vec::new(),
             scopes: Vec::new(),
             breakables: Vec::new(),
             return_block: BlockId::START,
             env: None,
-            guard_places: HashMap::new(),
+            guard_places: map_in(alloc.clone()),
             tags: Vec::new(),
-            discards: HashSet::new(),
+            discards: set_in(alloc),
             give: None,
             to_dyn: None,
             to_record: None,

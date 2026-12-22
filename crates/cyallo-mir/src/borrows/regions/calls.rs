@@ -1,5 +1,6 @@
 //! Constraints from closures, their captures, and calls.
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::types::ParamSig;
@@ -7,8 +8,8 @@ use cyallo_air::types::ParamSig;
 use crate::borrows::rty::Head;
 
 use super::{
-    BodyId, Builder, Callee, Capture, CaptureCx, Chosen, ChosenFor, HashMap, Key, LocalName, Lt,
-    Mode, Operand, Place, RTy, Receiver, SELF, Slot, Symbol, TyId, Unify, Universal, Var, Variance,
+    BodyId, Builder, Callee, Capture, CaptureCx, Chosen, ChosenFor, Key, LocalName, Lt, Mode,
+    Operand, Place, RTy, Receiver, SELF, Slot, Symbol, TyId, Unify, Universal, Var, Variance,
     chosen, peel_refs, sig,
 };
 
@@ -58,7 +59,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     /// between the regions at the same places in the captures' layouts
     /// here, or all of them if those aren't laid out alike.
     pub(super) fn closure(&mut self, d: &RTy, body: BodyId, captures: &[Capture<A>]) {
-        let mut held: HashMap<Symbol, Vec<Var>> = HashMap::new();
+        let mut held: Map<Symbol, Vec<Var>, A> = map_in(self.g.alloc.clone());
         for c in captures {
             let src = self.operand(&c.operand);
             let name = match c.name {
@@ -170,7 +171,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
                 ) else {
                     return self.worst(&args, &d);
                 };
-                let mut unify = Unify::default();
+                let mut unify = Unify::new_in(self.g.alloc.clone());
                 self.bind_trait(*def, &inst, args.first(), via, &mut unify);
                 for (arg, param) in args.iter().zip(&inst.params) {
                     unify.unify(&mut self.g, arg, param, Variance::Co);
@@ -294,10 +295,10 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     fn bind_trait(
         &mut self,
         def: DefId,
-        inst: &sig::Instance,
+        inst: &sig::Instance<A>,
         receiver: Option<&RTy>,
         via: Option<(DefId, u32)>,
-        unify: &mut Unify,
+        unify: &mut Unify<A>,
     ) {
         let table = self.layouts.types.table;
         let Some(&trait_def) = table.member_traits.get(&def) else {
@@ -334,9 +335,9 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     pub(super) fn bind_args(
         &mut self,
         trait_def: DefId,
-        inst: &sig::Instance,
+        inst: &sig::Instance<A>,
         args: Vec<RTy>,
-        unify: &mut Unify,
+        unify: &mut Unify<A>,
     ) {
         let Some(sig) = self.layouts.types.table.routines.get(&trait_def) else {
             return;

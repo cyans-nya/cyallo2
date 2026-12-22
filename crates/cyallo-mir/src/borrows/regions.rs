@@ -13,9 +13,9 @@
 //! A universal region that comes to hold another's end must be known to
 //! outlive it (B1.7).
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
 use crate::mir::collect_in;
-use std::collections::HashMap;
 
 use cyallo_air::program::Program;
 use cyallo_air::types::{Chosen, ChosenFor, Region, TyId};
@@ -64,10 +64,10 @@ pub(super) struct Liveness {
 }
 
 /// The solved regions of a body.
-pub(super) struct Regions {
+pub(super) struct Regions<A: MirAlloc> {
     pub locals: Vec<LocalRegions>,
     /// The region of each `&`, by its point.
-    pub borrows: HashMap<usize, Var>,
+    pub borrows: Map<usize, Var, A>,
     /// Each variable's points, then the end of each universal region.
     pub values: Vec<BitSet>,
     /// For each variable, the ones it must outlive.
@@ -75,7 +75,7 @@ pub(super) struct Regions {
     pub liveness: Liveness,
 }
 
-impl Regions {
+impl<A: MirAlloc> Regions<A> {
     /// True if `var` holds `point`.
     pub fn contains(&self, var: Var, point: usize) -> bool {
         self.values[var].contains(point)
@@ -106,18 +106,18 @@ pub(super) fn solve<A: MirAlloc>(
     program: &Program,
     (id, body): (BodyId, &Body<A>),
     points: &Points,
-    facts: &mut TypeFacts<'_>,
-    closures: &Closures,
+    facts: &mut TypeFacts<'_, A>,
+    closures: &Closures<A>,
     errors: &mut impl Extend<MirError>,
-) -> (Regions, Vec<Need>, Flows) {
+) -> (Regions<A>, Vec<Need>, Flows) {
     let mut errors = NotesElision {
         out: errors,
         seen: false,
     };
-    let mut g = Graph::default();
+    let mut g = Graph::new_in(body.alloc());
     let owned = g.universal(Universal::Owned);
     let body_var = g.universal(Universal::Body);
-    let layouts = Layouts::new(facts.types, owned);
+    let layouts = Layouts::new(facts.types, owned, body.alloc());
     let mut builder = Builder {
         program,
         closures,
@@ -127,15 +127,15 @@ pub(super) fn solve<A: MirAlloc>(
         layouts,
         g,
         locals: Vec::new(),
-        borrows: HashMap::new(),
+        borrows: map_in(body.alloc()),
         body_var,
-        names: HashMap::new(),
+        names: map_in(body.alloc()),
         bounds: Vec::new(),
         known: Vec::new(),
         unproven: Vec::new(),
         drop_unproven: Vec::new(),
-        captures: HashMap::new(),
-        slots: HashMap::new(),
+        captures: map_in(body.alloc()),
+        slots: map_in(body.alloc()),
         keys: Vec::new(),
         fixed: Vec::new(),
     };
@@ -175,7 +175,7 @@ pub(super) fn solve<A: MirAlloc>(
     }
     let mut outlives = vec![Vec::new(); g.vars];
     let mut outlived = vec![Vec::new(); g.vars];
-    let mut spans: HashMap<(Var, Var), Span> = HashMap::new();
+    let mut spans: Map<(Var, Var), Span, A> = map_in(body.alloc());
     for &(sup, sub, span) in &g.edges {
         outlives[sup].push(sub);
         outlived[sub].push(sup);
@@ -206,7 +206,7 @@ pub(super) fn solve<A: MirAlloc>(
     };
     // B4.6: what a trait `impl`'s member writes must follow from what it
     // knows; it is then assumed, so the body isn't blamed for it again.
-    let known = known_facts(&g.universals, &builder.known);
+    let known = known_facts(&g.universals, &builder.known, body.alloc());
     let unproven = builder.unproven.iter().map(|f| (f, false));
     let drops = builder.drop_unproven.iter().map(|f| (f, true));
     for (&(sup, sub), drop) in unproven.chain(drops) {
@@ -236,7 +236,7 @@ pub(super) fn solve<A: MirAlloc>(
     }
     builder.known.extend(&builder.unproven);
     builder.known.extend(&builder.drop_unproven);
-    let known = known_facts(&g.universals, &builder.known);
+    let known = known_facts(&g.universals, &builder.known, body.alloc());
     let (found, needs) = Universals {
         program,
         body,
@@ -269,7 +269,7 @@ pub(super) fn solve<A: MirAlloc>(
 fn flows<A: MirAlloc>(
     body: &Body<A>,
     locals: &[LocalRegions],
-    slots: &HashMap<Var, Slot>,
+    slots: &Map<Var, Slot, A>,
     outlives: &[Vec<Var>],
 ) -> Flows {
     let mut out = Flows::default();
@@ -318,11 +318,11 @@ fn flows<A: MirAlloc>(
 /// A closure value's layout with its result tied to the parameters its body
 /// returns, whatever its type says, so that wherever it goes, a type that
 /// ties them otherwise rejects it (B4.8).
-fn tie(routine: &mut RoutineRTy, flows: &Flows) {
+fn tie<A: MirAlloc>(routine: &mut RoutineRTy, flows: &Flows, alloc: A) {
     let params: Vec<Vec<Lt>> = routine.params.iter().map(RTy::lifetimes).collect();
     // Parameters that go to one place are one lifetime.
-    let mut same: HashMap<u32, Lt> = HashMap::new();
-    let mut at: HashMap<usize, Lt> = HashMap::new();
+    let mut same: Map<u32, Lt, A> = map_in(alloc.clone());
+    let mut at: Map<usize, Lt, A> = map_in(alloc);
     for &(param, place, result) in &flows.params {
         let Some(&lt) = params.get(param).and_then(|p| p.get(place)) else {
             continue;
@@ -377,27 +377,27 @@ impl<E: Extend<MirError>> Extend<MirError> for NotesElision<'_, E> {
 /// A body's own local: its lifetimes are fresh, but those its routine
 /// declares are the routine's. A type may carry a name from another
 /// declaration, as a callee's, which means nothing here.
-struct LocalCx<'n> {
-    names: &'n HashMap<Symbol, Var>,
+struct LocalCx<'n, A: MirAlloc> {
+    names: &'n Map<Symbol, Var, A>,
 }
 
-impl Cx for LocalCx<'_> {
+impl<A: MirAlloc> Cx<A> for LocalCx<'_, A> {
     fn written(&self) -> bool {
         false
     }
 
-    fn region(&mut self, g: &mut Graph, region: &Region) -> Var {
+    fn region(&mut self, g: &mut Graph<A>, region: &Region) -> Var {
         match region {
             Region::Named(name) => self.names.get(name).copied().unwrap_or_else(|| g.fresh()),
             Region::Elided | Region::Anonymous | Region::Inferred => g.fresh(),
         }
     }
 
-    fn param(&mut self, g: &mut Graph, key: Key) -> RTy {
+    fn param(&mut self, g: &mut Graph<A>, key: Key) -> RTy {
         RTy::Opaque(g.param_region(key))
     }
 
-    fn unknown(&mut self, g: &mut Graph) -> RTy {
+    fn unknown(&mut self, g: &mut Graph<A>) -> RTy {
         RTy::Opaque(g.fresh())
     }
 }
@@ -408,20 +408,20 @@ struct CaptureCx {
     name: Symbol,
 }
 
-impl Cx for CaptureCx {
+impl<A: MirAlloc> Cx<A> for CaptureCx {
     fn written(&self) -> bool {
         false
     }
 
-    fn region(&mut self, g: &mut Graph, _: &Region) -> Var {
+    fn region(&mut self, g: &mut Graph<A>, _: &Region) -> Var {
         g.universal(Universal::Captures(self.name))
     }
 
-    fn param(&mut self, g: &mut Graph, key: Key) -> RTy {
+    fn param(&mut self, g: &mut Graph<A>, key: Key) -> RTy {
         RTy::Opaque(g.param_region(key))
     }
 
-    fn unknown(&mut self, g: &mut Graph) -> RTy {
+    fn unknown(&mut self, g: &mut Graph<A>) -> RTy {
         RTy::Opaque(g.universal(Universal::Captures(self.name)))
     }
 }
@@ -432,16 +432,16 @@ struct OwnedCx {
     owned: Var,
 }
 
-impl Cx for OwnedCx {
-    fn region(&mut self, _: &mut Graph, _: &Region) -> Var {
+impl<A: MirAlloc> Cx<A> for OwnedCx {
+    fn region(&mut self, _: &mut Graph<A>, _: &Region) -> Var {
         self.owned
     }
 
-    fn param(&mut self, _: &mut Graph, _: Key) -> RTy {
+    fn param(&mut self, _: &mut Graph<A>, _: Key) -> RTy {
         RTy::None
     }
 
-    fn unknown(&mut self, _: &mut Graph) -> RTy {
+    fn unknown(&mut self, _: &mut Graph<A>) -> RTy {
         RTy::None
     }
 }
@@ -450,18 +450,18 @@ struct Builder<'b, 'f, 'a, A: MirAlloc> {
     program: &'b Program,
     /// Each closure's captures, and what those checked so far need of
     /// them (B4.8).
-    closures: &'b Closures,
+    closures: &'b Closures<A>,
     id: BodyId,
     body: &'b Body<A>,
-    facts: &'f mut TypeFacts<'a>,
-    layouts: Layouts<'a>,
-    g: Graph,
+    facts: &'f mut TypeFacts<'a, A>,
+    layouts: Layouts<'a, A>,
+    g: Graph<A>,
     locals: Vec<LocalRegions>,
-    borrows: HashMap<usize, Var>,
+    borrows: Map<usize, Var, A>,
     /// `'body` (B1.4).
     body_var: Var,
     /// The signature's lifetimes, by name.
-    names: HashMap<Symbol, Var>,
+    names: Map<Symbol, Var, A>,
     /// The bounds the body is checked under, laid out.
     bounds: Vec<sig::Bound>,
     /// Known facts among universal regions, written and implied (B4.3).
@@ -474,9 +474,9 @@ struct Builder<'b, 'f, 'a, A: MirAlloc> {
     drop_unproven: Vec<(Var, Var)>,
     /// In a closure's body, each capture's layout, its regions universal
     /// (B4.8).
-    captures: HashMap<Symbol, RTy>,
+    captures: Map<Symbol, RTy, A>,
     /// Where each of those regions is in its capture's layout.
-    slots: HashMap<Var, Slot>,
+    slots: Map<Var, Slot, A>,
     /// The holes of the signature a call is matched against, one call's
     /// at a time.
     keys: Vec<Option<Key>>,
@@ -665,7 +665,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
                 continue;
             };
             if let RTy::Routine(routine) = &mut local.rty {
-                tie(routine, self.closures.flows(*closure));
+                tie(routine, self.closures.flows(*closure), self.body.alloc());
                 local.vars = local.rty.vars();
             }
         }

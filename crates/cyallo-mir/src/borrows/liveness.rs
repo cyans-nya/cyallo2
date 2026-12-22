@@ -15,7 +15,7 @@ use crate::ty::place_ty;
 pub(super) fn liveness<A: MirAlloc>(
     body: &Body<A>,
     points: &Points,
-    facts: &mut TypeFacts<'_>,
+    facts: &mut TypeFacts<'_, A>,
     shapes: &[LocalRegions],
 ) -> Liveness {
     let count = points.count();
@@ -62,7 +62,7 @@ pub(super) fn liveness<A: MirAlloc>(
 fn point_uses<A: MirAlloc>(
     body: &Body<A>,
     at: &At<'_, A>,
-    facts: &mut TypeFacts<'_>,
+    facts: &mut TypeFacts<'_, A>,
     shapes: &[LocalRegions],
 ) -> (Vec<LocalId>, Option<LocalId>) {
     let mut uses = Vec::new();
@@ -151,7 +151,7 @@ fn write<A: MirAlloc>(place: &Place<A>, uses: &mut impl Extend<LocalId>) -> Opti
 pub(super) fn drop_acts<A: MirAlloc>(
     body: &Body<A>,
     place: &Place<A>,
-    facts: &TypeFacts<'_>,
+    facts: &TypeFacts<'_, A>,
     shapes: &[LocalRegions],
 ) -> bool {
     let whole_reference =
@@ -164,7 +164,7 @@ pub(super) fn drop_acts<A: MirAlloc>(
 fn drop_uses<A: MirAlloc>(
     body: &Body<A>,
     place: &Place<A>,
-    facts: &mut TypeFacts<'_>,
+    facts: &mut TypeFacts<'_, A>,
     shapes: &[LocalRegions],
 ) -> bool {
     drop_acts(body, place, facts, shapes)

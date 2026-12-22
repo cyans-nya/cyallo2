@@ -18,9 +18,9 @@
 //! [`prune`] tidies a body: it skips blocks that only jump on, and removes
 //! the ones nothing reaches.
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
 use crate::mir::collect_in;
-use std::collections::HashMap;
 
 use cyallo_air::program::Program;
 use cyallo_air::types::{TyId, TyKind};
@@ -47,7 +47,7 @@ const MAX_DEPTH: u32 = 16;
 pub fn forget_inert<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    destructors: &Destructors,
+    destructors: &Destructors<A>,
     body: &mut Body<A>,
 ) {
     let types = Types {
@@ -81,13 +81,13 @@ pub fn forget_inert<A: MirAlloc>(
 
 /// Which types do nothing when a value of them is dropped. Anything not
 /// known for sure keeps its `drop`.
-struct Inert<'a> {
+struct Inert<'a, A: MirAlloc> {
     types: Types<'a>,
-    destructors: &'a Destructors,
+    destructors: &'a Destructors<A>,
     owning: Vec<DefId>,
 }
 
-impl Inert<'_> {
+impl<A: MirAlloc> Inert<'_, A> {
     fn holds(&self, ty: TyId, depth: u32) -> bool {
         if ty == TyId::NONE || depth > MAX_DEPTH {
             return false;
@@ -185,7 +185,7 @@ pub fn elaborate<A: MirAlloc>(program: &Program, analysis: AnalysisRef<'_>, body
         }
         plans.push((block, steps, *target));
     }
-    let mut flags: HashMap<PathId, LocalId> = HashMap::new();
+    let mut flags: Map<PathId, LocalId, A> = map_in(body.alloc());
     for (_, steps, _) in &plans {
         for_flagged(steps, &mut |path| {
             flags.entry(path).or_insert_with(|| {
@@ -219,7 +219,7 @@ fn chain<A: MirAlloc>(
     body: &mut Body<A>,
     steps: Vec<Step<A>>,
     target: BlockId,
-    flags: &HashMap<PathId, LocalId>,
+    flags: &Map<PathId, LocalId, A>,
     span: cyallo_lexer::Span,
 ) -> BlockId {
     let mut next = target;
@@ -413,7 +413,7 @@ fn fields<A: MirAlloc>(
 fn maintain_flags<A: MirAlloc>(
     body: &mut Body<A>,
     flow: &Flow<A>,
-    flags: &HashMap<PathId, LocalId>,
+    flags: &Map<PathId, LocalId, A>,
 ) {
     let paths = &flow.paths;
     let alloc = body.alloc();

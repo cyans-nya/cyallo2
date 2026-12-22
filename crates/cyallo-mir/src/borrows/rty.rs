@@ -16,8 +16,9 @@
 //! universal regions no fact names, as rustc does for higher-ranked
 //! subtyping.
 
+use crate::map::{Map, map_in};
+use crate::mir::MirAlloc;
 use cyallo_air::types::TyId;
-use std::collections::HashMap;
 
 use cyallo_air::DefId;
 use cyallo_hir::hir::PointerKind;
@@ -333,23 +334,38 @@ pub(super) enum Universal {
 
 /// The constraints of a body: its variables, which outlive which, and
 /// which are universal.
-#[derive(Debug, Default)]
-pub(super) struct Graph {
+#[derive(Debug)]
+pub(super) struct Graph<A: MirAlloc> {
     pub vars: usize,
     /// `(sup, sub, span)`: `sup` outlives `sub`, required by the code at
     /// `span`, if any.
     pub edges: Vec<(Var, Var, Option<Span>)>,
     pub universals: Vec<(Var, Universal)>,
     /// The region of each type the body can't see into.
-    params: HashMap<Key, Var>,
+    params: Map<Key, Var, A>,
     /// The region of every associated type the body can't see into.
     associated: Option<Var>,
     /// The span of the code whose constraints are being added.
     pub span: Option<Span>,
     elided: u32,
+    /// What the graph's maps are allocated with.
+    pub alloc: A,
 }
 
-impl Graph {
+impl<A: MirAlloc> Graph<A> {
+    pub fn new_in(alloc: A) -> Self {
+        Self {
+            vars: 0,
+            edges: Vec::new(),
+            universals: Vec::new(),
+            params: map_in(alloc.clone()),
+            associated: None,
+            span: None,
+            elided: 0,
+            alloc,
+        }
+    }
+
     pub fn fresh(&mut self) -> Var {
         self.vars += 1;
         self.vars - 1
@@ -468,7 +484,7 @@ impl Graph {
 
     /// A copy of `rty`'s structure with fresh variables.
     pub fn fresh_copy(&mut self, rty: &RTy) -> RTy {
-        let mut map: HashMap<Var, Var> = HashMap::new();
+        let mut map: Map<Var, Var, A> = map_in(self.alloc.clone());
         let mut out = rty.map_lt(&mut |lt| match lt {
             Lt::Var(v) => Lt::Var(*map.entry(v).or_insert_with(|| self.fresh())),
             bound => bound,
@@ -570,7 +586,7 @@ impl Graph {
     /// `r` with each bound lifetime given a variable: a placeholder, or a
     /// fresh one. A loose lifetime is outlived by every argument's.
     pub fn instantiate(&mut self, r: &RoutineRTy, placeholders: bool) -> RoutineRTy {
-        let mut map: HashMap<u32, Var> = HashMap::new();
+        let mut map: Map<u32, Var, A> = map_in(self.alloc.clone());
         let mut lt = |lt: Lt, g: &mut Self| match lt {
             Lt::Bound(k) => Lt::Var(*map.entry(k).or_insert_with(|| {
                 if placeholders {
@@ -607,7 +623,7 @@ impl Graph {
 }
 
 /// Gives each opaque variable in `rty` a fresh one.
-fn rename_opaque(rty: &mut RTy, g: &mut Graph) {
+fn rename_opaque<A: MirAlloc>(rty: &mut RTy, g: &mut Graph<A>) {
     match rty {
         // A type's own region is the same in every copy of it.
         RTy::Opaque(v) if !g.is_opaque_type(*v) => *v = g.fresh(),
@@ -624,18 +640,25 @@ fn rename_opaque(rty: &mut RTy, g: &mut Graph) {
 
 /// Matches a value's layout against a callee's signature, which has
 /// holes for its generic parameters (B4.4).
-#[derive(Debug, Default)]
-pub(super) struct Unify {
-    pub bindings: HashMap<Key, RTy>,
+#[derive(Debug)]
+pub(super) struct Unify<A: MirAlloc> {
+    pub bindings: Map<Key, RTy, A>,
     /// The variables of what went where a hole only a later stage can
     /// tell, or where a value's structure wasn't known.
     pub deferred: Vec<Var>,
 }
 
-impl Unify {
+impl<A: MirAlloc> Unify<A> {
+    pub fn new_in(alloc: A) -> Self {
+        Self {
+            bindings: map_in(alloc),
+            deferred: Vec::new(),
+        }
+    }
+
     /// `concrete` against `template`, at variance `v` (`Co`: the
     /// concrete value is a subtype of the template).
-    pub fn unify(&mut self, g: &mut Graph, concrete: &RTy, template: &RTy, v: Variance) {
+    pub fn unify(&mut self, g: &mut Graph<A>, concrete: &RTy, template: &RTy, v: Variance) {
         match (concrete, template) {
             (_, RTy::Hole(Some(key))) => {
                 let bound = match self.bindings.get(key) {

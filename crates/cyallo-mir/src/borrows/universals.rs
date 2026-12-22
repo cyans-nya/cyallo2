@@ -1,8 +1,9 @@
 //! B1.7, B4.3: which universal region is known to outlive which, and
 //! the ones that must outlive one they aren't known to.
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
-use std::collections::{HashMap, VecDeque};
+use std::collections::VecDeque;
 
 use cyallo_air::program::Program;
 use cyallo_hir::hir::{GenericParam, GenericParamKind, ItemKind, ParamKind};
@@ -18,13 +19,14 @@ use crate::mir::Body;
 /// positions: written and implied facts, then what holds of every body:
 /// each region from outside outlives `'body`, and nothing outlives
 /// [`Universal::Owned`] that it doesn't outlive in turn.
-pub(super) fn known_facts(universals: &[(Var, Universal)], facts: &[(Var, Var)]) -> Vec<Vec<bool>> {
+pub(super) fn known_facts<A: MirAlloc>(
+    universals: &[(Var, Universal)],
+    facts: &[(Var, Var)],
+    alloc: A,
+) -> Vec<Vec<bool>> {
     let n = universals.len();
-    let index: HashMap<Var, usize> = universals
-        .iter()
-        .enumerate()
-        .map(|(i, &(v, _))| (v, i))
-        .collect();
+    let mut index: Map<Var, usize, A> = map_in(alloc);
+    index.extend(universals.iter().enumerate().map(|(i, &(v, _))| (v, i)));
     let mut known = vec![vec![false; n]; n];
     let body = universals.iter().position(|u| u.1 == Universal::Body);
     for (i, &(_, kind)) in universals.iter().enumerate() {
@@ -67,12 +69,12 @@ pub(super) fn known_facts(universals: &[(Var, Universal)], facts: &[(Var, Var)])
 pub(super) struct Universals<'r, A: MirAlloc> {
     pub program: &'r Program,
     pub body: &'r Body<A>,
-    pub regions: &'r Regions,
-    pub spans: &'r HashMap<(Var, Var), Span>,
+    pub regions: &'r Regions<A>,
+    pub spans: &'r Map<(Var, Var), Span, A>,
     pub universals: &'r [(Var, Universal)],
     pub known: &'r [Vec<bool>],
     /// Where each region of a closure's capture is (B4.8).
-    pub slots: &'r HashMap<Var, Slot>,
+    pub slots: &'r Map<Var, Slot, A>,
     pub count: usize,
 }
 
@@ -153,7 +155,7 @@ impl<A: MirAlloc> Universals<'_, A> {
     /// The code that made `from` outlive `to`: the first spanned edge on
     /// a shortest path.
     fn blame(&self, from: Var, to: Var) -> Option<Span> {
-        let mut parent: HashMap<Var, Var> = HashMap::new();
+        let mut parent: Map<Var, Var, A> = map_in(self.body.alloc());
         let mut queue = VecDeque::from([from]);
         while let Some(v) = queue.pop_front() {
             if v == to {

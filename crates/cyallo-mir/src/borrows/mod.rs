@@ -50,16 +50,16 @@ pub use types::Destructors;
 pub fn check<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    destructors: &Destructors,
+    destructors: &Destructors<A>,
     (id, body): (BodyId, &Body<A>),
-    closures: &mut Closures,
+    closures: &mut Closures<A>,
     errors: &mut impl Extend<MirError>,
 ) {
     let types = Types {
         program,
         table: analysis.types,
     };
-    let mut facts = types::TypeFacts::new(types, destructors);
+    let mut facts = types::TypeFacts::new(types, destructors, body.alloc());
     let points = Points::new(body);
     let (regions, needs, flows) =
         regions::solve(program, (id, body), &points, &mut facts, closures, errors);

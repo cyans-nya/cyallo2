@@ -1,9 +1,10 @@
 //! Loans, and the accesses that conflict with them (B2, B3), `mut`
 //! (B2.5), and gc effects (B5).
 
+use crate::map::{Map, Set, map_in, set_in};
 use crate::mir::MirAlloc;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 
 use cyallo_air::program::Program;
 use cyallo_lexer::Span;
@@ -68,10 +69,10 @@ struct Touch<'a, A: MirAlloc> {
 pub(super) fn run<A: MirAlloc>(
     program: &Program,
     (id, body): (BodyId, &Body<A>),
-    closures: &Closures,
+    closures: &Closures<A>,
     points: &Points,
-    regions: &Regions,
-    facts: &mut TypeFacts<'_>,
+    regions: &Regions<A>,
+    facts: &mut TypeFacts<'_, A>,
     errors: &mut impl Extend<MirError>,
 ) {
     let loans = loans((id, closures), body, points, regions, facts);
@@ -82,15 +83,15 @@ pub(super) fn run<A: MirAlloc>(
         points,
         regions,
         facts,
-        at_point: loans
-            .iter()
-            .enumerate()
-            .map(|(i, l)| (l.point, i))
-            .collect(),
+        at_point: map_in(body.alloc()),
         loans,
-        reported: HashSet::new(),
+        reported: set_in(body.alloc()),
         found: Vec::new(),
     };
+    let points_of = checker.loans.iter().enumerate();
+    checker
+        .at_point
+        .extend(points_of.map(|(i, l)| (l.point, i)));
     let entry = checker.in_scope();
     let flow = dataflow::analyze(body);
     // Each block starts from its entry state, copied into buffers kept for
@@ -123,11 +124,11 @@ pub(super) fn run<A: MirAlloc>(
 
 /// Every loan of the body, with where each two-phase one is used.
 fn loans<A: MirAlloc>(
-    closure: (BodyId, &Closures),
+    closure: (BodyId, &Closures<A>),
     body: &Body<A>,
     points: &Points,
-    regions: &Regions,
-    facts: &TypeFacts<'_>,
+    regions: &Regions<A>,
+    facts: &TypeFacts<'_, A>,
 ) -> Vec<Loan<A>> {
     let mut out = Vec::new();
     for block in body.block_ids() {
@@ -265,15 +266,15 @@ fn conflicts<A: MirAlloc>(
 
 struct Checker<'a, 'f, 't, A: MirAlloc> {
     /// The body's id and what closures capture, to type a capture.
-    closure: (BodyId, &'a Closures),
+    closure: (BodyId, &'a Closures<A>),
     program: &'a Program,
     body: &'a Body<A>,
     points: &'a Points,
-    regions: &'a Regions,
-    facts: &'f mut TypeFacts<'t>,
+    regions: &'a Regions<A>,
+    facts: &'f mut TypeFacts<'t, A>,
     loans: Vec<Loan<A>>,
-    at_point: HashMap<usize, usize>,
-    reported: HashSet<(u32, u32)>,
+    at_point: Map<usize, usize, A>,
+    reported: Set<(u32, u32), A>,
     found: Vec<MirError>,
 }
 
@@ -622,7 +623,8 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
     /// The first point after `point` that uses a reference keeping
     /// `region` alive, for the report.
     fn later_use(&self, region: Var, point: usize, block: BlockId) -> Option<Span> {
-        let vars: HashSet<Var> = self.regions.outlived_by(region).into_iter().collect();
+        let mut vars: Set<Var, A> = set_in(self.body.alloc());
+        vars.extend(self.regions.outlived_by(region));
         let keeps = |local: usize| {
             self.regions.locals[local]
                 .vars
@@ -630,7 +632,7 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                 .any(|v| vars.contains(v))
         };
         let spans = self.point_spans();
-        let mut seen = HashSet::new();
+        let mut seen = set_in(self.body.alloc());
         let mut queue: VecDeque<usize> = self.points.successors(self.body, block, point).collect();
         while let Some(p) = queue.pop_front() {
             if !seen.insert(p) || !self.regions.contains(region, p) {
@@ -650,8 +652,8 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
     }
 
     /// Each point's span and block.
-    fn point_spans(&self) -> HashMap<usize, (Span, BlockId)> {
-        let mut out = HashMap::new();
+    fn point_spans(&self) -> Map<usize, (Span, BlockId), A> {
+        let mut out = map_in(self.body.alloc());
         for block in self.body.block_ids() {
             for (p, at) in self.points.of_block(self.body, block) {
                 out.insert(p, (at.span(), block));

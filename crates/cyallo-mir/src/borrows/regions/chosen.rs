@@ -2,8 +2,8 @@
 //! value, and the `impl`s chosen for a generic routine's bounds, whose
 //! headers are proven where they are chosen.
 
+use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
-use std::collections::HashMap;
 
 use cyallo_air::DefId;
 use cyallo_air::types::{Chosen, ChosenFor};
@@ -33,7 +33,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
                 .filter(|b| b.trait_def == trait_def)
                 .map(|b| b.args.clone())
                 .collect();
-            let mut unify = Unify::default();
+            let mut unify = Unify::new_in(self.g.alloc.clone());
             for args in args {
                 self.bind_args(trait_def, &inst, args, &mut unify);
             }
@@ -60,7 +60,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
                 continue;
             };
             // What no `impl` here tells, one opaque variable per parameter.
-            let mut opaque: HashMap<Option<Key>, Var> = HashMap::new();
+            let mut opaque: Map<Option<Key>, Var, A> = map_in(self.g.alloc.clone());
             for k in rty.holes() {
                 opaque.entry(k).or_insert_with(|| self.g.fresh());
             }
@@ -81,7 +81,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
         for &(sup, sub) in &facts {
             self.g.outlives(sup, sub);
         }
-        let mut bound: HashMap<Var, u32> = HashMap::new();
+        let mut bound: Map<Var, u32, A> = map_in(self.g.alloc.clone());
         let mut bind = |lt: Lt| match lt {
             Lt::Var(v) if !fixed.contains(&v) => {
                 let next = bound.len() as u32;
@@ -113,7 +113,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
         else {
             return;
         };
-        let mut unify = Unify::default();
+        let mut unify = Unify::new_in(self.g.alloc.clone());
         unify.unify(&mut self.g, given, &rty, Variance::Inv);
         let fill = |k: Option<Key>| {
             k.and_then(|k| unify.bindings.get(&k).cloned())
@@ -147,7 +147,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     ) -> Option<(RTy, Vec<(Symbol, RTy)>)> {
         let mut header = sig::impl_header(&mut self.layouts, &mut self.g, def)?;
         facts.extend(header.facts);
-        let mut unify = Unify::default();
+        let mut unify = Unify::new_in(self.g.alloc.clone());
         if let Some((trait_def, params)) = &header.trait_of {
             for bound in bounds.iter().filter(|b| b.trait_def == *trait_def) {
                 for (given, param) in bound.args.iter().zip(params) {

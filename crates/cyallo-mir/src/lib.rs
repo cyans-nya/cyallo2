@@ -30,6 +30,7 @@ pub mod error;
 pub mod exhaustive;
 pub mod inline;
 pub mod liveness;
+pub mod map;
 pub mod mir;
 pub mod moves;
 pub mod opt;
@@ -164,7 +165,7 @@ fn finish_for_checking<A: MirAlloc>(
     start: usize,
 ) -> std::ops::Range<usize> {
     let end = mir.bodies.len();
-    let destructors = borrows::Destructors::find(program, analysis);
+    let destructors = borrows::Destructors::find(program, analysis, mir.alloc());
     for body in &mut mir.bodies[start..end] {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
@@ -198,14 +199,14 @@ fn build_here<A: MirAlloc>(
     alloc: A,
 ) -> Mir<A> {
     let mut mir = build::build_all(program, analysis, only, alloc);
-    let destructors = borrows::Destructors::find(program, analysis);
+    let destructors = borrows::Destructors::find(program, analysis, mir.alloc());
     for body in &mut mir.bodies {
         moves::check(program, analysis, body, &mut mir.errors);
         drops::elaborate(program, analysis, body);
     }
     // A closure's body comes after the body it is written in; it is
     // checked first, so what it needs is proven where it is made (B4.8).
-    let mut closures = borrows::Closures::find(program, analysis, &mir.bodies);
+    let mut closures = borrows::Closures::find(program, analysis, &mir.bodies, mir.alloc());
     for (index, body) in mir.bodies.iter().enumerate().rev() {
         let id = BodyId(index as u32);
         borrows::check(

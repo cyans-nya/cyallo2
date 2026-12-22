@@ -36,11 +36,11 @@ fn constants_of(bounds: &[sig::Bound], key: Key) -> impl Iterator<Item = (Symbol
 /// What a body with the bounds `bounds` knows the associated `const`s of
 /// the type laid out as `rty` to be: its bounds' for a type parameter or
 /// `Self`, or a trait object's own.
-fn known_constants<'a>(
+fn known_constants<'a, A: MirAlloc>(
     bounds: &'a [sig::Bound],
-    g: &Graph,
+    g: &Graph<A>,
     mut rty: &'a RTy,
-) -> impl Iterator<Item = (Symbol, &'a RTy)> + use<'a> {
+) -> impl Iterator<Item = (Symbol, &'a RTy)> + use<'a, A> {
     while let RTy::Ref { inner, .. } = rty {
         rty = inner;
     }
@@ -59,7 +59,13 @@ fn known_constants<'a>(
 
 /// Makes the associated type `key` of a call's signature `value`, noting
 /// it in `fixed`.
-fn fix(g: &mut Graph, unify: &mut Unify, fixed: &mut Vec<Key>, key: Key, value: Cow<'_, RTy>) {
+fn fix<A: MirAlloc>(
+    g: &mut Graph<A>,
+    unify: &mut Unify<A>,
+    fixed: &mut Vec<Key>,
+    key: Key,
+    value: Cow<'_, RTy>,
+) {
     if !fixed.contains(&key) {
         fixed.push(key);
     }
@@ -76,7 +82,7 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     /// matched the arguments and result, where the type given is one of
     /// this body's; a concrete type's `impl` is proven where it is chosen
     /// (`chosen_impl`).
-    pub(super) fn prove_constraints(&mut self, inst: &sig::Instance, unify: &mut Unify) {
+    pub(super) fn prove_constraints(&mut self, inst: &sig::Instance<A>, unify: &mut Unify<A>) {
         for bound in inst.bounds.iter().filter(|b| !b.consts.is_empty()) {
             // Taken out while `unify` is matched against it, and put back.
             let Some(actual) = unify.bindings.remove(&bound.key) else {
@@ -105,9 +111,9 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     pub(super) fn apply_constraints(
         &mut self,
         def: DefId,
-        inst: &sig::Instance,
+        inst: &sig::Instance<A>,
         via: Option<(DefId, u32)>,
-        unify: &mut Unify,
+        unify: &mut Unify<A>,
     ) {
         self.fixed.clear();
         let mut keys = std::mem::take(&mut self.keys);

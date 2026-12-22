@@ -26,7 +26,7 @@ use crate::ty::{Types, place_ty};
 /// `rc` pointer that isn't `frozen`.
 pub(super) fn through_gc<A: MirAlloc>(
     types: Types<'_>,
-    (id, closures): (BodyId, &Closures),
+    (id, closures): (BodyId, &Closures<A>),
     body: &Body<A>,
     locals: &[LocalRegions],
     place: &Place<A>,
@@ -90,8 +90,8 @@ pub(super) fn through_gc<A: MirAlloc>(
 
 /// B5.1: the gc effect at a point, if it is one.
 pub(super) fn effect<A: MirAlloc>(
-    facts: &mut TypeFacts<'_>,
-    closure: (BodyId, &Closures),
+    facts: &mut TypeFacts<'_, A>,
+    closure: (BodyId, &Closures<A>),
     body: &Body<A>,
     locals: &[LocalRegions],
     at: &At<'_, A>,
@@ -152,7 +152,11 @@ pub(super) fn effect<A: MirAlloc>(
 /// True if giving `arg` to a `fn` makes the call impure, so that it acts
 /// as a call to a `proc` (Q29, Q36.4, Q36.8): it is a `&mut` to data that
 /// isn't plain, or it holds a `proc` the `fn` may call.
-fn makes_impure<A: MirAlloc>(facts: &mut TypeFacts<'_>, body: &Body<A>, arg: &Operand<A>) -> bool {
+fn makes_impure<A: MirAlloc>(
+    facts: &mut TypeFacts<'_, A>,
+    body: &Body<A>,
+    arg: &Operand<A>,
+) -> bool {
     let types = facts.types;
     match arg {
         Operand::Copy(place) | Operand::Move(place) => {
