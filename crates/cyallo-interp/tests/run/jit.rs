@@ -260,3 +260,25 @@ fn a_long_loop_is_entered_part_way() {
         assert!(stats.entries < 10, "{stats}");
     }
 }
+
+/// A small function a translated loop calls is translated with it, before
+/// its own budget runs out, so the first call of it from there is native.
+#[test]
+fn small_callees_are_translated_ahead() {
+    let source = "
+        fn double(x: i64, deeper: i64) -> i64 {
+            if deeper > 0 { double(x, deeper - 1) } else { x + x }
+        }
+        fn run() -> i64 {
+            let mut total: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 10000 { total += double(i, 0); i += 1; }
+            total
+        }";
+    let (result, stats) = agree(source, "run", &[]);
+    assert_eq!(result, Ok(vec![99_990_000]));
+    if HAS_JIT {
+        assert!(stats.calls >= 19_000, "{stats}");
+        assert!(stats.entries < 100, "{stats}");
+    }
+}

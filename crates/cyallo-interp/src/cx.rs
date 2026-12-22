@@ -48,6 +48,9 @@ pub(crate) struct Frame {
     pub(crate) base: usize,
     /// Where the caller's frame area starts, as an offset into the block.
     pub(crate) area: usize,
+    /// Where in the caller's native code to return to, zero for a call the
+    /// interpreter made.
+    pub(crate) native: usize,
 }
 
 /// The state of a run. The stack, frames and budgets belong to the
@@ -487,6 +490,7 @@ impl<'m> Cx<'m> {
             ret: ret.addr() - self.function.code.as_ptr().addr(),
             base: caller,
             area: self.area_base,
+            native: 0,
         });
         self.area_base = area;
         self.current = u32::try_from(func).unwrap_or(u32::MAX);

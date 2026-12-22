@@ -121,11 +121,9 @@ fn context(
     let stack = registers.as_mut_ptr().expose_provenance() as u64;
     Context {
         registers: registers.as_mut_ptr(),
-        frame_area: 0,
         block_start: start,
         block_len: size_of_val(block) as u64,
         area_base: 0,
-        area_end: 0,
         data_start: module.data.as_ptr().expose_provenance() as u64,
         data_len: module.data.len() as u64,
         budgets: budgets.as_mut_ptr(),
@@ -137,9 +135,9 @@ fn context(
         functions: [0].as_ptr(),
         stack_start: stack,
         stack_end: stack + size_of_val(registers) as u64,
-        frames: std::ptr::NonNull::dangling().as_ptr(),
-        depth: 0,
-        max_depth: 0,
+        bottom: std::ptr::NonNull::dangling().as_ptr(),
+        top: std::ptr::NonNull::dangling().as_ptr(),
+        limit: std::ptr::NonNull::dangling().as_ptr(),
         exit_offset: 0,
         exit_reason: 0,
     }

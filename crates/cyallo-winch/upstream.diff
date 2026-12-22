@@ -250,13 +250,21 @@ index 7a4af5f..94e744a 100644
 +    }
 +}
 diff --git a/src/isa/aarch64/asm.rs b/src/isa/aarch64/asm.rs
-index 7e63499..2124b90 100644
+index 7e63499..6cfbc13 100644
 --- a/src/isa/aarch64/asm.rs
 +++ b/src/isa/aarch64/asm.rs
-@@ -1185,6 +1185,14 @@ impl Assembler {
+@@ -1185,6 +1185,22 @@ impl Assembler {
          });
      }
  
++    /// The address `label` is bound at.
++    pub fn label_address(&mut self, dst: WritableReg, label: MachLabel) {
++        self.emit(Inst::LabelAddress {
++            dst: dst.map(Into::into),
++            label,
++        });
++    }
++
 +    /// A branch to the address in a register.
 +    pub fn jmp_reg(&mut self, target: Reg) {
 +        self.emit(Inst::IndirectBr {
@@ -269,13 +277,18 @@ index 7e63499..2124b90 100644
      pub fn jmp_if(&mut self, kind: Cond, taken: MachLabel) {
          self.emit(Inst::CondBr {
 diff --git a/src/isa/aarch64/masm.rs b/src/isa/aarch64/masm.rs
-index ba17460..3cb2003 100644
+index ba17460..ee77df3 100644
 --- a/src/isa/aarch64/masm.rs
 +++ b/src/isa/aarch64/masm.rs
-@@ -1483,6 +1483,11 @@ impl Masm for MacroAssembler {
+@@ -1483,6 +1483,16 @@ impl Masm for MacroAssembler {
          })
      }
  
++    fn label_address(&mut self, dst: WritableReg, label: MachLabel) -> Result<()> {
++        self.asm.label_address(dst, label);
++        Ok(())
++    }
++
 +    fn jmp_reg(&mut self, target: Reg) -> Result<()> {
 +        self.asm.jmp_reg(target);
 +        Ok(())
@@ -444,14 +457,38 @@ index 8632701..b31976f 100644
      /// Get the default calling convention of the underlying target triple.
      fn default_call_conv(&self) -> CallConv {
          CallConv::triple_default(&self.triple())
+diff --git a/src/isa/x64/asm.rs b/src/isa/x64/asm.rs
+index d512919..cc31ce9 100644
+--- a/src/isa/x64/asm.rs
++++ b/src/isa/x64/asm.rs
+@@ -1645,6 +1645,14 @@ impl Assembler {
+         });
+     }
+ 
++    /// The address `label` is bound at.
++    pub fn label_address(&mut self, dst: WritableReg, label: MachLabel) {
++        self.emit(Inst::LabelAddress {
++            dst: dst.map(Into::into),
++            label,
++        });
++    }
++
+     /// Emit a tail jump to an unknown location through a register.
+     pub fn tail_jump_with_reg(&mut self, callee: Reg) {
+         let callee = Gpr::unwrap_new(callee.into());
 diff --git a/src/isa/x64/masm.rs b/src/isa/x64/masm.rs
-index 93bb8b9..b58cdde 100644
+index 93bb8b9..aab0b8b 100644
 --- a/src/isa/x64/masm.rs
 +++ b/src/isa/x64/masm.rs
-@@ -1539,6 +1539,11 @@ impl Masm for MacroAssembler {
+@@ -1539,6 +1539,16 @@ impl Masm for MacroAssembler {
          Ok(())
      }
  
++    fn label_address(&mut self, dst: WritableReg, label: MachLabel) -> Result<()> {
++        self.asm.label_address(dst, label);
++        Ok(())
++    }
++
 +    fn jmp_reg(&mut self, target: Reg) -> Result<()> {
 +        self.asm.tail_jump_with_reg(target);
 +        Ok(())
@@ -598,7 +635,7 @@ index 472a313..c5ad7bf 100644
  
  pub use wasmtime_environ::error::{Context, Error, Result, bail, ensure, format_err};
 diff --git a/src/masm.rs b/src/masm.rs
-index 6a83a9f..d5658f2 100644
+index 6a83a9f..44c1a13 100644
 --- a/src/masm.rs
 +++ b/src/masm.rs
 @@ -1,10 +1,10 @@
@@ -647,10 +684,13 @@ index 6a83a9f..d5658f2 100644
  impl OperandSize {
      /// The number of bits in the operand.
      pub fn num_bits(&self) -> u8 {
-@@ -2048,6 +2075,9 @@ pub(crate) trait MacroAssembler {
+@@ -2048,6 +2075,12 @@ pub(crate) trait MacroAssembler {
      /// Emits and unconditional jump to the given label.
      fn jmp(&mut self, target: MachLabel) -> Result<()>;
  
++    /// Writes the address `label` is bound at to `dst`.
++    fn label_address(&mut self, dst: WritableReg, label: MachLabel) -> Result<()>;
++
 +    /// Jumps to the address in `target`.
 +    fn jmp_reg(&mut self, target: Reg) -> Result<()>;
 +

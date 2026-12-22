@@ -1645,6 +1645,14 @@ impl Assembler {
         });
     }
 
+    /// The address `label` is bound at.
+    pub fn label_address(&mut self, dst: WritableReg, label: MachLabel) {
+        self.emit(Inst::LabelAddress {
+            dst: dst.map(Into::into),
+            label,
+        });
+    }
+
     /// Emit a tail jump to an unknown location through a register.
     pub fn tail_jump_with_reg(&mut self, callee: Reg) {
         let callee = Gpr::unwrap_new(callee.into());

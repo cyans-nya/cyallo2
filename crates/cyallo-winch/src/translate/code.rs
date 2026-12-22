@@ -13,18 +13,15 @@ use super::{CompileError, Exit};
 #[derive(Debug)]
 #[repr(C)]
 pub struct Context {
-    /// The frame's register 0.
+    /// The frame's register 0: where to start, and on leaving where it
+    /// was.
     pub registers: *mut u64,
-    /// The address of the frame's area, set on each entry from `area_base`.
-    pub frame_area: u64,
     /// The address of the frame block.
     pub block_start: u64,
     /// How many bytes the frame block has.
     pub block_len: u64,
     /// Where the frame's area starts, as an offset into the block.
     pub area_base: u64,
-    /// Where it ends, set on each entry.
-    pub area_end: u64,
     /// The address of the module's read-only data.
     pub data_start: u64,
     /// How many bytes the data has.
@@ -50,12 +47,12 @@ pub struct Context {
     pub stack_start: u64,
     /// The address past its last.
     pub stack_end: u64,
-    /// The callers waiting, outermost first.
-    pub frames: *mut CallFrame,
-    /// How many there are.
-    pub depth: u64,
-    /// How many there may be for native code to add one more.
-    pub max_depth: u64,
+    /// The record of the outermost caller waiting.
+    pub bottom: *mut CallFrame,
+    /// Where the next record goes; the callers waiting lie below it.
+    pub top: *mut CallFrame,
+    /// Where native code pushes no further.
+    pub limit: *mut CallFrame,
     /// Set on leaving: the offset of the instruction left before.
     pub exit_offset: u32,
     /// Set on leaving: an [`Exit`].
@@ -74,16 +71,19 @@ pub struct CallFrame {
     pub base: u64,
     /// Where its frame area starts, as an offset into the block.
     pub area: u64,
+    /// The address in the caller's native code to return to, zero if the
+    /// call wasn't made natively.
+    pub native: u64,
 }
 
 /// A function's native code.
 pub struct Code {
     memory: Mmap,
-    /// The offsets it can start at besides the first, in order: loop
-    /// headers, and where calls return to.
+    /// The offsets of the loop headers, in order.
     entries: Box<[u32]>,
-    /// Where in the memory other native code jumps in: after the machine
-    /// frame is set up, which all functions lay out alike.
+    /// Where in the memory a native call jumps in: at the first
+    /// instruction, past the machine frame's set-up, which all functions
+    /// lay out alike.
     body: usize,
 }
 
@@ -110,8 +110,8 @@ impl Code {
         })
     }
 
-    /// Where a native `br.call` or `br.ret` jumps to run this function,
-    /// for [`Context::functions`].
+    /// Where a native `br.call` jumps to run this function, for
+    /// [`Context::functions`].
     pub fn address(&self) -> usize {
         self.memory.as_ptr().expose_provenance() + self.body
     }
@@ -122,7 +122,7 @@ impl Code {
     }
 
     /// True if the code can start at the instruction at `offset`: the
-    /// first, one a back edge goes to, or one after a call.
+    /// first, or one a back edge goes to.
     pub fn enters_at(&self, offset: u64) -> bool {
         offset == 0
             || u32::try_from(offset).is_ok_and(|offset| self.entries.binary_search(&offset).is_ok())
@@ -142,9 +142,10 @@ impl Code {
     /// each nonzero address in `functions` being that of code translated
     /// for that function by the same [`super::Compiler`] and still alive;
     /// the register stack must span `stack_start` to `stack_end` and hold
-    /// `registers`; `frames` must be valid for `depth` elements and for
-    /// `max_depth`, each a caller's frame as a call left it; and nothing
-    /// else may use any of these meanwhile. If the code was
+    /// `registers`; `bottom`, `top` and `limit` must lie in one allocation,
+    /// in that order or with `limit` below `top`, the records below `top`
+    /// each a caller's frame as a call left it; and nothing else may use
+    /// any of these meanwhile. If the code was
     /// made to trust addresses outside the block, the bytecode's must be
     /// good ones, as a release build of the interpreter requires.
     pub unsafe fn run(&self, context: &mut Context) -> Option<Exit> {

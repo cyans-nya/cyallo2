@@ -2075,6 +2075,9 @@ pub(crate) trait MacroAssembler {
     /// Emits and unconditional jump to the given label.
     fn jmp(&mut self, target: MachLabel) -> Result<()>;
 
+    /// Writes the address `label` is bound at to `dst`.
+    fn label_address(&mut self, dst: WritableReg, label: MachLabel) -> Result<()>;
+
     /// Jumps to the address in `target`.
     fn jmp_reg(&mut self, target: Reg) -> Result<()>;
 

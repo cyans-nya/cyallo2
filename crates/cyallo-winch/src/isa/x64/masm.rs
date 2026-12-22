@@ -1539,6 +1539,11 @@ impl Masm for MacroAssembler {
         Ok(())
     }
 
+    fn label_address(&mut self, dst: WritableReg, label: MachLabel) -> Result<()> {
+        self.asm.label_address(dst, label);
+        Ok(())
+    }
+
     fn jmp_reg(&mut self, target: Reg) -> Result<()> {
         self.asm.tail_jump_with_reg(target);
         Ok(())

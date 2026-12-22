@@ -48,21 +48,30 @@ pub(super) fn translate<M: MacroAssembler>(
         // A verified offset is within the code, which is short, so it fits.
         match insn.op {
             Op::BrLoop => entries.push(insn.target(0) as u32),
-            Op::BrCall | Op::BrCallDyn => entries.push((insn.offset + insn.size) as u32),
             _ => {}
         }
     }
     entries.sort_unstable();
     entries.dedup();
 
+    // The machine frame is the same in every function, so that native code
+    // can jump from one into another.
     masm.frame_setup()?;
     masm.mov(writable!(vmctx), RegImm::reg(argument), OperandSize::S64)?;
     // Held until the function ends.
     let registers = context.reg(registers, &mut masm)?;
     let exit = masm.get_label()?;
-    let inside = masm.get_label()?;
-    masm.bind(inside)?;
-    let inside = masm.current_code_offset()? as usize;
+    let from_rust = masm.get_label()?;
+    masm.jmp(from_rust)?;
+    // A native call comes in here, with the frame register set. The move
+    // does nothing; it keeps the address apart from the first instruction,
+    // which the assembler may rearrange if it is a jump.
+    let called = masm.current_code_offset()? as usize;
+    masm.mov(
+        writable!(registers),
+        RegImm::reg(registers),
+        OperandSize::S64,
+    )?;
     let mut t = Translator {
         masm,
         context,
@@ -76,7 +85,6 @@ pub(super) fn translate<M: MacroAssembler>(
         live: SmallVec::new(),
         offset: 0,
     };
-    t.enter(entries, exit)?;
 
     for insn in instructions(&body.code) {
         let insn: Insn = insn.map_err(CompileError::Decode)?;
@@ -86,6 +94,9 @@ pub(super) fn translate<M: MacroAssembler>(
         t.instruction(&insn)?;
         t.free_all();
     }
+
+    t.masm.bind(from_rust)?;
+    t.enter(entries, exit)?;
 
     let offset_at = offset_of!(Context, exit_offset);
     let reason_at = offset_of!(Context, exit_reason);
@@ -98,13 +109,19 @@ pub(super) fn translate<M: MacroAssembler>(
         t.masm.jmp(exit)?;
     }
     t.masm.bind(exit)?;
+    // A native call or return changes the frame only in its register.
+    let at = t
+        .masm
+        .address_at_reg(t.vmctx, offset_of!(Context, registers) as u32)?;
+    t.masm
+        .store(RegImm::reg(t.registers), at, OperandSize::S64)?;
     t.masm.frame_restore(0)?;
 
     let buffer = t.masm.finalize(None)?;
     if !buffer.relocs().is_empty() {
         return Err(CompileError::Relocation);
     }
-    Code::new(buffer.data(), Box::from(entries.as_slice()), inside)
+    Code::new(buffer.data(), Box::from(entries.as_slice()), called)
 }
 
 /// The state of one function's translation.
@@ -127,33 +144,23 @@ pub(super) struct Translator<'a, 'f, M> {
 }
 
 impl<M: MacroAssembler> Translator<'_, '_, M> {
-    /// What every way in runs, from Rust or a native call or return: takes
-    /// the frame the context describes and goes to where it says.
+    /// The way in from Rust: takes the frame the context describes and goes
+    /// to where it says.
     fn enter(&mut self, entries: &[u32], exit: MachLabel) -> Result<(), CompileError> {
         let from = self.field(offset_of!(Context, registers))?;
         self.mov(self.registers, from)?;
         self.free_all();
 
-        let base = self.field(offset_of!(Context, area_base))?;
-        let size = self.constant(u64::from(self.body.area))?;
-        self.add(size, base)?;
-        self.set_field(offset_of!(Context, area_end), size)?;
-        let start = self.field(offset_of!(Context, block_start))?;
-        self.add(start, base)?;
-        self.set_field(offset_of!(Context, frame_area), start)?;
-        self.free_all();
-
         let wanted = self.field(offset_of!(Context, entry))?;
-        let zero = self.constant(0)?;
-        let first = self.label(0)?;
-        self.jump_if(IntCmpKind::Eq, wanted, zero, first)?;
-        self.free(zero);
-        for &entry in entries {
+        for &entry in entries.iter().filter(|&&entry| entry != 0) {
             let at = self.constant(u64::from(entry))?;
             let to = self.label(entry as usize)?;
             self.jump_if(IntCmpKind::Eq, wanted, at, to)?;
             self.free(at);
         }
+        let zero = self.constant(0)?;
+        let first = self.label(0)?;
+        self.jump_if(IntCmpKind::Eq, wanted, zero, first)?;
         // Nowhere it can start: the interpreter goes on there.
         self.store32(offset_of!(Context, exit_offset), wanted)?;
         self.set_field32(offset_of!(Context, exit_reason), Exit::Unsupported as i32)?;

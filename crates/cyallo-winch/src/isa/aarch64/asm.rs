@@ -1185,6 +1185,14 @@ impl Assembler {
         });
     }
 
+    /// The address `label` is bound at.
+    pub fn label_address(&mut self, dst: WritableReg, label: MachLabel) {
+        self.emit(Inst::LabelAddress {
+            dst: dst.map(Into::into),
+            label,
+        });
+    }
+
     /// A branch to the address in a register.
     pub fn jmp_reg(&mut self, target: Reg) {
         self.emit(Inst::IndirectBr {

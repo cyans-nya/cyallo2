@@ -19,6 +19,9 @@ use crate::cx::Frame;
 pub struct JitStats {
     /// Functions translated.
     pub compiled: u64,
+    /// Those of them translated ahead, as small functions that translated
+    /// code calls.
+    pub ahead: u64,
     /// Functions that couldn't be, which stay interpreted.
     pub failed: u64,
     /// Times native code was entered.
@@ -39,9 +42,10 @@ impl fmt::Display for JitStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} compiled, {} failed, {} native entries, {} native calls; left {} to return, \
+            "{} compiled ({} ahead), {} failed, {} native entries, {} native calls; left {} to return, \
              {} at what isn't translated, {} to trap, {} on budget",
             self.compiled,
+            self.ahead,
             self.failed,
             self.entries,
             self.calls,
@@ -118,7 +122,8 @@ pub(crate) fn baseline<'m>(_: &'m Module) -> Option<Box<dyn Tier + 'm>> {
 mod native {
     use std::mem::{offset_of, size_of};
 
-    use cyallo_bytecode::Module;
+    use cyallo_bytecode::decode::instructions;
+    use cyallo_bytecode::{Module, Op};
     use cyallo_winch::translate::{CallFrame, Code, Compiler, Context, Exit, Options};
 
     use super::{JitStats, Machine, Tier};
@@ -133,7 +138,15 @@ mod native {
             && offset_of!(Frame, ret) == offset_of!(CallFrame, ret)
             && offset_of!(Frame, base) == offset_of!(CallFrame, base)
             && offset_of!(Frame, area) == offset_of!(CallFrame, area)
+            && offset_of!(Frame, native) == offset_of!(CallFrame, native)
     );
+
+    /// The most bytes of bytecode a function may have to be translated
+    /// before it has run long, because translated code calls it.
+    const SMALL: usize = 512;
+
+    /// The most functions one request translates ahead.
+    const AHEAD: usize = 32;
 
     /// What a function has been translated to.
     enum State {
@@ -151,6 +164,9 @@ mod native {
         functions: Box<[State]>,
         /// Where native code jumps to run each, zero for one without code.
         addresses: Box<[usize]>,
+        /// The functions whose callees are still to be looked at, reused by
+        /// each request.
+        pending: Vec<u32>,
         stats: JitStats,
     }
 
@@ -169,21 +185,22 @@ mod native {
                 compiler: Compiler::new(module, options).ok()?,
                 functions: module.functions.iter().map(|_| State::Cold).collect(),
                 addresses: module.functions.iter().map(|_| 0).collect(),
+                pending: Vec::new(),
                 stats: JitStats::default(),
             })
         }
     }
 
-    impl Tier for Baseline<'_> {
-        fn request(&mut self, function: u32) {
-            let Some(state) = self.functions.get_mut(function as usize) else {
-                return;
-            };
-            if !matches!(state, State::Cold) {
-                return;
-            }
+    impl Baseline<'_> {
+        /// True if `function` hasn't been asked for.
+        fn cold(&self, function: u32) -> bool {
+            matches!(self.functions.get(function as usize), Some(State::Cold))
+        }
+
+        /// Translates `function`, which is cold.
+        fn translate(&mut self, function: u32) {
             let of = &self.module.functions[function as usize];
-            *state = match self.compiler.compile(function) {
+            self.functions[function as usize] = match self.compiler.compile(function) {
                 Ok(code) => {
                     self.stats.compiled += 1;
                     trace::jit_compiled(&of.name, of.code.len(), code.size());
@@ -196,6 +213,46 @@ mod native {
                     State::Failed
                 }
             };
+        }
+
+        /// Translates the small functions `function` calls, and those they
+        /// call: they are likely to run, and a call to one stays native
+        /// only once it is translated.
+        fn translate_callees(&mut self, function: u32) {
+            let module = self.module;
+            self.pending.clear();
+            self.pending.push(function);
+            let (mut next, mut ahead) = (0, 0);
+            while let Some(&caller) = self.pending.get(next) {
+                next += 1;
+                let of = &module.functions[caller as usize];
+                // Verified code decodes, and its calls name functions.
+                for insn in instructions(&of.code).flatten() {
+                    if insn.op != Op::BrCall {
+                        continue;
+                    }
+                    let callee = insn.operand(0) as u32;
+                    let to = &module.functions[callee as usize];
+                    if ahead == AHEAD || to.code.len() > SMALL || !self.cold(callee) {
+                        continue;
+                    }
+                    ahead += 1;
+                    self.stats.ahead += 1;
+                    trace::jit_ahead(&to.name, &of.name);
+                    self.translate(callee);
+                    self.pending.push(callee);
+                }
+            }
+        }
+    }
+
+    impl Tier for Baseline<'_> {
+        fn request(&mut self, function: u32) {
+            if !self.cold(function) {
+                return;
+            }
+            self.translate(function);
+            self.translate_callees(function);
         }
 
         fn ready(&self, function: u32) -> bool {
@@ -211,11 +268,9 @@ mod native {
                 return None;
             }
             let data = &self.module.data;
+            let frames = machine.frames.cast::<CallFrame>();
             let mut context = Context {
                 registers: machine.registers,
-                // Each entry works these two out from `area_base`.
-                frame_area: 0,
-                area_end: 0,
                 block_start: machine.block_start,
                 block_len: machine.block_len,
                 area_base: machine.area_base,
@@ -230,9 +285,9 @@ mod native {
                 functions: self.addresses.as_ptr(),
                 stack_start: machine.stack_start,
                 stack_end: machine.stack_end,
-                frames: machine.frames.cast::<CallFrame>(),
-                depth: machine.depth as u64,
-                max_depth: machine.max_depth as u64,
+                bottom: frames,
+                top: frames.wrapping_add(machine.depth),
+                limit: frames.wrapping_add(machine.max_depth),
                 exit_offset: 0,
                 exit_reason: 0,
             };
@@ -253,7 +308,8 @@ mod native {
             // An index of the module's functions, as the address it was
             // jumped to was.
             machine.function = context.function as u32;
-            machine.depth = context.depth as usize;
+            // Native code moves it by whole records, from `bottom` up.
+            machine.depth = (context.top.addr() - frames.addr()) / size_of::<CallFrame>();
             self.stats.entries += 1;
             self.stats.calls += context.calls;
             let (count, reason) = match exit {

@@ -145,7 +145,10 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
                 self.write(r(0), value)
             }
             Op::AddrFrame => {
-                let base = self.field(offset_of!(Context, frame_area))?;
+                let base = self.field(offset_of!(Context, block_start))?;
+                let area = self.field(offset_of!(Context, area_base))?;
+                self.add(base, area)?;
+                self.free(area);
                 self.add_constant(r(0), base, imm(1))
             }
             Op::AddrData => {
@@ -453,42 +456,39 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         self.free(end);
 
         // And for its frame record.
-        let depth = self.field(offset_of!(Context, depth))?;
-        let max = self.field(offset_of!(Context, max_depth))?;
-        self.jump_if(IntCmpKind::GeU, depth, max, out)?;
-        self.free(max);
+        let top = self.field(offset_of!(Context, top))?;
+        let limit = self.field(offset_of!(Context, limit))?;
+        self.jump_if(IntCmpKind::GeU, top, limit, out)?;
+        self.free(limit);
 
-        // And for its area.
-        let area = self.field(offset_of!(Context, area_end))?;
-        let round = self.constant(u64::from(AREA_ALIGN) - 1)?;
-        self.add(area, round)?;
-        self.free(round);
-        let mask = self.constant(!(u64::from(AREA_ALIGN) - 1))?;
-        self.and(area, mask)?;
-        self.free(mask);
+        // And for its area, which starts where this one's ends, aligned.
+        // This one's start is aligned already.
+        let caller_area = self.field(offset_of!(Context, area_base))?;
+        let area = self.reg()?;
+        self.mov(area, caller_area)?;
+        let above = u64::from(self.body.area).next_multiple_of(u64::from(AREA_ALIGN));
+        if above > 0 {
+            let above = self.constant(above)?;
+            self.add(area, above)?;
+            self.free(above);
+        }
         if callee.area > 0 {
-            let area_end = self.constant(u64::from(callee.area))?;
-            self.add(area_end, area)?;
+            let end = self.constant(u64::from(callee.area))?;
+            self.add(end, area)?;
             let len = self.field(offset_of!(Context, block_len))?;
-            self.jump_if(GtU, area_end, len, out)?;
-            self.free(area_end);
+            self.jump_if(GtU, end, len, out)?;
+            self.free(end);
             self.free(len);
         }
 
         self.charge(callee_index, callee, callee.code.len() as u64)?;
 
         // The caller's record, then the callee's frame.
-        let record = self.record(depth)?;
         let function = self.constant(u64::from(self.source.function))?;
-        self.store_at(
-            record,
-            offset_of!(CallFrame, function) as u32,
-            function,
-            S32,
-        )?;
+        self.store_at(top, offset_of!(CallFrame, function) as u32, function, S32)?;
         self.free(function);
         let ret = self.constant((insn.offset + insn.size) as u64)?;
-        self.store_at(record, offset_of!(CallFrame, ret) as u32, ret, S64)?;
+        self.store_at(top, offset_of!(CallFrame, ret) as u32, ret, S64)?;
         self.free(ret);
         let base = self.reg()?;
         self.mov(base, self.registers)?;
@@ -497,88 +497,63 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         self.free(start);
         self.masm
             .shift_ir(Self::to(base), Imm::i64(3), base, ShiftKind::ShrU, S64)?;
-        self.store_at(record, offset_of!(CallFrame, base) as u32, base, S64)?;
+        self.store_at(top, offset_of!(CallFrame, base) as u32, base, S64)?;
         self.free(base);
-        let caller_area = self.field(offset_of!(Context, area_base))?;
-        self.store_at(record, offset_of!(CallFrame, area) as u32, caller_area, S64)?;
+        self.store_at(top, offset_of!(CallFrame, area) as u32, caller_area, S64)?;
         self.free(caller_area);
-        self.free(record);
+        let back = self.label(insn.offset + insn.size)?;
+        let native = self.reg()?;
+        self.masm.label_address(Self::to(native), back)?;
+        self.store_at(top, offset_of!(CallFrame, native) as u32, native, S64)?;
+        self.free(native);
 
-        let one = self.constant(1)?;
-        self.add(depth, one)?;
-        self.free(one);
-        self.set_field(offset_of!(Context, depth), depth)?;
-        self.set_field(offset_of!(Context, registers), window)?;
-        self.set_field(offset_of!(Context, area_base), area)?;
-        for (at, value) in [
-            (offset_of!(Context, entry), 0),
-            (offset_of!(Context, function), u64::from(callee_index)),
-        ] {
-            let value = self.constant(value)?;
-            self.set_field(at, value)?;
-            self.free(value);
+        let size = self.constant(size_of::<CallFrame>() as u64)?;
+        self.add(top, size)?;
+        self.free(size);
+        self.set_field(offset_of!(Context, top), top)?;
+        if above > 0 {
+            self.set_field(offset_of!(Context, area_base), area)?;
         }
+        let index = self.constant(u64::from(callee_index))?;
+        self.set_field(offset_of!(Context, function), index)?;
         self.count(offset_of!(Context, calls))?;
+        self.mov(self.registers, window)?;
         self.masm.jmp_reg(target)?;
         Ok(())
     }
 
-    /// A return, natively if the caller waiting has native code: the
-    /// interpreter's `leave`, then a jump.
+    /// A return, natively if the call was made so: the interpreter's
+    /// `leave`, then a jump back.
     fn ret(&mut self) -> Result<(), CompileError> {
         let out = self.exit(Exit::Return)?;
-        let depth = self.field(offset_of!(Context, depth))?;
+        let top = self.field(offset_of!(Context, top))?;
+        let bottom = self.field(offset_of!(Context, bottom))?;
+        self.jump_if(Eq, top, bottom, out)?;
+        self.free(bottom);
+        let size = self.constant(size_of::<CallFrame>() as u64)?;
+        self.sub(top, size)?;
+        self.free(size);
+        let native = self.load_at(top, offset_of!(CallFrame, native) as u32, S64)?;
         let zero = self.constant(0)?;
-        self.jump_if(Eq, depth, zero, out)?;
-        let one = self.constant(1)?;
-        self.sub(depth, one)?;
-        self.free(one);
-        let record = self.record(depth)?;
-        let caller = self.load_at(record, offset_of!(CallFrame, function) as u32, S32)?;
-        let table = self.field(offset_of!(Context, functions))?;
-        let eight = self.constant(8)?;
-        let slot = self.reg()?;
-        self.mov(slot, caller)?;
-        self.times(slot, eight)?;
-        self.free(eight);
-        self.add(table, slot)?;
-        self.free(slot);
-        let target = self.load_at(table, 0, S64)?;
-        self.free(table);
-        self.jump_if(Eq, target, zero, out)?;
+        self.jump_if(Eq, native, zero, out)?;
         self.free(zero);
 
+        let caller = self.load_at(top, offset_of!(CallFrame, function) as u32, S32)?;
         self.set_field(offset_of!(Context, function), caller)?;
         self.free(caller);
-        let entry = self.load_at(record, offset_of!(CallFrame, ret) as u32, S64)?;
-        self.set_field(offset_of!(Context, entry), entry)?;
-        self.free(entry);
-        let base = self.load_at(record, offset_of!(CallFrame, base) as u32, S64)?;
+        let area = self.load_at(top, offset_of!(CallFrame, area) as u32, S64)?;
+        self.set_field(offset_of!(Context, area_base), area)?;
+        self.free(area);
+        let base = self.load_at(top, offset_of!(CallFrame, base) as u32, S64)?;
         self.masm
             .shift_ir(Self::to(base), Imm::i64(3), base, ShiftKind::Shl, S64)?;
         let start = self.field(offset_of!(Context, stack_start))?;
         self.add(base, start)?;
-        self.set_field(offset_of!(Context, registers), base)?;
-        self.free(base);
         self.free(start);
-        let area = self.load_at(record, offset_of!(CallFrame, area) as u32, S64)?;
-        self.set_field(offset_of!(Context, area_base), area)?;
-        self.set_field(offset_of!(Context, depth), depth)?;
-        self.masm.jmp_reg(target)?;
+        self.set_field(offset_of!(Context, top), top)?;
+        self.mov(self.registers, base)?;
+        self.masm.jmp_reg(native)?;
         Ok(())
-    }
-
-    /// The address of the frame record `depth` records in.
-    fn record(&mut self, depth: Reg) -> Result<Reg, CompileError> {
-        let record = self.reg()?;
-        self.mov(record, depth)?;
-        let size = self.constant(size_of::<CallFrame>() as u64)?;
-        self.times(record, size)?;
-        self.free(size);
-        let frames = self.field(offset_of!(Context, frames))?;
-        self.add(record, frames)?;
-        self.free(frames);
-        Ok(record)
     }
 
     /// The `size` bytes at `base + offset`, zero-extended.
@@ -972,7 +947,10 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         self.jump_if(IntCmpKind::GeU, within, len, outside)?;
         // In the frame block: within this frame's area or one below it.
         self.add(within, count)?;
-        let end = self.field(offset_of!(Context, area_end))?;
+        let end = self.field(offset_of!(Context, area_base))?;
+        let size = self.constant(u64::from(self.body.area))?;
+        self.add(end, size)?;
+        self.free(size);
         self.trap_if(GtU, within, end)?;
         self.masm.jmp(fine)?;
         self.free(len);
