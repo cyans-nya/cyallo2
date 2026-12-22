@@ -7,6 +7,11 @@
 //! which the playground's build turns on. `dispatch-match` gives the
 //! portable `match` loop instead.
 //!
+//! It sets the `inline_handlers` cfg in an optimized build, where each
+//! handler takes in the body of every instruction and keeps only its own.
+//! Unoptimized, nothing is dropped: each handler would keep them all, which
+//! costs most of a minute to build and hundreds of megabytes of code.
+//!
 //! It also sets the `baseline_jit` cfg where the baseline JIT has a back
 //! end: unix on x86-64 or AArch64.
 
@@ -23,6 +28,10 @@ const CHOICES: [(&str, &str); 2] = [
 ];
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(inline_handlers)");
+    if env::var("OPT_LEVEL").is_ok_and(|level| level != "0") {
+        println!("cargo::rustc-cfg=inline_handlers");
+    }
     println!("cargo::rustc-check-cfg=cfg(baseline_jit)");
     let target = |key: &str| env::var(key).unwrap_or_default();
     let unix = target("CARGO_CFG_TARGET_FAMILY")

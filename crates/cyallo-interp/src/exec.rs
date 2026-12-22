@@ -5,6 +5,7 @@
 //! inlined there: into one `match` per operand width in the loop backend,
 //! and into one function per opcode and width in the table backends, where
 //! the opcode is a constant and only its arm is left (Q39.3, Q39.6).
+//! Unoptimized builds call it instead (see `build.rs`).
 //!
 //! A handler takes the run's state and the two values that change on every
 //! instruction, the code pointer past the opcode and the frame pointer, and
@@ -214,7 +215,7 @@ pub(crate) fn step(cx: &mut Cx<'_>, at: Ip, fp: Fp) -> Option<Step> {
 
 /// Runs `op`, whose operands are `W` bytes each and start at `ip`, in the
 /// frame at `fp`.
-#[inline(always)]
+#[cfg_attr(inline_handlers, inline(always))]
 pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> Step {
     let next = ip.wrapping_add(op.operands().len() * W);
     // A jump's distance counts from the instruction's first byte, its
