@@ -28,3 +28,21 @@ Vendored, modified upstream code (Winch) needs to record:
 - what was changed, and why
 
 That makes it possible to audit the changes and to pull in upstream fixes later.
+
+### Winch (`crates/cyallo-winch`)
+
+Taken from Wasmtime `v52.0.0` (`78604e5c0d89`), `winch/codegen`, with its license. The commit `build(winch): import winch-codegen ..` is the unmodified copy.
+
+**Every change to an upstream file is in [`upstream.diff`](../crates/cyallo-winch/upstream.diff).** Regenerate it in each commit that touches one, with `<import>` that commit:
+
+```bash
+git diff <import> --relative=crates/cyallo-winch -- . ':(exclude)upstream.diff' > crates/cyallo-winch/upstream.diff
+```
+
+Files we add are not upstream changes, so later additions are left out of it with another `:(exclude)`.
+
+What changed, and why:
+
+- **The Wasm front end is gone**, since we translate Cyallo bytecode instead: `visitor.rs`, the operator loop and visitor adapter in `codegen/mod.rs`, and `TargetIsa::compile_function`, with the imports only they used.
+- **Moved, not removed:** `visit_drop` (into `codegen/mod.rs`) and the `WasmValType` to `OperandSize` conversion (into `masm.rs`) lived in `visitor.rs`, and kept code uses them.
+- **The manifest** names its dependency versions itself, without Wasmtime's workspace lints, and builds both back ends by default, so one check covers both. That also turns on upstream's `allow(dead_code)` in `lib.rs`, which covers the code that lost its caller.

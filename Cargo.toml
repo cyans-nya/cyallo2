@@ -5,7 +5,6 @@ edition.workspace = true
 
 [workspace]
 members = ["crates/*"]
-exclude = ["crates/cyallo-winch"]
 
 [workspace.package]
 version = "0.1.0"

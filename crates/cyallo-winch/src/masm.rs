@@ -1,10 +1,10 @@
-use crate::Result;
 use crate::abi::{self, LocalSlot, align_to};
 use crate::codegen::{CodeGenContext, Emission, FuncEnv, TailCallPlan};
 use crate::isa::{
     CallingConvention,
     reg::{Reg, RegClass, WritableReg, writable},
 };
+use crate::{Result, bail, codegen::CodeGenError};
 use cranelift_codegen::{
     MachBufferFinalized, MachExceptionHandler, MachLabel,
     binemit::CodeOffset,
@@ -1045,6 +1045,33 @@ pub(crate) enum OperandSize {
     S64,
     /// 128 bits.
     S128,
+}
+
+// Moved from the removed `visitor.rs`.
+impl TryFrom<WasmValType> for OperandSize {
+    type Error = crate::Error;
+    fn try_from(ty: WasmValType) -> Result<OperandSize> {
+        let ty = match ty {
+            WasmValType::I32 | WasmValType::F32 => OperandSize::S32,
+            WasmValType::I64 | WasmValType::F64 => OperandSize::S64,
+            WasmValType::V128 => OperandSize::S128,
+            WasmValType::Ref(rt) => {
+                match rt.heap_type {
+                    // TODO: Hardcoded size, assuming 64-bit support only. Once
+                    // Wasmtime supports 32-bit architectures, this will need
+                    // to be updated in such a way that the calculation of the
+                    // OperandSize will depend on the target's  pointer size.
+                    WasmHeapType::Func => OperandSize::S64,
+                    WasmHeapType::Extern
+                    | WasmHeapType::Exn
+                    | WasmHeapType::ConcreteExn(_)
+                    | WasmHeapType::NoExn => OperandSize::S32,
+                    _ => bail!(CodeGenError::unsupported_wasm_type()),
+                }
+            }
+        };
+        Ok(ty)
+    }
 }
 
 impl OperandSize {

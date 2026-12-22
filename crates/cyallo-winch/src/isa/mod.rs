@@ -1,4 +1,4 @@
-use crate::{BuiltinFunctions, Result, format_err};
+use crate::{Result, format_err};
 use core::fmt::Formatter;
 use cranelift_codegen::isa::unwind::{UnwindInfo, UnwindInfoKind};
 use cranelift_codegen::isa::{CallConv, IsaBuilder};
@@ -9,9 +9,6 @@ use std::{
     fmt::{self, Debug, Display},
 };
 use target_lexicon::{Architecture, Triple};
-use wasmparser::{FuncValidator, FunctionBody, ValidatorResources};
-use wasmtime_cranelift::CompiledFunction;
-use wasmtime_environ::{ModuleTranslation, ModuleTypesBuilder, Tunables, WasmFuncType};
 
 #[cfg(feature = "x64")]
 pub(crate) mod x64;
@@ -164,18 +161,6 @@ pub trait TargetIsa: Send + Sync {
     fn is_branch_protection_enabled(&self) -> bool {
         false
     }
-
-    /// Compile a function.
-    fn compile_function(
-        &self,
-        sig: &WasmFuncType,
-        body: &FunctionBody,
-        translation: &ModuleTranslation,
-        types: &ModuleTypesBuilder,
-        builtins: &mut BuiltinFunctions,
-        validator: &mut FuncValidator<ValidatorResources>,
-        tunables: &Tunables,
-    ) -> Result<(CompiledFunction, bool)>;
 
     /// Get the default calling convention of the underlying target triple.
     fn default_call_conv(&self) -> CallConv {

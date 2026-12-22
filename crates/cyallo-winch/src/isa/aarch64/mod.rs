@@ -1,22 +1,13 @@
-use self::regs::{fpr_bit_set, gpr_bit_set};
 use crate::{
-    BuiltinFunctions, Result,
-    abi::{ABI, wasm_sig},
-    codegen::{CodeGen, CodeGenContext, FuncEnv, TypeConverter},
-    frame::{DefinedLocals, Frame},
+    Result,
+    abi::ABI,
     isa::{Builder, TargetIsa},
-    masm::MacroAssembler,
     regalloc::RegAlloc,
-    stack::Stack,
 };
 use cranelift_codegen::settings::{self, Flags};
 use cranelift_codegen::{MachBufferFinalized, isa::aarch64::settings as aarch64_settings};
 use cranelift_codegen::{MachTextSectionBuilder, TextSectionBuilder};
-use masm::MacroAssembler as Aarch64Masm;
 use target_lexicon::Triple;
-use wasmparser::{FuncValidator, FunctionBody, ValidatorResources};
-use wasmtime_cranelift::CompiledFunction;
-use wasmtime_environ::{ModuleTranslation, ModuleTypesBuilder, Tunables, VMOffsets, WasmFuncType};
 
 mod abi;
 mod address;
@@ -77,61 +68,6 @@ impl TargetIsa for Aarch64 {
 
     fn is_branch_protection_enabled(&self) -> bool {
         self.isa_flags.use_bti()
-    }
-
-    fn compile_function(
-        &self,
-        sig: &WasmFuncType,
-        body: &FunctionBody,
-        translation: &ModuleTranslation,
-        types: &ModuleTypesBuilder,
-        builtins: &mut BuiltinFunctions,
-        validator: &mut FuncValidator<ValidatorResources>,
-        tunables: &Tunables,
-    ) -> Result<(CompiledFunction, bool)> {
-        let pointer_bytes = self.pointer_bytes();
-        let vmoffsets = VMOffsets::new(pointer_bytes, &translation.module);
-        let mut body = body.get_binary_reader();
-        let mut masm = Aarch64Masm::new(
-            pointer_bytes,
-            self.shared_flags.clone(),
-            self.isa_flags.clone(),
-        )?;
-        let stack = Stack::new();
-        let abi_sig = wasm_sig::<abi::Aarch64ABI>(sig)?;
-
-        let env = FuncEnv::new(
-            &vmoffsets,
-            translation,
-            types,
-            builtins,
-            self,
-            abi::Aarch64ABI::ptr_type(),
-        );
-        let type_converter = TypeConverter::new(env.translation, env.types);
-        let defined_locals =
-            DefinedLocals::new::<abi::Aarch64ABI>(&type_converter, &mut body, validator)?;
-        let frame = Frame::new::<abi::Aarch64ABI>(&abi_sig, &defined_locals)?;
-        let regalloc = RegAlloc::from(gpr_bit_set(), fpr_bit_set());
-        let codegen_context = CodeGenContext::new(regalloc, stack, frame, &vmoffsets);
-        let codegen = CodeGen::new(
-            tunables,
-            &mut masm,
-            codegen_context,
-            env,
-            abi_sig,
-            validator.features(),
-        )?;
-
-        let mut body_codegen = codegen.emit_prologue()?;
-        body_codegen.emit(body, validator)?;
-        let needs_gc_heap = body_codegen.needs_gc_heap;
-        let names = body_codegen.env.take_name_map();
-        let base = body_codegen.source_location.base;
-        Ok((
-            CompiledFunction::new(masm.finalize(base)?, names, self.function_alignment()),
-            needs_gc_heap,
-        ))
     }
 
     fn text_section_builder(&self, num_funcs: usize) -> Box<dyn TextSectionBuilder> {

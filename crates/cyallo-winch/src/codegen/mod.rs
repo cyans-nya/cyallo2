@@ -19,8 +19,7 @@ use cranelift_codegen::{
 use smallvec::SmallVec;
 use std::marker::PhantomData;
 use wasmparser::{
-    BinaryReader, FuncValidator, MemArg, MemArgTarget, Operator, OperatorsReader,
-    ValidatorResources, VisitOperator, VisitSimdOperator, WasmFeatures,
+    BinaryReader, FuncValidator, MemArg, MemArgTarget, Operator, ValidatorResources, WasmFeatures,
 };
 use wasmtime_cranelift::{TRAP_BAD_SIGNATURE, TRAP_HEAP_MISALIGNED, TRAP_TABLE_OUT_OF_BOUNDS};
 use wasmtime_environ::{
@@ -42,7 +41,6 @@ pub use builtin::*;
 pub(crate) mod bounds;
 mod drc;
 mod exceptions;
-pub(crate) use exceptions::{CatchInfo, TryTableInfo};
 mod gc;
 use gc::GcCodegenConfig;
 
@@ -393,8 +391,8 @@ where
 
     fn emit_body(
         &mut self,
-        body: BinaryReader<'a>,
-        validator: &mut FuncValidator<ValidatorResources>,
+        _body: BinaryReader<'a>,
+        _validator: &mut FuncValidator<ValidatorResources>,
     ) -> Result<()> {
         self.maybe_emit_fuel_check()?;
 
@@ -418,128 +416,7 @@ where
                 .set_ret_area(RetArea::slot(self.context.frame.results_base_slot.unwrap()));
         }
 
-        let mut ops = OperatorsReader::new(body);
-        while !ops.eof() {
-            let offset = ops.original_position();
-            ops.visit_operator(&mut ValidateThenVisit(
-                validator.simd_visitor(offset),
-                self,
-                offset,
-            ))??;
-        }
-        ops.finish()?;
-        return Ok(());
-
-        struct ValidateThenVisit<'a, T, U>(T, &'a mut U, u64);
-
-        macro_rules! validate_then_visit {
-            ($( @$proposal:ident $op:ident $({ $($arg:ident: $argty:ty),* })? => $visit:ident $ann:tt)*) => {
-                $(
-                    fn $visit(&mut self $($(,$arg: $argty)*)?) -> Self::Output {
-                        self.0.$visit($($($arg.clone()),*)?)?;
-                        let op = Operator::$op $({ $($arg: $arg.clone()),* })?;
-                        check_impl_limits(&op)?;
-                        if self.1.visit(&op) {
-                            self.1.before_visit_op(&op, self.2)?;
-                            let res = self.1.$visit($($($arg),*)?)?;
-                            self.1.after_visit_op()?;
-                            Ok(res)
-                        } else {
-                            Ok(())
-                        }
-                    }
-                )*
-            };
-        }
-
-        /// Check implementation limits that are not (yet) enforced by
-        /// validation. This is done regardless of reachability.
-        fn check_impl_limits(op: &Operator) -> Result<()> {
-            if let Operator::BrTable { targets } = op {
-                if targets.len() > wasmtime_cranelift::MAX_BR_TABLE_TARGETS {
-                    bail!(CodeGenError::br_table_too_large(targets.len()));
-                }
-            }
-            Ok(())
-        }
-
-        fn visit_op_when_unreachable(op: &Operator) -> bool {
-            use Operator::*;
-            match op {
-                If { .. } | Block { .. } | TryTable { .. } | Loop { .. } | Else | End => true,
-                _ => false,
-            }
-        }
-
-        /// Trait to handle hooks that must happen before and after visiting an
-        /// operator.
-        trait VisitorHooks {
-            /// Hook prior to visiting an operator.
-            fn before_visit_op(&mut self, operator: &Operator, offset: u64) -> Result<()>;
-            /// Hook after visiting an operator.
-            fn after_visit_op(&mut self) -> Result<()>;
-
-            /// Returns `true` if the operator will be visited.
-            ///
-            /// Operators will be visited if the following invariants are met:
-            /// * The compiler is in a reachable state.
-            /// * The compiler is in an unreachable state, but the current
-            ///   operator is a control flow operator. These operators need to be
-            ///   visited in order to keep the control stack frames balanced and
-            ///   to determine if the reachability state must be restored.
-            fn visit(&self, op: &Operator) -> bool;
-        }
-
-        impl<'a, 'translation, 'data, M: MacroAssembler> VisitorHooks
-            for CodeGen<'a, 'translation, 'data, M, Emission>
-        {
-            fn visit(&self, op: &Operator) -> bool {
-                self.context.reachable || visit_op_when_unreachable(op)
-            }
-
-            fn before_visit_op(&mut self, operator: &Operator, offset: u64) -> Result<()> {
-                // Handle source location mapping.
-                self.source_location_before_visit_op(offset)?;
-
-                // Handle fuel.
-                if self.tunables.consume_fuel {
-                    self.fuel_before_visit_op(operator)?;
-                }
-                Ok(())
-            }
-
-            fn after_visit_op(&mut self) -> Result<()> {
-                // Handle source code location mapping.
-                self.source_location_after_visit_op()
-            }
-        }
-
-        impl<'a, T, U> VisitOperator<'a> for ValidateThenVisit<'_, T, U>
-        where
-            T: VisitSimdOperator<'a, Output = wasmparser::Result<()>>,
-            U: VisitSimdOperator<'a, Output = Result<()>> + VisitorHooks,
-        {
-            type Output = U::Output;
-
-            fn simd_visitor(
-                &mut self,
-            ) -> Option<&mut dyn VisitSimdOperator<'a, Output = Self::Output>>
-            where
-                T:,
-            {
-                Some(self)
-            }
-
-            wasmparser::for_each_visit_operator!(validate_then_visit);
-        }
-
-        impl<'a, T, U> VisitSimdOperator<'a> for ValidateThenVisit<'_, T, U>
-        where
-            T: VisitSimdOperator<'a, Output = wasmparser::Result<()>>,
-            U: VisitSimdOperator<'a, Output = Result<()>> + VisitorHooks,
-        {
-            wasmparser::for_each_visit_simd_operator!(validate_then_visit);
-        }
+        Ok(())
     }
 
     /// Whether a GC barrier must be emitted when writing or reading a
@@ -2859,5 +2736,19 @@ fn memarg_memory_index(memarg: &MemArg) -> Result<MemoryIndex> {
         MemArgTarget::Array(_) => Err(format_err!(wasm_unsupported!(
             "multibyte-array-access proposal"
         ))),
+    }
+}
+
+impl<'a, 'translation, 'data, M> CodeGen<'a, 'translation, 'data, M, Emission>
+where
+    M: MacroAssembler,
+{
+    // Moved from the removed `visitor.rs`.
+    fn visit_drop(&mut self) -> Result<()> {
+        self.context.drop_last(1, |regalloc, val| match val {
+            Val::Reg(tr) => Ok(regalloc.free(tr.reg)),
+            Val::Memory(m) => self.masm.free_stack(m.slot.size),
+            _ => Ok(()),
+        })
     }
 }
