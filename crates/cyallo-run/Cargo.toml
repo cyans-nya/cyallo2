@@ -5,7 +5,6 @@ edition.workspace = true
 description = "Runs a checked program's `main` on the interpreter, for the command line and the playground."
 
 [dependencies]
-rustfs-mimalloc.workspace = true
 cyallo-air.workspace = true
 cyallo-bytecode.workspace = true
 cyallo-hir.workspace = true
@@ -13,5 +12,6 @@ cyallo-interp.workspace = true
 cyallo-mir.workspace = true
 
 [dev-dependencies]
+rustfs-mimalloc.workspace = true
 cyallo-eval.workspace = true
 proptest.workspace = true
