@@ -10,7 +10,7 @@
 //! All files share one interner, so a name is the same symbol in every
 //! file and component.
 
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 use cyallo_hir::hir::{self, ItemKind};
 use cyallo_hir::{Hir, ItemId, LangField, LowerError, lower_file};

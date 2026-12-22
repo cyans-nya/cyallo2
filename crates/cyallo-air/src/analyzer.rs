@@ -8,7 +8,8 @@
 //! an `impl` with the `impl`. So an `impl` written inside a routine that is
 //! never walked is not seen.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use hashbrown::{HashMap, HashSet};
+use std::collections::VecDeque;
 use std::fmt;
 
 use cyallo_hir::hir::ItemKind;

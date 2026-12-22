@@ -22,7 +22,7 @@
 //! `loop` marked with the `for` desugaring. A `break` that a desugaring
 //! generated is not checked.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use cyallo_hir::hir::{
     ConstArg, ExprKind, ItemKind, Label, List, StmtKind, TypeKind, WorldEntryKind,

@@ -22,7 +22,7 @@ mod exprs;
 mod items;
 mod patterns;
 
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 use cyallo_hir::hir::{
     BindingMode, BindingName, CaptureTarget, Closure, ConstArg, ExprKind, FieldName, GenericParam,
@@ -95,7 +95,7 @@ pub struct Resolution {
 impl Resolution {
     /// Adds `def` to `defs` unless it is there already.
     fn add_def(&mut self, def: DefId, module: ModuleId) {
-        if let std::collections::hash_map::Entry::Vacant(entry) = self.modules.entry(def) {
+        if let hashbrown::hash_map::Entry::Vacant(entry) = self.modules.entry(def) {
             entry.insert(module);
             self.defs.push((def, module));
         }

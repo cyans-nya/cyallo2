@@ -255,6 +255,7 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-parser",
  "dashu-int",
+ "hashbrown",
  "proptest",
  "rustc-hash",
 ]

@@ -16,7 +16,7 @@
 //! as `impl[T] []T`, is reached once a reached item calls a method or
 //! names an associated item that it declares.
 
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 use cyallo_hir::hir::ItemKind;
 use cyallo_lexer::Symbol;

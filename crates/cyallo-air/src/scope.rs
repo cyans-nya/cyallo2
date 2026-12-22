@@ -18,7 +18,7 @@
 //! brings what the importing module can see, and re-exports it no further
 //! than both the name and the glob allow.
 
-use std::collections::{HashMap, HashSet};
+use hashbrown::{HashMap, HashSet};
 
 use cyallo_hir::hir::{ExprKind, TypeKind};
 use cyallo_hir::hir::{ItemKind, PathSegment, SegmentName, UseTree, UseTreeKind};

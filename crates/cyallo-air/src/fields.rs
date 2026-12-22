@@ -6,7 +6,7 @@
 //! What a hidden field forbids needs the type of an expression, so type
 //! checking checks it (`types/check/hidden.rs`, Q30).
 
-use std::collections::HashSet;
+use hashbrown::HashSet;
 
 use cyallo_hir::Hir;
 use cyallo_hir::hir::{ExprKind, ItemKind, ShapeKind, TypeKind, Visibility};

@@ -6,7 +6,7 @@
 //! by name. *Assumed:* only the enclosing item carries the attribute, since
 //! enum variants and trait members can't hold attributes.
 
-use std::collections::HashMap;
+use hashbrown::HashMap;
 
 use cyallo_hir::LangItem;
 use cyallo_hir::hir::Attribute;
