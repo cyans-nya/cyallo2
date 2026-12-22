@@ -4,6 +4,7 @@
 
 use std::mem::{offset_of, size_of};
 
+use cranelift_codegen::MachLabel;
 use cyallo_bytecode::decode::Insn;
 use cyallo_bytecode::{AREA_ALIGN, Function, Op};
 
@@ -349,24 +350,26 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             | Op::ShadowMoveReg
             | Op::ShadowDead
             | Op::ShadowDeadReg => Ok(()),
-            // The interpreter runs these.
-            Op::MemCopy
-            | Op::MemFill
-            | Op::HeapAlloc
+            Op::MemCopy => self.copy(r(0), r(1), imm(2)),
+            Op::MemFill => self.fill(r(0), imm(1), imm(2)),
+            Op::TrapChar => self.trap_char(r(0), r(1), r(2)),
+            Op::RcRetain => self.retain(r(0)),
+            Op::RcRelease => self.release(r(0), r(1)),
+            Op::IntRetain => self.int_retain(r(0)),
+            Op::IntRelease => self.int_release(r(0)),
+            // No barrier while marking stops the task, as in the
+            // interpreter.
+            Op::GcBarrier => Ok(()),
+            // The interpreter runs these: they need the heap or the host.
+            Op::HeapAlloc
             | Op::HeapFree
             | Op::HeapResize
             | Op::GcAlloc
-            | Op::GcBarrier
             | Op::GcPin
             | Op::GcUnpin
             | Op::GcRootNew
             | Op::GcRootGet
             | Op::GcRootFree
-            | Op::RcRetain
-            | Op::RcRelease
-            | Op::IntRetain
-            | Op::IntRelease
-            | Op::TrapChar
             | Op::MathRemF32
             | Op::MathRemF64
             | Op::BrCallDyn
@@ -376,7 +379,7 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
     }
 
     /// The label of the instruction at `offset`, as a jump names it.
-    fn target(&mut self, offset: i64) -> Result<cranelift_codegen::MachLabel, CompileError> {
+    fn target(&mut self, offset: i64) -> Result<MachLabel, CompileError> {
         let offset = usize::try_from(offset).map_err(|_| CompileError::BadTarget(self.offset))?;
         self.label(offset)
     }
@@ -934,6 +937,12 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             self.free(before);
             self.free(by);
         }
+        self.check(at, bytes, write)
+    }
+
+    /// Leaves unless the `bytes` bytes at the address in `at` may be read,
+    /// or written if `write`, as the interpreter checks; gives `at` back.
+    fn check(&mut self, at: Reg, bytes: u64, write: bool) -> Result<Reg, CompileError> {
         let within = self.reg()?;
         self.mov(within, at)?;
         let start = self.field(offset_of!(Context, block_start))?;
@@ -992,6 +1001,220 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         self.free(within);
         self.free(count);
         Ok(at)
+    }
+
+    /// The address the register `pointer` holds, the `bytes` bytes from it
+    /// checked.
+    fn pointer(&mut self, pointer: u32, bytes: u64, write: bool) -> Result<Reg, CompileError> {
+        self.address(pointer, 0, bytes, write)
+    }
+
+    /// Moves `len` bytes from `from` to `to`, `width` at a time and then
+    /// byte by byte, from the lowest address up, or from the highest down
+    /// if `down`. `from` and `to` are left as they were.
+    fn move_bytes(
+        &mut self,
+        from: Reg,
+        to: Reg,
+        len: u64,
+        width: OperandSize,
+        down: bool,
+    ) -> Result<(), CompileError> {
+        let step = u64::from(Int::unsigned(width).bits() / 8);
+        // The whole widths lie at the bottom, the odd bytes above them.
+        let wide = len - len % step;
+        let odd = (wide, len, 1, S8);
+        let whole = (0, wide, step, width);
+        for (start, end, step, size) in if down { [odd, whole] } else { [whole, odd] } {
+            if start == end {
+                continue;
+            }
+            let at = self.constant(if down { end } else { start })?;
+            let stop = self.constant(if down { start } else { end })?;
+            let by = self.constant(step)?;
+            let source = self.reg()?;
+            let target = self.reg()?;
+            let value = self.reg()?;
+            let top = self.masm.get_label()?;
+            self.masm.bind(top)?;
+            if down {
+                self.sub(at, by)?;
+            }
+            self.mov(source, from)?;
+            self.add(source, at)?;
+            self.mov(target, to)?;
+            self.add(target, at)?;
+            let read = self.masm.address_at_reg(source, 0)?;
+            self.masm.load(read, Self::to(value), size)?;
+            let write = self.masm.address_at_reg(target, 0)?;
+            self.masm.store(RegImm::reg(value), write, size)?;
+            if !down {
+                self.add(at, by)?;
+            }
+            self.jump_if(Ne, at, stop, top)?;
+            for reg in [at, stop, by, source, target, value] {
+                self.free(reg);
+            }
+        }
+        Ok(())
+    }
+
+    /// `mem.copy`, which the two ranges may overlap for.
+    fn copy(&mut self, dst: u32, src: u32, size: u64) -> Result<(), CompileError> {
+        let from = self.pointer(src, size, false)?;
+        let to = self.pointer(dst, size, true)?;
+        let down = self.masm.get_label()?;
+        let done = self.masm.get_label()?;
+        // Downwards where the copy would overwrite what it has yet to read.
+        self.jump_if(GtU, to, from, down)?;
+        self.move_bytes(from, to, size, S64, false)?;
+        self.masm.jmp(done)?;
+        self.masm.bind(down)?;
+        self.move_bytes(from, to, size, S64, true)?;
+        self.masm.bind(done)?;
+        Ok(())
+    }
+
+    /// `mem.fill`: repeats the first `size` bytes until there are `count`
+    /// copies, each byte copied from `size` below it.
+    fn fill(&mut self, pointer: u32, size: u64, count: u64) -> Result<(), CompileError> {
+        let Some(total) = size.checked_mul(count) else {
+            return self.leave(Exit::Trap);
+        };
+        let from = self.pointer(pointer, total, true)?;
+        if total <= size {
+            return Ok(());
+        }
+        let to = self.reg()?;
+        self.mov(to, from)?;
+        let by = self.constant(size)?;
+        self.add(to, by)?;
+        self.free(by);
+        // No wider than the copy is apart from what it copies.
+        let width = match size {
+            8.. => S64,
+            4.. => S32,
+            2.. => S16,
+            _ => S8,
+        };
+        self.move_bytes(from, to, total - size, width, false)
+    }
+
+    /// `trap.char`: unless `index` is `end`, the byte there starts a
+    /// character.
+    fn trap_char(&mut self, pointer: u32, index: u32, end: u32) -> Result<(), CompileError> {
+        let at = self.read(pointer)?;
+        let offset = self.read(index)?;
+        let end = self.read(end)?;
+        let done = self.masm.get_label()?;
+        self.jump_if(Eq, offset, end, done)?;
+        self.add(at, offset)?;
+        let at = self.check(at, 1, false)?;
+        let from = self.masm.address_at_reg(at, 0)?;
+        let byte = self.reg()?;
+        self.masm.load(from, Self::to(byte), S8)?;
+        self.extend(byte, Int::U8)?;
+        // A continuation byte is `10xxxxxx`.
+        let mask = self.constant(0xC0)?;
+        self.and(byte, mask)?;
+        let continuation = self.constant(0x80)?;
+        self.trap_if(Eq, byte, continuation)?;
+        self.masm.bind(done)?;
+        Ok(())
+    }
+
+    /// Where the strong count of the `rc` value at `value` is.
+    fn strong(&mut self, value: Reg) -> Result<Reg, CompileError> {
+        let at = self.reg()?;
+        self.mov(at, value)?;
+        let header = self.constant(self.options.rc_header)?;
+        self.sub(at, header)?;
+        self.free(header);
+        self.check(at, 8, true)
+    }
+
+    /// One more owner of the `rc` value at the address in `value`.
+    fn count_up(&mut self, value: Reg) -> Result<(), CompileError> {
+        let at = self.strong(value)?;
+        let count = self.load_at(at, 0, S64)?;
+        let max = self.constant(u64::MAX)?;
+        self.trap_if(Eq, count, max)?;
+        let one = self.constant(1)?;
+        self.add(count, one)?;
+        self.store_at(at, 0, count, S64)
+    }
+
+    fn retain(&mut self, pointer: u32) -> Result<(), CompileError> {
+        let value = self.read(pointer)?;
+        self.count_up(value)
+    }
+
+    fn release(&mut self, dst: u32, pointer: u32) -> Result<(), CompileError> {
+        let value = self.read(pointer)?;
+        let at = self.strong(value)?;
+        let count = self.load_at(at, 0, S64)?;
+        let zero = self.constant(0)?;
+        self.trap_if(Eq, count, zero)?;
+        let one = self.constant(1)?;
+        self.sub(count, one)?;
+        self.store_at(at, 0, count, S64)?;
+        self.set_if(Eq, count, zero)?;
+        self.write(dst, count)
+    }
+
+    /// Goes to `done` unless `value` is a big integer whose owners are
+    /// counted: not zero, not a small one, which is odd, and not a literal's
+    /// block in the data.
+    fn unless_counted(&mut self, value: Reg, done: MachLabel) -> Result<(), CompileError> {
+        let zero = self.constant(0)?;
+        self.jump_if(Eq, value, zero, done)?;
+        let small = self.reg()?;
+        self.mov(small, value)?;
+        let one = self.constant(1)?;
+        self.and(small, one)?;
+        self.jump_if(Ne, small, zero, done)?;
+        // In the data: `LENGTH` bytes of it from there.
+        let within = self.reg()?;
+        self.mov(within, value)?;
+        let data = self.field(offset_of!(Context, data_start))?;
+        self.sub(within, data)?;
+        let last = self.field(offset_of!(Context, data_len))?;
+        let length = self.constant(8)?;
+        let outside = self.masm.get_label()?;
+        self.jump_if(LtU, last, length, outside)?;
+        self.sub(last, length)?;
+        self.jump_if(IntCmpKind::LeU, within, last, done)?;
+        self.masm.bind(outside)?;
+        for reg in [zero, small, one, within, data, last, length] {
+            self.free(reg);
+        }
+        Ok(())
+    }
+
+    fn int_retain(&mut self, register: u32) -> Result<(), CompileError> {
+        let value = self.read(register)?;
+        let done = self.masm.get_label()?;
+        self.unless_counted(value, done)?;
+        self.count_up(value)?;
+        self.masm.bind(done)?;
+        Ok(())
+    }
+
+    /// `int.release`, but for the last owner, whose block the interpreter
+    /// frees.
+    fn int_release(&mut self, register: u32) -> Result<(), CompileError> {
+        let value = self.read(register)?;
+        let done = self.masm.get_label()?;
+        self.unless_counted(value, done)?;
+        let out = self.exit(Exit::Unsupported)?;
+        let at = self.strong(value)?;
+        let count = self.load_at(at, 0, S64)?;
+        let one = self.constant(1)?;
+        self.jump_if(IntCmpKind::LeU, count, one, out)?;
+        self.sub(count, one)?;
+        self.store_at(at, 0, count, S64)?;
+        self.masm.bind(done)?;
+        Ok(())
     }
 
     fn load(&mut self, insn: &Insn, int: Int) -> Result<(), CompileError> {

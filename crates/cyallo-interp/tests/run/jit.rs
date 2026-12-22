@@ -305,3 +305,21 @@ fn native_code_goes_on_after_an_instruction_it_leaves_to_the_interpreter() {
         assert!(stats.calls > 9000, "{stats}");
     }
 }
+
+/// Where native code would be left again after a few instructions each time,
+/// it stops being entered; the results stay the interpreter's.
+#[test]
+fn an_entry_that_keeps_leaving_at_once_is_given_up() {
+    let source = "
+        fn run() -> f64 {
+            let mut total: f64 = 0.0;
+            let mut x: f64 = 0.0;
+            let mut i: i64 = 0;
+            while i < 100000 { total += x % 7.0; x += 1.0; i += 1; }
+            total
+        }";
+    let (_, stats) = agree(source, "run", &[]);
+    if HAS_JIT {
+        assert!(stats.unsupported < 200, "{stats}");
+    }
+}

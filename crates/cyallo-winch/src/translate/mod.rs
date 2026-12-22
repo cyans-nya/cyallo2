@@ -75,6 +75,9 @@ pub struct Options {
     pub trust_outside: bool,
     /// A function's full budget is its bytes of code times this.
     pub budget_factor: u32,
+    /// The bytes before an `rc` value's address at which its strong count
+    /// is.
+    pub rc_header: u64,
 }
 
 impl Default for Options {
@@ -82,6 +85,7 @@ impl Default for Options {
         Self {
             trust_outside: false,
             budget_factor: 8,
+            rc_header: 16,
         }
     }
 }
@@ -161,9 +165,12 @@ pub struct Compiler<'m> {
     labels: Vec<Option<MachLabel>>,
     /// The exits of the function being translated.
     stubs: Vec<Stub>,
-    /// Where the function being translated can be started, besides its
-    /// first instruction.
+    /// The offset of each instruction of the function being translated,
+    /// where its code can be started.
     entries: Vec<u32>,
+    /// The labels at those offsets, then one for any other: the table the
+    /// way in jumps through.
+    table: Vec<MachLabel>,
 }
 
 impl<'m> Compiler<'m> {
@@ -177,6 +184,7 @@ impl<'m> Compiler<'m> {
             labels: Vec::new(),
             stubs: Vec::new(),
             entries: Vec::new(),
+            table: Vec::new(),
         })
     }
 
@@ -215,6 +223,7 @@ impl<'m> Compiler<'m> {
                 &mut self.labels,
                 &mut self.stubs,
                 &mut self.entries,
+                &mut self.table,
             )
         }
         #[cfg(all(unix, target_arch = "x86_64"))]
@@ -231,6 +240,7 @@ impl<'m> Compiler<'m> {
                 &mut self.labels,
                 &mut self.stubs,
                 &mut self.entries,
+                &mut self.table,
             )
         }
         #[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]

@@ -58,7 +58,7 @@ impl fmt::Display for JitStats {
 }
 
 /// Why native code is being entered.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
     /// A call: the function's start.
     Call,
@@ -98,9 +98,10 @@ pub(crate) trait Tier {
     /// Function `function`'s budget ran out: translates it, once.
     fn request(&mut self, function: u32);
 
-    /// True if `function` has native code: asked before a frame is
-    /// described, which costs more than the question.
-    fn ready(&self, function: u32) -> bool;
+    /// True if `function` has native code worth entering at `offset`:
+    /// asked before a frame is described, which costs more than the
+    /// question.
+    fn ready(&self, function: u32, offset: usize) -> bool;
 
     /// Runs `machine.function`'s native code from `machine.entry`, if it
     /// has some that can start there, and says at which instruction of
@@ -142,8 +143,8 @@ mod native {
     use cyallo_winch::translate::{CallFrame, Code, Compiler, Context, Exit, Options};
 
     use super::{JitStats, Machine, Tier, Via};
-    use crate::cx::BUDGET_FACTOR;
     use crate::cx::Frame;
+    use crate::cx::{BUDGET_FACTOR, RC_HEADER};
     use crate::trace;
 
     // Native code pushes and pops the interpreter's frame records.
@@ -163,11 +164,25 @@ mod native {
     /// The most functions one request translates ahead.
     const AHEAD: usize = 32;
 
+    /// Native code entered at an instruction that leaves at one it doesn't
+    /// translate, having run at most this many bytes of bytecode, loop
+    /// passes counted, cost more than it saved.
+    const SHORT: i64 = 64;
+
+    /// How many such runs from one instruction, less the longer ones from
+    /// it, it takes to stop entering there.
+    const PENALTY: u8 = 32;
+
     /// What a function has been translated to.
     enum State {
         /// Not asked for yet.
         Cold,
-        Ready(Code),
+        Ready {
+            code: Code,
+            /// For each instruction, the short runs entered at it, less the
+            /// longer ones.
+            short: Box<[u8]>,
+        },
         /// Asked for, and it couldn't be.
         Failed,
     }
@@ -194,6 +209,7 @@ mod native {
             let options = Options {
                 trust_outside: !cfg!(debug_assertions),
                 budget_factor: BUDGET_FACTOR.unsigned_abs() as u32,
+                rc_header: RC_HEADER,
             };
             Some(Self {
                 module,
@@ -223,7 +239,8 @@ mod native {
                     trace::jit_compiled(&of.name, of.code.len(), code.size(), micros);
                     self.addresses[function as usize] = code.address();
                     trace::jit_installed(&of.name);
-                    State::Ready(code)
+                    let short = vec![0; code.instructions()].into_boxed_slice();
+                    State::Ready { code, short }
                 }
                 Err(error) => {
                     self.stats.failed += 1;
@@ -274,18 +291,21 @@ mod native {
             self.translate_callees(function);
         }
 
-        fn ready(&self, function: u32) -> bool {
-            matches!(self.functions.get(function as usize), Some(State::Ready(_)))
+        fn ready(&self, function: u32, offset: usize) -> bool {
+            let Some(State::Ready { code, short }) = self.functions.get(function as usize) else {
+                return false;
+            };
+            code.index_of(offset as u64)
+                .is_some_and(|at| short[at] < PENALTY)
         }
 
         unsafe fn run(&mut self, machine: &mut Machine) -> Option<u32> {
             let function = machine.function;
-            let Some(State::Ready(code)) = self.functions.get(function as usize) else {
+            let Some(State::Ready { code, short }) = self.functions.get_mut(function as usize)
+            else {
                 return None;
             };
-            if !code.enters_at(machine.entry) {
-                return None;
-            }
+            let from = code.index_of(machine.entry)?;
             let data = &self.module.data;
             let frames = machine.frames.cast::<CallFrame>();
             let mut context = Context {
@@ -316,6 +336,9 @@ mod native {
                 Via::Osr => trace::jit_enter_osr(name, machine.entry),
                 Via::Resume => trace::jit_enter_resume(name, machine.entry),
             }
+            // SAFETY: the caller promises a budget for each function.
+            let budget = unsafe { machine.budgets.add(function as usize).read() };
+            let top = context.top;
             // SAFETY: the caller's promise about the run. The addresses
             // are of this module's functions, each from this compiler and
             // kept as long as `self`, and the data is the module's. An
@@ -334,6 +357,23 @@ mod native {
             machine.function = context.function as u32;
             // Native code moves it by whole records, from `bottom` up.
             machine.depth = (context.top.addr() - frames.addr()) / size_of::<CallFrame>();
+            if matches!(exit, Exit::Unsupported) {
+                // What it ran: straight on from where it started, and what
+                // its back edges charged the function's budget for.
+                // SAFETY: as above; native code is done with the budgets.
+                let looped = budget - unsafe { machine.budgets.add(function as usize).read() };
+                let straight = i64::from(context.exit_offset) - machine.entry as i64;
+                // A call, or a budget filled again, is a long run.
+                let brief = context.calls == 0
+                    && context.interrupts == 0
+                    && context.top == top
+                    && looped + straight.max(0) <= SHORT;
+                short[from] = if brief {
+                    short[from].saturating_add(1)
+                } else {
+                    short[from].saturating_sub(1)
+                };
+            }
             self.stats.entries += 1;
             self.stats.calls += context.calls;
             let (count, reason) = match exit {

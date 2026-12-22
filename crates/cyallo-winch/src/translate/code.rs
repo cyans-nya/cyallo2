@@ -79,8 +79,8 @@ pub struct CallFrame {
 /// A function's native code.
 pub struct Code {
     memory: Mmap,
-    /// The offsets it can start at besides the first, in order: loop
-    /// headers, and where the interpreter may come back.
+    /// The offset of each instruction, in order: the code can be started
+    /// at any.
     entries: Box<[u32]>,
     /// Where in the memory a native call jumps in: at the first
     /// instruction, past the machine frame's set-up, which all functions
@@ -89,8 +89,8 @@ pub struct Code {
 }
 
 impl Code {
-    /// `bytes`, copied into memory that may be run, for a function that can
-    /// start at `entries` and is jumped to at byte `body`.
+    /// `bytes`, copied into memory that may be run, for a function whose
+    /// instructions are at `entries` and which is jumped to at byte `body`.
     pub(super) fn new(
         bytes: &[u8],
         entries: Box<[u32]>,
@@ -122,17 +122,22 @@ impl Code {
         self.memory.len()
     }
 
-    /// True if the code can start at the instruction at `offset`: the
-    /// first, one a back edge goes to, or one after a call or an
-    /// instruction that isn't translated.
-    pub fn enters_at(&self, offset: u64) -> bool {
-        offset == 0
-            || u32::try_from(offset).is_ok_and(|offset| self.entries.binary_search(&offset).is_ok())
+    /// The place of the instruction at `offset` among the function's, where
+    /// the code can be started; `None` if no instruction starts there.
+    pub fn index_of(&self, offset: u64) -> Option<usize> {
+        let offset = u32::try_from(offset).ok()?;
+        self.entries.binary_search(&offset).ok()
     }
 
-    /// Runs the function from `context.entry` until it leaves, which
-    /// `context` then says where; why is returned, `None` if it can't start
-    /// there or wrote no reason it could.
+    /// How many instructions the function has.
+    pub fn instructions(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Runs the function from the instruction at `context.entry` until it
+    /// leaves, which `context` then says where; why is returned, `None` if
+    /// no instruction starts there or it wrote no reason it could. Leaves
+    /// `context.entry` holding the instruction's place.
     ///
     /// # Safety
     ///
@@ -151,9 +156,7 @@ impl Code {
     /// made to trust addresses outside the block, the bytecode's must be
     /// good ones, as a release build of the interpreter requires.
     pub unsafe fn run(&self, context: &mut Context) -> Option<Exit> {
-        if !self.enters_at(context.entry) {
-            return None;
-        }
+        context.entry = self.index_of(context.entry)? as u64;
         context.exit_reason = u32::MAX;
         // SAFETY: the mapping holds a whole function that takes a context
         // and returns, and the caller promises the context is good.

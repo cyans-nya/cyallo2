@@ -673,8 +673,8 @@ fn a_loop_is_entered_at_its_header_and_fills_its_budget() {
         .find(|insn| insn.op == Op::BrLoop)
         .expect("there is a loop");
     let header = back.target(0) as u64;
-    assert!(code.enters_at(header));
-    assert!(!code.enters_at(header + 1));
+    assert!(code.index_of(header).is_some());
+    assert!(code.index_of(header + 1).is_none());
 
     // From the header with the registers as they stood, once the back edge
     // is taken, and with budgets to spare.

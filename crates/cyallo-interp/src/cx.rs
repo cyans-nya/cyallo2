@@ -541,9 +541,17 @@ impl<'m> Cx<'m> {
     #[inline(always)]
     fn resume(&mut self, ip: Ip, fp: Fp, via: Via) -> Step {
         match &self.jit {
-            Some(jit) if jit.ready(self.current) => self.run_native(ip, fp, via),
+            Some(jit) if jit.ready(self.current, self.offset_of(ip)) => {
+                self.run_native(ip, fp, via)
+            }
             _ => Step::Go(ip, fp),
         }
+    }
+
+    /// Where in the running function's code `ip` is, at or after its start.
+    #[inline(always)]
+    fn offset_of(&self, ip: Ip) -> usize {
+        ip.addr() - self.function.code.as_ptr().addr()
     }
 
     /// Runs native code from `ip` in the running function, whose frame is at
@@ -553,9 +561,10 @@ impl<'m> Cx<'m> {
     #[inline(never)]
     fn run_native(&mut self, mut ip: Ip, mut fp: Fp, mut via: Via) -> Step {
         loop {
-            // An instruction of the running function, at or after its start.
-            let entry = ip.addr() - self.function.code.as_ptr().addr();
-            let Some(left) = self.run_machine(entry, fp, via) else {
+            let entry = self.offset_of(ip);
+            let worth = via != Via::Resume
+                || (self.jit.as_ref()).is_some_and(|jit| jit.ready(self.current, entry));
+            let Some(left) = worth.then(|| self.run_machine(entry, fp, via)).flatten() else {
                 return Step::Go(ip, fp);
             };
             (ip, fp) = left;

@@ -4,8 +4,8 @@
 use std::mem::offset_of;
 
 use cranelift_codegen::{MachLabel, Writable};
+use cyallo_bytecode::Function;
 use cyallo_bytecode::decode::{Insn, instructions};
-use cyallo_bytecode::{Function, Op};
 use smallvec::SmallVec;
 use wasmtime_environ::WasmValType;
 
@@ -29,6 +29,7 @@ pub(super) fn translate<M: MacroAssembler>(
     labels: &mut Vec<Option<MachLabel>>,
     stubs: &mut Vec<Stub>,
     entries: &mut Vec<u32>,
+    table: &mut Vec<MachLabel>,
 ) -> Result<Code, CompileError> {
     let Host {
         mut masm,
@@ -42,21 +43,15 @@ pub(super) fn translate<M: MacroAssembler>(
     labels.resize(body.code.len(), None);
     stubs.clear();
     entries.clear();
+    table.clear();
     for insn in instructions(&body.code) {
         let insn = insn.map_err(CompileError::Decode)?;
-        labels[insn.offset] = Some(masm.get_label()?);
+        let label = masm.get_label()?;
+        labels[insn.offset] = Some(label);
         // A verified offset is within the code, which is short, so it fits.
-        match insn.op {
-            Op::BrLoop => entries.push(insn.target(0) as u32),
-            // Where the interpreter may come back: after a call it returns
-            // from, and after an instruction it runs for native code.
-            op if goes_on_after(op) => entries.push((insn.offset + insn.size) as u32),
-            _ => {}
-        }
+        entries.push(insn.offset as u32);
+        table.push(label);
     }
-    entries.sort_unstable();
-    entries.dedup();
-
     // The machine frame is the same in every function, so that native code
     // can jump from one into another.
     masm.frame_setup()?;
@@ -99,7 +94,7 @@ pub(super) fn translate<M: MacroAssembler>(
     }
 
     t.masm.bind(from_rust)?;
-    t.enter(entries, exit)?;
+    t.enter(table, exit)?;
 
     let offset_at = offset_of!(Context, exit_offset);
     let reason_at = offset_of!(Context, exit_reason);
@@ -127,37 +122,6 @@ pub(super) fn translate<M: MacroAssembler>(
     Code::new(buffer.data(), Box::from(entries.as_slice()), called)
 }
 
-/// True for a call, and for an instruction that isn't translated, after
-/// which native code may be entered again.
-fn goes_on_after(op: Op) -> bool {
-    matches!(
-        op,
-        Op::BrCall
-            | Op::BrCallDyn
-            | Op::BrCallIntr
-            | Op::BrCallRt
-            | Op::MemCopy
-            | Op::MemFill
-            | Op::HeapAlloc
-            | Op::HeapFree
-            | Op::HeapResize
-            | Op::GcAlloc
-            | Op::GcBarrier
-            | Op::GcPin
-            | Op::GcUnpin
-            | Op::GcRootNew
-            | Op::GcRootGet
-            | Op::GcRootFree
-            | Op::RcRetain
-            | Op::RcRelease
-            | Op::IntRetain
-            | Op::IntRelease
-            | Op::TrapChar
-            | Op::MathRemF32
-            | Op::MathRemF64
-    )
-}
-
 /// The state of one function's translation.
 pub(super) struct Translator<'a, 'f, M> {
     pub(super) masm: M,
@@ -178,25 +142,21 @@ pub(super) struct Translator<'a, 'f, M> {
 }
 
 impl<M: MacroAssembler> Translator<'_, '_, M> {
-    /// The way in from Rust: takes the frame the context describes and goes
-    /// to where it says.
-    fn enter(&mut self, entries: &[u32], exit: MachLabel) -> Result<(), CompileError> {
+    /// The way in from Rust: takes the frame the context describes and
+    /// jumps to the instruction it says, by its place among them.
+    fn enter(&mut self, table: &mut Vec<MachLabel>, exit: MachLabel) -> Result<(), CompileError> {
         let from = self.field(offset_of!(Context, registers))?;
         self.mov(self.registers, from)?;
         self.free_all();
 
-        let wanted = self.field(offset_of!(Context, entry))?;
-        for &entry in entries.iter().filter(|&&entry| entry != 0) {
-            let at = self.constant(u64::from(entry))?;
-            let to = self.label(entry as usize)?;
-            self.jump_if(IntCmpKind::Eq, wanted, at, to)?;
-            self.free(at);
-        }
-        let zero = self.constant(0)?;
-        let first = self.label(0)?;
-        self.jump_if(IntCmpKind::Eq, wanted, zero, first)?;
-        // Nowhere it can start: the interpreter goes on there.
-        self.store32(offset_of!(Context, exit_offset), wanted)?;
+        // Any place past the last goes here, which no caller asks for.
+        let nowhere = self.masm.get_label()?;
+        table.push(nowhere);
+        let at = self.field(offset_of!(Context, entry))?;
+        let scratch = self.reg()?;
+        self.masm.jmp_table(table, at, scratch)?;
+        self.free_all();
+        self.masm.bind(nowhere)?;
         self.set_field32(offset_of!(Context, exit_reason), Exit::Unsupported as i32)?;
         self.masm.jmp(exit)?;
         self.free_all();
