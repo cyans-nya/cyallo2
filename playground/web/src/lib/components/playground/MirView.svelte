@@ -128,8 +128,8 @@
         </p>
       {/if}
       {#each mir.bodies as b, i (i)}
-        {@const key = bodyKey(i, b.name)}
-        {@const open = !closed.has(key)}
+        {const key = $derived(bodyKey(i, b.name))}
+        {const open = $derived(!closed.has(key))}
         <section class="border-b last:border-b-0">
           <div class="bg-background sticky top-0 z-10 flex items-center gap-1.5 border-b border-transparent px-3 py-2 {open ? 'border-border/50' : ''}">
             <button

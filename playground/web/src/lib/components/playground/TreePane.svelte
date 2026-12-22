@@ -71,7 +71,7 @@
   </PaneToolbar>
   <Tabs.Content value="tree" class="min-h-0 flex-1">
     {#if root}
-      <div class="cy-pane h-full overflow-auto p-2" role="tree" aria-label={label} tabindex="0" use:rowKeys>
+      <div class="cy-pane h-full overflow-auto p-2" role="tree" aria-label={label} tabindex="0" {@attach rowKeys}>
         <div class="w-max min-w-full">
           <AstNodeView node={root} {path} {marks} />
         </div>

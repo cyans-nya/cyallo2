@@ -103,7 +103,7 @@
           All <span class="font-mono tabular-nums">{problems.length}</span>
         </button>
         {#each byStage as s (s.stage)}
-          {@const selected = activeStage === s.stage}
+          {const selected = $derived(activeStage === s.stage)}
           <button
             type="button"
             class="focus-visible:ring-ring/60 inline-flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs transition-colors outline-none focus-visible:ring-2 {selected
@@ -165,13 +165,13 @@
     </EmptyState>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
-    <div class="cy-pane min-h-0 flex-1 overflow-auto text-sm" tabindex="0" aria-label="Problems" use:rowKeys>
+    <div class="cy-pane min-h-0 flex-1 overflow-auto text-sm" tabindex="0" aria-label="Problems" {@attach rowKeys}>
       {#each visible as d, i (i)}
-        {@const range = place(d.start, d.end)}
-        {@const borderTone = d.severity === 'warning' ? 'border-l-warning' : 'border-l-destructive'}
+        {const range = $derived(place(d.start, d.end))}
+        {const borderTone = $derived(d.severity === 'warning' ? 'border-l-warning' : 'border-l-destructive')}
         {#if range}
-          {@const pos = playground.map.lineCol(range.start)}
-          {@const snip = snippetParts(range)}
+          {const pos = $derived(playground.map.lineCol(range.start))}
+          {const snip = $derived(snippetParts(range))}
           <div
             class="cy-row flex flex-col gap-1.5 border-b border-l-2 {borderTone} px-3.5 py-2.5"
             role="button"
@@ -215,7 +215,7 @@
             </div>
 
             {#if d.fix}
-              {@const fix = d.fix}
+              {const fix = $derived(d.fix)}
               <div class="ml-5 flex items-center gap-2 text-xs">
                 <Wrench class="text-muted-foreground size-3 shrink-0" />
                 <code class="text-muted-foreground min-w-0 flex-1 truncate font-mono"

@@ -73,7 +73,7 @@
     data-row
     class="cy-row flex items-baseline gap-1 rounded px-1 whitespace-nowrap {desugaring ? 'hir-generated' : ''}"
     style="padding-left: {depth * INDENT_PX + GUTTER_PX}px"
-    use:keepInView={deepest}
+    {@attach keepInView(deepest)}
     onmouseenter={() => (playground.hover = node)}
     onmouseleave={() => (playground.hover = null)}
     onfocus={() => (playground.hover = node)}

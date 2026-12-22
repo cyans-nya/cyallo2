@@ -280,10 +280,10 @@
         <p class="text-muted-foreground px-3 py-3 text-xs">No routine in this source lowers yet.</p>
       {/if}
       {#each bytecode.functions as f, i (i)}
-        {@const key = fnKey(i, f.name)}
-        {@const open = !closed.has(key)}
-        {@const range = place(f.start, f.end)}
-        {@const parsed = parseFunction(f)}
+        {const key = $derived(fnKey(i, f.name))}
+        {const open = $derived(!closed.has(key))}
+        {const range = $derived(place(f.start, f.end))}
+        {const parsed = $derived(parseFunction(f))}
         <section class="border-b last:border-b-0" data-bc-fn={key}>
           <div class="bg-background sticky top-0 z-10 flex items-center gap-1.5 border-b border-transparent px-3 py-2 {open ? 'border-border/50' : ''}">
             <button
@@ -338,8 +338,8 @@
             {/if}
             <div class="overflow-x-auto py-1 font-mono leading-relaxed">
               {#each parsed.insns as insn, j (j)}
-                {@const insnId = `${key}:${insn.offset}`}
-                {@const highlighted = hoveredTarget === insnId || flashedTarget === insnId}
+                {const insnId = $derived(`${key}:${insn.offset}`)}
+                {const highlighted = $derived(hoveredTarget === insnId || flashedTarget === insnId)}
                 <div
                   data-bc-insn={insnId}
                   class="grid grid-cols-[3.25rem_minmax(9rem,max-content)_minmax(0,1fr)] items-baseline gap-x-3 px-3 py-0.5 transition-colors {highlighted

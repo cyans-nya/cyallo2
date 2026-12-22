@@ -30,7 +30,7 @@
     <EmptyState title="No tokens"><p>The source is empty.</p></EmptyState>
   {:else}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
-    <div class="cy-pane min-h-0 flex-1 overflow-auto font-mono text-xs" tabindex="0" use:rowKeys>
+    <div class="cy-pane min-h-0 flex-1 overflow-auto font-mono text-xs" tabindex="0" {@attach rowKeys}>
       <table class="w-full border-collapse" aria-label="Tokens">
         <thead class="bg-surface/95 text-muted-foreground sticky top-0 text-left backdrop-blur-xs">
           <tr class="border-b">
@@ -42,14 +42,14 @@
         </thead>
         <tbody>
           {#each rows.slice(0, limit) as { t, index } (index)}
-            {@const active = contains(t, playground.cursor)}
-            {@const pos = playground.map.lineCol(t.start)}
+            {const active = $derived(contains(t, playground.cursor))}
+            {const pos = $derived(playground.map.lineCol(t.start))}
             <tr
               class="cy-row border-b last:border-b-0"
               aria-current={active ? 'true' : undefined}
               tabindex="-1"
               data-row
-              use:keepInView={active}
+              {@attach keepInView(active)}
               onmouseenter={() => (playground.hover = t)}
               onmouseleave={() => (playground.hover = null)}
               onfocus={() => (playground.hover = t)}

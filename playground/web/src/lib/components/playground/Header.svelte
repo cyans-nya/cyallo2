@@ -155,7 +155,7 @@
       <DropdownMenu.Separator />
       <DropdownMenu.Label>Runnable programs</DropdownMenu.Label>
       {#each runnableExamples as example (example.title)}
-        {@const active = activeExample?.title === example.title}
+        {const active = $derived(activeExample?.title === example.title)}
         <DropdownMenu.Item onclick={() => openExample(example)} class="items-start gap-2 py-2">
           <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
             {#if active}
@@ -173,7 +173,7 @@
       <DropdownMenu.Separator />
       <DropdownMenu.Label>Language &amp; compiler</DropdownMenu.Label>
       {#each languageExamples as example (example.title)}
-        {@const active = activeExample?.title === example.title}
+        {const active = $derived(activeExample?.title === example.title)}
         <DropdownMenu.Item onclick={() => openExample(example)} class="items-start gap-2 py-2">
           <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
             {#if active}

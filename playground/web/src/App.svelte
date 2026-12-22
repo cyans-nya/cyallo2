@@ -91,7 +91,7 @@
           <div class="bg-surface flex h-9.5 shrink-0 items-center gap-1 border-b px-2.5 sm:px-3">
             <div class="flex h-full items-center gap-1" role="tablist" aria-label="Output views">
               {#each OUTPUT_TABS as t (t.value)}
-                {@const active = playground.tab === t.value}
+                {const active = $derived(playground.tab === t.value)}
                 <button
                   type="button"
                   role="tab"

@@ -18,9 +18,9 @@
     aria-label="Compiler pipeline stages"
   >
     {#each PIPELINE_STAGES as s, i (s.value)}
-      {@const active = playground.stage === s.value}
-      {@const available = isStageAvailable(s.value, playground.entry)}
-      {@const tone = available ? stageTone(playground.problems, s.problemStage) : null}
+      {const active = $derived(playground.stage === s.value)}
+      {const available = $derived(isStageAvailable(s.value, playground.entry))}
+      {const tone = $derived(available ? stageTone(playground.problems, s.problemStage) : null)}
       {#if i > 0}
         <ChevronRight class="text-muted-foreground/40 size-3 shrink-0" aria-hidden="true" />
       {/if}

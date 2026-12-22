@@ -88,7 +88,7 @@
 </script>
 
 {#snippet section(id: SectionId, title: string, summary: string, tone: 'muted' | 'error' | 'warning', body: Snippet)}
-  {@const open = !closed.has(id)}
+  {const open = $derived(!closed.has(id))}
   <section class="border-b last:border-b-0">
     <h3 class="bg-surface/95 sticky top-0 z-10 backdrop-blur-xs">
       <button
@@ -138,14 +138,14 @@
     <StageProblemBanner stage="air" errors={problemCount} warnings={warningCount} />
 
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (a scrolling pane must take focus, so it can be scrolled and its rows reached with the keyboard) -->
-    <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="AIR" use:rowKeys>
+    <div class="cy-pane min-h-0 flex-1 overflow-auto text-xs" tabindex="0" aria-label="AIR" {@attach rowKeys}>
       {#snippet nameRows()}
         {#if air.names.length === 0}
           {@render none('There are no names in this source.')}
         {:else}
           <div class="flex flex-wrap gap-1 px-3 pb-2" role="group" aria-label="Show kinds">
             {#each kindCounts as k (k.kind)}
-              {@const shown = !hiddenKinds.has(k.kind)}
+              {const shown = $derived(!hiddenKinds.has(k.kind))}
               <button
                 class="focus-visible:ring-ring/60 flex items-center gap-1 rounded-full border px-2 py-0.5 outline-none focus-visible:ring-2 {shown
                   ? 'bg-background'

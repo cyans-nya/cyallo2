@@ -31,18 +31,13 @@ export function rowKeys(pane: HTMLElement) {
     rows[next].focus();
   }
   pane.addEventListener("keydown", onKeydown);
-  return {
-    destroy: () => pane.removeEventListener("keydown", onKeydown),
-  };
+  return () => pane.removeEventListener("keydown", onKeydown);
 }
 
 /** Keeps the row marked as current in view, for example the token under the
  *  editor's cursor. */
-export function keepInView(el: HTMLElement, active: boolean) {
-  if (active) el.scrollIntoView({ block: "nearest" });
-  return {
-    update(next: boolean) {
-      if (next) el.scrollIntoView({ block: "nearest" });
-    },
+export function keepInView(active: boolean) {
+  return (el: HTMLElement) => {
+    if (active) el.scrollIntoView({ block: "nearest" });
   };
 }
