@@ -43,8 +43,10 @@
 //! and the playground's WebAssembly included, unless a feature names
 //! another.
 
-#![cfg_attr(dispatch = "become", feature(explicit_tail_calls))]
-#![cfg_attr(dispatch = "become", expect(incomplete_features))]
+// Enabled for the `match` loop too: the compiler rejects `become` without it
+// even in code a `cfg` leaves out.
+#![feature(explicit_tail_calls)]
+#![expect(incomplete_features)]
 
 mod area;
 mod bigint;
