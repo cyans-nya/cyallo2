@@ -26,6 +26,14 @@ wasmtime-cranelift = { version = "=52.0.0", package = "wasmtime-internal-craneli
 thiserror = "2.0.17"
 wasmtime-core = { version = "=52.0.0", package = "wasmtime-internal-core" }
 
+# For `translate`, which is ours.
+cyallo-bytecode.workspace = true
+memmap2 = "0.9"
+icache = { version = "=52.0.0", package = "wasmtime-internal-jit-icache-coherence" }
+
+[dev-dependencies]
+cyallo-interp.workspace = true
+
 [features]
 # Both back ends, so a check on one machine covers both.
 default = ["x64", "arm64"]

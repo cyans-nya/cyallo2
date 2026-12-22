@@ -21,5 +21,6 @@ mod masm;
 mod regalloc;
 mod regset;
 mod stack;
+pub mod translate;
 
 pub use wasmtime_environ::error::{Context, Error, Result, bail, ensure, format_err};

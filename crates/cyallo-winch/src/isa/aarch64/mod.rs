@@ -107,3 +107,29 @@ impl TargetIsa for Aarch64 {
         }
     }
 }
+
+/// What a Cyallo function is translated with on this target, with the
+/// baseline CPU features: `translate` uses no instruction beyond them.
+pub(crate) fn translation_host(
+    vmoffsets: &wasmtime_environ::VMOffsets<u8>,
+) -> Result<crate::translate::Host<'_, masm::MacroAssembler>> {
+    let shared = settings::Flags::new(settings::builder());
+    let flags = aarch64_settings::Flags::new(&shared, &aarch64_settings::builder());
+    let masm = masm::MacroAssembler::new(crate::translate::POINTER_BYTES, shared, flags)?;
+    // A frame for a function of nothing: the translator has no locals of
+    // its own, but the code generation context wants a frame.
+    let ty = wasmtime_environ::WasmFuncType::new([], [])?;
+    let sig = crate::abi::wasm_sig::<abi::Aarch64ABI>(&ty)?;
+    let frame = crate::frame::Frame::new::<abi::Aarch64ABI>(&sig, &Default::default())?;
+    let regalloc = RegAlloc::from(regs::gpr_bit_set(), regs::fpr_bit_set());
+    let context =
+        crate::codegen::CodeGenContext::new(regalloc, crate::stack::Stack::new(), frame, vmoffsets)
+            .for_emission();
+    Ok(crate::translate::Host {
+        masm,
+        context,
+        vmctx: regs::vmctx(),
+        argument: regs::xreg(0),
+        registers: regs::xreg(19),
+    })
+}

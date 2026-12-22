@@ -36,13 +36,14 @@ Taken from Wasmtime `v52.0.0` (`78604e5c0d89`), `winch/codegen`, with its licens
 **Every change to an upstream file is in [`upstream.diff`](../crates/cyallo-winch/upstream.diff).** Regenerate it in each commit that touches one, with `<import>` that commit:
 
 ```bash
-git diff <import> --relative=crates/cyallo-winch -- . ':(exclude)upstream.diff' > crates/cyallo-winch/upstream.diff
+git -C crates/cyallo-winch diff <import> --relative --output=upstream.diff -- . ':(exclude)upstream.diff' ':(exclude)src/translate' ':(exclude)tests'
 ```
 
-Files we add are not upstream changes, so later additions are left out of it with another `:(exclude)`.
+Files we add are not upstream changes, so they are left out of it: `src/translate/` and `tests/`.
 
 What changed, and why:
 
 - **The Wasm front end is gone**, since we translate Cyallo bytecode instead: `visitor.rs`, the operator loop and visitor adapter in `codegen/mod.rs`, and `TargetIsa::compile_function`, with the imports only they used.
 - **Moved, not removed:** `visit_drop` (into `codegen/mod.rs`) and the `WasmValType` to `OperandSize` conversion (into `masm.rs`) lived in `visitor.rs`, and kept code uses them.
 - **The manifest** names its dependency versions itself, without Wasmtime's workspace lints, and builds both back ends by default, so one check covers both. That also turns on upstream's `allow(dead_code)` in `lib.rs`, which covers the code that lost its caller.
+- **The translator** in `src/translate/` reads our bytecode and drives the macro assembler and register allocator. For it, `lib.rs` declares the module, the manifest gains its dependencies, and each back end gains `translation_host`, which builds what `compile_function` used to.

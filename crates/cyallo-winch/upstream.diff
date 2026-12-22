@@ -1,8 +1,8 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index be5760b..0e6e945 100644
+index be5760b..a904fce 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -1,34 +1,34 @@
+@@ -1,34 +1,42 @@
 +# Vendored from Wasmtime v52.0.0, `winch/codegen`. Every change to an
 +# upstream file, this one included, is in `upstream.diff`.
  [package]
@@ -47,6 +47,14 @@ index be5760b..0e6e945 100644
 +wasmtime-cranelift = { version = "=52.0.0", package = "wasmtime-internal-cranelift" }
 +thiserror = "2.0.17"
 +wasmtime-core = { version = "=52.0.0", package = "wasmtime-internal-core" }
++
++# For `translate`, which is ours.
++cyallo-bytecode.workspace = true
++memmap2 = "0.9"
++icache = { version = "=52.0.0", package = "wasmtime-internal-jit-icache-coherence" }
++
++[dev-dependencies]
++cyallo-interp.workspace = true
  
  [features]
 +# Both back ends, so a check on one machine covers both.
@@ -236,7 +244,7 @@ index 7a4af5f..94e744a 100644
 +    }
 +}
 diff --git a/src/isa/aarch64/mod.rs b/src/isa/aarch64/mod.rs
-index ab10480..17da05b 100644
+index ab10480..fc9a1fe 100644
 --- a/src/isa/aarch64/mod.rs
 +++ b/src/isa/aarch64/mod.rs
 @@ -1,22 +1,13 @@
@@ -326,6 +334,36 @@ index ab10480..17da05b 100644
      fn text_section_builder(&self, num_funcs: usize) -> Box<dyn TextSectionBuilder> {
          Box::new(MachTextSectionBuilder::<
              cranelift_codegen::isa::aarch64::inst::Inst,
+@@ -171,3 +107,29 @@ impl TargetIsa for Aarch64 {
+         }
+     }
+ }
++
++/// What a Cyallo function is translated with on this target, with the
++/// baseline CPU features: `translate` uses no instruction beyond them.
++pub(crate) fn translation_host(
++    vmoffsets: &wasmtime_environ::VMOffsets<u8>,
++) -> Result<crate::translate::Host<'_, masm::MacroAssembler>> {
++    let shared = settings::Flags::new(settings::builder());
++    let flags = aarch64_settings::Flags::new(&shared, &aarch64_settings::builder());
++    let masm = masm::MacroAssembler::new(crate::translate::POINTER_BYTES, shared, flags)?;
++    // A frame for a function of nothing: the translator has no locals of
++    // its own, but the code generation context wants a frame.
++    let ty = wasmtime_environ::WasmFuncType::new([], [])?;
++    let sig = crate::abi::wasm_sig::<abi::Aarch64ABI>(&ty)?;
++    let frame = crate::frame::Frame::new::<abi::Aarch64ABI>(&sig, &Default::default())?;
++    let regalloc = RegAlloc::from(regs::gpr_bit_set(), regs::fpr_bit_set());
++    let context =
++        crate::codegen::CodeGenContext::new(regalloc, crate::stack::Stack::new(), frame, vmoffsets)
++            .for_emission();
++    Ok(crate::translate::Host {
++        masm,
++        context,
++        vmctx: regs::vmctx(),
++        argument: regs::xreg(0),
++        registers: regs::xreg(19),
++    })
++}
 diff --git a/src/isa/mod.rs b/src/isa/mod.rs
 index 8632701..b31976f 100644
 --- a/src/isa/mod.rs
@@ -366,7 +404,7 @@ index 8632701..b31976f 100644
      fn default_call_conv(&self) -> CallConv {
          CallConv::triple_default(&self.triple())
 diff --git a/src/isa/x64/mod.rs b/src/isa/x64/mod.rs
-index e373784..dda0235 100644
+index e373784..4858df4 100644
 --- a/src/isa/x64/mod.rs
 +++ b/src/isa/x64/mod.rs
 @@ -1,23 +1,10 @@
@@ -460,15 +498,46 @@ index e373784..dda0235 100644
      fn text_section_builder(&self, num_funcs: usize) -> Box<dyn TextSectionBuilder> {
          Box::new(MachTextSectionBuilder::<cranelift_codegen::isa::x64::Inst>::new(num_funcs))
      }
+@@ -166,3 +94,29 @@ impl TargetIsa for X64 {
+         12
+     }
+ }
++
++/// What a Cyallo function is translated with on this target, with the
++/// baseline CPU features: `translate` uses no instruction beyond them.
++pub(crate) fn translation_host(
++    vmoffsets: &wasmtime_environ::VMOffsets<u8>,
++) -> Result<crate::translate::Host<'_, masm::MacroAssembler>> {
++    let shared = settings::Flags::new(settings::builder());
++    let flags = x64_settings::Flags::new(&shared, &x64_settings::builder());
++    let masm = masm::MacroAssembler::new(crate::translate::POINTER_BYTES, shared, flags)?;
++    // A frame for a function of nothing: the translator has no locals of
++    // its own, but the code generation context wants a frame.
++    let ty = wasmtime_environ::WasmFuncType::new([], [])?;
++    let sig = crate::abi::wasm_sig::<abi::X64ABI>(&ty)?;
++    let frame = crate::frame::Frame::new::<abi::X64ABI>(&sig, &Default::default())?;
++    let regalloc = RegAlloc::from(regs::gpr_bit_set(), regs::fpr_bit_set());
++    let context =
++        crate::codegen::CodeGenContext::new(regalloc, crate::stack::Stack::new(), frame, vmoffsets)
++            .for_emission();
++    Ok(crate::translate::Host {
++        masm,
++        context,
++        vmctx: regs::vmctx(),
++        argument: regs::rdi(),
++        registers: regs::r12(),
++    })
++}
 diff --git a/src/lib.rs b/src/lib.rs
-index 472a313..c0ec1dc 100644
+index 472a313..c5ad7bf 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -21,6 +21,5 @@ mod masm;
+@@ -21,6 +21,6 @@ mod masm;
  mod regalloc;
  mod regset;
  mod stack;
 -mod visitor;
++pub mod translate;
  
  pub use wasmtime_environ::error::{Context, Error, Result, bail, ensure, format_err};
 diff --git a/src/masm.rs b/src/masm.rs
