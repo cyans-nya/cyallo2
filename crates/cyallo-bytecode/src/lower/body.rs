@@ -1,5 +1,6 @@
 //! Lowering one instance's body, block by block.
 
+use cyallo_mir::MirAlloc;
 use std::collections::HashSet;
 
 use cyallo_air::DefId;
@@ -35,8 +36,8 @@ pub(super) use typing::{
 pub(super) type Failure = (Span, Unlowered);
 
 /// Lowers one instance.
-pub(super) fn lower_instance(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_instance<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
     body: usize,
 ) -> Result<Function, Failure> {
@@ -199,10 +200,10 @@ pub(super) fn lower_instance(
     })
 }
 
-pub(super) struct BodyLowerer<'d, 'a> {
+pub(super) struct BodyLowerer<'d, 'a, A: MirAlloc> {
     pub(super) types: Types<'a>,
-    pub(super) driver: &'d mut Driver<'a>,
-    pub(super) body: &'a Body,
+    pub(super) driver: &'d mut Driver<'a, A>,
+    pub(super) body: &'a Body<A>,
     /// The routine the body is written in.
     pub(super) def: DefId,
     /// What fills the instance's parameters.
@@ -257,16 +258,16 @@ pub(super) struct BodyLowerer<'d, 'a> {
     pub(super) call_maps: Vec<Box<[Trace]>>,
 }
 
-impl<'a> BodyLowerer<'_, 'a> {
+impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// The MIR body being lowered.
-    pub(super) fn body(&self) -> &'a Body {
+    pub(super) fn body(&self) -> &'a Body<A> {
         self.body
     }
 }
 
 /// True if a block's statements emit nothing: storage markers only. In
 /// shadow mode the end of storage is an instruction.
-fn only_markers(block: &cyallo_mir::mir::BlockData, shadow: bool) -> bool {
+fn only_markers<A: MirAlloc>(block: &cyallo_mir::mir::BlockData<A>, shadow: bool) -> bool {
     block.statements.iter().all(|s| match s.kind {
         StatementKind::StorageLive(_) => true,
         StatementKind::StorageDead(_) => !shadow,
@@ -274,7 +275,7 @@ fn only_markers(block: &cyallo_mir::mir::BlockData, shadow: bool) -> bool {
     })
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     pub(super) fn block(&mut self, block: BlockId) -> Result<(), Failure> {
         self.asm.bind(self.labels[block.index()]);
         let data = self.body.block(block);
@@ -304,7 +305,7 @@ impl BodyLowerer<'_, '_> {
             .map_err(|what| (data.terminator.span, what))
     }
 
-    fn statement(&mut self, kind: &StatementKind) -> Result<(), Unlowered> {
+    fn statement(&mut self, kind: &StatementKind<A>) -> Result<(), Unlowered> {
         match kind {
             StatementKind::StorageLive(_) => Ok(()),
             StatementKind::StorageDead(local) => self.shadow_dead(*local),
@@ -325,7 +326,7 @@ impl BodyLowerer<'_, '_> {
     /// `place = rvalue`. A value is built where it goes unless what it is
     /// built from may be there too, as in `t = (t.1, t.0)`: then it is
     /// built apart and moved in.
-    fn assign_place(&mut self, place: &Place, rvalue: &Rvalue) -> Result<(), Unlowered> {
+    fn assign_place(&mut self, place: &Place<A>, rvalue: &Rvalue<A>) -> Result<(), Unlowered> {
         // A virtual reference is made by nothing.
         if place.projection.is_empty() && self.vrefs[place.local.index()].is_some() {
             return Ok(());
@@ -404,7 +405,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// What an operand's registers hold, if its type shows it.
-    fn operand_scalars(&self, operand: &Operand) -> Option<Scalars> {
+    fn operand_scalars(&self, operand: &Operand<A>) -> Option<Scalars> {
         let ty = operand_ty(self.types, &self.tys, operand);
         if has_unknown(&ty) {
             return None;
@@ -413,7 +414,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// The layout of a constant nothing around it types.
-    fn default_scalars(&self, operand: &Operand) -> Option<Scalars> {
+    fn default_scalars(&self, operand: &Operand<A>) -> Option<Scalars> {
         let ty = typing::default_ty(self.types, operand);
         if has_unknown(&ty) {
             return None;
@@ -423,7 +424,7 @@ impl BodyLowerer<'_, '_> {
 
     // ---- Values ----
 
-    fn rvalue(&mut self, dest: &Regs, ty: &CTy, rvalue: &Rvalue) -> Result<(), Unlowered> {
+    fn rvalue(&mut self, dest: &Regs, ty: &CTy, rvalue: &Rvalue<A>) -> Result<(), Unlowered> {
         match rvalue {
             Rvalue::Use(operand) => self.assign(dest, operand),
             Rvalue::Binary(op, left, right) => self.binary(dest, *op, left, right),
@@ -484,8 +485,8 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         ty: &CTy,
-        kind: &Aggregate,
-        operands: &[Operand],
+        kind: &Aggregate<A>,
+        operands: &[Operand<A>],
     ) -> Result<(), Unlowered> {
         let types = self.types;
         let mut parts = Vec::new();
@@ -529,8 +530,8 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         op: BinaryOp,
-        left: &Operand,
-        right: &Operand,
+        left: &Operand<A>,
+        right: &Operand<A>,
     ) -> Result<(), Unlowered> {
         // The operands' type: from whichever has one; else, for one whose
         // result is of that type, the result's; else their default.
@@ -571,7 +572,7 @@ impl BodyLowerer<'_, '_> {
         Ok(())
     }
 
-    fn unary(&mut self, dest: &Regs, op: UnaryOp, operand: &Operand) -> Result<(), Unlowered> {
+    fn unary(&mut self, dest: &Regs, op: UnaryOp, operand: &Operand<A>) -> Result<(), Unlowered> {
         if dest.scalar() == Some(Scalar::Int) {
             return self.int_unary(dest, op, operand);
         }
@@ -585,7 +586,7 @@ impl BodyLowerer<'_, '_> {
         Ok(())
     }
 
-    fn cast(&mut self, dest: &Regs, operand: &Operand) -> Result<(), Unlowered> {
+    fn cast(&mut self, dest: &Regs, operand: &Operand<A>) -> Result<(), Unlowered> {
         if self.operand_scalars(operand).as_deref() == Some(&[Scalar::Int]) {
             return self.int_cast(dest, operand);
         }
@@ -601,7 +602,7 @@ impl BodyLowerer<'_, '_> {
 
     // ---- Branches ----
 
-    fn terminator(&mut self, block: BlockId, kind: &TerminatorKind) -> Result<(), Unlowered> {
+    fn terminator(&mut self, block: BlockId, kind: &TerminatorKind<A>) -> Result<(), Unlowered> {
         match kind {
             TerminatorKind::Goto(target) => {
                 self.goto(block, *target);
@@ -716,7 +717,7 @@ impl BodyLowerer<'_, '_> {
     fn switch(
         &mut self,
         block: BlockId,
-        discr: &Operand,
+        discr: &Operand<A>,
         targets: &[(u128, BlockId)],
         otherwise: BlockId,
     ) -> Result<(), Unlowered> {
@@ -760,13 +761,13 @@ impl BodyLowerer<'_, '_> {
 /// True if what `rvalue` reads may be where `place` is, so building it in
 /// place could overwrite a part before it is read: it reads the same
 /// local, or both go through a reference.
-fn may_overlap(place: &Place, rvalue: &Rvalue) -> bool {
-    let operands: &[Operand] = match rvalue {
+fn may_overlap<A: MirAlloc>(place: &Place<A>, rvalue: &Rvalue<A>) -> bool {
+    let operands: &[Operand<A>] = match rvalue {
         Rvalue::Aggregate(_, operands) => operands,
         Rvalue::Repeat(value, _) => std::slice::from_ref(value),
         _ => return false,
     };
-    let through = |p: &Place| p.projection.contains(&Projection::Deref);
+    let through = |p: &Place<A>| p.projection.contains(&Projection::Deref);
     operands.iter().any(|operand| match operand {
         Operand::Copy(p) | Operand::Move(p) => {
             p.local == place.local || (through(p) && through(place))
@@ -777,7 +778,7 @@ fn may_overlap(place: &Place, rvalue: &Rvalue) -> bool {
 
 /// The edges of `body`'s graph that close a loop: those to a block still
 /// on the path of a depth-first walk from the start.
-pub(super) fn back_edges(body: &Body) -> HashSet<(u32, u32)> {
+pub(super) fn back_edges<A: MirAlloc>(body: &Body<A>) -> HashSet<(u32, u32)> {
     #[derive(Clone, Copy, PartialEq)]
     enum Mark {
         New,

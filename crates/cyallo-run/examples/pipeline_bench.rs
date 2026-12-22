@@ -4,6 +4,7 @@
 //!
 //! Run: `cargo run --release -p cyallo-run --example pipeline_bench`
 
+use rustfs_mimalloc::heap::Heap;
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
@@ -157,10 +158,12 @@ fn main() {
     report(
         "build and check MIR",
         best(|| {
-            black_box(cyallo_mir::build(&program, &analysis).expect("the program checks"));
+            let heap = Heap::new().expect("a heap");
+            black_box(cyallo_mir::build(&program, &analysis, &heap).expect("the program checks"));
         }),
     );
-    let mir = cyallo_mir::build(&program, &analysis).expect("the program checks");
+    let heap = Heap::new().expect("a heap");
+    let mir = cyallo_mir::build(&program, &analysis, &heap).expect("the program checks");
     report(
         "lower to bytecode",
         best(|| {

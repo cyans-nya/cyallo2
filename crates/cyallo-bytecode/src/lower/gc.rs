@@ -7,6 +7,7 @@
 //! the collector can trace it. `gc x` and `frozen gc x` allocate with
 //! `gc.alloc`, which may collect, then move `x` in.
 
+use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 
 use cyallo_mir::mir::Operand;
@@ -115,7 +116,7 @@ fn holds_gc(types: Types<'_>, ty: &CTy, depth: u32) -> bool {
     }
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// `dest = gc operand` or `frozen gc operand`, `ty` being the pointer.
     ///
     /// The object is allocated before `operand` is read into registers:
@@ -126,7 +127,7 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         ty: &CTy,
-        operand: &Operand,
+        operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
         let CTy::Pointer { inner, .. } = ty else {
             return Err(Unlowered::Rvalue(Built::GcOfType));

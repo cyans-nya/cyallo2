@@ -15,7 +15,7 @@ fn shadow_lowered(source: &str) -> Lowered {
     let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     root.expect("the entry file loads");
     let analysis = analyze(&program).expect("a thread starts");
-    let mir = cyallo_mir::build(&program, &analysis).expect("a thread starts");
+    let mir = cyallo_mir::build(&program, &analysis, std::alloc::Global).expect("a thread starts");
     let main = program
         .files
         .iter()

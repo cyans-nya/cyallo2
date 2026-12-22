@@ -4,6 +4,8 @@ mod call;
 mod path;
 mod place;
 
+use crate::mir::MirAlloc;
+use crate::mir::collect_in;
 use cyallo_air::LangTarget;
 use cyallo_air::prim::Prim;
 use cyallo_air::res::{Local, Res};
@@ -26,22 +28,22 @@ use crate::ty::FieldAccess;
 
 /// Where an expression's value is: a place, or a property read at
 /// runtime.
-pub(crate) enum Access {
+pub(crate) enum Access<A: MirAlloc> {
     /// A place.
-    Place(Place),
+    Place(Place<A>),
     /// A property of an `object` or `dynamic` value.
     Prop {
         /// The object, or a view of it.
-        object: Operand,
+        object: Operand<A>,
         /// The property.
         name: Symbol,
     },
 }
 
 /// What a path names, as a value.
-enum PathValue {
-    Place(Place),
-    Constant(Constant),
+enum PathValue<A: MirAlloc> {
+    Place(Place<A>),
+    Constant(Constant<A>),
     /// A variant: built at once if it has no payload, or a constructor.
     Variant {
         ty: TyId,
@@ -59,7 +61,7 @@ enum Receiver {
     RefMut,
 }
 
-impl<'a> Builder<'a, '_> {
+impl<'a, A: MirAlloc> Builder<'a, '_, A> {
     pub(crate) fn feedback(&mut self) -> FeedbackSlot {
         let slot = FeedbackSlot(self.body.feedback_slots);
         self.body.feedback_slots += 1;
@@ -71,7 +73,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Writes the value of `expr` to `dest`.
-    pub(crate) fn into(&mut self, dest: Place, expr: ExprId) {
+    pub(crate) fn into(&mut self, dest: Place<A>, expr: ExprId) {
         if let Some(coercion) = self.dyn_at(expr) {
             return self.dyn_into(dest, expr, coercion);
         }
@@ -117,12 +119,17 @@ impl<'a> Builder<'a, '_> {
                 };
                 let arg_ty = self.cx.init_arg(expr);
                 let arg = self.temp(arg_ty, span);
-                self.assign(Place::local(arg), array, span);
+                self.assign(self.place(arg), array, span);
                 let callee = Callee::Init {
                     list: true,
                     ty: self.cx.ty(expr),
                 };
-                self.call(dest, callee, vec![Operand::Move(Place::local(arg))], span);
+                self.call(
+                    dest,
+                    callee,
+                    collect_in([Operand::Move(self.place(arg))], self.alloc.clone()),
+                    span,
+                );
             }
             ExprKind::ObjectInit { fields, rest, .. } => {
                 let fields_ty = self.cx.init_arg(expr);
@@ -134,12 +141,17 @@ impl<'a> Builder<'a, '_> {
                     rest.is_some_and(|r| r.base.is_none()),
                 );
                 let arg = self.temp(fields_ty, span);
-                self.assign(Place::local(arg), record, span);
+                self.assign(self.place(arg), record, span);
                 let callee = Callee::Init {
                     list: false,
                     ty: self.cx.ty(expr),
                 };
-                self.call(dest, callee, vec![Operand::Move(Place::local(arg))], span);
+                self.call(
+                    dest,
+                    callee,
+                    collect_in([Operand::Move(self.place(arg))], self.alloc.clone()),
+                    span,
+                );
             }
             ExprKind::Assign { op, place, value } => {
                 self.assign_expr(expr, (op, place, value), span);
@@ -185,7 +197,13 @@ impl<'a> Builder<'a, '_> {
                     let operator =
                         Operator::unary(op).expect("a built-in prefix operator has no method");
                     let chosen = self.chosen_at(expr);
-                    self.call_chosen(dest, Callee::Operator(operator), vec![value], chosen, span);
+                    self.call_chosen(
+                        dest,
+                        Callee::Operator(operator),
+                        collect_in([value], self.alloc.clone()),
+                        chosen,
+                        span,
+                    );
                 }
             }
             _ => {
@@ -196,7 +214,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// `a && b`, `a || b` or a `let` as a `bool` value.
-    fn bool_into(&mut self, dest: Place, expr: ExprId, span: Span) {
+    fn bool_into(&mut self, dest: Place<A>, expr: ExprId, span: Span) {
         let yes = self.new_block();
         let no = self.new_block();
         let join = self.new_block();
@@ -221,7 +239,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The value of `expr` as something to compute.
-    fn rvalue(&mut self, expr: ExprId) -> Rvalue {
+    fn rvalue(&mut self, expr: ExprId) -> Rvalue<A> {
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
@@ -251,9 +269,12 @@ impl<'a> Builder<'a, '_> {
                     Some((index, name, payload)) => {
                         let record = self.record(expr, payload, fields, base, bare);
                         let temp = self.temp(payload, span);
-                        self.assign(Place::local(temp), record, span);
-                        let operand = self.read(Place::local(temp), payload);
-                        Rvalue::Aggregate(Aggregate::Variant { ty, index, name }, vec![operand])
+                        self.assign(self.place(temp), record, span);
+                        let operand = self.read(self.place(temp), payload);
+                        Rvalue::Aggregate(
+                            Aggregate::Variant { ty, index, name },
+                            collect_in([operand], self.alloc.clone()),
+                        )
                     }
                     None => self.record(expr, ty, fields, base, bare),
                 }
@@ -318,7 +339,10 @@ impl<'a> Builder<'a, '_> {
                     index,
                     name,
                     payload: false,
-                } => Rvalue::Aggregate(Aggregate::Variant { ty, index, name }, Vec::new()),
+                } => Rvalue::Aggregate(
+                    Aggregate::Variant { ty, index, name },
+                    Vec::new_in(self.alloc.clone()),
+                ),
                 PathValue::Variant {
                     ty, index, name, ..
                 } => Rvalue::Use(Operand::Constant(Constant::Variant { ty, index, name })),
@@ -346,15 +370,15 @@ impl<'a> Builder<'a, '_> {
             // Everything else branches or calls: into a temporary.
             _ => {
                 let temp = self.temp(self.cx.ty(expr), span);
-                self.into(Place::local(temp), expr);
-                Rvalue::Use(self.read(Place::local(temp), self.cx.ty(expr)))
+                self.into(self.place(temp), expr);
+                Rvalue::Use(self.read(self.place(temp), self.cx.ty(expr)))
             }
         }
     }
 
     /// The literal `expr`, of kind `kind`. A text literal is decoded here,
     /// where its type, `&utf8` or `&utf16`, is known.
-    fn lit_constant(&self, expr: ExprId, kind: LitKind) -> Constant {
+    fn lit_constant(&self, expr: ExprId, kind: LitKind) -> Constant<A> {
         let text = self.cx.text(self.cx.hir.expr(expr).span);
         if kind == LitKind::Str
             && let Some(value) = text_value(text)
@@ -378,16 +402,16 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The value of `expr` as an operand.
-    pub(crate) fn as_operand(&mut self, expr: ExprId) -> Operand {
+    pub(crate) fn as_operand(&mut self, expr: ExprId) -> Operand<A> {
         if let Some(coercion) = self.dyn_at(expr) {
             let temp = self.temp(coercion.target, self.span(expr));
-            self.dyn_into(Place::local(temp), expr, coercion);
-            return Operand::Move(Place::local(temp));
+            self.dyn_into(self.place(temp), expr, coercion);
+            return Operand::Move(self.place(temp));
         }
         if let Some(record) = self.record_at(expr) {
             let temp = self.temp(record, self.span(expr));
-            self.record_into(Place::local(temp), expr, record);
-            return Operand::Move(Place::local(temp));
+            self.record_into(self.place(temp), expr, record);
+            return Operand::Move(self.place(temp));
         }
         let node = *self.cx.hir.expr(expr);
         match node.kind {
@@ -396,8 +420,8 @@ impl<'a> Builder<'a, '_> {
             ExprKind::Closure(closure) => {
                 let value = self.closure(expr, closure);
                 let temp = self.temp(self.cx.ty(expr), node.span);
-                self.assign(Place::local(temp), value, node.span);
-                Operand::Move(Place::local(temp))
+                self.assign(self.place(temp), value, node.span);
+                Operand::Move(self.place(temp))
             }
             ExprKind::Lit(kind) => Operand::Constant(self.lit_constant(expr, kind)),
             ExprKind::Tuple(items) if items.is_empty() => Operand::Constant(Constant::Unit),
@@ -420,7 +444,7 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    fn materialize(&mut self, expr: ExprId, value: PathValue) -> Operand {
+    fn materialize(&mut self, expr: ExprId, value: PathValue<A>) -> Operand<A> {
         let ty = self.cx.ty(expr);
         let span = self.span(expr);
         let rvalue = match value {
@@ -429,7 +453,10 @@ impl<'a> Builder<'a, '_> {
                 index,
                 name,
                 payload: false,
-            } => Rvalue::Aggregate(Aggregate::Variant { ty, index, name }, Vec::new()),
+            } => Rvalue::Aggregate(
+                Aggregate::Variant { ty, index, name },
+                Vec::new_in(self.alloc.clone()),
+            ),
             PathValue::Variant {
                 ty, index, name, ..
             } => Rvalue::Use(Operand::Constant(Constant::Variant { ty, index, name })),
@@ -437,16 +464,16 @@ impl<'a> Builder<'a, '_> {
             PathValue::Constant(c) => Rvalue::Use(Operand::Constant(c)),
         };
         let temp = self.temp(ty, span);
-        self.assign(Place::local(temp), rvalue, span);
-        self.read(Place::local(temp), ty)
+        self.assign(self.place(temp), rvalue, span);
+        self.read(self.place(temp), ty)
     }
 
     /// `expr` evaluated into a new temporary, read once.
-    fn temp_operand(&mut self, expr: ExprId) -> Operand {
+    fn temp_operand(&mut self, expr: ExprId) -> Operand<A> {
         let ty = self.cx.ty(expr);
         let temp = self.temp(ty, self.span(expr));
-        self.into(Place::local(temp), expr);
-        self.read(Place::local(temp), ty)
+        self.into(self.place(temp), expr);
+        self.read(self.place(temp), ty)
     }
 
     /// The expressions of `items`, for the HIR's lifetime, so they can be
@@ -455,11 +482,12 @@ impl<'a> Builder<'a, '_> {
         self.cx.hir.list(items)
     }
 
-    fn operands(&mut self, items: List<ExprId>) -> Vec<Operand> {
-        self.list(items)
-            .iter()
-            .map(|&e| self.as_operand(e))
-            .collect()
+    fn operands(&mut self, items: List<ExprId>) -> Vec<Operand<A>, A> {
+        let mut operands = Vec::new_in(self.alloc.clone());
+        for &e in self.list(items) {
+            operands.push(self.as_operand(e));
+        }
+        operands
     }
 
     // ---- Paths ----
@@ -470,7 +498,7 @@ impl<'a> Builder<'a, '_> {
 
     fn binary_into(
         &mut self,
-        dest: Place,
+        dest: Place<A>,
         expr: ExprId,
         first: ExprId,
         rest: List<cyallo_hir::hir::BinaryTerm>,
@@ -478,14 +506,17 @@ impl<'a> Builder<'a, '_> {
         let ty = self.cx.ty(expr);
         let terms = self.cx.hir.list(rest);
         let mut left = first;
-        let mut left_value: Option<Operand> = None;
+        let mut left_value: Option<Operand<A>> = None;
         let mut left_ty = self.cx.ty(first);
         for (i, term) in terms.iter().enumerate() {
             let last = i + 1 == terms.len();
             let target = if last {
                 dest.clone()
             } else {
-                Place::local(self.temp(ty, term.span))
+                {
+                    let temp = self.temp(ty, term.span);
+                    self.place(temp)
+                }
             };
             let right_ty = self.cx.ty(term.operand);
             // From the chain's start, so a step that panics points at
@@ -514,7 +545,7 @@ impl<'a> Builder<'a, '_> {
                 self.call_chosen(
                     target.clone(),
                     Callee::Operator(operator),
-                    vec![ra, rb],
+                    collect_in([ra, rb], self.alloc.clone()),
                     chosen,
                     span,
                 );
@@ -530,7 +561,7 @@ impl<'a> Builder<'a, '_> {
                 self.call_chosen(
                     target.clone(),
                     Callee::Operator(operator),
-                    vec![a, b],
+                    collect_in([a, b], self.alloc.clone()),
                     chosen,
                     span,
                 );
@@ -542,23 +573,23 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// An operand as a place, in a temporary if it is a constant.
-    fn operand_place(&mut self, operand: Operand, ty: TyId, span: Span) -> Place {
+    fn operand_place(&mut self, operand: Operand<A>, ty: TyId, span: Span) -> Place<A> {
         match operand {
             Operand::Copy(p) | Operand::Move(p) => p,
             constant => {
                 let temp = self.temp(ty, span);
-                self.assign(Place::local(temp), Rvalue::Use(constant), span);
-                Place::local(temp)
+                self.assign(self.place(temp), Rvalue::Use(constant), span);
+                self.place(temp)
             }
         }
     }
 
     /// `&place`, in a temporary.
-    fn borrow(&mut self, place: Place, span: Span) -> Operand {
+    fn borrow(&mut self, place: Place<A>, span: Span) -> Operand<A> {
         let ty = self.place_ty(&place);
         let temp = self.borrow_temp(false, ty, span);
         self.assign(
-            Place::local(temp),
+            self.place(temp),
             Rvalue::Ref {
                 mutable: false,
                 place,
@@ -566,7 +597,7 @@ impl<'a> Builder<'a, '_> {
             },
             span,
         );
-        Operand::Move(Place::local(temp))
+        Operand::Move(self.place(temp))
     }
 
     /// `place = value` or `place op= value`.
@@ -581,8 +612,8 @@ impl<'a> Builder<'a, '_> {
             if self.destructures(place) {
                 // `(a, b) = (b, a)`: the value first, then each part.
                 let temp = self.temp(self.cx.ty(value), span);
-                self.into(Place::local(temp), value);
-                self.destructure(place, Place::local(temp), span);
+                self.into(self.place(temp), value);
+                self.destructure(place, self.place(temp), span);
             } else {
                 let operand = self.as_operand(value);
                 self.store(place, operand, span);
@@ -601,7 +632,7 @@ impl<'a> Builder<'a, '_> {
                 let referent = self.place_ty(&target);
                 let temp = self.borrow_temp(true, referent, span);
                 self.assign(
-                    Place::local(temp),
+                    self.place(temp),
                     Rvalue::Ref {
                         mutable: true,
                         place: target,
@@ -615,9 +646,9 @@ impl<'a> Builder<'a, '_> {
                 let unit = self.temp(self.cx.ty(expr), span);
                 let chosen = self.chosen_at(expr);
                 self.call_chosen(
-                    Place::local(unit),
+                    self.place(unit),
                     Callee::Operator(operator),
-                    vec![Operand::Move(Place::local(temp)), b],
+                    collect_in([Operand::Move(self.place(temp)), b], self.alloc.clone()),
                     chosen,
                     span,
                 );
@@ -626,7 +657,7 @@ impl<'a> Builder<'a, '_> {
                 let feedback = self.feedback();
                 let current = self.temp(ty, span);
                 self.assign(
-                    Place::local(current),
+                    self.place(current),
                     Rvalue::GetProp {
                         object: object.clone(),
                         name,
@@ -635,15 +666,15 @@ impl<'a> Builder<'a, '_> {
                     span,
                 );
                 let b = self.as_operand(value);
-                let a = Operand::Copy(Place::local(current));
+                let a = Operand::Copy(self.place(current));
                 let result = self.temp(ty, span);
-                self.assign(Place::local(result), Rvalue::Binary(binary, a, b), span);
+                self.assign(self.place(result), Rvalue::Binary(binary, a, b), span);
                 let feedback = self.feedback();
                 self.push(
                     StatementKind::SetProp {
                         object,
                         name,
-                        value: Operand::Move(Place::local(result)),
+                        value: Operand::Move(self.place(result)),
                         feedback,
                     },
                     span,
@@ -666,7 +697,7 @@ impl<'a> Builder<'a, '_> {
 
     /// Writes the parts of the value at `from` into the places the
     /// destructuring `target` names.
-    fn destructure(&mut self, target: ExprId, from: Place, span: Span) {
+    fn destructure(&mut self, target: ExprId, from: Place<A>, span: Span) {
         match self.cx.hir.expr(target).kind {
             ExprKind::Underscore => {}
             ExprKind::Tuple(items) => {
@@ -697,7 +728,7 @@ impl<'a> Builder<'a, '_> {
         &mut self,
         literal: ExprId,
         fields: List<FieldInit>,
-        from: &Place,
+        from: &Place<A>,
         span: Span,
     ) {
         for (i, field) in self.cx.hir.list(fields).iter().enumerate() {
@@ -727,7 +758,7 @@ impl<'a> Builder<'a, '_> {
             ty: self.cx.types.usize_ty(),
         };
         self.assign(
-            Place::local(local),
+            self.place(local),
             Rvalue::Use(Operand::Constant(index)),
             span,
         );
@@ -735,7 +766,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// The variable or argument `operand` reads whole, if it does.
-    fn variable(&self, operand: &Operand) -> Option<LocalId> {
+    fn variable(&self, operand: &Operand<A>) -> Option<LocalId> {
         let (Operand::Copy(place) | Operand::Move(place)) = operand else {
             return None;
         };
@@ -745,16 +776,16 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// A temporary holding the index `at`.
-    fn index_copy(&mut self, at: Operand, index: ExprId, span: Span) -> LocalId {
+    fn index_copy(&mut self, at: Operand<A>, index: ExprId, span: Span) -> LocalId {
         let local = self.temp(self.cx.ty(index), span);
-        self.assign(Place::local(local), Rvalue::Use(at), span);
+        self.assign(self.place(local), Rvalue::Use(at), span);
         local
     }
 
     /// What an assignment to `expr` writes: never a temporary made to
     /// hold the expression's value, where the write would be lost. AIR
     /// has reported an `expr` that names no place.
-    fn target_of(&mut self, expr: ExprId, at_once: bool) -> Access {
+    fn target_of(&mut self, expr: ExprId, at_once: bool) -> Access<A> {
         if self.names_place(expr) {
             self.place_of(expr, at_once)
         } else {
@@ -779,7 +810,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Sets `place`, of type `ty`, to `value`, dropping what was there.
-    fn overwrite(&mut self, place: Place, ty: TyId, value: Operand, span: Span) {
+    fn overwrite(&mut self, place: Place<A>, ty: TyId, value: Operand<A>, span: Span) {
         if !self.cx.types.is_copy(ty) {
             let next = self.new_block();
             self.terminate(
@@ -795,7 +826,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Stores `value` into the place `expr` names, dropping what was there.
-    fn store(&mut self, expr: ExprId, value: Operand, span: Span) {
+    fn store(&mut self, expr: ExprId, value: Operand<A>, span: Span) {
         match self.target_of(expr, true) {
             Access::Place(place) => {
                 let ty = self.place_ty(&place);
@@ -823,7 +854,13 @@ impl<'a> Builder<'a, '_> {
 
     // ---- `if` ----
 
-    fn if_into(&mut self, dest: Place, arms: List<IfArm>, otherwise: Option<ExprId>, span: Span) {
+    fn if_into(
+        &mut self,
+        dest: Place<A>,
+        arms: List<IfArm>,
+        otherwise: Option<ExprId>,
+        span: Span,
+    ) {
         let join = self.new_block();
         for arm in self.cx.hir.list(arms).iter().copied() {
             self.push_scope(true);
@@ -899,7 +936,7 @@ impl<'a> Builder<'a, '_> {
                 self.terminate(
                     TerminatorKind::Switch {
                         discr: value,
-                        targets: vec![(0, no)],
+                        targets: collect_in([(0, no)], self.alloc.clone()),
                         otherwise: yes,
                     },
                     node.span,

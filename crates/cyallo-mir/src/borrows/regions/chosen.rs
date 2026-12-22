@@ -2,6 +2,7 @@
 //! value, and the `impl`s chosen for a generic routine's bounds, whose
 //! headers are proven where they are chosen.
 
+use crate::mir::MirAlloc;
 use std::collections::HashMap;
 
 use cyallo_air::DefId;
@@ -13,7 +14,7 @@ use crate::borrows::regions::Var;
 use crate::borrows::rty::{Key, Lt, RTy, RoutineRTy, Unify, Variance};
 use crate::borrows::sig::{self, Bound, Mode};
 
-impl Builder<'_, '_, '_> {
+impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     /// B4.5: the routine `def` made a value. Each lifetime a fact of its
     /// signature names is fixed here, with that fact proven here; the
     /// others stay bound in its type.

@@ -1,5 +1,7 @@
 //! Calls and method calls: the callee, its receiver and arguments.
 
+use crate::mir::MirAlloc;
+use crate::mir::collect_in;
 use std::sync::Arc;
 
 use cyallo_air::DefId;
@@ -14,20 +16,25 @@ use super::{
 };
 
 /// What checking decided about a call, for the stages after.
-#[derive(Default)]
-pub(crate) struct Decided {
+pub(crate) struct Decided<A: MirAlloc> {
     /// The `impl`s chosen at it (B4.6).
-    pub chosen: Vec<Chosen>,
+    pub chosen: Vec<Chosen, A>,
     /// The generic parameter whose bound gave a trait's member.
     pub via: Option<(DefId, u32)>,
     /// What the callee's generic parameters were taken to be.
     pub generics: Arc<[TyId]>,
 }
 
-impl<'a> Builder<'a, '_> {
+impl<'a, A: MirAlloc> Builder<'a, '_, A> {
     /// Calls `callee` with `args` into `dest`, and goes on after it.
-    pub(crate) fn call(&mut self, dest: Place, callee: Callee, args: Vec<Operand>, span: Span) {
-        self.call_chosen(dest, callee, args, Vec::new(), span);
+    pub(crate) fn call(
+        &mut self,
+        dest: Place<A>,
+        callee: Callee<A>,
+        args: Vec<Operand<A>, A>,
+        span: Span,
+    ) {
+        self.call_chosen(dest, callee, args, Vec::new_in(self.alloc.clone()), span);
     }
 
     /// The `impl`s AIR recorded as chosen at `expr` (B4.6).
@@ -62,18 +69,18 @@ impl<'a> Builder<'a, '_> {
     /// Writes the anonymous record `expr` gives to `dest` as the record
     /// type `record`, field by field by name: the two may list their
     /// fields in another order.
-    pub(super) fn record_into(&mut self, dest: Place, expr: ExprId, record: TyId) {
+    pub(super) fn record_into(&mut self, dest: Place<A>, expr: ExprId, record: TyId) {
         let span = self.span(expr);
         let source = self.temp(self.cx.ty(expr), span);
         let outer = self.to_record.replace(expr);
-        self.into(Place::local(source), expr);
+        self.into(self.place(source), expr);
         self.to_record = outer;
         let types = self.cx.types;
         let fields = types.fields(record).unwrap_or_default();
-        let mut names = Vec::with_capacity(fields.len());
-        let mut operands = Vec::with_capacity(fields.len());
+        let mut names = Vec::with_capacity_in(fields.len(), self.alloc.clone());
+        let mut operands = Vec::with_capacity_in(fields.len(), self.alloc.clone());
         for field in fields {
-            let place = Place::local(source).project(Projection::Field(field.name));
+            let place = self.place(source).project(Projection::Field(field.name));
             names.push(field.name);
             operands.push(self.read(place, field.ty));
         }
@@ -89,44 +96,40 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Writes the value of `expr`, seen as a trait object, to `dest`.
-    pub(super) fn dyn_into(&mut self, dest: Place, expr: ExprId, coercion: DynCoercion) {
+    pub(super) fn dyn_into(&mut self, dest: Place<A>, expr: ExprId, coercion: DynCoercion) {
         let span = self.span(expr);
         let ty = self.cx.ty(expr);
         let source = self.temp(ty, span);
         let outer = self.to_dyn.replace(expr);
-        self.into(Place::local(source), expr);
+        self.into(self.place(source), expr);
         self.to_dyn = outer;
         let value = Rvalue::ToDyn {
-            operand: Operand::Move(Place::local(source)),
+            operand: Operand::Move(self.place(source)),
             ty: coercion.target,
-            chosen: coercion.chosen,
+            chosen: collect_in(coercion.chosen, self.alloc.clone()),
         };
         self.assign(dest, value, span);
     }
 
-    pub(crate) fn chosen_at(&self, expr: ExprId) -> Vec<Chosen> {
-        self.cx
-            .analysis
-            .types
-            .chosen
-            .get(&(self.cx.file, expr))
-            .cloned()
-            .unwrap_or_default()
+    pub(crate) fn chosen_at(&self, expr: ExprId) -> Vec<Chosen, A> {
+        let chosen = self.cx.analysis.types.chosen.get(&(self.cx.file, expr));
+        collect_in(chosen.into_iter().flatten().cloned(), self.alloc.clone())
     }
 
     /// A call whose generic callee's bounds were met by the `impl`s
     /// `chosen`.
     pub(crate) fn call_chosen(
         &mut self,
-        dest: Place,
-        callee: Callee,
-        args: Vec<Operand>,
-        chosen: Vec<Chosen>,
+        dest: Place<A>,
+        callee: Callee<A>,
+        args: Vec<Operand<A>, A>,
+        chosen: Vec<Chosen, A>,
         span: Span,
     ) {
         let decided = Decided {
             chosen,
-            ..Decided::default()
+            via: None,
+            generics: Arc::default(),
         };
         self.call_via(dest, callee, args, decided, span);
     }
@@ -135,10 +138,10 @@ impl<'a> Builder<'a, '_> {
     /// parameter's bound `via` gave.
     pub(crate) fn call_via(
         &mut self,
-        dest: Place,
-        callee: Callee,
-        args: Vec<Operand>,
-        decided: Decided,
+        dest: Place<A>,
+        callee: Callee<A>,
+        args: Vec<Operand<A>, A>,
+        decided: Decided<A>,
         span: Span,
     ) {
         let Decided {
@@ -164,7 +167,7 @@ impl<'a> Builder<'a, '_> {
 
     /// An argument: a `&mut` place is reborrowed rather than moved, as
     /// Rust does where a `&mut` is expected.
-    pub(super) fn argument(&mut self, arg: ExprId) -> Operand {
+    pub(super) fn argument(&mut self, arg: ExprId) -> Operand<A> {
         let ty = self.cx.ty(arg);
         let is_place = matches!(
             self.cx.hir.expr(arg).kind,
@@ -187,28 +190,27 @@ impl<'a> Builder<'a, '_> {
             },
         };
         let temp = self.temp(ty, span);
-        self.assign(Place::local(temp), value, span);
-        Operand::Move(Place::local(temp))
+        self.assign(self.place(temp), value, span);
+        Operand::Move(self.place(temp))
     }
 
-    pub(super) fn arguments(&mut self, args: List<ExprId>) -> Vec<Operand> {
-        self.list(args)
-            .iter()
-            .map(|&a| {
-                // What checking evaluated isn't computed again.
-                let key = (self.cx.file, a);
-                if self.cx.analysis.types.const_args.contains_key(&key) {
-                    Operand::Constant(Constant::ConstArg(key.0, key.1))
-                } else {
-                    self.argument(a)
-                }
-            })
-            .collect()
+    pub(super) fn arguments(&mut self, args: List<ExprId>) -> Vec<Operand<A>, A> {
+        let mut operands = Vec::new_in(self.alloc.clone());
+        for &a in self.list(args) {
+            // What checking evaluated isn't computed again.
+            let key = (self.cx.file, a);
+            operands.push(if self.cx.analysis.types.const_args.contains_key(&key) {
+                Operand::Constant(Constant::ConstArg(key.0, key.1))
+            } else {
+                self.argument(a)
+            });
+        }
+        operands
     }
 
     pub(super) fn call_into(
         &mut self,
-        dest: Place,
+        dest: Place<A>,
         expr: ExprId,
         callee: ExprId,
         args: List<ExprId>,
@@ -256,11 +258,14 @@ impl<'a> Builder<'a, '_> {
                         let payload_ty = self.cx.types.payload(ty, index).unwrap_or(TyId::NONE);
                         let temp = self.temp(payload_ty, span);
                         self.assign(
-                            Place::local(temp),
+                            self.place(temp),
                             Rvalue::Aggregate(Aggregate::Tuple, items),
                             span,
                         );
-                        vec![self.read(Place::local(temp), payload_ty)]
+                        collect_in(
+                            [self.read(self.place(temp), payload_ty)],
+                            self.alloc.clone(),
+                        )
                     };
                     self.assign(
                         dest,
@@ -297,12 +302,15 @@ impl<'a> Builder<'a, '_> {
     /// The routine value `target` calls. A `proc` value is consumed by its
     /// call, which frees what it captured; a `fn` value is only used by
     /// one, so it stays.
-    fn callee_value(&mut self, target: ExprId) -> Operand {
+    fn callee_value(&mut self, target: ExprId) -> Operand<A> {
         let ty = self.cx.ty(target);
         let operand = self.as_operand(target);
         let borrowed = matches!(
             self.cx.types.kind(ty),
-            TyKind::Routine { kind: RoutineKind::Fn, .. }
+            TyKind::Routine {
+                kind: RoutineKind::Fn,
+                ..
+            }
         );
         match operand {
             Operand::Move(place) if borrowed => Operand::Copy(place),
@@ -321,7 +329,7 @@ impl<'a> Builder<'a, '_> {
 
     /// What checking decided about the call at `expr` of the routine named
     /// at `path`, whose `impl`s are `chosen`.
-    fn decided(&self, expr: ExprId, path: ExprId, chosen: Vec<Chosen>) -> Decided {
+    fn decided(&self, expr: ExprId, path: ExprId, chosen: Vec<Chosen, A>) -> Decided<A> {
         Decided {
             chosen,
             via: self.bound_at(expr, path),
@@ -349,7 +357,7 @@ impl<'a> Builder<'a, '_> {
 
     pub(super) fn method_into(
         &mut self,
-        dest: Place,
+        dest: Place<A>,
         expr: ExprId,
         receiver: ExprId,
         method: Symbol,
@@ -398,7 +406,7 @@ impl<'a> Builder<'a, '_> {
                 }),
                 _ => None,
             });
-        let mut operands = Vec::new();
+        let mut operands = Vec::new_in(self.alloc.clone());
         if let Some(mode) = mode {
             let mut place = self.as_place_value(receiver);
             let mut ty = self.cx.ty(receiver);
@@ -423,7 +431,7 @@ impl<'a> Builder<'a, '_> {
                     // The automatic `&mut self` is two-phase (B2.6).
                     let two_phase = mutable;
                     self.assign(
-                        Place::local(temp),
+                        self.place(temp),
                         Rvalue::Ref {
                             mutable,
                             place,
@@ -431,7 +439,7 @@ impl<'a> Builder<'a, '_> {
                         },
                         span,
                     );
-                    Operand::Move(Place::local(temp))
+                    Operand::Move(self.place(temp))
                 }
             });
         }

@@ -8,6 +8,7 @@
 //! and comparison traits, only built-in rules (Q23.7); those become
 //! instructions.
 
+use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -143,7 +144,7 @@ pub(super) struct Index {
 }
 
 impl Index {
-    pub fn new(types: Types<'_>, mir: &Mir) -> Self {
+    pub fn new<A: MirAlloc>(types: Types<'_>, mir: &Mir<A>) -> Self {
         let body_of = mir
             .bodies
             .iter()

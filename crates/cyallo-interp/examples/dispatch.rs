@@ -84,7 +84,8 @@ fn compile(source: &str) -> Module {
     let loader = MemoryLoader::new().file("main.ya", source);
     let (program, _) = load_with_core(&loader, "main.ya", Options::default());
     let analysis = analyze(&program).expect("a thread starts");
-    let mir = cyallo_mir::build(&program, &analysis).expect("the program checks");
+    let mir =
+        cyallo_mir::build(&program, &analysis, std::alloc::Global).expect("the program checks");
     let main = program
         .files
         .iter()

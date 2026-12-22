@@ -24,8 +24,11 @@ cyallo-mir = { path = "crates/cyallo-mir" }
 cyallo-parser = { path = "crates/cyallo-parser" }
 cyallo-run = { path = "crates/cyallo-run" }
 dashu-int = "0.6.3"
+derive-where = "1.7.0"
 proptest = "1.12.0"
 rustc-hash = "2.1.4"
+rustfs-mimalloc = "0.8.1"
+smol_str = "0.3.7"
 
 [[bin]]
 name = "cyallo"
@@ -44,7 +47,7 @@ cyallo-manifest.workspace = true
 cyallo-mir.workspace = true
 cyallo-run.workspace = true
 oxc_diagnostics = "0.162.0"
-rustfs-mimalloc = "0.8.1"
+rustfs-mimalloc.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

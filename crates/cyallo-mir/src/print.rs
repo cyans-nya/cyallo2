@@ -14,6 +14,7 @@
 //! }
 //! ```
 
+use crate::mir::MirAlloc;
 use std::fmt::Write;
 
 use cyallo_air::program::{FileId, Program};
@@ -30,10 +31,10 @@ use crate::mir::{
 };
 
 /// Every body written in `file`, in order, separated by blank lines.
-pub fn file<'a>(
+pub fn file<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-    mir: &Mir,
+    mir: &Mir<A>,
     file: FileId,
 ) -> String {
     let analysis = analysis.into();
@@ -53,10 +54,10 @@ pub fn file<'a>(
 }
 
 /// One body.
-pub fn body<'a>(
+pub fn body<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-    mir: &Mir,
+    mir: &Mir<A>,
     id: BodyId,
 ) -> String {
     let analysis = analysis.into();
@@ -72,22 +73,22 @@ pub fn body<'a>(
 
 /// The short name of a body, to find it by: its routine's or `const`'s,
 /// or `outer::{closure#n}`.
-pub fn body_name(program: &Program, mir: &Mir, id: BodyId) -> String {
+pub fn body_name<A: MirAlloc>(program: &Program, mir: &Mir<A>, id: BodyId) -> String {
     named(mir, id, &|def| def_name(program, def))
 }
 
 /// The name tools show for a body: [`body_name`] with the full path.
-pub fn body_path<'a>(
+pub fn body_path<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-    mir: &Mir,
+    mir: &Mir<A>,
     id: BodyId,
 ) -> String {
     let analysis = analysis.into();
     named(mir, id, &|def| analysis.qualified_path(program, def))
 }
 
-fn named(mir: &Mir, id: BodyId, item: &dyn Fn(DefId) -> String) -> String {
+fn named<A: MirAlloc>(mir: &Mir<A>, id: BodyId, item: &dyn Fn(DefId) -> String) -> String {
     let body = &mir.bodies[id.index()];
     match body.owner {
         BodyOwner::Routine(def) | BodyOwner::Const(def) => item(def),
@@ -109,13 +110,13 @@ fn def_name(program: &Program, def: DefId) -> String {
         .map_or_else(|| "{unnamed}".to_owned(), |(sym, _)| program.name(sym))
 }
 
-struct Printer<'a> {
+struct Printer<'a, A: MirAlloc> {
     program: &'a Program,
     analysis: AnalysisRef<'a>,
-    mir: &'a Mir,
+    mir: &'a Mir<A>,
 }
 
-impl Printer<'_> {
+impl<A: MirAlloc> Printer<'_, A> {
     fn ty(&self, ty: TyId) -> String {
         if ty == TyId::NONE {
             "?".to_owned()
@@ -223,7 +224,7 @@ impl Printer<'_> {
         }
     }
 
-    fn statement(&self, kind: &StatementKind) -> String {
+    fn statement(&self, kind: &StatementKind<A>) -> String {
         match kind {
             StatementKind::Assign(place, value) => {
                 format!("{} = {}", self.place(place), self.rvalue(value))
@@ -245,7 +246,7 @@ impl Printer<'_> {
         }
     }
 
-    fn terminator(&self, kind: &TerminatorKind) -> String {
+    fn terminator(&self, kind: &TerminatorKind<A>) -> String {
         match kind {
             TerminatorKind::Goto(t) => format!("goto -> bb{}", t.0),
             TerminatorKind::Switch {
@@ -287,7 +288,7 @@ impl Printer<'_> {
         }
     }
 
-    fn callee(&self, callee: &Callee) -> String {
+    fn callee(&self, callee: &Callee<A>) -> String {
         match callee {
             Callee::Routine(def) => self.path(*def),
             Callee::Value(op) => self.operand(op),
@@ -320,7 +321,7 @@ impl Printer<'_> {
         }
     }
 
-    fn place(&self, place: &Place) -> String {
+    fn place(&self, place: &Place<A>) -> String {
         let mut s = format!("_{}", place.local.0);
         for step in &place.projection {
             match step {
@@ -343,7 +344,7 @@ impl Printer<'_> {
         s
     }
 
-    fn operand(&self, op: &Operand) -> String {
+    fn operand(&self, op: &Operand<A>) -> String {
         match op {
             Operand::Copy(p) => format!("copy {}", self.place(p)),
             Operand::Move(p) => format!("move {}", self.place(p)),
@@ -351,7 +352,7 @@ impl Printer<'_> {
         }
     }
 
-    fn constant(&self, c: &Constant) -> String {
+    fn constant(&self, c: &Constant<A>) -> String {
         match c {
             Constant::Lit { text, .. } => text.to_string(),
             Constant::Unit => "()".to_owned(),
@@ -394,7 +395,7 @@ impl Printer<'_> {
         }
     }
 
-    fn rvalue(&self, value: &Rvalue) -> String {
+    fn rvalue(&self, value: &Rvalue<A>) -> String {
         match value {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Ref { mutable, place, .. } => {

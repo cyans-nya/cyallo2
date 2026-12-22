@@ -16,6 +16,7 @@ use cyallo_highlight::highlight;
 use cyallo_lexer::{Span, lex};
 use cyallo_manifest::{Disk, Loaded, load, locate};
 use cyallo_mir::{BuildError, MirError};
+use rustfs_mimalloc::heap::Heap;
 
 use crate::diagnostics::{ShownSource, render_report};
 
@@ -71,7 +72,9 @@ pub fn check(
     if let Some(analysis) = &analysis {
         found.extend(air(program, analysis));
         // MIR goes on past syntax problems, but not past AIR's.
-        match cyallo_mir::build(program, analysis) {
+        // MIR has a heap of its own, as in a run.
+        let heap = Heap::new().unwrap_or_else(Heap::main);
+        match cyallo_mir::build(program, analysis, &heap) {
             Ok(built) => found.extend(mir(&built.errors)),
             Err(BuildError::Thread(error)) => return Err(CheckError::Thread(error)),
             // AIR's errors are in `found` already.

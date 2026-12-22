@@ -10,6 +10,7 @@
 //! closure is made, its captures' layouts are known, and each need is
 //! proven between the regions at those positions.
 
+use crate::mir::MirAlloc;
 use std::collections::HashMap;
 
 use cyallo_air::program::Program;
@@ -81,7 +82,11 @@ pub struct Closures {
 impl Closures {
     /// Reads each closure's captures where it is made, in `bodies`,
     /// whose closures come after the bodies they are written in.
-    pub fn find(program: &Program, analysis: AnalysisRef<'_>, bodies: &[Body]) -> Self {
+    pub fn find<A: MirAlloc>(
+        program: &Program,
+        analysis: AnalysisRef<'_>,
+        bodies: &[Body<A>],
+    ) -> Self {
         let types = Types {
             program,
             table: analysis.types,
@@ -176,11 +181,11 @@ impl Closures {
 
     /// What a temporary `&place` points to: the capture by reference
     /// whose operand is `temp`.
-    fn referent(
+    fn referent<A: MirAlloc>(
         &self,
         types: Types<'_>,
         id: BodyId,
-        body: &Body,
+        body: &Body<A>,
         temp: LocalId,
     ) -> Option<Captured> {
         let place = body
@@ -209,11 +214,11 @@ impl Closures {
     ///
     /// The place is `local` then `steps`, so a prefix of one is typed with
     /// no place built for it.
-    pub(super) fn place(
+    pub(super) fn place<A: MirAlloc>(
         &self,
         types: Types<'_>,
         id: BodyId,
-        body: &Body,
+        body: &Body<A>,
         local: LocalId,
         steps: &[Projection],
     ) -> Option<Captured> {

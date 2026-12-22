@@ -4,12 +4,13 @@ use super::{
     Arg, BodyLowerer, Built, CArg, CTy, Constant, DefId, Dir, FAT_REF, LitKind, Op, Regs, Scalar,
     TAG, Unlowered, Value, const_bits, imm, literal, to_u32,
 };
+use cyallo_mir::MirAlloc;
 
-impl<'a> BodyLowerer<'_, 'a> {
+impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// Writes a constant into `dest`.
     pub(in crate::lower) fn constant(
         &mut self,
-        constant: &Constant,
+        constant: &Constant<A>,
         dest: &Regs,
     ) -> Result<(), Unlowered> {
         match constant {

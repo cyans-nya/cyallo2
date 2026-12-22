@@ -2,6 +2,7 @@
 //! the frame area (Q39.7), and where the frame holds references, for its
 //! stack maps (Q43.14).
 
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{Body, Projection, Rvalue, StatementKind};
 
 use super::Unlowered;
@@ -45,9 +46,9 @@ pub(super) struct Frame {
 /// or as an address, then every other local, each in registers unless
 /// its address is taken or it has none, when it lives in the frame area
 /// (Q39.7).
-pub(super) fn plan_frame(
+pub(super) fn plan_frame<A: MirAlloc>(
     types: Types<'_>,
-    body: &Body,
+    body: &Body<A>,
     tys: &[CTy],
     promoted: &std::collections::HashSet<usize>,
 ) -> Result<Frame, Failure> {
@@ -174,7 +175,7 @@ fn trace_area(
 
 /// Which locals have their own address taken: those must live in memory.
 /// A reference through a `.*` points elsewhere, so it takes none.
-fn address_taken(body: &Body) -> Vec<bool> {
+fn address_taken<A: MirAlloc>(body: &Body<A>) -> Vec<bool> {
     let mut taken = vec![false; body.locals.len()];
     for block in &body.blocks {
         for statement in &block.statements {

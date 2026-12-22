@@ -19,6 +19,7 @@
 //! | a drop | 5 |
 //! | `goto`, `return`, `unreachable`, storage markers | 0 |
 
+use crate::mir::MirAlloc;
 use cyallo_hir::hir::BinaryOp;
 
 use crate::mir::{
@@ -105,7 +106,7 @@ impl InlineInfo {
 }
 
 /// The inline cost of `body`.
-pub fn analyze(body: &Body) -> InlineInfo {
+pub fn analyze<A: MirAlloc>(body: &Body<A>) -> InlineInfo {
     let mut cost = 0u32;
     let mut calls = 0u32;
     let mut blocked = None;
@@ -167,7 +168,7 @@ pub fn analyze(body: &Body) -> InlineInfo {
 }
 
 /// True if some edge goes back to a block still being explored.
-fn has_loop(body: &Body) -> bool {
+fn has_loop<A: MirAlloc>(body: &Body<A>) -> bool {
     #[derive(Clone, Copy, PartialEq)]
     enum Mark {
         New,
@@ -203,7 +204,7 @@ fn has_loop(body: &Body) -> bool {
     false
 }
 
-fn place_cost(place: &Place) -> u32 {
+fn place_cost<A: MirAlloc>(place: &Place<A>) -> u32 {
     place
         .projection
         .iter()
@@ -217,14 +218,14 @@ fn place_cost(place: &Place) -> u32 {
         .sum()
 }
 
-fn operand_cost(operand: &Operand) -> u32 {
+fn operand_cost<A: MirAlloc>(operand: &Operand<A>) -> u32 {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_cost(place),
         Operand::Constant(_) => 0,
     }
 }
 
-fn rvalue_cost(rvalue: &Rvalue, block: &mut impl FnMut(Blocked)) -> u32 {
+fn rvalue_cost<A: MirAlloc>(rvalue: &Rvalue<A>, block: &mut impl FnMut(Blocked)) -> u32 {
     1 + match rvalue {
         Rvalue::Use(o) | Rvalue::Unary(_, o) => operand_cost(o),
         Rvalue::Cast { operand, .. } | Rvalue::ToDyn { operand, .. } => operand_cost(operand),

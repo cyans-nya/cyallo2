@@ -4,9 +4,10 @@ use super::{
     Aggregate, Builder, Constant, ExprId, FieldInit, FieldName, ItemKind, LangTarget, List, Local,
     Operand, PathRef, PathValue, Place, Projection, Res, Rvalue, SegmentName, Symbol, TyId, TyKind,
 };
+use crate::mir::MirAlloc;
 
-impl<'a> Builder<'a, '_> {
-    pub(super) fn path_value(&mut self, expr: ExprId, path: PathRef) -> PathValue {
+impl<'a, A: MirAlloc> Builder<'a, '_, A> {
+    pub(super) fn path_value(&mut self, expr: ExprId, path: PathRef) -> PathValue<A> {
         let ty = self.cx.ty(expr);
         let path = match path {
             PathRef::Lang(item) => {
@@ -18,11 +19,11 @@ impl<'a> Builder<'a, '_> {
                                 file: def.file,
                                 item: member,
                             },
-                            Vec::new(),
+                            Vec::new_in(self.alloc.clone()),
                         ))
                     }
                     Some(LangTarget::Item(def)) => {
-                        PathValue::Constant(Constant::Routine(def, Vec::new()))
+                        PathValue::Constant(Constant::Routine(def, Vec::new_in(self.alloc.clone())))
                     }
                     None => PathValue::Constant(Constant::Error),
                 };
@@ -122,7 +123,7 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    pub(super) fn variant_value(&self, ty: TyId, index: u32) -> PathValue {
+    pub(super) fn variant_value(&self, ty: TyId, index: u32) -> PathValue<A> {
         let enum_ty = self.enum_of(ty);
         let variant = self
             .cx
@@ -138,13 +139,13 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Where a binding is: a local, or a closure's capture.
-    pub(crate) fn binding_place(&mut self, pat: cyallo_hir::PatId) -> Option<Place> {
+    pub(crate) fn binding_place(&mut self, pat: cyallo_hir::PatId) -> Option<Place<A>> {
         let pat = self.cx.representative(pat);
         if let Some(place) = self.guard_places.get(&pat) {
             return Some(place.clone());
         }
         if let Some(&local) = self.bindings.get(&pat) {
-            return Some(Place::local(local));
+            return Some(self.place(local));
         }
         let name = match self.cx.hir.pat(pat).kind {
             cyallo_hir::hir::PatKind::Binding {
@@ -157,7 +158,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Where `self` is.
-    pub(super) fn self_value(&mut self) -> Option<Place> {
+    pub(super) fn self_value(&mut self) -> Option<Place<A>> {
         if let Some(place) = &self.self_place {
             return Some(place.clone());
         }
@@ -207,9 +208,9 @@ impl<'a> Builder<'a, '_> {
         fields: List<FieldInit>,
         base: Option<ExprId>,
         bare_rest: bool,
-    ) -> Rvalue {
-        let mut names = Vec::new();
-        let mut operands = Vec::new();
+    ) -> Rvalue<A> {
+        let mut names = Vec::new_in(self.alloc.clone());
+        let mut operands = Vec::new_in(self.alloc.clone());
         for (i, field) in self.cx.hir.list(fields).iter().copied().enumerate() {
             let Some(name) = self.field_name(field.name) else {
                 continue;
@@ -254,7 +255,7 @@ impl<'a> Builder<'a, '_> {
 
     /// A literal field's name, as a symbol.
     /// The variable the shorthand field at `index` of `literal` names.
-    pub(super) fn shorthand_place(&mut self, literal: ExprId, index: u32) -> Option<Place> {
+    pub(super) fn shorthand_place(&mut self, literal: ExprId, index: u32) -> Option<Place<A>> {
         let key = (self.cx.file, literal, index);
         match self.cx.analysis.resolution.shorthands.get(&key).copied() {
             Some(Res::Local(Local::Binding { pat, .. })) => self.binding_place(pat),

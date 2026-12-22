@@ -29,6 +29,7 @@ mod sig;
 mod types;
 mod universals;
 
+use crate::mir::MirAlloc;
 use cyallo_air::AnalysisRef;
 use cyallo_air::program::Program;
 use cyallo_lexer::Span;
@@ -46,11 +47,11 @@ pub use types::Destructors;
 /// Checks the borrows of `body`, the body `id`, adding what it finds to
 /// `errors`. A closure's body is checked before the body it is written
 /// in, which proves what it needs, kept in `closures`.
-pub fn check(
+pub fn check<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
     destructors: &Destructors,
-    (id, body): (BodyId, &Body),
+    (id, body): (BodyId, &Body<A>),
     closures: &mut Closures,
     errors: &mut impl Extend<MirError>,
 ) {
@@ -82,12 +83,12 @@ pub(super) struct Points {
 }
 
 /// What is at a point.
-pub(super) enum At<'a> {
-    Statement(&'a Statement),
-    Terminator(&'a Terminator),
+pub(super) enum At<'a, A: MirAlloc> {
+    Statement(&'a Statement<A>),
+    Terminator(&'a Terminator<A>),
 }
 
-impl At<'_> {
+impl<A: MirAlloc> At<'_, A> {
     pub fn span(&self) -> Span {
         match self {
             Self::Statement(s) => s.span,
@@ -97,7 +98,7 @@ impl At<'_> {
 }
 
 impl Points {
-    fn new(body: &Body) -> Self {
+    fn new<A: MirAlloc>(body: &Body<A>) -> Self {
         let mut start = Vec::with_capacity(body.blocks.len());
         let mut count = 0;
         for block in &body.blocks {
@@ -119,11 +120,11 @@ impl Points {
 
     /// The points of `block`, in order: its statements, then its
     /// terminator.
-    pub fn of_block<'a>(
+    pub fn of_block<'a, A: MirAlloc>(
         &self,
-        body: &'a Body,
+        body: &'a Body<A>,
         block: BlockId,
-    ) -> impl Iterator<Item = (usize, At<'a>)> + use<'a> {
+    ) -> impl Iterator<Item = (usize, At<'a, A>)> + use<'a, A> {
         let data = body.block(block);
         let first = self.entry(block);
         data.statements
@@ -136,9 +137,9 @@ impl Points {
 
     /// The points that may come right after `point`, the last of `block`
     /// if it is its terminator.
-    pub fn successors<'a>(
+    pub fn successors<'a, A: MirAlloc>(
         &'a self,
-        body: &'a Body,
+        body: &'a Body<A>,
         block: BlockId,
         point: usize,
     ) -> impl Iterator<Item = usize> + 'a {
@@ -153,15 +154,23 @@ impl Points {
     }
 
     /// `block`'s points, in order.
-    pub fn range(&self, body: &Body, block: BlockId) -> std::ops::Range<usize> {
+    pub fn range<A: MirAlloc>(&self, body: &Body<A>, block: BlockId) -> std::ops::Range<usize> {
         let first = self.entry(block);
         first..first + body.block(block).statements.len() + 1
     }
 }
 
+/// The operands an rvalue holds: up to two on their own, a list of them,
+/// and a closure's captures.
+type Held<'a, A> = (
+    [Option<&'a Operand<A>>; 2],
+    &'a [Operand<A>],
+    &'a [Capture<A>],
+);
+
 /// The operands an rvalue reads, in order.
-pub(super) fn rvalue_operands(value: &Rvalue) -> impl Iterator<Item = &Operand> {
-    let (pair, list, captures): ([Option<&Operand>; 2], &[Operand], &[Capture]) = match value {
+pub(super) fn rvalue_operands<A: MirAlloc>(value: &Rvalue<A>) -> impl Iterator<Item = &Operand<A>> {
+    let (pair, list, captures): Held<'_, A> = match value {
         Rvalue::Use(op)
         | Rvalue::Unary(_, op)
         | Rvalue::Cast { operand: op, .. }
@@ -182,7 +191,7 @@ pub(super) fn rvalue_operands(value: &Rvalue) -> impl Iterator<Item = &Operand> 
 }
 
 /// The place an operand reads, if it reads one.
-pub(super) fn operand_place(op: &Operand) -> Option<&Place> {
+pub(super) fn operand_place<A: MirAlloc>(op: &Operand<A>) -> Option<&Place<A>> {
     match op {
         Operand::Copy(p) | Operand::Move(p) => Some(p),
         Operand::Constant(_) => None,
@@ -190,7 +199,9 @@ pub(super) fn operand_place(op: &Operand) -> Option<&Place> {
 }
 
 /// The locals a place's indexes read.
-pub(super) fn index_locals(place: &Place) -> impl Iterator<Item = LocalId> + '_ {
+pub(super) fn index_locals<'a, A: MirAlloc>(
+    place: &'a Place<A>,
+) -> impl Iterator<Item = LocalId> + 'a {
     place.projection.iter().filter_map(|step| match step {
         Projection::Index(local) => Some(*local),
         _ => None,
@@ -201,7 +212,11 @@ pub(super) fn index_locals(place: &Place) -> impl Iterator<Item = LocalId> + '_ 
 /// named or at a closure's capture: `v`, `p.x`, `r.*`, `xs[_]`. A
 /// dereference shows only as the last step; earlier ones, as in `r.x`,
 /// are implied.
-pub(super) fn place_name(program: &Program, body: &Body, place: &Place) -> Option<String> {
+pub(super) fn place_name<A: MirAlloc>(
+    program: &Program,
+    body: &Body<A>,
+    place: &Place<A>,
+) -> Option<String> {
     let local = body.local(place.local);
     let mut steps = place.projection.iter().peekable();
     let mut text = match (local.kind, local.name) {

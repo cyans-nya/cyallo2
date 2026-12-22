@@ -79,6 +79,7 @@ mod vtable;
 
 use cyallo_air::types::{TyArg, TyKind};
 use cyallo_hir::hir::ItemKind;
+use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
@@ -313,9 +314,9 @@ pub(super) struct IntrinsicStub {
 }
 
 /// The instances found so far, each with its function's index.
-struct Driver<'a> {
+struct Driver<'a, A: MirAlloc> {
     types: Types<'a>,
-    mir: &'a Mir,
+    mir: &'a Mir<A>,
     index: &'a Index,
     keys: HashMap<Key, u32>,
     instances: Vec<Instance>,
@@ -365,7 +366,7 @@ impl Paths {
     }
 }
 
-impl Driver<'_> {
+impl<A: MirAlloc> Driver<'_, A> {
     /// Where `units`, units of `align` bytes, are in the module's data,
     /// added if they aren't yet.
     fn intern(&mut self, units: &[u8], align: usize) -> u64 {
@@ -615,10 +616,10 @@ pub enum MirChecks {
 /// `core`'s included.
 ///
 /// Fails, lowering nothing, if [`gate`] does.
-pub fn lower<'a>(
+pub fn lower<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-    mir: &Mir,
+    mir: &Mir<A>,
     files: Option<&[FileId]>,
 ) -> Result<Lowered, Rejected> {
     lower_with(program, analysis.into(), mir, files, None)
@@ -629,10 +630,10 @@ pub fn lower<'a>(
 /// is lowered without inlining, virtual references or the peephole, which
 /// would hide values from them. `checks` says whether MIR's problems stop
 /// it; errors before MIR always do.
-pub fn lower_shadow<'a>(
+pub fn lower_shadow<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-    mir: &Mir,
+    mir: &Mir<A>,
     files: Option<&[FileId]>,
     checks: MirChecks,
 ) -> Result<Lowered, Rejected> {
@@ -640,10 +641,10 @@ pub fn lower_shadow<'a>(
 }
 
 /// [`lower`], or [`lower_shadow`] where `shadow` is given.
-fn lower_with<'a>(
+fn lower_with<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: AnalysisRef<'a>,
-    mir: &Mir,
+    mir: &Mir<A>,
     files: Option<&[FileId]>,
     shadow: Option<MirChecks>,
 ) -> Result<Lowered, Rejected> {
@@ -690,10 +691,10 @@ fn lower_with<'a>(
 /// only bodies it checked without an error. An instance that needs a
 /// `const` not evaluated yet fails with [`Unlowered::Unevaluated`], and one
 /// that calls a routine whose MIR `mir` lacks with [`Unlowered::Unbuilt`].
-pub fn lower_roots(
+pub fn lower_roots<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    mir: &Mir,
+    mir: &Mir<A>,
     roots: &[Root],
 ) -> Lowered {
     let layouts = Layouts::default();
@@ -719,7 +720,13 @@ pub fn lower_roots(
 
 /// Lowers `roots` and every instance they call, dropping what fails until
 /// what is left lowers.
-fn lower_from(types: Types<'_>, mir: &Mir, index: &Index, roots: &[Root], shadow: bool) -> Lowered {
+fn lower_from<A: MirAlloc>(
+    types: Types<'_>,
+    mir: &Mir<A>,
+    index: &Index,
+    roots: &[Root],
+    shadow: bool,
+) -> Lowered {
     let mut bad: HashMap<Key, LowerError> = HashMap::new();
     // Lowering one instance fails if one it calls did; drop what fails
     // until what is left lowers.

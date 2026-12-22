@@ -1,6 +1,7 @@
 //! Loans, and the accesses that conflict with them (B2, B3), `mut`
 //! (B2.5), and gc effects (B5).
 
+use crate::mir::MirAlloc;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -23,9 +24,9 @@ use crate::mir::{
 use crate::ty::steps_ty;
 
 /// A loan: what one `&` or `&mut` lends, and for how long (B2.1).
-struct Loan {
+struct Loan<A: MirAlloc> {
     point: usize,
-    place: Place,
+    place: Place<A>,
     mutable: bool,
     region: Var,
     span: Span,
@@ -54,8 +55,8 @@ enum Depth {
 
 /// One access at a point. Its place is borrowed from the body, except a
 /// local's whole place or a loan's, which hold no projection to copy.
-struct Touch<'a> {
-    place: Cow<'a, Place>,
+struct Touch<'a, A: MirAlloc> {
+    place: Cow<'a, Place<A>>,
     kind: Kind,
     depth: Depth,
     access: Access,
@@ -64,9 +65,9 @@ struct Touch<'a> {
     activates: Option<usize>,
 }
 
-pub(super) fn run(
+pub(super) fn run<A: MirAlloc>(
     program: &Program,
-    (id, body): (BodyId, &Body),
+    (id, body): (BodyId, &Body<A>),
     closures: &Closures,
     points: &Points,
     regions: &Regions,
@@ -121,13 +122,13 @@ pub(super) fn run(
 }
 
 /// Every loan of the body, with where each two-phase one is used.
-fn loans(
+fn loans<A: MirAlloc>(
     closure: (BodyId, &Closures),
-    body: &Body,
+    body: &Body<A>,
     points: &Points,
     regions: &Regions,
     facts: &TypeFacts<'_>,
-) -> Vec<Loan> {
+) -> Vec<Loan<A>> {
     let mut out = Vec::new();
     for block in body.block_ids() {
         for (point, at) in points.of_block(body, block) {
@@ -163,7 +164,7 @@ fn loans(
 }
 
 /// The point of the first operand that reads `holder` whole.
-fn use_of(body: &Body, points: &Points, holder: &Place) -> Option<usize> {
+fn use_of<A: MirAlloc>(body: &Body<A>, points: &Points, holder: &Place<A>) -> Option<usize> {
     for block in body.block_ids() {
         for (point, at) in points.of_block(body, block) {
             if operands(&at).any(|op| operand_place(op) == Some(holder)) {
@@ -174,37 +175,44 @@ fn use_of(body: &Body, points: &Points, holder: &Place) -> Option<usize> {
     None
 }
 
+/// What holds a point's operands: up to two on their own, an rvalue, and
+/// a list of them.
+type Read<'a, A> = (
+    [Option<&'a Operand<A>>; 2],
+    Option<&'a Rvalue<A>>,
+    &'a [Operand<A>],
+);
+
 /// The operands a point reads.
-fn operands<'a>(at: &At<'a>) -> impl Iterator<Item = &'a Operand> {
-    let (pair, rvalue, args): ([Option<&'a Operand>; 2], Option<&'a Rvalue>, &'a [Operand]) =
-        match at {
-            At::Statement(stmt) => match &stmt.kind {
-                StatementKind::Assign(_, value) => ([None, None], Some(value), &[]),
-                StatementKind::SetProp { object, value, .. } => {
-                    ([Some(object), Some(value)], None, &[])
-                }
-                StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {
-                    ([None, None], None, &[])
-                }
-            },
-            At::Terminator(term) => match &term.kind {
-                TerminatorKind::Switch { discr, .. } => ([Some(discr), None], None, &[]),
-                TerminatorKind::Call { callee, args, .. } => {
-                    let callee = match callee {
-                        Callee::Value(op) | Callee::Prop { object: op, .. } => Some(op),
-                        Callee::Routine(_)
-                        | Callee::Operator(_)
-                        | Callee::Init { .. }
-                        | Callee::Path(..) => None,
-                    };
-                    ([callee, None], None, args)
-                }
-                TerminatorKind::Goto(_)
-                | TerminatorKind::Drop { .. }
-                | TerminatorKind::Return
-                | TerminatorKind::Unreachable => ([None, None], None, &[]),
-            },
-        };
+fn operands<'a, A: MirAlloc>(at: &At<'a, A>) -> impl Iterator<Item = &'a Operand<A>> {
+    let (pair, rvalue, args): Read<'a, A> = match at {
+        At::Statement(stmt) => match &stmt.kind {
+            StatementKind::Assign(_, value) => ([None, None], Some(value), &[]),
+            StatementKind::SetProp { object, value, .. } => {
+                ([Some(object), Some(value)], None, &[])
+            }
+            StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {
+                ([None, None], None, &[])
+            }
+        },
+        At::Terminator(term) => match &term.kind {
+            TerminatorKind::Switch { discr, .. } => ([Some(discr), None], None, &[]),
+            TerminatorKind::Call { callee, args, .. } => {
+                let callee = match callee {
+                    Callee::Value(op) | Callee::Prop { object: op, .. } => Some(op),
+                    Callee::Routine(_)
+                    | Callee::Operator(_)
+                    | Callee::Init { .. }
+                    | Callee::Path(..) => None,
+                };
+                ([callee, None], None, args)
+            }
+            TerminatorKind::Goto(_)
+            | TerminatorKind::Drop { .. }
+            | TerminatorKind::Return
+            | TerminatorKind::Unreachable => ([None, None], None, &[]),
+        },
+    };
     pair.into_iter()
         .flatten()
         .chain(rvalue.into_iter().flat_map(rvalue_operands))
@@ -212,7 +220,7 @@ fn operands<'a>(at: &At<'a>) -> impl Iterator<Item = &'a Operand> {
 }
 
 /// Moves the initialization state past one point.
-fn advance(state: &mut State, flow: &Flow, at: &At<'_>) {
+fn advance<A: MirAlloc>(state: &mut State, flow: &Flow<A>, at: &At<'_, A>) {
     let events = match at {
         At::Statement(stmt) => dataflow::statement_events(&stmt.kind),
         At::Terminator(term) => dataflow::terminator_events(&term.kind),
@@ -226,7 +234,12 @@ fn advance(state: &mut State, flow: &Flow, at: &At<'_>) {
 /// `aliased` says if both go through a `gc` or `rc` pointer: two such
 /// pointers may name one object, so the places may overlap whatever local
 /// each starts at (B5.2).
-fn conflicts(loan: &Place, access: &Place, depth: Depth, aliased: impl FnOnce() -> bool) -> bool {
+fn conflicts<A: MirAlloc>(
+    loan: &Place<A>,
+    access: &Place<A>,
+    depth: Depth,
+    aliased: impl FnOnce() -> bool,
+) -> bool {
     if loan.local != access.local {
         return aliased();
     }
@@ -250,21 +263,21 @@ fn conflicts(loan: &Place, access: &Place, depth: Depth, aliased: impl FnOnce() 
     depth == Depth::Deep || !loan.projection[shared..].contains(&Projection::Deref)
 }
 
-struct Checker<'a, 'f, 't> {
+struct Checker<'a, 'f, 't, A: MirAlloc> {
     /// The body's id and what closures capture, to type a capture.
     closure: (BodyId, &'a Closures),
     program: &'a Program,
-    body: &'a Body,
+    body: &'a Body<A>,
     points: &'a Points,
     regions: &'a Regions,
     facts: &'f mut TypeFacts<'t>,
-    loans: Vec<Loan>,
+    loans: Vec<Loan<A>>,
     at_point: HashMap<usize, usize>,
     reported: HashSet<(u32, u32)>,
     found: Vec<MirError>,
 }
 
-impl<'a> Checker<'a, '_, '_> {
+impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
     /// The loans in scope as each block begins (B2.1).
     fn in_scope(&mut self) -> Vec<BitSet> {
         let count = self.loans.len();
@@ -316,7 +329,7 @@ impl<'a> Checker<'a, '_, '_> {
 
     /// What a point does to the loans in scope: a borrow adds one, and
     /// setting a whole local ends the loans through it (B2.1).
-    fn transfer(&self, state: &mut BitSet, at: &At<'_>, point: usize) {
+    fn transfer(&self, state: &mut BitSet, at: &At<'_, A>, point: usize) {
         let set = match at {
             At::Statement(stmt) => match &stmt.kind {
                 StatementKind::Assign(dest, _) if dest.projection.is_empty() => Some(dest.local),
@@ -353,7 +366,7 @@ impl<'a> Checker<'a, '_, '_> {
     }
 
     /// The accesses a point makes, in order (B2.2).
-    fn touches(&mut self, at: &At<'a>, point: usize, out: &mut impl Extend<Touch<'a>>) {
+    fn touches(&mut self, at: &At<'a, A>, point: usize, out: &mut impl Extend<Touch<'a, A>>) {
         for op in operands(at) {
             if let Some(place) = operand_place(op) {
                 let (kind, access) = match op {
@@ -443,7 +456,7 @@ impl<'a> Checker<'a, '_, '_> {
                     }]);
                 }
                 StatementKind::StorageDead(local) => out.extend([Touch {
-                    place: Cow::Owned(Place::local(*local)),
+                    place: Cow::Owned(self.body.place(*local)),
                     kind: Kind::Write,
                     depth: Depth::Shallow,
                     access: Access::StorageEnd,
@@ -483,9 +496,9 @@ impl<'a> Checker<'a, '_, '_> {
     }
 
     /// The reads of the locals a place indexes by.
-    fn index_reads(&self, place: &Place, out: &mut impl Extend<Touch<'a>>) {
+    fn index_reads(&self, place: &Place<A>, out: &mut impl Extend<Touch<'a, A>>) {
         out.extend(index_locals(place).map(|local| Touch {
-            place: Cow::Owned(Place::local(local)),
+            place: Cow::Owned(self.body.place(local)),
             kind: Kind::Read,
             depth: Depth::Shallow,
             access: Access::Use,
@@ -494,7 +507,14 @@ impl<'a> Checker<'a, '_, '_> {
     }
 
     /// Checks one access against the loans in scope (B2.3).
-    fn check(&mut self, state: &BitSet, touch: &Touch, point: usize, block: BlockId, span: Span) {
+    fn check(
+        &mut self,
+        state: &BitSet,
+        touch: &Touch<A>,
+        point: usize,
+        block: BlockId,
+        span: Span,
+    ) {
         for i in state.iter() {
             if touch.activates == Some(i) {
                 continue;
@@ -536,7 +556,7 @@ impl<'a> Checker<'a, '_, '_> {
             self.found.push(MirError::Borrowed {
                 file: self.body.file,
                 span,
-                name,
+                name: name.map(Into::into),
                 access: touch.access,
                 loan: if lends_mut {
                     LoanKind::Mutable
@@ -576,7 +596,7 @@ impl<'a> Checker<'a, '_, '_> {
         self.found.push(MirError::Borrowed {
             file: self.body.file,
             span,
-            name,
+            name: name.map(Into::into),
             access: Access::GcEffect(effect),
             loan: if lends_mut {
                 LoanKind::Mutable
@@ -590,7 +610,7 @@ impl<'a> Checker<'a, '_, '_> {
 
     /// True if a two-phase loan is only reserved at `point` (B2.6): its
     /// holder is still waiting for its one use.
-    fn reserved(&self, loan: &Loan, point: usize) -> bool {
+    fn reserved(&self, loan: &Loan<A>, point: usize) -> bool {
         match loan.two_phase {
             Some((used, holder)) => {
                 used != Some(point) && self.regions.liveness.live_in[point].contains(holder.index())
@@ -642,7 +662,7 @@ impl<'a> Checker<'a, '_, '_> {
 
     /// B2.5: a local not declared `mut` is set only once, and nothing is
     /// changed through a `&`.
-    fn mutability(&mut self, at: &At<'_>, init: &State, flow: &Flow) {
+    fn mutability(&mut self, at: &At<'_, A>, init: &State, flow: &Flow<A>) {
         let At::Statement(stmt) = at else { return };
         let StatementKind::Assign(dest, value) = &stmt.kind else {
             return;
@@ -661,9 +681,9 @@ impl<'a> Checker<'a, '_, '_> {
     /// Reports a change to `place` that its local or a `&` forbids.
     fn changed(
         &mut self,
-        place: &Place,
+        place: &Place<A>,
         change: Change,
-        init: Option<(&State, &Flow)>,
+        init: Option<(&State, &Flow<A>)>,
         span: Span,
     ) {
         let body = self.body;
@@ -708,16 +728,16 @@ impl<'a> Checker<'a, '_, '_> {
         let why = if piped {
             Immutable::Piped
         } else {
-            let Some(base) = place_name(self.program, body, &Place::local(place.local)) else {
+            let Some(base) = place_name(self.program, body, &body.place(place.local)) else {
                 return;
             };
-            Immutable::Local(base)
+            Immutable::Local(base.into())
         };
         self.not_mutable(name, change, why, span);
     }
 
     /// True if `place` goes through a `&`.
-    fn behind_shared(&self, place: &Place) -> bool {
+    fn behind_shared(&self, place: &Place<A>) -> bool {
         for (i, step) in place.projection.iter().enumerate() {
             if *step != Projection::Deref {
                 continue;
@@ -747,7 +767,7 @@ impl<'a> Checker<'a, '_, '_> {
         self.found.push(MirError::NotMutable {
             file: self.body.file,
             span,
-            name,
+            name: name.into(),
             change,
             why,
         });

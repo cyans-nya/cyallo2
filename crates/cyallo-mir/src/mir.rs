@@ -6,6 +6,8 @@
 //! `object` or `dynamic` value is not a place but an explicit operation,
 //! [`Rvalue::GetProp`], with a feedback slot for its inline cache.
 
+use derive_where::derive_where;
+use std::alloc::Allocator;
 use std::sync::Arc;
 
 use cyallo_air::DefId;
@@ -14,6 +16,20 @@ use cyallo_air::types::{Chosen, TyId};
 use cyallo_hir::hir::{AllocKind, BinaryOp, CaptureMode, CastKind, LitKind, UnaryOp};
 use cyallo_hir::{ExprId, Operator};
 use cyallo_lexer::{Span, Symbol};
+use smol_str::{SmolStr, format_smolstr};
+
+/// What the lists of a [`Mir`](crate::Mir) can be allocated with: `Global`,
+/// or a handle such as `&Heap`, which is why it is `Clone`.
+pub trait MirAlloc: Allocator + Clone {}
+
+impl<A: Allocator + Clone> MirAlloc for A {}
+
+/// `items`, as a list in `alloc`.
+pub fn collect_in<T, A: MirAlloc>(items: impl IntoIterator<Item = T>, alloc: A) -> Vec<T, A> {
+    let mut list = Vec::new_in(alloc);
+    list.extend(items);
+    list
+}
 
 /// Declares a typed index.
 macro_rules! index {
@@ -84,8 +100,9 @@ pub enum BodyOwner {
 }
 
 /// One body: its locals and its control-flow graph.
-#[derive(Clone, Debug)]
-pub struct Body {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub struct Body<A: MirAlloc> {
     /// What it is the code of.
     pub owner: BodyOwner,
     /// The file it is written in.
@@ -95,9 +112,9 @@ pub struct Body {
     /// How many arguments follow `_0`. A closure's first is its captures.
     pub arg_count: u32,
     /// Every local, by [`LocalId`].
-    pub locals: Vec<LocalDecl>,
+    pub locals: Vec<LocalDecl, A>,
     /// Every block, by [`BlockId`]; `bb0` is the start.
-    pub blocks: Vec<BlockData>,
+    pub blocks: Vec<BlockData<A>, A>,
     /// How many feedback slots its dynamic operations use.
     pub feedback_slots: u32,
     /// What inlining it would cost, worked out once its drops are
@@ -105,10 +122,20 @@ pub struct Body {
     pub inline: crate::inline::InlineInfo,
     /// The locals live at each point, worked out with `inline`; empty
     /// until then.
-    pub live_in: crate::liveness::LiveIn,
+    pub live_in: crate::liveness::LiveIn<A>,
 }
 
-impl Body {
+impl<A: MirAlloc> Body<A> {
+    /// What the body's lists are allocated with.
+    pub fn alloc(&self) -> A {
+        self.locals.allocator().clone()
+    }
+
+    /// The place that is the local `id` itself.
+    pub fn place(&self, id: LocalId) -> Place<A> {
+        Place::local(id, self.alloc())
+    }
+
     /// Which locals some statement or branch reads or writes, `a[i]`'s
     /// `i` included; storage markers don't count.
     pub fn mentioned(&self) -> Vec<bool> {
@@ -130,12 +157,12 @@ impl Body {
     }
 
     /// The block `id`.
-    pub fn block(&self, id: BlockId) -> &BlockData {
+    pub fn block(&self, id: BlockId) -> &BlockData<A> {
         &self.blocks[id.index()]
     }
 
     /// Every block's id, in order.
-    pub fn block_ids(&self) -> impl DoubleEndedIterator<Item = BlockId> + use<> {
+    pub fn block_ids(&self) -> impl DoubleEndedIterator<Item = BlockId> + use<A> {
         (0..self.blocks.len() as u32).map(BlockId)
     }
 }
@@ -172,8 +199,8 @@ impl LocalName {
     /// The closure field that keeps a captured generated binding `<_n>`:
     /// a name no user can write. Only `|>`'s `$` lets code in a closure
     /// read one.
-    pub fn generated_field(n: u32) -> String {
-        format!("<_{n}>")
+    pub fn generated_field(n: u32) -> SmolStr {
+        format_smolstr!("<_{n}>")
     }
 
     /// How a diagnostic names the variable, or the closure field, spelled
@@ -219,28 +246,31 @@ pub struct Borrow {
 }
 
 /// One basic block.
-#[derive(Clone, Debug)]
-pub struct BlockData {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub struct BlockData<A: MirAlloc> {
     /// The statements, in order, each with exactly one successor.
-    pub statements: Vec<Statement>,
+    pub statements: Vec<Statement<A>, A>,
     /// The branch that ends it.
-    pub terminator: Terminator,
+    pub terminator: Terminator<A>,
 }
 
 /// A statement and the source it came from.
-#[derive(Clone, Debug)]
-pub struct Statement {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub struct Statement<A: MirAlloc> {
     /// What it does.
-    pub kind: StatementKind,
+    pub kind: StatementKind<A>,
     /// The source it came from.
     pub span: Span,
 }
 
 /// The kinds of statement.
-#[derive(Clone, Debug)]
-pub enum StatementKind {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub enum StatementKind<A: MirAlloc> {
     /// `place = rvalue`.
-    Assign(Place, Rvalue),
+    Assign(Place<A>, Rvalue<A>),
     /// The local's slot comes into use.
     StorageLive(LocalId),
     /// The local's slot is free; reading it again is a bug.
@@ -249,31 +279,32 @@ pub enum StatementKind {
     /// of an `object` or `dynamic` value, adding it if it isn't there.
     SetProp {
         /// The object, or a view of it.
-        object: Operand,
+        object: Operand<A>,
         /// The property.
         name: Symbol,
         /// The value written.
-        value: Operand,
+        value: Operand<A>,
         /// Its inline cache.
         feedback: FeedbackSlot,
     },
 }
 
 /// A location in memory: a local and a path into it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Place {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq, Eq, Hash)]
+pub struct Place<A: MirAlloc> {
     /// The local it starts at.
     pub local: LocalId,
     /// The steps from there, in order.
-    pub projection: Vec<Projection>,
+    pub projection: Vec<Projection, A>,
 }
 
-impl Place {
+impl<A: MirAlloc> Place<A> {
     /// The local itself.
-    pub fn local(local: LocalId) -> Self {
+    pub fn local(local: LocalId, alloc: A) -> Self {
         Self {
             local,
-            projection: Vec::new(),
+            projection: Vec::new_in(alloc),
         }
     }
 
@@ -317,25 +348,27 @@ pub enum Projection {
 }
 
 /// An argument of an [`Rvalue`]: a constant or a place.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Operand {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq)]
+pub enum Operand<A: MirAlloc> {
     /// Reads the place, leaving it as it is: its type is `Copy`.
-    Copy(Place),
+    Copy(Place<A>),
     /// Reads the place and moves out of it.
-    Move(Place),
+    Move(Place<A>),
     /// A constant.
-    Constant(Constant),
+    Constant(Constant<A>),
 }
 
 /// A value known before running.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Constant {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq)]
+pub enum Constant<A: MirAlloc> {
     /// A literal, as written.
     Lit {
         /// Which kind.
         kind: LitKind,
         /// The source text, with a leading `-` for a negated pattern.
-        text: Box<str>,
+        text: SmolStr,
         /// The type checking gave it, as `f64` for `2.0` passed where a
         /// generic `T` is wanted; [`TyId::NONE`] where none did, so it
         /// takes the type of where it goes.
@@ -345,7 +378,7 @@ pub enum Constant {
     /// or a `&utf16` when `utf16`.
     Text {
         /// What it stands for.
-        value: Box<str>,
+        value: SmolStr,
         /// True for a `&utf16`.
         utf16: bool,
     },
@@ -353,7 +386,7 @@ pub enum Constant {
     Unit,
     /// A routine, as a value or the callee of a call, with the `impl`s
     /// that met its bounds where it is named.
-    Routine(DefId, Vec<Chosen>),
+    Routine(DefId, Vec<Chosen, A>),
     /// A `const` item's value.
     Const(DefId),
     /// An argument of a `const` parameter, as checking evaluated it.
@@ -385,16 +418,17 @@ pub enum Constant {
 }
 
 /// Something that computes a value.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Rvalue {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq)]
+pub enum Rvalue<A: MirAlloc> {
     /// The operand itself.
-    Use(Operand),
+    Use(Operand<A>),
     /// `&place` or `&mut place`.
     Ref {
         /// True for `&mut`.
         mutable: bool,
         /// What is borrowed.
-        place: Place,
+        place: Place<A>,
         /// True for a two-phase `&mut` (`docs/borrow_check.md`, B2.6): a
         /// method's automatic `&mut self`, or the `&mut` a compound
         /// assignment's operator method takes.
@@ -402,15 +436,15 @@ pub enum Rvalue {
     },
     /// `left op right` on primitive types. `&&` and `||` never appear:
     /// they branch.
-    Binary(BinaryOp, Operand, Operand),
+    Binary(BinaryOp, Operand<A>, Operand<A>),
     /// `-x` or `!x` on a primitive type.
-    Unary(UnaryOp, Operand),
+    Unary(UnaryOp, Operand<A>),
     /// `x as T` or `x as? T`.
     Cast {
         /// `as` or `as?`.
         kind: CastKind,
         /// The value converted.
-        operand: Operand,
+        operand: Operand<A>,
         /// The target type.
         ty: TyId,
     },
@@ -420,27 +454,27 @@ pub enum Rvalue {
     /// order, make its vtable.
     ToDyn {
         /// The reference.
-        operand: Operand,
+        operand: Operand<A>,
         /// The type it becomes, `&dyn Show`.
         ty: TyId,
         /// The `impl`s chosen.
-        chosen: Vec<Chosen>,
+        chosen: Vec<Chosen, A>,
     },
     /// A tuple, array, record or variant built from its parts.
-    Aggregate(Aggregate, Vec<Operand>),
+    Aggregate(Aggregate<A>, Vec<Operand<A>, A>),
     /// `[value; count]`.
-    Repeat(Operand, Operand),
+    Repeat(Operand<A>, Operand<A>),
     /// Which variant an enum value is, as its position.
-    Discriminant(Place),
+    Discriminant(Place<A>),
     /// The number of elements of an array or slice.
-    Len(Place),
+    Len(Place<A>),
     /// `gc value`, `frozen gc value` or `rc value`.
-    Alloc(AllocKind, Operand),
+    Alloc(AllocKind, Operand<A>),
     /// Reads a property of an `object` or `dynamic` value, through its
     /// shape and inline cache.
     GetProp {
         /// The object, or a view of it.
-        object: Operand,
+        object: Operand<A>,
         /// The property.
         name: Symbol,
         /// Its inline cache.
@@ -449,7 +483,7 @@ pub enum Rvalue {
     /// `delete object.name`: removes a property, giving a `Result`.
     DeleteProp {
         /// The object, or a view of it.
-        object: Operand,
+        object: Operand<A>,
         /// The property.
         name: Symbol,
         /// Its inline cache.
@@ -461,26 +495,28 @@ pub enum Rvalue {
         body: BodyId,
         /// Each capture, in order: the first field of the closure's
         /// environment, then the next.
-        captures: Vec<Capture>,
+        captures: Vec<Capture<A>, A>,
     },
     /// `base.[args]`, dynamic specialization (Q21, not designed yet).
-    Specialize(Operand),
+    Specialize(Operand<A>),
 }
 
 /// One value a closure captures.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Capture {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq)]
+pub struct Capture<A: MirAlloc> {
     /// The name inside the closure.
     pub name: LocalName,
     /// How: by value, `&`, `&mut` or `weak`. A `fn` closure copies.
     pub mode: CaptureMode,
     /// What is captured.
-    pub operand: Operand,
+    pub operand: Operand<A>,
 }
 
 /// What an [`Rvalue::Aggregate`] builds.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Aggregate {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq)]
+pub enum Aggregate<A: MirAlloc> {
     /// `(a, b)`.
     Tuple,
     /// `[a, b]`.
@@ -491,7 +527,7 @@ pub enum Aggregate {
         /// The record's type.
         ty: TyId,
         /// The fields' names, one per operand.
-        fields: Vec<Symbol>,
+        fields: Vec<Symbol, A>,
         /// True for a bare trailing `..`.
         rest: bool,
     },
@@ -507,20 +543,21 @@ pub enum Aggregate {
 }
 
 /// What a call calls.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Callee {
+#[derive_where(Clone)]
+#[derive_where(Debug, PartialEq)]
+pub enum Callee<A: MirAlloc> {
     /// A known routine. A trait member stays the trait's: MIR is generic,
     /// and the `impl` is chosen per type later.
     Routine(DefId),
     /// A routine value: a closure, or a parameter of routine type.
-    Value(Operand),
+    Value(Operand<A>),
     /// A method of an operator's trait: `Add::add`.
     Operator(Operator),
     /// A method of an `object` or `dynamic` value, looked up through its
     /// shape.
     Prop {
         /// The object, or a view of it.
-        object: Operand,
+        object: Operand<A>,
         /// The method's name.
         name: Symbol,
         /// Its inline cache.
@@ -539,17 +576,19 @@ pub enum Callee {
 }
 
 /// The branch that ends a block.
-#[derive(Clone, Debug)]
-pub struct Terminator {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub struct Terminator<A: MirAlloc> {
     /// What it does.
-    pub kind: TerminatorKind,
+    pub kind: TerminatorKind<A>,
     /// The source it came from.
     pub span: Span,
 }
 
 /// The kinds of branch.
-#[derive(Clone, Debug)]
-pub enum TerminatorKind {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub enum TerminatorKind<A: MirAlloc> {
     /// Goes on to `target`.
     Goto(BlockId),
     /// Goes to the target whose value the operand has, or `otherwise`.
@@ -557,9 +596,9 @@ pub enum TerminatorKind {
     /// position.
     Switch {
         /// The value tested.
-        discr: Operand,
+        discr: Operand<A>,
         /// Each value and where it goes.
-        targets: Vec<(u128, BlockId)>,
+        targets: Vec<(u128, BlockId), A>,
         /// Where any other value goes.
         otherwise: BlockId,
     },
@@ -567,16 +606,16 @@ pub enum TerminatorKind {
     /// to `target`; `None` when the callee never returns.
     Call {
         /// What is called.
-        callee: Callee,
+        callee: Callee<A>,
         /// The arguments.
-        args: Vec<Operand>,
+        args: Vec<Operand<A>, A>,
         /// Where the result goes.
-        dest: Place,
+        dest: Place<A>,
         /// Where to go after.
         target: Option<BlockId>,
         /// The `impl` that met each bound of a generic callee's type
         /// parameters, where one did.
-        chosen: Vec<Chosen>,
+        chosen: Vec<Chosen, A>,
         /// The generic parameter whose bound gave a trait's member called
         /// here, by the item declaring it and its index, for the borrow
         /// checker to take the trait's arguments from.
@@ -588,7 +627,7 @@ pub enum TerminatorKind {
     /// Runs the destructor of the value at `place`, then goes on.
     Drop {
         /// What is dropped.
-        place: Place,
+        place: Place<A>,
         /// Where to go after.
         target: BlockId,
     },
@@ -598,7 +637,7 @@ pub enum TerminatorKind {
     Unreachable,
 }
 
-impl TerminatorKind {
+impl<A: MirAlloc> TerminatorKind<A> {
     /// Where it may go next.
     pub fn successors(&self) -> impl Iterator<Item = BlockId> + '_ {
         let (cases, last): (&[(u128, BlockId)], Option<BlockId>) = match self {

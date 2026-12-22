@@ -1,6 +1,7 @@
 //! B1.7, B4.3: which universal region is known to outlive which, and
 //! the ones that must outlive one they aren't known to.
 
+use crate::mir::MirAlloc;
 use std::collections::{HashMap, VecDeque};
 
 use cyallo_air::program::Program;
@@ -63,9 +64,9 @@ pub(super) fn known_facts(universals: &[(Var, Universal)], facts: &[(Var, Var)])
 
 /// B1.7: the universal regions that must outlive one they aren't known
 /// to.
-pub(super) struct Universals<'r> {
+pub(super) struct Universals<'r, A: MirAlloc> {
     pub program: &'r Program,
-    pub body: &'r Body,
+    pub body: &'r Body<A>,
     pub regions: &'r Regions,
     pub spans: &'r HashMap<(Var, Var), Span>,
     pub universals: &'r [(Var, Universal)],
@@ -75,7 +76,7 @@ pub(super) struct Universals<'r> {
     pub count: usize,
 }
 
-impl Universals<'_> {
+impl<A: MirAlloc> Universals<'_, A> {
     /// The errors, and what a closure's body needs of its captures.
     pub fn violations(&self) -> (Vec<MirError>, Vec<Need>) {
         let mut out = Vec::new();
@@ -129,9 +130,10 @@ impl Universals<'_> {
                 }
             }
             // One another lifetime already reports is one mistake.
-            let Some(&outside) = visited.iter().find(|&&v| {
-                v < placeholder && !self.universals.iter().any(|&(u, _)| u == v)
-            }) else {
+            let Some(&outside) = visited
+                .iter()
+                .find(|&&v| v < placeholder && !self.universals.iter().any(|&(u, _)| u == v))
+            else {
                 continue;
             };
             let span = self.blame(placeholder, outside).unwrap_or(self.body.span);
@@ -206,7 +208,7 @@ fn param_name(program: &Program, key: Key) -> RegionName {
     let Some(name) = name else {
         unreachable!("a parameter's key names a parameter of its routine or `impl`");
     };
-    RegionName::Param(program.name(name))
+    RegionName::Param(program.name(name).into())
 }
 
 /// The name of the `index`-th generic parameter in `generics`.
@@ -220,11 +222,11 @@ fn generic_name(generics: &[GenericParam], index: u32) -> Option<Symbol> {
 /// How a message names a universal region.
 pub(super) fn region_name(program: &Program, kind: Universal) -> RegionName {
     match kind {
-        Universal::Named(sym) => RegionName::Named(program.name(sym)),
+        Universal::Named(sym) => RegionName::Named(program.name(sym).into()),
         Universal::Elided(n) => RegionName::Elided(n),
         Universal::Body => RegionName::Body,
         Universal::Owned => RegionName::Owned,
-        Universal::Captures(sym) => RegionName::Captured(program.name(sym)),
+        Universal::Captures(sym) => RegionName::Captured(program.name(sym).into()),
         Universal::Placeholder => RegionName::Bound,
         Universal::Param(key) => param_name(program, key),
         Universal::Associated => RegionName::Associated,

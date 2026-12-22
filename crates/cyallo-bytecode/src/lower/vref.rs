@@ -15,6 +15,7 @@
 //! body is lowered again. Returning one is such a use, so a result is
 //! never virtual: the caller reads it after the body, inlined or not.
 
+use cyallo_mir::MirAlloc;
 use std::collections::HashSet;
 
 use cyallo_mir::mir::{
@@ -37,7 +38,7 @@ pub(super) struct Vref {
 
 /// How many times each local is assigned: by a statement, or as a call's
 /// destination.
-pub(super) fn def_counts(body: &Body) -> Vec<u32> {
+pub(super) fn def_counts<A: MirAlloc>(body: &Body<A>) -> Vec<u32> {
     let mut counts = vec![0u32; body.locals.len()];
     for block in &body.blocks {
         for statement in &block.statements {
@@ -53,7 +54,7 @@ pub(super) fn def_counts(body: &Body) -> Vec<u32> {
 }
 
 /// True if every step is a field of something that is where it is.
-fn only_fields(place: &Place) -> bool {
+fn only_fields<A: MirAlloc>(place: &Place<A>) -> bool {
     place.projection.iter().all(|p| {
         matches!(
             p,
@@ -65,7 +66,11 @@ fn only_fields(place: &Place) -> bool {
 /// The locals whose address is taken but that may live in registers: not
 /// a result or parameter, laid out in registers, and with each `&` of
 /// them (or of a field) assigned to a local with no other assignment.
-pub(super) fn promotable(types: Types<'_>, body: &Body, tys: &[CTy]) -> HashSet<usize> {
+pub(super) fn promotable<A: MirAlloc>(
+    types: Types<'_>,
+    body: &Body<A>,
+    tys: &[CTy],
+) -> HashSet<usize> {
     let defs = def_counts(body);
     let mut taken = HashSet::new();
     let mut blocked = HashSet::new();
@@ -93,7 +98,7 @@ pub(super) fn promotable(types: Types<'_>, body: &Body, tys: &[CTy]) -> HashSet<
         .collect()
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// Gives up a virtual reference: its root must live in memory.
     pub(super) fn escape(&mut self, root: usize) -> Unlowered {
         self.denied.insert(root);
@@ -101,7 +106,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// The virtual reference an operand is, if it is one.
-    pub(super) fn vref_arg(&self, operand: &Operand) -> Option<Vref> {
+    pub(super) fn vref_arg(&self, operand: &Operand<A>) -> Option<Vref> {
         match operand {
             Operand::Copy(p) | Operand::Move(p) if p.projection.is_empty() => {
                 self.vrefs[p.local.index()].clone()
@@ -148,7 +153,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// What `&place` is, if it needs no address.
-    fn vref_of_place(&mut self, place: &Place) -> Option<Vref> {
+    fn vref_of_place(&mut self, place: &Place<A>) -> Option<Vref> {
         let local = place.local.index();
         let root = match place.projection.first() {
             Some(Projection::Deref) => {
@@ -176,7 +181,7 @@ impl BodyLowerer<'_, '_> {
 }
 
 /// True if `place` is `r.*` and then only fields.
-fn only_fields_after_deref(place: &Place) -> bool {
+fn only_fields_after_deref<A: MirAlloc>(place: &Place<A>) -> bool {
     place.projection[1..].iter().all(|p| {
         matches!(
             p,

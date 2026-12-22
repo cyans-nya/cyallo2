@@ -10,6 +10,7 @@
 //! in memory, picks the instruction.
 
 use cyallo_air::prim::Prim;
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{LocalId, Operand, Place, Projection, Rvalue};
 
 use super::Unlowered;
@@ -21,7 +22,10 @@ use crate::encode::Arg;
 use crate::op::{BorrowMode, Op};
 
 /// Calls `each` with every operand `rvalue` reads.
-pub(super) fn each_operand<'r>(rvalue: &'r Rvalue, each: &mut impl FnMut(&'r Operand)) {
+pub(super) fn each_operand<'r, A: MirAlloc>(
+    rvalue: &'r Rvalue<A>,
+    each: &mut impl FnMut(&'r Operand<A>),
+) {
     match rvalue {
         Rvalue::Use(o)
         | Rvalue::Unary(_, o)
@@ -43,7 +47,7 @@ pub(super) fn each_operand<'r>(rvalue: &'r Rvalue, each: &mut impl FnMut(&'r Ope
 
 /// True if a write to `written` may touch what `moved` is: the same local,
 /// and neither path goes into a part the other doesn't.
-fn overlaps(moved: &Place, written: &Place) -> bool {
+fn overlaps<A: MirAlloc>(moved: &Place<A>, written: &Place<A>) -> bool {
     moved.local == written.local
         && moved
             .projection
@@ -56,7 +60,7 @@ fn overlaps(moved: &Place, written: &Place) -> bool {
             })
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// True when lowering for shadow mode.
     pub(super) fn shadow(&self) -> bool {
         self.driver.shadow
@@ -124,9 +128,12 @@ impl BodyLowerer<'_, '_> {
     /// `written` may overwrite: it holds a new value afterwards.
     pub(super) fn shadow_moves<'o>(
         &mut self,
-        operands: impl IntoIterator<Item = &'o Operand>,
-        written: Option<&Place>,
-    ) -> Result<(), Unlowered> {
+        operands: impl IntoIterator<Item = &'o Operand<A>>,
+        written: Option<&Place<A>>,
+    ) -> Result<(), Unlowered>
+    where
+        A: 'o,
+    {
         if !self.shadow() {
             return Ok(());
         }
@@ -144,7 +151,7 @@ impl BodyLowerer<'_, '_> {
 
     /// `shadow.move` for the value at `place`, which was moved out of or
     /// dropped.
-    pub(super) fn shadow_moved(&mut self, place: &Place) -> Result<(), Unlowered> {
+    pub(super) fn shadow_moved(&mut self, place: &Place<A>) -> Result<(), Unlowered> {
         let at = self.place(place)?;
         match at.loc {
             Loc::Regs(first) => {

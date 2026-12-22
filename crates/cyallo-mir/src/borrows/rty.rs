@@ -149,11 +149,7 @@ impl RTy {
             Self::Node {
                 head: Head::Dyn,
                 parts,
-            } => parts
-                .iter()
-                .take(1)
-                .flat_map(|(_, p)| p.vars())
-                .collect(),
+            } => parts.iter().take(1).flat_map(|(_, p)| p.vars()).collect(),
             Self::Ref { region, inner, .. } => {
                 let mut out = inner.outliving_vars();
                 if let Lt::Var(v) = region {
@@ -161,10 +157,9 @@ impl RTy {
                 }
                 out
             }
-            Self::Node { parts, .. } => parts
-                .iter()
-                .flat_map(|(_, p)| p.outliving_vars())
-                .collect(),
+            Self::Node { parts, .. } => {
+                parts.iter().flat_map(|(_, p)| p.outliving_vars()).collect()
+            }
             _ => self.vars(),
         }
     }

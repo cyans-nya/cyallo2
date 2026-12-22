@@ -23,6 +23,7 @@ use cyallo_air::res::{Local, Res};
 use cyallo_air::types::TyId;
 use cyallo_air::types::{TyArg, TyKind, Written};
 use cyallo_hir::hir::BinaryOp;
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{BodyOwner, Constant, Operand};
 
 use super::IntrinsicStub;
@@ -101,7 +102,7 @@ const EQ: IntrinsicStub = IntrinsicStub {
     host: true,
 };
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// Puts the value of the type `ty`, written in the body, in register
     /// `dst`: a handle, or, if it has the parameters of the type-building
     /// `fn` being lowered in it, a description of it with the words they
@@ -140,7 +141,7 @@ impl BodyLowerer<'_, '_> {
     }
 
     /// True if `operand` is a type value.
-    pub(super) fn is_type_value(&self, operand: &Operand) -> bool {
+    pub(super) fn is_type_value(&self, operand: &Operand<A>) -> bool {
         match operand {
             Operand::Constant(Constant::Type(_)) => true,
             Operand::Constant(Constant::Param {
@@ -161,8 +162,8 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         op: BinaryOp,
-        left: &Operand,
-        right: &Operand,
+        left: &Operand<A>,
+        right: &Operand<A>,
     ) -> Result<(), Unlowered> {
         if !matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
             return Err(Unlowered::Rvalue(Built::TypeOperator));

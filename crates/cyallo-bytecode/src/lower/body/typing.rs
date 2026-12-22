@@ -1,19 +1,20 @@
 //! The types of a body's locals, operands and places, for an instance,
 //! and the instance a call resolves to.
 
-use cyallo_air::program::FileId;
-use cyallo_air::res::Res;
-use cyallo_air::types::TyId;
-use crate::lower::layout::is_run;
-use crate::lower::place::derefs_as_address;
-use cyallo_mir::mir::LocalDecl;
 use super::{
     Aggregate, BinaryOp, Body, CArg, CTy, CallKind, Callee, ConstValue, Constant, DefId, Driver,
     LocalKind, Operand, Place, Prim, Projection, Resolved, Rvalue, Scalar, StatementKind, Subst,
     TerminatorKind, Types, Unlowered, const_positions, literal, param_ty, signature_params,
 };
+use crate::lower::layout::is_run;
+use crate::lower::place::derefs_as_address;
+use cyallo_air::program::FileId;
+use cyallo_air::res::Res;
+use cyallo_air::types::TyId;
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::{ExprKind, LitKind, PathRef, SegmentName};
+use cyallo_mir::MirAlloc;
+use cyallo_mir::mir::LocalDecl;
 use std::sync::Arc;
 
 /// How many times array lengths are worked out again from what is
@@ -22,9 +23,9 @@ pub(super) const LENGTH_PASSES: usize = 8;
 
 /// The types of a body's results and parameters, for an instance: as MIR
 /// declares them, or from the signature where MIR has none.
-pub(in crate::lower) fn signature_types(
+pub(in crate::lower) fn signature_types<A: MirAlloc>(
     types: Types<'_>,
-    body: &Body,
+    body: &Body<A>,
     def: DefId,
     subst: &Subst,
 ) -> Vec<CTy> {
@@ -54,9 +55,9 @@ pub(in crate::lower) fn signature_types(
 /// One thing is still worked out here: an array length that a callee's
 /// value argument gives, as in `make(K)`'s `[K]u8`, which checking leaves
 /// as the callee writes it. It is taken from what is assigned.
-pub(in crate::lower) fn local_types(
-    driver: &Driver<'_>,
-    body: &Body,
+pub(in crate::lower) fn local_types<A: MirAlloc>(
+    driver: &Driver<'_, A>,
+    body: &Body<A>,
     def: DefId,
     subst: &Subst,
 ) -> Vec<CTy> {
@@ -197,11 +198,11 @@ pub(in crate::lower) fn has_unknown(ty: &CTy) -> bool {
 }
 
 /// The type of what `rvalue` computes, if it shows.
-pub(super) fn rvalue_ty(
+pub(super) fn rvalue_ty<A: MirAlloc>(
     types: Types<'_>,
     subst: &Subst,
     tys: &[CTy],
-    rvalue: &Rvalue,
+    rvalue: &Rvalue<A>,
 ) -> Option<CTy> {
     Some(match rvalue {
         Rvalue::Use(operand) | Rvalue::Unary(_, operand) => operand_ty(types, tys, operand),
@@ -267,7 +268,11 @@ pub(super) fn rvalue_ty(
 }
 
 /// An operand's type; [`CTy::Unknown`] for a literal other than text.
-pub(in crate::lower) fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Operand) -> CTy {
+pub(in crate::lower) fn operand_ty<A: MirAlloc>(
+    types: Types<'_>,
+    tys: &[CTy],
+    operand: &Operand<A>,
+) -> CTy {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => place_ty(types, tys, place).0,
         Operand::Constant(Constant::Unit) => CTy::unit(),
@@ -285,7 +290,7 @@ pub(in crate::lower) fn operand_ty(types: Types<'_>, tys: &[CTy], operand: &Oper
 /// parameter's. Unknown for one that takes the type of where it goes, as
 /// an integer literal or an untyped `const` does. A call's generic
 /// parameters and a cast's source are found from it, as from a place's.
-fn constant_ty(types: Types<'_>, constant: &Constant) -> CTy {
+fn constant_ty<A: MirAlloc>(types: Types<'_>, constant: &Constant<A>) -> CTy {
     let table = types.analysis.types;
     let own = |ty: Option<cyallo_air::types::TyId>| match ty {
         Some(t) if !matches!(table.kind(t), cyallo_air::types::TyKind::Literal(_)) => {
@@ -335,7 +340,7 @@ fn constant_ty(types: Types<'_>, constant: &Constant) -> CTy {
 /// The type checking gave a constant that nothing around it fixes: a
 /// literal's default, as `i64` or, while checking, `core::Int`, and `type`
 /// for a type. Unknown for any other operand.
-pub(super) fn default_ty(types: Types<'_>, operand: &Operand) -> CTy {
+pub(super) fn default_ty<A: MirAlloc>(types: Types<'_>, operand: &Operand<A>) -> CTy {
     let table = types.analysis.types;
     let Operand::Constant(constant) = operand else {
         return CTy::Unknown;
@@ -385,7 +390,11 @@ fn lit_ty(kind: LitKind, text: &str) -> CTy {
 /// A place's type, and whether a reference to it is an address alone:
 /// what a local holds lives in registers, so it has a size; what is
 /// reached through a reference has the size that reference knows.
-pub(in crate::lower) fn place_ty(types: Types<'_>, tys: &[CTy], place: &Place) -> (CTy, bool) {
+pub(in crate::lower) fn place_ty<A: MirAlloc>(
+    types: Types<'_>,
+    tys: &[CTy],
+    place: &Place<A>,
+) -> (CTy, bool) {
     let mut ty = tys[place.local.index()].clone();
     let mut sized = true;
     for step in &place.projection {
@@ -431,10 +440,10 @@ pub(super) fn is_comparison(op: BinaryOp) -> bool {
 }
 
 /// What `callee` runs for these types.
-pub(in crate::lower) fn resolve(
-    driver: &Driver<'_>,
-    callee: &Callee,
-    operands: &[Operand],
+pub(in crate::lower) fn resolve<A: MirAlloc>(
+    driver: &Driver<'_, A>,
+    callee: &Callee<A>,
+    operands: &[Operand<A>],
     subst: &Subst,
     (args, dest, generics): (&[CTy], &CTy, &[TyId]),
 ) -> Result<Resolved, Unlowered> {
@@ -506,7 +515,11 @@ pub(in crate::lower) fn trait_path_member(
 
 /// The value `operand` gives a `const` parameter: what checking
 /// evaluated it to, or the caller's own parameter, whatever its type.
-pub(super) fn const_argument(types: Types<'_>, subst: &Subst, operand: &Operand) -> Option<CArg> {
+pub(super) fn const_argument<A: MirAlloc>(
+    types: Types<'_>,
+    subst: &Subst,
+    operand: &Operand<A>,
+) -> Option<CArg> {
     match operand {
         Operand::Constant(Constant::ConstArg(file, expr)) => {
             let value = types.analysis.types.const_args.get(&(*file, *expr))?;

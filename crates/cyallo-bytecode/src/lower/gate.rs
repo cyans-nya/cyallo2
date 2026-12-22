@@ -6,6 +6,7 @@
 //! may not be sound to run. [`lower`](super::lower) asks [`gate`] itself,
 //! so no caller can skip it.
 
+use cyallo_mir::MirAlloc;
 use std::fmt;
 
 use cyallo_air::{AnalysisRef, Program};
@@ -40,10 +41,10 @@ impl fmt::Display for Rejected {
 }
 
 /// Fails if any stage before bytecode found an error in `program`.
-pub fn gate<'a>(
+pub fn gate<'a, A: MirAlloc>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-    mir: &Mir,
+    mir: &Mir<A>,
 ) -> Result<(), Rejected> {
     let analysis = analysis.into();
     gate_earlier(program, analysis)?;
@@ -77,7 +78,7 @@ pub fn gate_earlier<'a>(
 }
 
 /// Fails if MIR's checks found a problem.
-fn gate_mir(mir: &Mir) -> Result<(), Rejected> {
+fn gate_mir<A: MirAlloc>(mir: &Mir<A>) -> Result<(), Rejected> {
     let found: Vec<MirError> = mir
         .errors
         .iter()

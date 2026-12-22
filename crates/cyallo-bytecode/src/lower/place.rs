@@ -12,6 +12,7 @@
 use cyallo_air::DefId;
 use cyallo_air::types::Value;
 use cyallo_hir::hir::{LitKind, PointerKind};
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 use std::sync::Arc;
 
@@ -110,7 +111,7 @@ pub(super) fn imm(bytes: u64) -> i64 {
     i64::try_from(bytes).unwrap_or(i64::MAX)
 }
 
-impl<'a> BodyLowerer<'_, 'a> {
+impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// Takes `count` scratch registers.
     pub(super) fn scratch(&mut self, count: usize) -> u32 {
         let first = self.region + self.scratch;
@@ -142,7 +143,7 @@ impl<'a> BodyLowerer<'_, 'a> {
 
     /// Where a place is. Going through a reference held in memory loads
     /// it into a scratch register, and so does an element's address.
-    pub(super) fn place(&mut self, place: &Place) -> Result<At, Unlowered> {
+    pub(super) fn place(&mut self, place: &Place<A>) -> Result<At, Unlowered> {
         let types = self.types;
         let local = place.local.index();
         // A virtual reference stands for what it points to; `r.*` starts
@@ -336,7 +337,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         if let Home::Regs(r) = self.homes[local.index()] {
             return Ok(r);
         }
-        let at = self.place(&Place::local(local))?;
+        let at = self.place(&self.body().place(local))?;
         Ok(self.read(&at)?.first)
     }
 
@@ -408,7 +409,7 @@ impl<'a> BodyLowerer<'_, 'a> {
     /// becomes one, its length `N`: MIR leaves that coercion unwritten.
     pub(super) fn operand(
         &mut self,
-        operand: &Operand,
+        operand: &Operand<A>,
         like: &[Scalar],
     ) -> Result<Regs, Unlowered> {
         match operand {
@@ -444,7 +445,7 @@ impl<'a> BodyLowerer<'_, 'a> {
     }
 
     /// `dest = operand`.
-    pub(super) fn assign(&mut self, dest: &Regs, operand: &Operand) -> Result<(), Unlowered> {
+    pub(super) fn assign(&mut self, dest: &Regs, operand: &Operand<A>) -> Result<(), Unlowered> {
         if let Operand::Constant(constant) = operand {
             return self.constant(constant, dest);
         }
@@ -497,7 +498,7 @@ impl<'a> BodyLowerer<'_, 'a> {
     /// `&place`: its address. Whatever has its address taken lives in
     /// memory.
     /// A slice's reference also takes its length.
-    pub(super) fn address(&mut self, dest: &Regs, place: &Place) -> Result<At, Unlowered> {
+    pub(super) fn address(&mut self, dest: &Regs, place: &Place<A>) -> Result<At, Unlowered> {
         let at = self.place(place)?;
         let Loc::Mem { ptr, offset } = at.loc else {
             return Err(Unlowered::Place);
@@ -552,7 +553,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         ptr: u32,
         offset: i64,
         ty: &CTy,
-        rvalue: &Rvalue,
+        rvalue: &Rvalue<A>,
     ) -> Result<(), Unlowered> {
         match rvalue {
             Rvalue::Use(operand) => self.write_operand(ptr, offset, ty, operand),
@@ -572,7 +573,13 @@ impl<'a> BodyLowerer<'_, 'a> {
 
     /// Writes `value` to every element of the array type `ty` at
     /// `ptr + offset`: once, then copied along (`mem.fill`).
-    fn fill(&mut self, ptr: u32, offset: i64, ty: &CTy, value: &Operand) -> Result<(), Unlowered> {
+    fn fill(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+        value: &Operand<A>,
+    ) -> Result<(), Unlowered> {
         let array = self.types.array(ty).map_err(Unlowered::Type)?;
         self.write_operand(ptr, offset, &array.elem, value)?;
         if array.len > 1 && array.stride > 0 {
@@ -595,7 +602,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         ptr: u32,
         offset: i64,
         ty: &CTy,
-        operand: &Operand,
+        operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
         match self.types.layout(ty) {
             Ok(scalars) => {
@@ -622,8 +629,8 @@ impl<'a> BodyLowerer<'_, 'a> {
         ptr: u32,
         offset: i64,
         ty: &CTy,
-        kind: &Aggregate,
-        operands: &[Operand],
+        kind: &Aggregate<A>,
+        operands: &[Operand<A>],
     ) -> Result<(), Unlowered> {
         // `[0, 0, 0, 0]` is `[0; 4]` written out.
         if let (Aggregate::Array, [first @ Operand::Constant(_), rest @ ..]) = (kind, operands)

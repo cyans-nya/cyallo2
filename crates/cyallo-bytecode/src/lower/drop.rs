@@ -17,6 +17,7 @@
 //! owner frees the block.
 
 use cyallo_hir::hir::{PointerKind, ShapeKind};
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{LocalId, Operand, Place, Projection};
 
 use super::body::{BodyLowerer, Failure, place_ty};
@@ -101,13 +102,13 @@ fn is_rc(ty: &CTy) -> bool {
     )
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// `dest = rc operand`, `ty` being `rc T`.
     pub(super) fn alloc_rc(
         &mut self,
         dest: &Regs,
         ty: &CTy,
-        operand: &Operand,
+        operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
         let CTy::Pointer { inner, .. } = ty else {
             return Err(Unlowered::Rvalue(Built::RcOfType));
@@ -142,7 +143,7 @@ impl BodyLowerer<'_, '_> {
 
     /// Drops the value at `place`, if its type needs it; true if it ran
     /// something.
-    pub(super) fn drop_place(&mut self, place: &Place) -> Result<bool, Unlowered> {
+    pub(super) fn drop_place(&mut self, place: &Place<A>) -> Result<bool, Unlowered> {
         let types = self.types;
         // A closure's value is a reference to the record of its captures:
         // dropping it drops them.
@@ -190,8 +191,8 @@ impl BodyLowerer<'_, '_> {
 }
 
 /// Lowers the drop glue of `ty`.
-pub(super) fn lower_glue(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_glue<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
     ty: &CTy,
 ) -> Result<Function, Failure> {
@@ -236,12 +237,12 @@ pub(super) fn lower_glue(
 }
 
 /// Drop glue being lowered: `r0` points to the value.
-struct Glue<'d, 'a> {
-    driver: &'d mut Driver<'a>,
+struct Glue<'d, 'a, A: MirAlloc> {
+    driver: &'d mut Driver<'a, A>,
     asm: Assembler,
 }
 
-impl<'a> Glue<'_, 'a> {
+impl<'a, A: MirAlloc> Glue<'_, 'a, A> {
     fn types(&self) -> Types<'a> {
         self.driver.types
     }

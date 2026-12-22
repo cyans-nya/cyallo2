@@ -15,6 +15,8 @@
 //! never set. Setting a path sets the paths inside it, and moving it moves
 //! them.
 
+use crate::mir::MirAlloc;
+use derive_where::derive_where;
 use std::collections::HashMap;
 
 use crate::mir::{
@@ -33,10 +35,10 @@ pub(crate) struct PathData {
 }
 
 /// Every move path of a body.
-#[derive(Debug, Default)]
-pub(crate) struct MovePaths {
+pub(crate) struct MovePaths<A: MirAlloc> {
     pub paths: Vec<PathData>,
-    by_place: HashMap<Place, PathId>,
+    alloc: A,
+    by_place: HashMap<Place<A>, PathId>,
 }
 
 /// Where a place is, as move paths see it.
@@ -51,12 +53,16 @@ pub(crate) struct Lookup {
     pub through: Option<usize>,
 }
 
-impl MovePaths {
+impl<A: MirAlloc> MovePaths<A> {
     /// The move paths of every place in `body`.
-    pub fn build(body: &Body) -> Self {
-        let mut paths = Self::default();
+    pub fn build(body: &Body<A>) -> Self {
+        let mut paths = Self {
+            paths: Vec::new(),
+            alloc: body.alloc(),
+            by_place: HashMap::new(),
+        };
         for local in 0..body.locals.len() {
-            paths.add(&Place::local(LocalId(local as u32)));
+            paths.add(&body.place(LocalId(local as u32)));
         }
         visit_places(body, &mut |place| {
             paths.add(place);
@@ -64,9 +70,9 @@ impl MovePaths {
         paths
     }
 
-    fn add(&mut self, place: &Place) -> PathId {
+    fn add(&mut self, place: &Place<A>) -> PathId {
         let mut current = self.root(place.local);
-        let mut prefix = Place::local(place.local);
+        let mut prefix = Place::local(place.local, place.projection.allocator().clone());
         for step in &place.projection {
             match step {
                 Projection::Field(_) | Projection::TupleField(_) | Projection::Downcast { .. } => {}
@@ -91,7 +97,7 @@ impl MovePaths {
     }
 
     fn root(&mut self, local: LocalId) -> PathId {
-        let place = Place::local(local);
+        let place = Place::local(local, self.alloc.clone());
         if let Some(&p) = self.by_place.get(&place) {
             return p;
         }
@@ -106,12 +112,14 @@ impl MovePaths {
 
     /// The path of the local itself.
     pub fn of_local(&self, local: LocalId) -> Option<PathId> {
-        self.by_place.get(&Place::local(local)).copied()
+        self.by_place
+            .get(&Place::local(local, self.alloc.clone()))
+            .copied()
     }
 
-    pub fn lookup(&self, place: &Place) -> Option<Lookup> {
+    pub fn lookup(&self, place: &Place<A>) -> Option<Lookup> {
         let mut path = self.of_local(place.local)?;
-        let mut prefix = Place::local(place.local);
+        let mut prefix = Place::local(place.local, self.alloc.clone());
         for (i, step) in place.projection.iter().enumerate() {
             match step {
                 Projection::Field(_) | Projection::TupleField(_) | Projection::Downcast { .. } => {
@@ -180,8 +188,8 @@ fn path_step(step: &Projection) -> Projection {
 }
 
 /// Calls `f` on every place a body names.
-pub(crate) fn visit_places(body: &Body, f: &mut impl FnMut(&Place)) {
-    let operand = |op: &Operand, f: &mut dyn FnMut(&Place)| {
+pub(crate) fn visit_places<'a, A: MirAlloc>(body: &'a Body<A>, f: &mut impl FnMut(&'a Place<A>)) {
+    let operand = |op: &'a Operand<A>, f: &mut dyn FnMut(&'a Place<A>)| {
         if let Operand::Copy(p) | Operand::Move(p) = op {
             f(p);
         }
@@ -224,19 +232,20 @@ pub(crate) fn visit_places(body: &Body, f: &mut impl FnMut(&Place)) {
 }
 
 /// What a statement or branch does to move paths, in order.
-#[derive(Clone, Debug)]
-pub(crate) enum Event<'a> {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+pub(crate) enum Event<'a, A: MirAlloc> {
     /// Reads the place (borrows it, copies it, or moves out of it).
-    Read { place: &'a Place, moves: bool },
+    Read { place: &'a Place<A>, moves: bool },
     /// Sets the place.
-    Write(&'a Place),
+    Write(&'a Place<A>),
     /// Frees a local's storage, or gives it fresh storage.
     Storage(LocalId),
     /// Runs the destructor of the place, which is then not set.
-    Drop(&'a Place),
+    Drop(&'a Place<A>),
 }
 
-fn for_operand<'a>(op: &'a Operand, f: &mut impl FnMut(Event<'a>)) {
+fn for_operand<'a, A: MirAlloc>(op: &'a Operand<A>, f: &mut impl FnMut(Event<'a, A>)) {
     match op {
         Operand::Copy(place) => f(Event::Read {
             place,
@@ -247,7 +256,7 @@ fn for_operand<'a>(op: &'a Operand, f: &mut impl FnMut(Event<'a>)) {
     }
 }
 
-fn for_rvalue<'a>(value: &'a Rvalue, f: &mut impl FnMut(Event<'a>)) {
+fn for_rvalue<'a, A: MirAlloc>(value: &'a Rvalue<A>, f: &mut impl FnMut(Event<'a, A>)) {
     match value {
         Rvalue::Use(op)
         | Rvalue::Unary(_, op)
@@ -275,7 +284,7 @@ fn for_rvalue<'a>(value: &'a Rvalue, f: &mut impl FnMut(Event<'a>)) {
 }
 
 /// The events of one statement, with its span.
-pub(crate) fn statement_events(kind: &StatementKind) -> Vec<Event<'_>> {
+pub(crate) fn statement_events<'a, A: MirAlloc>(kind: &'a StatementKind<A>) -> Vec<Event<'a, A>> {
     let mut out = Vec::new();
     match kind {
         StatementKind::Assign(place, value) => {
@@ -294,7 +303,7 @@ pub(crate) fn statement_events(kind: &StatementKind) -> Vec<Event<'_>> {
 }
 
 /// The events of a branch, all of which happen before it goes on.
-pub(crate) fn terminator_events(kind: &TerminatorKind) -> Vec<Event<'_>> {
+pub(crate) fn terminator_events<'a, A: MirAlloc>(kind: &'a TerminatorKind<A>) -> Vec<Event<'a, A>> {
     let mut out = Vec::new();
     match kind {
         TerminatorKind::Switch { discr, .. } => for_operand(discr, &mut |e| out.push(e)),
@@ -359,7 +368,7 @@ impl State {
         a || b || c
     }
 
-    pub fn set(&mut self, paths: &MovePaths, path: PathId) {
+    pub fn set<A: MirAlloc>(&mut self, paths: &MovePaths<A>, path: PathId) {
         for p in paths.with_children(path) {
             self.maybe_init.insert(p);
             self.maybe_uninit.remove(p);
@@ -367,7 +376,7 @@ impl State {
         }
     }
 
-    pub fn unset(&mut self, paths: &MovePaths, path: PathId, moved: bool) {
+    pub fn unset<A: MirAlloc>(&mut self, paths: &MovePaths<A>, path: PathId, moved: bool) {
         for p in paths.with_children(path) {
             self.maybe_init.remove(p);
             self.maybe_uninit.insert(p);
@@ -380,7 +389,7 @@ impl State {
     }
 
     /// Applies one event.
-    pub fn apply(&mut self, paths: &MovePaths, event: &Event<'_>) {
+    pub fn apply<A: MirAlloc>(&mut self, paths: &MovePaths<A>, event: &Event<'_, A>) {
         match event {
             Event::Read { place, moves: true } => {
                 if let Some(l) = paths.lookup(place)
@@ -415,13 +424,13 @@ impl State {
 }
 
 /// The state at the start of each block.
-pub(crate) struct Flow {
-    pub paths: MovePaths,
+pub(crate) struct Flow<A: MirAlloc> {
+    pub paths: MovePaths<A>,
     pub entry: Vec<State>,
 }
 
 /// Runs the analysis to a fixed point.
-pub(crate) fn analyze(body: &Body) -> Flow {
+pub(crate) fn analyze<A: MirAlloc>(body: &Body<A>) -> Flow<A> {
     let paths = MovePaths::build(body);
     let len = paths.paths.len();
     let mut start = State::new(len);

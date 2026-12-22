@@ -1,6 +1,7 @@
 //! What MIR asks of AIR's types, read only: fields, variants, what a
 //! reference or pointer points to, and whether a type is `Copy`.
 
+use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_air::program::Program;
@@ -246,19 +247,19 @@ impl<'a> Types<'a> {
 
 /// The type of `place` in `body`, from its local's type and its steps;
 /// [`TyId::NONE`] where a step's type isn't known.
-pub(crate) fn place_ty(
+pub(crate) fn place_ty<A: MirAlloc>(
     types: Types<'_>,
-    body: &crate::mir::Body,
-    place: &crate::mir::Place,
+    body: &crate::mir::Body<A>,
+    place: &crate::mir::Place<A>,
 ) -> TyId {
     steps_ty(types, body, place.local, &place.projection)
 }
 
 /// The type of the place `local` then `steps`, as [`place_ty`]: for a
 /// prefix of a place, with no place built for it.
-pub(crate) fn steps_ty(
+pub(crate) fn steps_ty<A: MirAlloc>(
     types: Types<'_>,
-    body: &crate::mir::Body,
+    body: &crate::mir::Body<A>,
     local: crate::mir::LocalId,
     steps: &[crate::mir::Projection],
 ) -> TyId {

@@ -18,21 +18,24 @@
 
 use crate::Mir;
 use crate::mir::Body;
+use crate::mir::MirAlloc;
 
 /// One rewrite of a body, keeping to the rules above.
-pub trait MirPass {
+pub trait MirPass<A: MirAlloc> {
     /// Rewrites `body`; true if it changed it.
-    fn run(&self, body: &mut Body) -> bool;
+    fn run(&self, body: &mut Body<A>) -> bool;
 }
 
 /// The passes [`optimize`] runs, in order. None yet.
-pub const PASSES: &[&dyn MirPass] = &[];
+pub fn passes<'a, A: MirAlloc + 'a>() -> &'a [&'a dyn MirPass<A>] {
+    &[]
+}
 
-/// Runs [`PASSES`] on every body of `mir`, which [`crate::build`] gave.
-pub fn optimize(mir: &mut Mir) {
+/// Runs [`passes`] on every body of `mir`, which [`crate::build`] gave.
+pub fn optimize<A: MirAlloc>(mir: &mut Mir<A>) {
     for body in &mut mir.bodies {
         let mut changed = false;
-        for pass in PASSES {
+        for pass in passes() {
             changed |= pass.run(body);
         }
         if changed {

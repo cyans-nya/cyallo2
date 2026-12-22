@@ -39,24 +39,46 @@ mod ty;
 use cyallo_air::program::FileId;
 use cyallo_air::{AnalysisRef, DefId, Program};
 use cyallo_hir::ExprId;
+use derive_where::derive_where;
 
 pub use error::{
     Access, Behind, BuildError, Change, GcEffect, Immutable, LoanKind, MirError, RegionName,
 };
-pub use mir::{Body, BodyId, BodyOwner};
+pub use mir::{Body, BodyId, BodyOwner, MirAlloc};
 
 /// The MIR of a program, and the problems found building and checking it.
-#[derive(Debug, Default)]
-pub struct Mir {
+/// The bodies live in the heap the `Mir` is made with; the problems don't,
+/// so they can outlive it.
+#[derive_where(Debug)]
+pub struct Mir<A: MirAlloc> {
     /// Every body, closures after the body they are written in.
-    pub bodies: Vec<Body>,
+    pub bodies: Vec<Body<A>, A>,
     /// Problems found, in source order within each file.
     pub errors: Vec<MirError>,
 }
 
-impl Mir {
+impl<A: MirAlloc + Default> Default for Mir<A> {
+    fn default() -> Self {
+        Self::new_in(A::default())
+    }
+}
+
+impl<A: MirAlloc> Mir<A> {
+    /// A `Mir` with no bodies yet, which will live in `heap`.
+    pub fn new_in(alloc: A) -> Self {
+        Self {
+            bodies: Vec::new_in(alloc),
+            errors: Vec::new(),
+        }
+    }
+
+    /// The heap the bodies live in.
+    pub fn alloc(&self) -> A {
+        self.bodies.allocator().clone()
+    }
+
     /// The bodies written in `file`.
-    pub fn bodies_in(&self, file: FileId) -> impl Iterator<Item = (BodyId, &Body)> {
+    pub fn bodies_in(&self, file: FileId) -> impl Iterator<Item = (BodyId, &Body<A>)> {
         self.bodies
             .iter()
             .enumerate()
@@ -73,28 +95,30 @@ impl Mir {
 /// error (a warning doesn't count), nothing is built, as Rust stops after
 /// type checking. Runs on a thread with the stack the program's options
 /// ask for.
-pub fn build<'a>(
+pub fn build<'a, A: MirAlloc + Send>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
-) -> Result<Mir, BuildError> {
+    alloc: A,
+) -> Result<Mir<A>, BuildError> {
     let analysis = analysis.into();
     checked(analysis)?;
     Ok(program
         .options()
-        .run(|| build_here(program, analysis, None))?)
+        .run(|| build_here(program, analysis, None, alloc))?)
 }
 
 /// [`build`], for the bodies written in `file` only.
-pub fn build_file<'a>(
+pub fn build_file<'a, A: MirAlloc + Send>(
     program: &'a Program,
     analysis: impl Into<AnalysisRef<'a>>,
     file: FileId,
-) -> Result<Mir, BuildError> {
+    alloc: A,
+) -> Result<Mir<A>, BuildError> {
     let analysis = analysis.into();
     checked(analysis)?;
     Ok(program
         .options()
-        .run(|| build_here(program, analysis, Some(file)))?)
+        .run(|| build_here(program, analysis, Some(file), alloc))?)
 }
 
 /// Builds the bodies of `defs`, routines and `const` items, and their
@@ -103,10 +127,10 @@ pub fn build_file<'a>(
 /// elaborated; borrows are checked when the whole program's MIR is built.
 /// Gives what was built's range in `mir.bodies`, and the problems found in
 /// it are added to `mir.errors`.
-pub fn build_for_checking(
+pub fn build_for_checking<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    mir: &mut Mir,
+    mir: &mut Mir<A>,
     defs: &[DefId],
 ) -> std::ops::Range<usize> {
     let start = mir.bodies.len();
@@ -119,10 +143,10 @@ pub fn build_for_checking(
 /// Builds the body of `expr`, written in a type in the item `owner`, onto
 /// `mir`, as a `const` of its own run while checking (Q44.8), as
 /// [`build_for_checking`] builds an item's.
-pub fn build_anon_for_checking(
+pub fn build_anon_for_checking<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    mir: &mut Mir,
+    mir: &mut Mir<A>,
     owner: DefId,
     expr: ExprId,
 ) -> std::ops::Range<usize> {
@@ -133,10 +157,10 @@ pub fn build_anon_for_checking(
 
 /// Checks moves in and elaborates the drops of the bodies built from
 /// `start` on, for code run while checking.
-fn finish_for_checking(
+fn finish_for_checking<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    mir: &mut Mir,
+    mir: &mut Mir<A>,
     start: usize,
 ) -> std::ops::Range<usize> {
     let end = mir.bodies.len();
@@ -151,7 +175,7 @@ fn finish_for_checking(
 }
 
 /// Works out what lowering asks of a body once it is final.
-fn summarize(body: &mut Body) {
+fn summarize<A: MirAlloc>(body: &mut Body<A>) {
     body.inline = inline::analyze(body);
     body.live_in = liveness::analyze(body);
 }
@@ -167,8 +191,13 @@ fn checked(analysis: AnalysisRef<'_>) -> Result<(), BuildError> {
 }
 
 /// [`build`], on the caller's stack.
-fn build_here(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>) -> Mir {
-    let mut mir = build::build_all(program, analysis, only);
+fn build_here<A: MirAlloc>(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    only: Option<FileId>,
+    alloc: A,
+) -> Mir<A> {
+    let mut mir = build::build_all(program, analysis, only, alloc);
     let destructors = borrows::Destructors::find(program, analysis);
     for body in &mut mir.bodies {
         moves::check(program, analysis, body, &mut mir.errors);

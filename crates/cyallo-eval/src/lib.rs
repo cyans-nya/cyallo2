@@ -20,6 +20,7 @@ mod host;
 mod read;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
+use std::alloc::Global;
 
 use cyallo_air::prim::Prim;
 use cyallo_air::types::comptime::{Arg, Evaluate, Evaluated, Request, Target};
@@ -44,7 +45,8 @@ pub fn analyze(program: &Program) -> Result<Analysis, ThreadError> {
 #[derive(Debug, Default)]
 pub struct Evaluator {
     /// The bodies built so far.
-    mir: Mir,
+    /// They live as long as the analysis, in the global heap.
+    mir: Mir<Global>,
     /// The routines and `const`s whose bodies are in `mir`.
     built: HashMap<DefId, usize>,
     /// The expressions written in types whose bodies are in `mir`.

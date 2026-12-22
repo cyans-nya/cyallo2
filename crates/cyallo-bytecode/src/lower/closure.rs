@@ -19,6 +19,7 @@
 
 use cyallo_air::DefId;
 use cyallo_hir::hir::{RoutineKind, ShapeKind};
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{BodyId, Callee, Capture, LocalName, Operand, Place};
 
 use super::body::{BodyLowerer, Failure, operand_ty, place_ty, resolve};
@@ -46,14 +47,14 @@ const ZERO: u32 = 1;
 const EXISTS: u32 = 2;
 const WINDOW: u32 = 3;
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// `dest = fn || ..` or `proc [..] || ..`: a block holding the
     /// captures, and the vtable of the body.
     pub(super) fn closure_value(
         &mut self,
         dest: &Regs,
         body: BodyId,
-        captures: &[Capture],
+        captures: &[Capture<A>],
     ) -> Result<(), Unlowered> {
         if *dest.scalars != FAT_REF {
             return Err(Unlowered::Rvalue(Built::Closure));
@@ -100,7 +101,7 @@ impl BodyLowerer<'_, '_> {
 
     /// The name of the field of the record of captures that holds `capture`:
     /// the one its body reaches it by.
-    fn capture_name(&self, capture: &Capture) -> Result<cyallo_lexer::Symbol, Unlowered> {
+    fn capture_name(&self, capture: &Capture<A>) -> Result<cyallo_lexer::Symbol, Unlowered> {
         let program = self.types.program;
         let symbol = match capture.name {
             LocalName::Ident(name) => Some(name),
@@ -145,9 +146,9 @@ impl BodyLowerer<'_, '_> {
     /// A call through the routine value `callee`.
     pub(super) fn call_value(
         &mut self,
-        callee: &Operand,
-        args: &[Operand],
-        dest: &Place,
+        callee: &Operand<A>,
+        args: &[Operand<A>],
+        dest: &Place<A>,
     ) -> Result<(), Unlowered> {
         let types = self.types;
         let CTy::Routine { kind, .. } = operand_ty(types, &self.tys, callee) else {
@@ -171,7 +172,7 @@ impl BodyLowerer<'_, '_> {
     }
 }
 
-impl Driver<'_> {
+impl<A: MirAlloc> Driver<'_, A> {
     /// The function of the closure body `body`, written in `owner`. A body
     /// that didn't lower is reported through the one that made it.
     fn request_closure(
@@ -193,8 +194,8 @@ impl Driver<'_> {
 /// Lowers the thunk of a routine named as a value: what a call through the
 /// value runs, which has the block's address first and calls `callee`
 /// without it.
-pub(super) fn lower_thunk(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_thunk<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
     (callee, params, ret): (u32, &[CTy], &CTy),
 ) -> Result<Function, Failure> {
@@ -266,8 +267,8 @@ pub(super) fn lower_thunk(
 /// Lowers what drops a routine value's block, given its address: drops the
 /// record of captures of type `env` and frees the block, unless it has
 /// none.
-pub(super) fn lower_env_drop(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_env_drop<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
     env: Option<&CTy>,
 ) -> Result<Function, Failure> {

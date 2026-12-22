@@ -9,6 +9,7 @@
 //! order it writes them. A call through the object finds its slot by the
 //! same order.
 
+use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -85,7 +86,7 @@ pub(super) fn slots(types: Types<'_>, traits: &[DefId]) -> Vec<DefId> {
     out
 }
 
-impl Driver<'_> {
+impl<A: MirAlloc> Driver<'_, A> {
     /// The vtable of a routine value whose code is the function `call`, and
     /// which owns a record of captures of type `env`, if it has any.
     pub(super) fn routine_vtable(
@@ -126,13 +127,13 @@ impl Driver<'_> {
     }
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// `&p` seen as `&dyn Trait`: the address, then the vtable's index.
     pub(super) fn coerce_dyn(
         &mut self,
         dest: &Regs,
         ty: &CTy,
-        operand: &Operand,
+        operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
         let (concrete, object) = self.dyn_parts(operand, ty)?;
         let vtable = self.driver.vtable(&concrete, &object)?;
@@ -148,7 +149,7 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         ty: &CTy,
-        operand: &Operand,
+        operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
         let source = operand_ty(self.types, &self.tys, operand);
         let CTy::Ref { inner: object, .. } = &source else {
@@ -174,7 +175,7 @@ impl BodyLowerer<'_, '_> {
 
     /// The type behind the reference `operand` is, and the trait object
     /// `ty`, a reference to one, sees it as.
-    fn dyn_parts(&self, operand: &Operand, ty: &CTy) -> Result<(CTy, CTy), Unlowered> {
+    fn dyn_parts(&self, operand: &Operand<A>, ty: &CTy) -> Result<(CTy, CTy), Unlowered> {
         let source = operand_ty(self.types, &self.tys, operand);
         match (source, ty) {
             (

@@ -32,7 +32,7 @@ fn lowered(source: &str) -> (Program, Lowered) {
         .map(|e| e.display(&program, &analysis.types).to_string())
         .collect();
     assert_eq!(problems, Vec::<String>::new(), "the program checks");
-    let mir = cyallo_mir::build(&program, &analysis).expect("a thread starts");
+    let mir = cyallo_mir::build(&program, &analysis, std::alloc::Global).expect("a thread starts");
     let main = program
         .files
         .iter()

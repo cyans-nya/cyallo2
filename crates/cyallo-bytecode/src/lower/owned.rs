@@ -17,6 +17,7 @@
 
 use cyallo_air::DefId;
 use cyallo_hir::hir::PointerKind;
+use cyallo_mir::MirAlloc;
 
 use super::body::Failure;
 use super::cty::{CArg, CTy, Types};
@@ -110,8 +111,8 @@ pub(super) fn is_conversion(types: Types<'_>, def: DefId) -> bool {
 /// Lowers `instance`, `truncate` or `exact` for one pair of number types:
 /// the value cut to the result's width, or `Some` of it converted where
 /// the result equals it exactly (Q47).
-pub(super) fn lower_conversion(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_conversion<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
 ) -> Result<Function, Failure> {
     let types = driver.types;
@@ -183,8 +184,8 @@ enum Pass {
 
 /// A native method being written: its signature's registers, the code,
 /// and the registers past them to work in.
-struct Native<'d, 'a> {
-    driver: &'d mut Driver<'a>,
+struct Native<'d, 'a, A: MirAlloc> {
+    driver: &'d mut Driver<'a, A>,
     asm: Assembler,
     /// The result's type and how it is passed, then each parameter's.
     sig: Vec<(CTy, Pass)>,
@@ -195,8 +196,8 @@ struct Native<'d, 'a> {
 }
 
 /// Lowers `instance`, a native method of `Vec(T)` or `Box(T)`.
-pub(super) fn lower_native(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_native<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
 ) -> Result<Function, Failure> {
     let types = driver.types;
@@ -245,9 +246,9 @@ pub(super) fn lower_native(
     native.finish(&instance.name).map_err(fail)
 }
 
-impl<'d, 'a> Native<'d, 'a> {
+impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
     /// Lays out `instance`'s signature, as a body's frame lays it out.
-    fn new(driver: &'d mut Driver<'a>, instance: &Instance) -> Result<Self, Unlowered> {
+    fn new(driver: &'d mut Driver<'a, A>, instance: &Instance) -> Result<Self, Unlowered> {
         let types = driver.types;
         let mut sig = Vec::new();
         let mut next = 0;

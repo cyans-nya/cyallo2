@@ -10,6 +10,7 @@
 //! them, as a Rust `FnOnce` may. Whether a closure can be called more than
 //! once, and so whether that is allowed, is not decided.
 
+use crate::mir::MirAlloc;
 use cyallo_air::types::{TyId, TyKind};
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::{CaptureMode, CaptureTarget, Closure, ClosureKind};
@@ -30,9 +31,9 @@ pub(crate) struct ClosureEnv {
     owned: Vec<(LocalName, LocalId)>,
 }
 
-impl Builder<'_, '_> {
+impl<A: MirAlloc> Builder<'_, '_, A> {
     /// The closure value `expr`, after building its body.
-    pub(crate) fn closure(&mut self, expr: ExprId, closure: Closure) -> Rvalue {
+    pub(crate) fn closure(&mut self, expr: ExprId, closure: Closure) -> Rvalue<A> {
         let span = self.cx.hir.expr(expr).span;
         let listed: Vec<(LocalName, CaptureMode, TyId)> = closure
             .captures
@@ -68,11 +69,11 @@ impl Builder<'_, '_> {
             (child.finish(), captures)
         };
         let fn_closure = closure.kind == ClosureKind::Fn;
-        let mut operands = Vec::new();
+        let mut operands = Vec::new_in(self.alloc.clone());
         for (name, mode, ty) in captures {
             let place = match name {
                 LocalName::Ident(sym) => match self.names.iter().rev().find(|(s, _)| *s == sym) {
-                    Some(&(_, local)) => Some(Place::local(local)),
+                    Some(&(_, local)) => Some(self.place(local)),
                     None => self.capture(name, ty),
                 },
                 LocalName::SelfValue => match &self.self_place {
@@ -80,7 +81,7 @@ impl Builder<'_, '_> {
                     None => self.capture(name, ty),
                 },
                 LocalName::Generated(n) => match self.generated.get(&n) {
-                    Some(&local) => Some(Place::local(local)),
+                    Some(&local) => Some(self.place(local)),
                     None => self.capture(name, ty),
                 },
             };
@@ -92,7 +93,7 @@ impl Builder<'_, '_> {
                         let mutable = mode == CaptureMode::RefMut;
                         let temp = self.borrow_temp(mutable, ty, span);
                         self.assign(
-                            Place::local(temp),
+                            self.place(temp),
                             Rvalue::Ref {
                                 mutable: mode == CaptureMode::RefMut,
                                 place,
@@ -100,7 +101,7 @@ impl Builder<'_, '_> {
                             },
                             span,
                         );
-                        Operand::Move(Place::local(temp))
+                        Operand::Move(self.place(temp))
                     }
                     CaptureMode::Weak => Operand::Copy(place),
                     CaptureMode::Value if fn_closure => {
@@ -162,12 +163,8 @@ impl Builder<'_, '_> {
             let local = self.new_local(LocalKind::User, ty, Some(name), span);
             self.body.locals[local.index()].mutable = true;
             self.scope_local(local);
-            let field = Place::local(env).project(Projection::Field(sym));
-            self.assign(
-                Place::local(local),
-                Rvalue::Use(Operand::Move(field)),
-                span,
-            );
+            let field = self.place(env).project(Projection::Field(sym));
+            self.assign(self.place(local), Rvalue::Use(Operand::Move(field)), span);
             if let Some(e) = self.env.as_mut() {
                 e.owned.push((name, local));
             }
@@ -177,7 +174,7 @@ impl Builder<'_, '_> {
     /// A `fn` closure takes what it reads by copy, so what it reads must be
     /// `Copy`: a value that isn't would be in the closure and in the
     /// routine that made it at once.
-    fn must_copy(&mut self, name: LocalName, place: &Place, span: cyallo_lexer::Span) {
+    fn must_copy(&mut self, name: LocalName, place: &Place<A>, span: cyallo_lexer::Span) {
         let ty = self.place_ty(place);
         if ty == TyId::NONE || self.cx.types.is_copy(ty) {
             return;
@@ -191,8 +188,8 @@ impl Builder<'_, '_> {
         self.error(MirError::CaptureNotCopy {
             file: self.cx.file,
             span,
-            name,
-            ty,
+            name: name.into(),
+            ty: ty.into(),
         });
     }
 
@@ -232,12 +229,12 @@ impl Builder<'_, '_> {
             }
         }
         for (pat, local, ty) in patterns {
-            self.irrefutable(pat, Place::local(local), ty, None);
+            self.irrefutable(pat, self.place(local), ty, None);
         }
         if closure.kind != ClosureKind::Fn {
             self.own_captures(env, span);
         }
-        self.into(Place::local(LocalId::RETURN), closure.body);
+        self.into(self.place(LocalId::RETURN), closure.body);
         let body_span = self.cx.hir.expr(closure.body).span;
         self.pop_scope(body_span);
         let ret = self.return_block;
@@ -247,10 +244,10 @@ impl Builder<'_, '_> {
     /// Where the closure being built keeps the capture `name`, capturing it
     /// first if a `fn` closure reads it for the first time. `None` outside
     /// a closure.
-    pub(crate) fn capture(&mut self, name: LocalName, ty: TyId) -> Option<Place> {
+    pub(crate) fn capture(&mut self, name: LocalName, ty: TyId) -> Option<Place<A>> {
         let env = self.env.as_mut()?;
         if let Some(&(_, local)) = env.owned.iter().find(|(n, _)| *n == name) {
-            return Some(Place::local(local));
+            return Some(self.place(local));
         }
         let index = match env.captures.iter().position(|c| c.0 == name) {
             Some(i) => i,
@@ -265,7 +262,7 @@ impl Builder<'_, '_> {
             LocalName::SelfValue => self.cx.symbol("self")?,
             LocalName::Generated(n) => self.cx.symbol(&LocalName::generated_field(n))?,
         };
-        let place = Place::local(LocalId(1)).project(Projection::Field(field));
+        let place = self.place(LocalId(1)).project(Projection::Field(field));
         Some(match mode {
             CaptureMode::Ref | CaptureMode::RefMut => place.project(Projection::Deref),
             CaptureMode::Value | CaptureMode::Weak => place,

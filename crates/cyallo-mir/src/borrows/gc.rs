@@ -4,6 +4,7 @@
 //! Where a type or a callee isn't known, the answers err towards a gc
 //! loan and a gc effect: that only rejects more.
 
+use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::types::{Chosen, ChosenFor, ParamSig, TyId, TyKind};
 use cyallo_hir::hir::{ItemKind, PointerKind, RoutineKind, SelfMode};
@@ -23,12 +24,12 @@ use crate::ty::{Types, place_ty};
 
 /// B5.1, B5.3: true if `place` goes through a dereference of a `gc` or
 /// `rc` pointer that isn't `frozen`.
-pub(super) fn through_gc(
+pub(super) fn through_gc<A: MirAlloc>(
     types: Types<'_>,
     (id, closures): (BodyId, &Closures),
-    body: &Body,
+    body: &Body<A>,
     locals: &[LocalRegions],
-    place: &Place,
+    place: &Place<A>,
 ) -> bool {
     place.projection.iter().enumerate().any(|(i, step)| {
         if *step != Projection::Deref {
@@ -88,12 +89,12 @@ pub(super) fn through_gc(
 }
 
 /// B5.1: the gc effect at a point, if it is one.
-pub(super) fn effect(
+pub(super) fn effect<A: MirAlloc>(
     facts: &mut TypeFacts<'_>,
     closure: (BodyId, &Closures),
-    body: &Body,
+    body: &Body<A>,
     locals: &[LocalRegions],
-    at: &At<'_>,
+    at: &At<'_, A>,
 ) -> Option<GcEffect> {
     let types = facts.types;
     match at {
@@ -151,7 +152,7 @@ pub(super) fn effect(
 /// True if giving `arg` to a `fn` makes the call impure, so that it acts
 /// as a call to a `proc` (Q29, Q36.4, Q36.8): it is a `&mut` to data that
 /// isn't plain, or it holds a `proc` the `fn` may call.
-fn makes_impure(facts: &mut TypeFacts<'_>, body: &Body, arg: &Operand) -> bool {
+fn makes_impure<A: MirAlloc>(facts: &mut TypeFacts<'_>, body: &Body<A>, arg: &Operand<A>) -> bool {
     let types = facts.types;
     match arg {
         Operand::Copy(place) | Operand::Move(place) => {
@@ -179,7 +180,12 @@ fn makes_impure(facts: &mut TypeFacts<'_>, body: &Body, arg: &Operand) -> bool {
 }
 
 /// B5.1: true unless the call is known to call a `fn`.
-fn call_may_be_proc(types: Types<'_>, body: &Body, callee: &Callee, chosen: &[Chosen]) -> bool {
+fn call_may_be_proc<A: MirAlloc>(
+    types: Types<'_>,
+    body: &Body<A>,
+    callee: &Callee<A>,
+    chosen: &[Chosen],
+) -> bool {
     match callee {
         Callee::Routine(def) => routine_may_be_proc(types, *def, chosen),
         Callee::Path(file, expr) => match types.table.resolved.get(&(*file, *expr)) {

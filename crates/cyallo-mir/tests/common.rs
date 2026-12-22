@@ -3,14 +3,16 @@
 use cyallo_air::{Analysis, MemoryLoader, Options, Program, load_with_core};
 use cyallo_eval::analyze;
 use cyallo_mir::{Mir, build};
+use std::alloc::Global;
 
 /// Loads `source` as `main.ya` with `core`, analyses it and builds MIR.
-pub fn load(source: &str) -> (Program, Analysis, Mir) {
+pub fn load(source: &str) -> (Program, Analysis, Mir<Global>) {
     let loader = MemoryLoader::new().file("main.ya", source);
     let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     root.expect("the entry file loads");
     let analysis = analyze(&program).expect("a thread starts");
-    let mir = build(&program, &analysis).unwrap_or_else(|e| panic!("{e}: {:#?}", analysis.errors));
+    let mir = build(&program, &analysis, Global)
+        .unwrap_or_else(|e| panic!("{e}: {:#?}", analysis.errors));
     (program, analysis, mir)
 }
 
@@ -25,7 +27,7 @@ pub fn main_file(program: &Program) -> cyallo_air::FileId {
 }
 
 /// The MIR problems in `main.ya`, as `` `text`: message ``.
-pub fn errors(program: &Program, mir: &Mir) -> Vec<String> {
+pub fn errors(program: &Program, mir: &Mir<Global>) -> Vec<String> {
     mir.errors
         .iter()
         .filter_map(|e| {
@@ -58,6 +60,6 @@ pub fn air_errors(program: &Program, analysis: &Analysis) -> Vec<String> {
 }
 
 /// The MIR of `main.ya` as text.
-pub fn text(program: &Program, analysis: &Analysis, mir: &Mir) -> String {
+pub fn text(program: &Program, analysis: &Analysis, mir: &Mir<Global>) -> String {
     cyallo_mir::print::file(program, analysis, mir, main_file(program))
 }

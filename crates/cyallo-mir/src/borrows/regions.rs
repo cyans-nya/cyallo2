@@ -13,6 +13,8 @@
 //! A universal region that comes to hold another's end must be known to
 //! outlive it (B1.7).
 
+use crate::mir::MirAlloc;
+use crate::mir::collect_in;
 use std::collections::HashMap;
 
 use cyallo_air::program::Program;
@@ -100,9 +102,9 @@ impl Regions {
 /// universal region that must outlive one it isn't known to (B1.7). In a
 /// closure's body, one capture that must outlive another isn't reported
 /// but returned, to be proven where the closure is made (B4.8).
-pub(super) fn solve(
+pub(super) fn solve<A: MirAlloc>(
     program: &Program,
-    (id, body): (BodyId, &Body),
+    (id, body): (BodyId, &Body<A>),
     points: &Points,
     facts: &mut TypeFacts<'_>,
     closures: &Closures,
@@ -264,8 +266,8 @@ pub(super) fn solve(
 
 /// What a closure's body returns of its parameters and captures: those of
 /// their regions that must outlive one of the result's.
-fn flows(
-    body: &Body,
+fn flows<A: MirAlloc>(
+    body: &Body<A>,
     locals: &[LocalRegions],
     slots: &HashMap<Var, Slot>,
     outlives: &[Vec<Var>],
@@ -294,7 +296,10 @@ fn flows(
     };
     // `_1` is the closure itself; its parameters follow.
     let params = locals.iter().skip(2);
-    for (index, local) in params.take(body.arg_count.saturating_sub(1) as usize).enumerate() {
+    for (index, local) in params
+        .take(body.arg_count.saturating_sub(1) as usize)
+        .enumerate()
+    {
         for (place, lt) in local.rty.lifetimes().into_iter().enumerate() {
             if let Lt::Var(v) = lt {
                 out.params
@@ -441,13 +446,13 @@ impl Cx for OwnedCx {
     }
 }
 
-struct Builder<'b, 'f, 'a> {
+struct Builder<'b, 'f, 'a, A: MirAlloc> {
     program: &'b Program,
     /// Each closure's captures, and what those checked so far need of
     /// them (B4.8).
     closures: &'b Closures,
     id: BodyId,
-    body: &'b Body,
+    body: &'b Body<A>,
     facts: &'f mut TypeFacts<'a>,
     layouts: Layouts<'a>,
     g: Graph,
@@ -479,7 +484,7 @@ struct Builder<'b, 'f, 'a> {
     fixed: Vec<Key>,
 }
 
-impl Builder<'_, '_, '_> {
+impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     /// The layouts of the arguments and the result, from the signature
     /// (B4.1), with the facts it lets the body assume (B4.3).
     fn signature(&mut self, errors: &mut impl Extend<MirError>) -> Vec<RTy> {
@@ -676,7 +681,7 @@ impl Builder<'_, '_, '_> {
     }
 
     /// The layout of the value at `place`.
-    fn place(&mut self, place: &Place) -> RTy {
+    fn place(&mut self, place: &Place<A>) -> RTy {
         let mut cur = self.locals[place.local.index()].rty.clone();
         for i in 0..place.projection.len() {
             cur = self.project(cur, place, i);
@@ -685,7 +690,7 @@ impl Builder<'_, '_, '_> {
     }
 
     /// The layout reached by `place`'s `i`-th step from `cur`.
-    fn project(&mut self, cur: RTy, place: &Place, i: usize) -> RTy {
+    fn project(&mut self, cur: RTy, place: &Place<A>, i: usize) -> RTy {
         let step = &place.projection[i];
         if i == 0
             && place.local == LocalId(1)
@@ -747,10 +752,10 @@ impl Builder<'_, '_, '_> {
         }
     }
 
-    fn prefix_ty(&self, place: &Place, i: usize) -> TyId {
+    fn prefix_ty(&self, place: &Place<A>, i: usize) -> TyId {
         let prefix = Place {
             local: place.local,
-            projection: place.projection[..i].to_vec(),
+            projection: collect_in(place.projection[..i].iter().cloned(), self.body.alloc()),
         };
         place_ty(self.facts.types, self.body, &prefix)
     }
@@ -762,7 +767,7 @@ impl Builder<'_, '_, '_> {
         self.layouts.layout(&mut self.g, ty, &mut cx)
     }
 
-    fn operand(&mut self, op: &Operand) -> RTy {
+    fn operand(&mut self, op: &Operand<A>) -> RTy {
         match op {
             Operand::Copy(place) | Operand::Move(place) => self.place(place),
             // B1.4.
@@ -780,7 +785,7 @@ impl Builder<'_, '_, '_> {
     /// new one, outermost first, as far as the first `&`: what is behind
     /// a `&` can be copied out, so the path to it doesn't matter.
     /// Dereferencing a `gc` or `rc` pointer adds none.
-    fn reborrow(&mut self, place: &Place, region: Var) {
+    fn reborrow(&mut self, place: &Place<A>, region: Var) {
         let mut cur = self.locals[place.local.index()].rty.clone();
         let mut through = Vec::new();
         for i in 0..place.projection.len() {
@@ -841,7 +846,7 @@ impl Builder<'_, '_, '_> {
     }
 
     /// B1.2: `value` goes into `dest`.
-    fn assign(&mut self, dest: &Place, value: &Rvalue, point: usize) {
+    fn assign(&mut self, dest: &Place<A>, value: &Rvalue<A>, point: usize) {
         let d = self.place(dest);
         match value {
             Rvalue::Ref { mutable, place, .. } => {
@@ -894,7 +899,7 @@ impl Builder<'_, '_, '_> {
     /// for its type has its header proven here, its trait's arguments the
     /// object's: once the type is erased, nothing is left to prove it, and
     /// a call through the object needs no proof of its own.
-    fn coerce_dyn(&mut self, d: &RTy, operand: &Operand, chosen: &[Chosen]) {
+    fn coerce_dyn(&mut self, d: &RTy, operand: &Operand<A>, chosen: &[Chosen]) {
         let src = self.operand(operand);
         let (
             RTy::Ref {
@@ -964,7 +969,7 @@ impl Builder<'_, '_, '_> {
     }
 
     /// Where the `i`-th operand of an aggregate goes in `dest`.
-    fn aggregate_part(&mut self, dest: &Place, d: &RTy, kind: &Aggregate, i: usize) -> RTy {
+    fn aggregate_part(&mut self, dest: &Place<A>, d: &RTy, kind: &Aggregate<A>, i: usize) -> RTy {
         let step = match kind {
             Aggregate::Tuple | Aggregate::Array => {
                 return match d {

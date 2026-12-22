@@ -4,11 +4,13 @@ use super::{
     Access, Builder, Callee, Constant, ExprId, ExprKind, FieldAccess, LocalName, Operand, Operator,
     PathValue, Place, Projection, Rvalue, Span, TyId, UnaryOp,
 };
+use crate::mir::MirAlloc;
+use crate::mir::collect_in;
 
-impl<'a> Builder<'a, '_> {
+impl<'a, A: MirAlloc> Builder<'a, '_, A> {
     /// The place `expr` is, as a value to match or borrow: a property is
     /// read into a temporary, and so is anything that isn't a place.
-    pub(crate) fn as_place_value(&mut self, expr: ExprId) -> Place {
+    pub(crate) fn as_place_value(&mut self, expr: ExprId) -> Place<A> {
         match self.as_place(expr) {
             Access::Place(place) => place,
             Access::Prop { object, name } => {
@@ -16,7 +18,7 @@ impl<'a> Builder<'a, '_> {
                 let feedback = self.feedback();
                 let temp = self.temp(self.cx.ty(expr), span);
                 self.assign(
-                    Place::local(temp),
+                    self.place(temp),
                     Rvalue::GetProp {
                         object,
                         name,
@@ -24,13 +26,13 @@ impl<'a> Builder<'a, '_> {
                     },
                     span,
                 );
-                Place::local(temp)
+                self.place(temp)
             }
         }
     }
 
     /// Where the value of `expr` is.
-    pub(crate) fn as_place(&mut self, expr: ExprId) -> Access {
+    pub(crate) fn as_place(&mut self, expr: ExprId) -> Access<A> {
         self.place_of(expr, false)
     }
 
@@ -38,7 +40,7 @@ impl<'a> Builder<'a, '_> {
     /// once: `a[i] = v` indexes by `i` itself even if `i` is `mut`, as
     /// nothing runs in between. Not where the old value is dropped first,
     /// which runs code.
-    pub(super) fn place_of(&mut self, expr: ExprId, written: bool) -> Access {
+    pub(super) fn place_of(&mut self, expr: ExprId, written: bool) -> Access<A> {
         let node = *self.cx.hir.expr(expr);
         let span = node.span;
         match node.kind {
@@ -53,7 +55,7 @@ impl<'a> Builder<'a, '_> {
                 }
             },
             ExprKind::Generated(local) => match self.generated.get(&local.number()) {
-                Some(&local) => Access::Place(Place::local(local)),
+                Some(&local) => Access::Place(self.place(local)),
                 // A `$` read in a closure inside the `|>` stage: a capture.
                 // In an expression built on its own, as a `const` argument
                 // is, whose `let` isn't part of it: the value piped in.
@@ -105,7 +107,7 @@ impl<'a> Builder<'a, '_> {
                     let referent = self.place_ty(&place);
                     let borrowed = self.borrow_temp(false, referent, span);
                     self.assign(
-                        Place::local(borrowed),
+                        self.place(borrowed),
                         Rvalue::Ref {
                             mutable: false,
                             place,
@@ -117,13 +119,16 @@ impl<'a> Builder<'a, '_> {
                     let result = self.borrow_temp(false, self.cx.ty(expr), span);
                     let chosen = self.chosen_at(expr);
                     self.call_chosen(
-                        Place::local(result),
+                        self.place(result),
                         Callee::Operator(Operator::Index),
-                        vec![Operand::Move(Place::local(borrowed)), at],
+                        collect_in(
+                            [Operand::Move(self.place(borrowed)), at],
+                            self.alloc.clone(),
+                        ),
                         chosen,
                         span,
                     );
-                    Access::Place(Place::local(result).project(Projection::Deref))
+                    Access::Place(self.place(result).project(Projection::Deref))
                 }
             }
             ExprKind::Unary {
@@ -136,15 +141,15 @@ impl<'a> Builder<'a, '_> {
             _ => {
                 let ty = self.cx.ty(expr);
                 let temp = self.temp(ty, span);
-                self.into(Place::local(temp), expr);
-                Access::Place(Place::local(temp))
+                self.into(self.place(temp), expr);
+                Access::Place(self.place(temp))
             }
         }
     }
 
     /// The object operand for a property of the value at `place`: the
     /// pointer or reference it was reached through.
-    pub(super) fn object_operand(&self, place: Place) -> Operand {
+    pub(super) fn object_operand(&self, place: Place<A>) -> Operand<A> {
         let mut pointer = place;
         if pointer.projection.last() == Some(&Projection::Deref) {
             pointer.projection.pop();
@@ -154,7 +159,7 @@ impl<'a> Builder<'a, '_> {
 
     /// The place of `expr`, looking through references and pointers as
     /// field access does, and the type found there.
-    pub(super) fn through_pointers(&mut self, expr: ExprId) -> (Place, TyId) {
+    pub(super) fn through_pointers(&mut self, expr: ExprId) -> (Place<A>, TyId) {
         let mut place = self.as_place_value(expr);
         let mut ty = self.cx.ty(expr);
         for _ in 0..cyallo_air::types::MAX_NESTING {
@@ -171,13 +176,13 @@ impl<'a> Builder<'a, '_> {
 
     /// A place for an expression AIR gave no meaning: never read, since
     /// the problem is already reported.
-    pub(super) fn error_place(&mut self, span: Span) -> Place {
+    pub(super) fn error_place(&mut self, span: Span) -> Place<A> {
         let temp = self.temp(TyId::NONE, span);
         self.assign(
-            Place::local(temp),
+            self.place(temp),
             Rvalue::Use(Operand::Constant(Constant::Error)),
             span,
         );
-        Place::local(temp)
+        self.place(temp)
     }
 }

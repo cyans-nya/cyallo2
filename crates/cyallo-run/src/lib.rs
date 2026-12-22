@@ -27,6 +27,7 @@ use cyallo_interp::{
     DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
 };
 use cyallo_mir::{BuildError, MirError};
+use rustfs_mimalloc::heap::Heap;
 
 /// The routine a program runs from.
 pub const MAIN: &str = "main";
@@ -223,7 +224,10 @@ fn run_in(
 ) -> Result<Ran, RunError> {
     // First whether the program checks, which says more than a missing
     // `main` when both are so.
-    let mir = cyallo_mir::build(program, analysis)?;
+    // MIR has a heap of its own. The main heap stands in if the allocator
+    // has no more to give.
+    let heap = Heap::new().unwrap_or_else(Heap::main);
+    let mir = cyallo_mir::build(program, analysis, &heap)?;
     match mode {
         Mode::Shadow(MirChecks::LetThrough) => gate_earlier(program, analysis)?,
         Mode::Plain | Mode::Shadow(MirChecks::Enforce) => gate(program, analysis, &mir)?,

@@ -17,6 +17,7 @@
 //! callee called only this way has no function of its own.
 
 use cyallo_air::DefId;
+use cyallo_mir::MirAlloc;
 use cyallo_mir::inline::THRESHOLD;
 use std::collections::HashSet;
 
@@ -41,15 +42,15 @@ const MAX_DEPTH: u32 = 3;
 /// The most cost, summed over what is inlined, one body takes.
 const MAX_TOTAL: u32 = 120;
 
-impl<'a> BodyLowerer<'_, 'a> {
+impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// Inlines the call of `def` for `subst`, if its body qualifies and
     /// lowers; gives false, with nothing emitted, if not.
     pub(super) fn try_inline(
         &mut self,
         def: DefId,
         subst: &Subst,
-        args: &[Operand],
-        dest: &Place,
+        args: &[Operand<A>],
+        dest: &Place<A>,
     ) -> Result<bool, Unlowered> {
         let types = self.types;
         if types.checking || self.driver.shadow || self.inline_depth >= MAX_DEPTH {
@@ -66,7 +67,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         }
         // A `const` argument made the instance; it isn't passed.
         let consts = const_positions(types, def);
-        let args: Vec<&Operand> = args
+        let args: Vec<&Operand<A>> = args
             .iter()
             .enumerate()
             .filter(|(i, _)| consts.iter().all(|&(arg, _)| arg != *i))
@@ -171,8 +172,8 @@ impl<'a> BodyLowerer<'_, 'a> {
     fn inline_body(
         &mut self,
         inlined: Inlined<'_>,
-        args: &[&Operand],
-        dest: &Place,
+        args: &[&Operand<A>],
+        dest: &Place<A>,
     ) -> Result<(), Unlowered> {
         let Inlined {
             index,
@@ -309,8 +310,8 @@ struct Inlined<'c> {
 
 /// What lowering a body works in, which an inlined callee's blocks take
 /// over while they are lowered.
-struct Scope<'a> {
-    body: &'a Body,
+struct Scope<'a, A: MirAlloc> {
+    body: &'a Body<A>,
     subst: Subst,
     tys: Vec<CTy>,
     homes: Vec<Home>,
@@ -322,9 +323,9 @@ struct Scope<'a> {
     defs: Vec<u32>,
 }
 
-impl<'a> BodyLowerer<'_, 'a> {
+impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// Trades the scope being lowered for `scope`.
-    fn swap_scope(&mut self, scope: &mut Scope<'a>) {
+    fn swap_scope(&mut self, scope: &mut Scope<'a, A>) {
         use std::mem::swap;
         swap(&mut self.body, &mut scope.body);
         swap(&mut self.subst, &mut scope.subst);

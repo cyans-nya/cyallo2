@@ -17,6 +17,8 @@
 //! it can be read on every path (no variant's payload is on the way to
 //! it) and no guard runs between the tests (a guard could change it).
 
+use crate::mir::MirAlloc;
+use crate::mir::collect_in;
 use cyallo_air::prim::Prim;
 use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
@@ -25,6 +27,7 @@ use cyallo_hir::hir::{
 };
 use cyallo_hir::{ExprId, PatId};
 use cyallo_lexer::Span;
+use derive_where::derive_where;
 
 use super::Builder;
 use super::expr::Access;
@@ -36,39 +39,43 @@ use crate::mir::{
 use cyallo_hir::hir::BinaryOp;
 
 /// One alternative of a pattern: what to test, then what to bind.
-#[derive(Clone, Debug, Default)]
-struct Candidate {
-    tests: Vec<Test>,
-    binds: Vec<Bind>,
+#[derive_where(Clone)]
+#[derive_where(Debug, Default)]
+struct Candidate<A: MirAlloc> {
+    tests: Vec<Test<A>>,
+    binds: Vec<Bind<A>>,
 }
 
-#[derive(Clone, Debug)]
-struct Test {
-    place: Place,
-    kind: TestKind,
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+struct Test<A: MirAlloc> {
+    place: Place<A>,
+    kind: TestKind<A>,
     span: Span,
 }
 
-#[derive(Clone, Debug)]
-enum TestKind {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+enum TestKind<A: MirAlloc> {
     /// Its discriminant is this variant's.
     Variant(u32),
     /// It is this `bool`.
     Bool(bool),
     /// It equals this constant.
-    Eq(Constant),
+    Eq(Constant<A>),
     /// It is in this range.
     Range {
-        lo: Option<Constant>,
-        hi: Option<Constant>,
+        lo: Option<Constant<A>>,
+        hi: Option<Constant<A>>,
         inclusive: bool,
     },
 }
 
-#[derive(Clone, Debug)]
-struct Bind {
+#[derive_where(Clone)]
+#[derive_where(Debug)]
+struct Bind<A: MirAlloc> {
     pat: PatId,
-    place: Place,
+    place: Place<A>,
     ty: TyId,
     mode: BindingMode,
     span: Span,
@@ -77,14 +84,14 @@ struct Bind {
 /// How many alternatives one pattern's or-patterns may expand into.
 const MAX_CANDIDATES: usize = 256;
 
-impl<'a> Builder<'a, '_> {
+impl<'a, A: MirAlloc> Builder<'a, '_, A> {
     fn match_arms(&self, arms: List<MatchArm>) -> &'a [MatchArm] {
         self.cx.hir.list(arms)
     }
 
     pub(crate) fn match_into(
         &mut self,
-        dest: Place,
+        dest: Place<A>,
         scrutinee: ExprId,
         arms: List<MatchArm>,
         span: Span,
@@ -104,12 +111,12 @@ impl<'a> Builder<'a, '_> {
             self.error(MirError::NonExhaustive {
                 file: self.cx.file,
                 span,
-                missing,
+                missing: missing.into_iter().map(Into::into).collect(),
             });
         }
         self.push_scope(false);
         let place = self.as_place_value(scrutinee);
-        let mut candidates: Vec<Vec<Candidate>> = arms
+        let mut candidates: Vec<Vec<Candidate<A>>> = arms
             .iter()
             .map(|arm| self.candidates(arm.pat, place.clone(), ty))
             .collect();
@@ -177,8 +184,8 @@ impl<'a> Builder<'a, '_> {
 
     /// Reads, into a local each, the tags more than one of `arms`'
     /// candidates test, of places that can be read on every path.
-    fn read_tags(&mut self, arms: &[Vec<Candidate>], span: Span) -> Vec<(Place, LocalId)> {
-        let mut counts: Vec<(&Place, usize)> = Vec::new();
+    fn read_tags(&mut self, arms: &[Vec<Candidate<A>>], span: Span) -> Vec<(Place<A>, LocalId)> {
+        let mut counts: Vec<(&Place<A>, usize)> = Vec::new();
         let variant_tests = arms
             .iter()
             .flatten()
@@ -198,7 +205,7 @@ impl<'a> Builder<'a, '_> {
                 None => counts.push((&test.place, 1)),
             }
         }
-        let shared: Vec<Place> = counts
+        let shared: Vec<Place<A>> = counts
             .into_iter()
             .filter(|&(_, n)| n > 1)
             .map(|(p, _)| p.clone())
@@ -207,7 +214,7 @@ impl<'a> Builder<'a, '_> {
             .into_iter()
             .map(|place| {
                 let tag = self.tag_local(span);
-                self.assign(Place::local(tag), Rvalue::Discriminant(place.clone()), span);
+                self.assign(self.place(tag), Rvalue::Discriminant(place.clone()), span);
                 (place, tag)
             })
             .collect()
@@ -269,7 +276,7 @@ impl<'a> Builder<'a, '_> {
     pub(crate) fn irrefutable(
         &mut self,
         pat: PatId,
-        place: Place,
+        place: Place<A>,
         ty: TyId,
         otherwise: Option<ExprId>,
     ) {
@@ -282,7 +289,7 @@ impl<'a> Builder<'a, '_> {
         match otherwise {
             Some(block) => {
                 let unit = self.discard(self.cx.ty(block), span);
-                self.into(Place::local(unit), block);
+                self.into(self.place(unit), block);
             }
             None => {
                 let missing = exhaustive::Checker::new(self.cx).missing(&[pat], ty);
@@ -290,7 +297,7 @@ impl<'a> Builder<'a, '_> {
                     self.error(MirError::RefutableLet {
                         file: self.cx.file,
                         span,
-                        missing,
+                        missing: missing.into_iter().map(Into::into).collect(),
                     });
                 }
             }
@@ -304,7 +311,7 @@ impl<'a> Builder<'a, '_> {
     pub(crate) fn match_pattern(
         &mut self,
         pat: PatId,
-        place: Place,
+        place: Place<A>,
         ty: TyId,
         ok: BlockId,
         fail: BlockId,
@@ -317,7 +324,7 @@ impl<'a> Builder<'a, '_> {
     fn match_candidates(
         &mut self,
         pat: PatId,
-        candidates: Vec<Candidate>,
+        candidates: Vec<Candidate<A>>,
         ok: BlockId,
         fail: BlockId,
     ) {
@@ -342,7 +349,7 @@ impl<'a> Builder<'a, '_> {
     /// As [`Self::match_candidates`], with a guard that must hold too.
     fn match_guarded(
         &mut self,
-        candidates: Vec<Candidate>,
+        candidates: Vec<Candidate<A>>,
         guard: ExprId,
         ok: BlockId,
         fail: BlockId,
@@ -369,7 +376,7 @@ impl<'a> Builder<'a, '_> {
                     let referent = self.place_ty(&bind.place);
                     let temp = self.borrow_temp(false, referent, bind.span);
                     self.assign(
-                        Place::local(temp),
+                        self.place(temp),
                         Rvalue::Ref {
                             mutable: false,
                             place: bind.place.clone(),
@@ -377,7 +384,7 @@ impl<'a> Builder<'a, '_> {
                         },
                         bind.span,
                     );
-                    Place::local(temp).project(Projection::Deref)
+                    self.place(temp).project(Projection::Deref)
                 };
                 overrides.push((pat, place));
             }
@@ -394,7 +401,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Runs `tests` in order, each going to `fail` if it fails.
-    fn tests(&mut self, tests: &[Test], fail: BlockId) {
+    fn tests(&mut self, tests: &[Test<A>], fail: BlockId) {
         for test in tests {
             let pass = self.new_block();
             let span = test.span;
@@ -404,7 +411,7 @@ impl<'a> Builder<'a, '_> {
                     self.terminate(
                         TerminatorKind::Switch {
                             discr,
-                            targets: vec![(u128::from(*value), pass)],
+                            targets: collect_in([(u128::from(*value), pass)], self.alloc.clone()),
                             otherwise: fail,
                         },
                         span,
@@ -417,7 +424,7 @@ impl<'a> Builder<'a, '_> {
                         None => {
                             let temp = self.tag_local(span);
                             self.assign(
-                                Place::local(temp),
+                                self.place(temp),
                                 Rvalue::Discriminant(test.place.clone()),
                                 span,
                             );
@@ -426,8 +433,8 @@ impl<'a> Builder<'a, '_> {
                     };
                     self.terminate(
                         TerminatorKind::Switch {
-                            discr: Operand::Copy(Place::local(temp)),
-                            targets: vec![(u128::from(*index), pass)],
+                            discr: Operand::Copy(self.place(temp)),
+                            targets: collect_in([(u128::from(*index), pass)], self.alloc.clone()),
                             otherwise: fail,
                         },
                         span,
@@ -466,8 +473,8 @@ impl<'a> Builder<'a, '_> {
     fn compare(
         &mut self,
         op: BinaryOp,
-        test: &Test,
-        constant: Constant,
+        test: &Test<A>,
+        constant: Constant<A>,
         yes: BlockId,
         no: BlockId,
     ) {
@@ -481,7 +488,7 @@ impl<'a> Builder<'a, '_> {
         let temp = self.new_local(LocalKind::Temp, bool_ty, None, test.span);
         self.body.locals[temp.index()].copy = true;
         self.assign(
-            Place::local(temp),
+            self.place(temp),
             Rvalue::Binary(
                 op,
                 Operand::Copy(test.place.clone()),
@@ -491,15 +498,15 @@ impl<'a> Builder<'a, '_> {
         );
         self.terminate(
             TerminatorKind::Switch {
-                discr: Operand::Copy(Place::local(temp)),
-                targets: vec![(0, no)],
+                discr: Operand::Copy(self.place(temp)),
+                targets: collect_in([(0, no)], self.alloc.clone()),
                 otherwise: yes,
             },
             test.span,
         );
     }
 
-    fn bind(&mut self, binds: &[Bind]) {
+    fn bind(&mut self, binds: &[Bind<A>]) {
         for bind in binds {
             let local = self.declare(bind.pat);
             let value = match bind.mode {
@@ -523,7 +530,7 @@ impl<'a> Builder<'a, '_> {
                     *done = true;
                     dest.clone()
                 }
-                _ => Place::local(local),
+                _ => self.place(local),
             };
             self.assign(place, value, bind.span);
         }
@@ -531,7 +538,7 @@ impl<'a> Builder<'a, '_> {
 
     // ---- Candidates ----
 
-    fn candidates(&self, pat: PatId, place: Place, ty: TyId) -> Vec<Candidate> {
+    fn candidates(&self, pat: PatId, place: Place<A>, ty: TyId) -> Vec<Candidate<A>> {
         let mut out = vec![Candidate::default()];
         self.expand(pat, place, ty, &mut out);
         out
@@ -539,7 +546,7 @@ impl<'a> Builder<'a, '_> {
 
     /// The place of a value under any references, which patterns look
     /// through, and its type there.
-    fn under_refs(&self, mut place: Place, mut ty: TyId) -> (Place, TyId) {
+    fn under_refs(&self, mut place: Place<A>, mut ty: TyId) -> (Place<A>, TyId) {
         while let cyallo_air::types::TyKind::Ref { inner, .. } = self.cx.types.kind(ty) {
             place = place.project(Projection::Deref);
             ty = *inner;
@@ -547,7 +554,7 @@ impl<'a> Builder<'a, '_> {
         (place, ty)
     }
 
-    fn expand(&self, pat: PatId, place: Place, ty: TyId, out: &mut Vec<Candidate>) {
+    fn expand(&self, pat: PatId, place: Place<A>, ty: TyId, out: &mut Vec<Candidate<A>>) {
         let node = *self.cx.hir.pat(pat);
         let span = node.span;
         match node.kind {
@@ -675,7 +682,7 @@ impl<'a> Builder<'a, '_> {
         }
     }
 
-    fn add_test(&self, out: &mut [Candidate], test: Test) {
+    fn add_test(&self, out: &mut [Candidate<A>], test: Test<A>) {
         for c in out.iter_mut() {
             c.tests.push(test.clone());
         }
@@ -684,12 +691,12 @@ impl<'a> Builder<'a, '_> {
     /// Tests for the variant `index` and gives the place of its payload.
     fn downcast(
         &self,
-        place: &Place,
+        place: &Place<A>,
         ty: TyId,
         index: u32,
         span: Span,
-        out: &mut [Candidate],
-    ) -> Place {
+        out: &mut [Candidate<A>],
+    ) -> Place<A> {
         let name = self
             .cx
             .types
@@ -711,7 +718,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// Elements written with an optional `..`, against a tuple.
-    fn positional(&self, items: &[PatId], place: Place, ty: TyId, out: &mut Vec<Candidate>) {
+    fn positional(&self, items: &[PatId], place: Place<A>, ty: TyId, out: &mut Vec<Candidate<A>>) {
         let len = match self.cx.types.kind(ty) {
             cyallo_air::types::TyKind::Tuple(tys) => tys.len(),
             _ => items.len(),
@@ -735,10 +742,10 @@ impl<'a> Builder<'a, '_> {
         &self,
         pat: PatId,
         path: Option<PathRef>,
-        place: Place,
+        place: Place<A>,
         ty: TyId,
         span: Span,
-        out: &mut [Candidate],
+        out: &mut [Candidate<A>],
     ) {
         let (place, ty) = self.under_refs(place, ty);
         let res = self
@@ -773,7 +780,7 @@ impl<'a> Builder<'a, '_> {
         );
     }
 
-    fn literal(&self, span: Span, negative: bool, kind: LitKind) -> Constant {
+    fn literal(&self, span: Span, negative: bool, kind: LitKind) -> Constant<A> {
         let text = self.cx.text(span);
         let text = if negative {
             format!("-{text}")
@@ -788,7 +795,7 @@ impl<'a> Builder<'a, '_> {
     }
 
     /// One end of a range pattern.
-    fn endpoint(&self, pat: PatId) -> Constant {
+    fn endpoint(&self, pat: PatId) -> Constant<A> {
         let node = *self.cx.hir.pat(pat);
         match node.kind {
             PatKind::Lit {

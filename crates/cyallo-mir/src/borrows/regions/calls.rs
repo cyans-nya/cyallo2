@@ -1,5 +1,6 @@
 //! Constraints from closures, their captures, and calls.
 
+use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::types::ParamSig;
 
@@ -11,7 +12,7 @@ use super::{
     chosen, peel_refs, sig,
 };
 
-impl Builder<'_, '_, '_> {
+impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     /// In a closure's body, the capture `name`: laid out as its type,
     /// each region a universal region of its own, which knows what the
     /// layout implies (B4.8). A capture whose type isn't known is one
@@ -56,7 +57,7 @@ impl Builder<'_, '_, '_> {
     /// (B4.8); what its body needs one to outlive another is proven here,
     /// between the regions at the same places in the captures' layouts
     /// here, or all of them if those aren't laid out alike.
-    pub(super) fn closure(&mut self, d: &RTy, body: BodyId, captures: &[Capture]) {
+    pub(super) fn closure(&mut self, d: &RTy, body: BodyId, captures: &[Capture<A>]) {
         let mut held: HashMap<Symbol, Vec<Var>> = HashMap::new();
         for c in captures {
             let src = self.operand(&c.operand);
@@ -123,9 +124,9 @@ impl Builder<'_, '_, '_> {
     /// callee's signature, and proves the callee's facts.
     pub(super) fn call(
         &mut self,
-        callee: &Callee,
-        args: &[Operand],
-        dest: &Place,
+        callee: &Callee<A>,
+        args: &[Operand<A>],
+        dest: &Place<A>,
         (chosen, via): (&[Chosen], Option<(DefId, u32)>),
     ) {
         // B4.6: a trait's member, by path (`Trait::member(x)`) or by lang

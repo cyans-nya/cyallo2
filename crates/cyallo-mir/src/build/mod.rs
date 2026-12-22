@@ -25,6 +25,8 @@ mod closure;
 mod expr;
 mod matches;
 
+use crate::mir::MirAlloc;
+use derive_where::derive_where;
 use std::collections::{HashMap, HashSet};
 
 use cyallo_air::program::{FileId, Program};
@@ -48,8 +50,13 @@ use crate::ty::Types;
 use closure::ClosureEnv;
 
 /// Builds the MIR of every body, or of those in `only`.
-pub(crate) fn build_all(program: &Program, analysis: AnalysisRef<'_>, only: Option<FileId>) -> Mir {
-    let mut mir = Mir::default();
+pub(crate) fn build_all<A: MirAlloc>(
+    program: &Program,
+    analysis: AnalysisRef<'_>,
+    only: Option<FileId>,
+    alloc: A,
+) -> Mir<A> {
+    let mut mir = Mir::new_in(alloc);
     for (index, source) in program.files.iter().enumerate() {
         let file = FileId(index as u32);
         if only.is_some_and(|f| f != file) {
@@ -66,10 +73,10 @@ pub(crate) fn build_all(program: &Program, analysis: AnalysisRef<'_>, only: Opti
 /// closures', into `mir`. False if it has none to build: a type-building
 /// `fn` or a routine with no body, a `const` that isn't a value, or
 /// another item.
-pub(crate) fn build_item(
+pub(crate) fn build_item<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    mir: &mut Mir,
+    mir: &mut Mir<A>,
     def: DefId,
     checking: bool,
 ) -> bool {
@@ -109,10 +116,10 @@ pub(crate) fn build_item(
 
 /// Builds the body of `expr`, written in a type in the item `owner`, into
 /// `mir`, as a `const` of its own run while checking (Q44.8).
-pub(crate) fn build_anon(
+pub(crate) fn build_anon<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    mir: &mut Mir,
+    mir: &mut Mir<A>,
     owner: DefId,
     expr: ExprId,
 ) {
@@ -220,8 +227,8 @@ struct Scope {
 }
 
 /// A loop or labeled block that `break` can leave.
-#[derive(Debug)]
-struct Breakable {
+#[derive_where(Debug)]
+struct Breakable<A: MirAlloc> {
     /// The loop or block.
     expr: ExprId,
     /// Where `break` goes.
@@ -229,17 +236,19 @@ struct Breakable {
     /// Where `continue` goes: the loop's start.
     next: Option<BlockId>,
     /// Where `break value` writes.
-    dest: Place,
+    dest: Place<A>,
     /// How many scopes were open when it started.
     depth: usize,
 }
 
 /// Builds one body.
-pub(crate) struct Builder<'a, 'm> {
+pub(crate) struct Builder<'a, 'm, A: MirAlloc> {
     pub cx: Cx<'a>,
-    mir: &'m mut Mir,
+    /// The heap of `mir`, which the body is built in.
+    pub alloc: A,
+    mir: &'m mut Mir<A>,
     id: BodyId,
-    body: Body,
+    body: Body<A>,
     /// The block code is added to.
     current: BlockId,
     /// Blocks whose branch is set.
@@ -249,26 +258,26 @@ pub(crate) struct Builder<'a, 'm> {
     /// The local of each generated binding `<_n>`.
     generated: HashMap<u32, LocalId>,
     /// Where `self` is.
-    self_place: Option<Place>,
+    self_place: Option<Place<A>>,
     /// User variables in scope, newest last, for a closure's captures.
     names: Vec<(Symbol, LocalId)>,
     scopes: Vec<Scope>,
-    breakables: Vec<Breakable>,
+    breakables: Vec<Breakable<A>>,
     /// The block every `return` reaches.
     return_block: BlockId,
     /// A closure's captures, while its body is built.
     env: Option<ClosureEnv>,
     /// Where each binding is read from while a guard runs: the matched
     /// place, through a reference unless it is `Copy`.
-    guard_places: HashMap<PatId, Place>,
+    guard_places: HashMap<PatId, Place<A>>,
     /// While a `match`'s tests are built: the places whose variant it
     /// read once, before its arms, and the local holding each tag.
-    tags: Vec<(Place, LocalId)>,
+    tags: Vec<(Place<A>, LocalId)>,
     /// The temporaries [`Self::discard`] made.
     discards: HashSet<LocalId>,
     /// A `match` arm that only gives back a binding: that binding's local,
     /// where the arm's value goes, and whether it was put there.
-    pub(crate) give: Option<(LocalId, Place, bool)>,
+    pub(crate) give: Option<(LocalId, Place<A>, bool)>,
     /// The expression whose value is being built before it is seen as a
     /// trait object.
     to_dyn: Option<ExprId>,
@@ -277,24 +286,26 @@ pub(crate) struct Builder<'a, 'm> {
     to_record: Option<ExprId>,
 }
 
-impl<'a, 'm> Builder<'a, 'm> {
-    fn new(cx: Cx<'a>, mir: &'m mut Mir, owner: BodyOwner, span: Span) -> Self {
+impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
+    fn new(cx: Cx<'a>, mir: &'m mut Mir<A>, owner: BodyOwner, span: Span) -> Self {
         let id = BodyId(mir.bodies.len() as u32);
+        let alloc = mir.alloc();
         let body = Body {
             owner,
             file: cx.file,
             span,
             arg_count: 0,
-            locals: Vec::new(),
-            blocks: Vec::new(),
+            locals: Vec::new_in(alloc.clone()),
+            blocks: Vec::new_in(alloc.clone()),
             feedback_slots: 0,
             inline: Default::default(),
-            live_in: Vec::new(),
+            live_in: Vec::new_in(alloc.clone()),
         };
         // Held in place, so closures built meanwhile come after it.
         mir.bodies.push(body.clone());
         let mut b = Self {
             cx,
+            alloc,
             mir,
             id,
             body,
@@ -393,15 +404,15 @@ impl<'a, 'm> Builder<'a, 'm> {
                         self.new_local(LocalKind::Arg, ty, Some(LocalName::SelfValue), span);
                     self.body.arg_count += 1;
                     self.scope_local(local);
-                    self.self_place = Some(Place::local(local));
+                    self.self_place = Some(self.place(local));
                 }
                 ParamKind::Const { .. } | ParamKind::Lifetime(_) => {}
             }
         }
         for (pat, local, ty) in patterns {
-            self.irrefutable(pat, Place::local(local), ty, None);
+            self.irrefutable(pat, self.place(local), ty, None);
         }
-        self.into(Place::local(LocalId::RETURN), body);
+        self.into(self.place(LocalId::RETURN), body);
         let span = self.cx.hir.expr(body).span;
         self.pop_scope(span);
         let ret = self.return_block;
@@ -416,7 +427,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             locals: Vec::new(),
             names: 0,
         });
-        self.into(Place::local(LocalId::RETURN), value);
+        self.into(self.place(LocalId::RETURN), value);
         let span = self.cx.hir.expr(value).span;
         self.pop_scope(span);
         let ret = self.return_block;
@@ -480,7 +491,7 @@ impl<'a, 'm> Builder<'a, 'm> {
     pub(crate) fn new_block(&mut self) -> BlockId {
         let id = BlockId(self.body.blocks.len() as u32);
         self.body.blocks.push(BlockData {
-            statements: Vec::new(),
+            statements: Vec::new_in(self.alloc.clone()),
             terminator: Terminator {
                 kind: TerminatorKind::Unreachable,
                 span: self.body.span,
@@ -491,14 +502,14 @@ impl<'a, 'm> Builder<'a, 'm> {
     }
 
     /// Adds a statement to the current block.
-    pub(crate) fn push(&mut self, kind: StatementKind, span: Span) {
+    pub(crate) fn push(&mut self, kind: StatementKind<A>, span: Span) {
         let current = self.current;
         self.body.blocks[current.index()]
             .statements
             .push(Statement { kind, span });
     }
 
-    pub(crate) fn assign(&mut self, place: Place, value: Rvalue, span: Span) {
+    pub(crate) fn assign(&mut self, place: Place<A>, value: Rvalue<A>, span: Span) {
         if matches!(value, Rvalue::Use(Operand::Constant(Constant::Unit)))
             && place.projection.is_empty()
             && self.discards.contains(&place.local)
@@ -509,7 +520,7 @@ impl<'a, 'm> Builder<'a, 'm> {
     }
 
     /// Ends the current block with `kind`.
-    pub(crate) fn terminate(&mut self, kind: TerminatorKind, span: Span) {
+    pub(crate) fn terminate(&mut self, kind: TerminatorKind<A>, span: Span) {
         let current = self.current;
         if !self.ended[current.index()] {
             self.body.blocks[current.index()].terminator = Terminator { kind, span };
@@ -631,8 +642,13 @@ impl<'a, 'm> Builder<'a, 'm> {
         local
     }
 
+    /// The place that is the local itself.
+    pub(crate) fn place(&self, local: LocalId) -> Place<A> {
+        Place::local(local, self.alloc.clone())
+    }
+
     /// A read of `place`, of type `ty`: a copy or a move.
-    pub(crate) fn read(&self, place: Place, ty: TyId) -> Operand {
+    pub(crate) fn read(&self, place: Place<A>, ty: TyId) -> Operand<A> {
         if self.cx.types.is_copy(ty) {
             Operand::Copy(place)
         } else {
@@ -641,7 +657,7 @@ impl<'a, 'm> Builder<'a, 'm> {
     }
 
     /// The type of a place, from its local's type and its steps.
-    pub(crate) fn place_ty(&self, place: &Place) -> TyId {
+    pub(crate) fn place_ty(&self, place: &Place<A>) -> TyId {
         crate::ty::place_ty(self.cx.types, &self.body, place)
     }
 
@@ -673,7 +689,7 @@ impl<'a, 'm> Builder<'a, 'm> {
                 let next = self.new_block();
                 self.terminate(
                     TerminatorKind::Drop {
-                        place: Place::local(local),
+                        place: self.place(local),
                         target: next,
                     },
                     span,
@@ -696,7 +712,7 @@ impl<'a, 'm> Builder<'a, 'm> {
 
     fn block_into(
         &mut self,
-        dest: Place,
+        dest: Place<A>,
         expr: ExprId,
         label: Option<Label>,
         stmts: cyallo_hir::hir::List<StmtId>,
@@ -757,7 +773,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             }
             _ => {
                 let temp = self.discard(self.cx.ty(expr), node.span);
-                self.into(Place::local(temp), expr);
+                self.into(self.place(temp), expr);
             }
         }
     }
@@ -773,7 +789,7 @@ impl<'a, 'm> Builder<'a, 'm> {
             let local = self.declare(pat);
             if let Some(init) = init {
                 self.push_scope(false);
-                self.into(Place::local(local), init);
+                self.into(self.place(local), init);
                 self.pop_scope(span);
             }
             return;
@@ -804,7 +820,7 @@ impl<'a, 'm> Builder<'a, 'm> {
 
     // ---- Loops and jumps ----
 
-    fn loop_into(&mut self, dest: Place, expr: ExprId, body: ExprId) {
+    fn loop_into(&mut self, dest: Place<A>, expr: ExprId, body: ExprId) {
         let span = self.cx.hir.expr(expr).span;
         let head = self.new_block();
         self.goto(head, span);
@@ -819,7 +835,7 @@ impl<'a, 'm> Builder<'a, 'm> {
         });
         self.push_scope(false);
         let unit = self.discard(self.cx.ty(body), span);
-        self.into(Place::local(unit), body);
+        self.into(self.place(unit), body);
         self.pop_scope(span);
         // The back edge: a required safepoint poll site.
         self.goto(head, span);
@@ -871,7 +887,7 @@ impl<'a, 'm> Builder<'a, 'm> {
 
     fn return_expr(&mut self, expr: ExprId, value: Option<ExprId>) {
         let span = self.cx.hir.expr(expr).span;
-        let ret = Place::local(LocalId::RETURN);
+        let ret = self.place(LocalId::RETURN);
         match value {
             Some(value) => self.into(ret, value),
             None => self.assign(ret, Rvalue::Use(Operand::Constant(Constant::Unit)), span),

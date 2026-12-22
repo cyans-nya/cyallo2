@@ -8,6 +8,7 @@
 //! by the routine's path when the module is loaded.
 
 use cyallo_air::native::builtin_module_path;
+use cyallo_mir::MirAlloc;
 
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
@@ -38,8 +39,8 @@ pub(super) fn native_signature(types: Types<'_>, def: DefId, subst: &Subst) -> V
 }
 
 /// Lowers the stub of the native routine `instance`.
-pub(super) fn lower_stub(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_stub<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
 ) -> Result<Function, Failure> {
     let types = driver.types;
@@ -79,8 +80,8 @@ pub(super) fn lower_stub(
 /// Lowers `helper`, a stub of one of `core::Int`'s intrinsics (Q44.7) or
 /// of the host's routines for type values (Q44.8), which no routine
 /// declares.
-pub(super) fn lower_helper(
-    driver: &mut Driver<'_>,
+pub(super) fn lower_helper<A: MirAlloc>(
+    driver: &mut Driver<'_, A>,
     instance: &Instance,
     helper: IntrinsicStub,
 ) -> Result<Function, Failure> {

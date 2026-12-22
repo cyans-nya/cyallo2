@@ -1,5 +1,6 @@
 //! Typed MIR diagnostics: moves, borrows and `match` exhaustiveness.
 
+use smol_str::SmolStr;
 use std::fmt;
 
 use cyallo_air::ThreadError;
@@ -103,7 +104,7 @@ pub enum Immutable {
     /// It is reached through a `&`.
     Shared,
     /// This variable of the user's isn't declared `mut`.
-    Local(String),
+    Local(SmolStr),
     /// It is part of the value a `|>` pipes, `$`, which is never `mut`.
     Piped,
 }
@@ -112,7 +113,7 @@ pub enum Immutable {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RegionName {
     /// `'a`, from the signature.
-    Named(String),
+    Named(SmolStr),
     /// An elided lifetime of a parameter, numbered from 1.
     Elided(u32),
     /// `'body`, what a text literal lives for (B1.4).
@@ -121,11 +122,11 @@ pub enum RegionName {
     /// nothing (Q45.5).
     Owned,
     /// What a closure captured under a name, inside its body.
-    Captured(String),
+    Captured(SmolStr),
     /// A lifetime a routine type leaves bound (B4.5).
     Bound,
     /// What a type parameter borrows, by its name.
-    Param(String),
+    Param(SmolStr),
     /// What `Self` borrows.
     SelfType,
     /// What an associated type the body can't see into borrows.
@@ -158,7 +159,7 @@ pub enum MirError {
         /// The use.
         span: Span,
         /// The variable, as written.
-        name: String,
+        name: SmolStr,
         /// Where it was moved.
         moved: Span,
     },
@@ -169,7 +170,7 @@ pub enum MirError {
         /// The read.
         span: Span,
         /// The variable, as written.
-        name: String,
+        name: SmolStr,
     },
     /// A value that isn't `Copy` moved out from behind a reference,
     /// pointer or index, which would leave a hole there.
@@ -181,7 +182,7 @@ pub enum MirError {
         /// What it is behind.
         behind: Behind,
         /// Its type, as Cyallo writes it.
-        ty: String,
+        ty: SmolStr,
     },
     /// A `fn` closure reads a variable that isn't `Copy`: it captures by
     /// copy, so it may hold only what can be copied.
@@ -191,9 +192,9 @@ pub enum MirError {
         /// The closure.
         span: Span,
         /// The variable, as written.
-        name: String,
+        name: SmolStr,
         /// Its type, as Cyallo writes it.
-        ty: String,
+        ty: SmolStr,
     },
     /// An access that conflicts with a loan still in scope (B2.3).
     Borrowed {
@@ -202,7 +203,7 @@ pub enum MirError {
         /// The access.
         span: Span,
         /// The place, as written; `None` for a temporary value.
-        name: Option<String>,
+        name: Option<SmolStr>,
         /// What the access does.
         access: Access,
         /// What the loan lends.
@@ -220,7 +221,7 @@ pub enum MirError {
         /// The change.
         span: Span,
         /// The place, as written.
-        name: String,
+        name: SmolStr,
         /// What the change is.
         change: Change,
         /// Why the place can't change.
@@ -278,7 +279,7 @@ pub enum MirError {
         /// The value matched.
         span: Span,
         /// Patterns of values no arm covers, as Cyallo writes them.
-        missing: Vec<String>,
+        missing: Vec<SmolStr>,
     },
     /// A `let` pattern, or a parameter's, that some value doesn't match.
     RefutableLet {
@@ -287,7 +288,7 @@ pub enum MirError {
         /// The pattern.
         span: Span,
         /// Patterns of values it doesn't match.
-        missing: Vec<String>,
+        missing: Vec<SmolStr>,
     },
 }
 
@@ -317,7 +318,7 @@ impl MirError {
 }
 
 /// `a`, `a and b`, or `a, b, c and 2 more`, each in backticks.
-fn patterns(missing: &[String]) -> String {
+fn patterns(missing: &[SmolStr]) -> String {
     /// How many patterns a message names before counting the rest.
     const SHOWN: usize = 3;
     let quoted: Vec<String> = missing

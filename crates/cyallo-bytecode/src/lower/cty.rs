@@ -501,11 +501,7 @@ impl<'a> Types<'a> {
             };
             let takes = |subst: &mut Subst| {
                 via.as_ref().is_none_or(|(_, args)| {
-                    self.trait_args_match(
-                        entry,
-                        |i| args.get(i as usize).cloned().flatten(),
-                        subst,
-                    )
+                    self.trait_args_match(entry, |i| args.get(i as usize).cloned().flatten(), subst)
                 })
             };
             if self.applies(&impls, entry, base, &mut subst) && takes(&mut subst) {

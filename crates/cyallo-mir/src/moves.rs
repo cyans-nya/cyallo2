@@ -10,6 +10,7 @@
 //! Only variables the user named (and a closure's captures) are reported:
 //! temporaries are set and used by construction.
 
+use crate::mir::MirAlloc;
 use std::collections::{HashMap, HashSet};
 
 use cyallo_air::AnalysisRef;
@@ -22,10 +23,10 @@ use crate::mir::{Body, BodyOwner, LocalId, LocalKind, LocalName, Place, Projecti
 use crate::ty::{Types, place_ty};
 
 /// Checks the moves of `body`, adding what it finds to `errors`.
-pub fn check(
+pub fn check<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
-    body: &Body,
+    body: &Body<A>,
     errors: &mut impl Extend<MirError>,
 ) {
     let flow = dataflow::analyze(body);
@@ -41,7 +42,7 @@ pub fn check(
         moved_at: first_moves(body, &flow.paths),
         reported: HashSet::new(),
         errors,
-        base: Place::local(LocalId(0)),
+        base: body.place(LocalId(0)),
     };
     // One block's state, refilled from its entry for each block.
     let mut state = dataflow::State::new(0);
@@ -62,9 +63,9 @@ pub fn check(
 }
 
 /// Where each path is first moved, in block order, for messages.
-fn first_moves(body: &Body, paths: &MovePaths) -> HashMap<PathId, Span> {
+fn first_moves<A: MirAlloc>(body: &Body<A>, paths: &MovePaths<A>) -> HashMap<PathId, Span> {
     let mut out = HashMap::new();
-    let mut note = |e: &Event<'_>, span: Span| {
+    let mut note = |e: &Event<'_, A>, span: Span| {
         if let Event::Read { place, moves: true } = e
             && let Some(l) = paths.lookup(place)
             && l.through.is_none()
@@ -87,20 +88,20 @@ fn first_moves(body: &Body, paths: &MovePaths) -> HashMap<PathId, Span> {
     out
 }
 
-struct Checker<'a, 'e, E: Extend<MirError>> {
+struct Checker<'a, 'e, A: MirAlloc, E: Extend<MirError>> {
     program: &'a Program,
     types: Types<'a>,
-    body: &'a Body,
-    paths: &'a MovePaths,
+    body: &'a Body<A>,
+    paths: &'a MovePaths<A>,
     moved_at: HashMap<PathId, Span>,
     reported: HashSet<(u32, u32)>,
     errors: &'e mut E,
     /// A prefix of the place at hand, refilled for each.
-    base: Place,
+    base: Place<A>,
 }
 
-impl<E: Extend<MirError>> Checker<'_, '_, E> {
-    fn event(&mut self, state: &State, event: &Event<'_>, span: Span) {
+impl<A: MirAlloc, E: Extend<MirError>> Checker<'_, '_, A, E> {
+    fn event(&mut self, state: &State, event: &Event<'_, A>, span: Span) {
         match event {
             Event::Read { place, moves } => {
                 self.indices(state, place, span);
@@ -135,8 +136,8 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
 
     /// `place`'s first `at` steps, in the buffer kept for them: the caller
     /// gives it back to `self.base` when done.
-    fn base(&mut self, place: &Place, at: usize) -> Place {
-        let mut base = std::mem::replace(&mut self.base, Place::local(place.local));
+    fn base(&mut self, place: &Place<A>, at: usize) -> Place<A> {
+        let mut base = std::mem::replace(&mut self.base, self.body.place(place.local));
         base.local = place.local;
         base.projection.clear();
         base.projection.extend_from_slice(&place.projection[..at]);
@@ -144,17 +145,17 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
     }
 
     /// The index locals a place reads.
-    fn indices(&mut self, state: &State, place: &Place, span: Span) {
+    fn indices(&mut self, state: &State, place: &Place<A>, span: Span) {
         for step in &place.projection {
             if let Projection::Index(local) = step {
-                self.read(state, &Place::local(*local), span);
+                self.read(state, &self.body.place(*local), span);
             }
         }
     }
 
     /// Reports a read of `place` (no step through a pointer) if part of
     /// it may not be set here.
-    fn read(&mut self, state: &State, place: &Place, span: Span) {
+    fn read(&mut self, state: &State, place: &Place<A>, span: Span) {
         let Some(lookup) = self.paths.lookup(place) else {
             return;
         };
@@ -179,16 +180,20 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
                 (true, Some(&at)) => MirError::UseAfterMove {
                     file,
                     span,
-                    name,
+                    name: name.into(),
                     moved: at,
                 },
-                _ => MirError::Uninitialized { file, span, name },
+                _ => MirError::Uninitialized {
+                    file,
+                    span,
+                    name: name.into(),
+                },
             }]);
     }
 
     /// Reports a move out of `place`, which goes through a reference,
     /// pointer or index at step `at` of `base`.
-    fn moved_out(&mut self, place: &Place, base: &Place, at: usize, span: Span) {
+    fn moved_out(&mut self, place: &Place<A>, base: &Place<A>, at: usize, span: Span) {
         let behind = match place.projection[at] {
             Projection::Index(_) => Behind::Index,
             _ => match self
@@ -208,16 +213,16 @@ impl<E: Extend<MirError>> Checker<'_, '_, E> {
             span,
             behind,
             ty: if ty == cyallo_air::types::TyId::NONE {
-                "?".to_owned()
+                "?".into()
             } else {
-                self.types.table.display(self.program, ty)
+                self.types.table.display(self.program, ty).into()
             },
         }]);
     }
 
     /// The variable a place is part of, as written, if the user named it:
     /// `x`, `p.x`, or a closure's capture.
-    fn name(&self, place: &Place) -> Option<String> {
+    fn name(&self, place: &Place<A>) -> Option<String> {
         let local = self.body.local(place.local);
         let mut steps = place.projection.iter();
         let mut text = match (local.kind, local.name) {

@@ -7,10 +7,11 @@
 //! which the callee then owns; and for a result, the caller passes where
 //! the callee is to write it.
 
-use cyallo_air::types::TyId;
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
+use cyallo_air::types::TyId;
 use cyallo_hir::hir::BinaryOp;
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{Callee, Constant, Operand, Place};
 
 use super::Unlowered;
@@ -46,12 +47,12 @@ impl Pass {
     }
 }
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     pub(super) fn call(
         &mut self,
-        callee: &Callee,
-        args: &[Operand],
-        dest: &Place,
+        callee: &Callee<A>,
+        args: &[Operand<A>],
+        dest: &Place<A>,
         generics: &[TyId],
     ) -> Result<(), Unlowered> {
         // A routine value: through its vtable.
@@ -108,9 +109,9 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         member: DefId,
         traits: &[DefId],
-        args: &[Operand],
+        args: &[Operand<A>],
         (arg_tys, dest_ty): (&[CTy], &CTy),
-        dest: &Place,
+        dest: &Place<A>,
     ) -> Result<(), Unlowered> {
         let types = self.types;
         let slot = super::vtable::slots(types, traits)
@@ -132,10 +133,10 @@ impl BodyLowerer<'_, '_> {
     /// freed after it.
     pub(super) fn call_vtable(
         &mut self,
-        object: &Operand,
-        (slot, args): (i64, &[Operand]),
+        object: &Operand<A>,
+        (slot, args): (i64, &[Operand<A>]),
         (arg_tys, dest_ty): (&[CTy], &CTy),
-        dest: &Place,
+        dest: &Place<A>,
         consumed: bool,
     ) -> Result<(), Unlowered> {
         let types = self.types;
@@ -244,9 +245,12 @@ impl BodyLowerer<'_, '_> {
             &[Arg::Reg(block), Arg::Reg(at), Arg::Imm(0)],
         );
         self.asm.load(zero, 0);
+        self.asm.emit(
+            Op::CmpNe,
+            &[Arg::Reg(there), Arg::Reg(block), Arg::Reg(zero)],
+        );
         self.asm
-            .emit(Op::CmpNe, &[Arg::Reg(there), Arg::Reg(block), Arg::Reg(zero)]);
-        self.asm.emit(Op::BrIf, &[Arg::Reg(there), Arg::Target(free)]);
+            .emit(Op::BrIf, &[Arg::Reg(there), Arg::Target(free)]);
         self.asm.emit(Op::Br, &[Arg::Target(done)]);
         self.asm.bind(free);
         self.asm.emit(Op::HeapFree, &[Arg::Reg(block)]);
@@ -258,8 +262,8 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         native: Native,
         self_ty: &CTy,
-        args: &[Operand],
-        dest: &Place,
+        args: &[Operand<A>],
+        dest: &Place<A>,
     ) -> Result<(), Unlowered> {
         let at = self.place(dest)?;
         let out = self.target(&at)?;
@@ -311,7 +315,7 @@ impl BodyLowerer<'_, '_> {
     /// The registers holding where a range starts and where it ends,
     /// past its last item: what it says, or 0 and `len` where it says
     /// nothing.
-    fn range_ends(&mut self, range: &Operand, len: u32) -> Result<(u32, u32), Unlowered> {
+    fn range_ends(&mut self, range: &Operand<A>, len: u32) -> Result<(u32, u32), Unlowered> {
         let types = self.types;
         let ty = operand_ty(types, &self.tys, range);
         let def = match ty {
@@ -362,8 +366,8 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         def: DefId,
         subst: Subst,
-        args: &[Operand],
-        dest: &Place,
+        args: &[Operand<A>],
+        dest: &Place<A>,
     ) -> Result<(), Unlowered> {
         let types = self.types;
         let given = args;
@@ -453,7 +457,7 @@ impl BodyLowerer<'_, '_> {
 
     /// Copies `arg`, of type `ty`, into the frame area for a call, and puts
     /// where the copy is in register `reg`.
-    fn pass_copy(&mut self, reg: u32, arg: &Operand, ty: &CTy) -> Result<(), Unlowered> {
+    fn pass_copy(&mut self, reg: u32, arg: &Operand<A>, ty: &CTy) -> Result<(), Unlowered> {
         let mem = self.types.mem(ty).map_err(Unlowered::Type)?;
         let slot = self.area_slot(mem);
         let types = self.types;
@@ -492,8 +496,8 @@ impl BodyLowerer<'_, '_> {
         builtin: Builtin,
         self_ty: &CTy,
         ret: &CTy,
-        args: &[Operand],
-        dest: &Place,
+        args: &[Operand<A>],
+        dest: &Place<A>,
     ) -> Result<(), Unlowered> {
         let CTy::Prim(p) = self_ty else {
             return Err(Unlowered::Callee(CallKind::BuiltinRuleOnCompound));
@@ -572,7 +576,12 @@ impl BodyLowerer<'_, '_> {
 
     /// The register holding an operand's scalar: the operand itself, or,
     /// `by_ref`, what the reference it holds points to.
-    fn value(&mut self, operand: &Operand, scalar: Scalar, by_ref: bool) -> Result<u32, Unlowered> {
+    fn value(
+        &mut self,
+        operand: &Operand<A>,
+        scalar: Scalar,
+        by_ref: bool,
+    ) -> Result<u32, Unlowered> {
         if !by_ref {
             return Ok(self.operand(operand, &[scalar])?.first);
         }

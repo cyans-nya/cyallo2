@@ -4,6 +4,7 @@ use super::regions::{Liveness, LocalRegions};
 use super::types::TypeFacts;
 use super::{At, Points, index_locals, operand_place, rvalue_operands};
 use crate::bits::BitSet;
+use crate::mir::MirAlloc;
 use crate::mir::{Body, Callee, LocalId, Place, Rvalue, StatementKind, TerminatorKind};
 use crate::ty::place_ty;
 
@@ -11,8 +12,8 @@ use crate::ty::place_ty;
 /// dataflow. A read uses a local, as does a write through it and a drop
 /// that runs a destructor (B3.2); setting a whole local, or freeing its
 /// storage, ends it.
-pub(super) fn liveness(
-    body: &Body,
+pub(super) fn liveness<A: MirAlloc>(
+    body: &Body<A>,
     points: &Points,
     facts: &mut TypeFacts<'_>,
     shapes: &[LocalRegions],
@@ -58,9 +59,9 @@ pub(super) fn liveness(
 }
 
 /// The locals a point uses, and the local it sets whole or frees.
-fn point_uses(
-    body: &Body,
-    at: &At<'_>,
+fn point_uses<A: MirAlloc>(
+    body: &Body<A>,
+    at: &At<'_, A>,
     facts: &mut TypeFacts<'_>,
     shapes: &[LocalRegions],
 ) -> (Vec<LocalId>, Option<LocalId>) {
@@ -128,13 +129,13 @@ fn point_uses(
     (uses, def)
 }
 
-fn read(place: &Place, uses: &mut impl Extend<LocalId>) {
+fn read<A: MirAlloc>(place: &Place<A>, uses: &mut impl Extend<LocalId>) {
     uses.extend([place.local]);
     uses.extend(index_locals(place));
 }
 
 /// A write sets a whole local, or uses the local it writes through.
-fn write(place: &Place, uses: &mut impl Extend<LocalId>) -> Option<LocalId> {
+fn write<A: MirAlloc>(place: &Place<A>, uses: &mut impl Extend<LocalId>) -> Option<LocalId> {
     uses.extend(index_locals(place));
     if place.projection.is_empty() {
         Some(place.local)
@@ -147,9 +148,9 @@ fn write(place: &Place, uses: &mut impl Extend<LocalId>) -> Option<LocalId> {
 }
 
 /// True if dropping `place` frees or runs something (B3.1).
-pub(super) fn drop_acts(
-    body: &Body,
-    place: &Place,
+pub(super) fn drop_acts<A: MirAlloc>(
+    body: &Body<A>,
+    place: &Place<A>,
     facts: &TypeFacts<'_>,
     shapes: &[LocalRegions],
 ) -> bool {
@@ -160,9 +161,9 @@ pub(super) fn drop_acts(
 
 /// True if dropping `place` uses the references it holds (B3.2): it runs
 /// a destructor.
-fn drop_uses(
-    body: &Body,
-    place: &Place,
+fn drop_uses<A: MirAlloc>(
+    body: &Body<A>,
+    place: &Place<A>,
     facts: &mut TypeFacts<'_>,
     shapes: &[LocalRegions],
 ) -> bool {

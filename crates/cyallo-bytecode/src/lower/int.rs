@@ -12,6 +12,7 @@
 use cyallo_air::literal;
 use cyallo_hir::hir::{BinaryOp, UnaryOp};
 use cyallo_lexer::number::IntLiteral;
+use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::Operand;
 use dashu_int::IBig;
 
@@ -65,14 +66,14 @@ const RC_HEADER: u64 = 2 * size_of::<u64>() as u64;
 /// A small integer's tag bit.
 const SMALL: u64 = 1;
 
-impl BodyLowerer<'_, '_> {
+impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     /// Calls `helper` on `args`, each an `Int` or a fixed-width integer as
     /// `like` lays it out, in a window at the start of the region; gives
     /// the window, where its result is.
     pub(super) fn int_call(
         &mut self,
         helper: IntrinsicStub,
-        args: &[(&Operand, Scalar)],
+        args: &[(&Operand<A>, Scalar)],
     ) -> Result<u32, Unlowered> {
         let function = self.driver.helper(Helper::Intrinsic(helper))?;
         let window = self.region;
@@ -99,8 +100,8 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         op: BinaryOp,
-        left: &Operand,
-        right: &Operand,
+        left: &Operand<A>,
+        right: &Operand<A>,
     ) -> Result<(), Unlowered> {
         use BinaryOp as B;
         let helper = match op {
@@ -133,7 +134,7 @@ impl BodyLowerer<'_, '_> {
         &mut self,
         dest: &Regs,
         op: UnaryOp,
-        operand: &Operand,
+        operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
         let helper = match op {
             UnaryOp::Neg => unary("core::int::Int::neg"),
@@ -147,7 +148,7 @@ impl BodyLowerer<'_, '_> {
 
     /// `dest = operand as T` from an `Int`: its low bits, cut to `T`, as
     /// `as` cuts a wider integer.
-    pub(super) fn int_cast(&mut self, dest: &Regs, operand: &Operand) -> Result<(), Unlowered> {
+    pub(super) fn int_cast(&mut self, dest: &Regs, operand: &Operand<A>) -> Result<(), Unlowered> {
         let to = dest.scalar().ok_or(Unlowered::Cast)?;
         let window = self.int_call(LOW_BITS, &[(operand, Scalar::Int)])?;
         let op = match to {

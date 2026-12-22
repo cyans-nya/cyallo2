@@ -12,13 +12,16 @@
 //! its code may write it and then still write memory.
 
 use crate::bits::BitSet;
+use crate::mir::MirAlloc;
+
 use crate::mir::{
     Body, Callee, LocalId, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
+    collect_in,
 };
 
 /// The locals live as each point begins, and the one it sets: `live_in[block][i]` for the
 /// block's `i`th statement, and for its branch at `i == statements.len()`.
-pub type LiveIn = Vec<Vec<Box<[LocalId]>>>;
+pub type LiveIn<A> = Vec<Vec<Box<[LocalId], A>, A>, A>;
 
 /// What a point reads, and the local it sets whole.
 #[derive(Default)]
@@ -27,7 +30,7 @@ struct Point {
     def: Option<usize>,
 }
 
-fn place_uses(place: &Place, out: &mut impl Extend<usize>) {
+fn place_uses<A: MirAlloc>(place: &Place<A>, out: &mut impl Extend<usize>) {
     out.extend([place.local.index()]);
     for step in &place.projection {
         if let Projection::Index(l) = step {
@@ -36,13 +39,13 @@ fn place_uses(place: &Place, out: &mut impl Extend<usize>) {
     }
 }
 
-fn operand_uses(operand: &Operand, out: &mut impl Extend<usize>) {
+fn operand_uses<A: MirAlloc>(operand: &Operand<A>, out: &mut impl Extend<usize>) {
     if let Operand::Copy(p) | Operand::Move(p) = operand {
         place_uses(p, out);
     }
 }
 
-fn rvalue_uses(rvalue: &Rvalue, out: &mut impl Extend<usize>) {
+fn rvalue_uses<A: MirAlloc>(rvalue: &Rvalue<A>, out: &mut impl Extend<usize>) {
     match rvalue {
         Rvalue::Use(o)
         | Rvalue::Unary(_, o)
@@ -68,7 +71,7 @@ fn rvalue_uses(rvalue: &Rvalue, out: &mut impl Extend<usize>) {
 
 /// The place written: a whole local is set, anything else is read to be
 /// reached and the rest of the local lives on.
-fn written(place: &Place, point: &mut Point) {
+fn written<A: MirAlloc>(place: &Place<A>, point: &mut Point) {
     if place.projection.is_empty() {
         point.def = Some(place.local.index());
     } else {
@@ -76,7 +79,7 @@ fn written(place: &Place, point: &mut Point) {
     }
 }
 
-fn statement_point(kind: &StatementKind) -> Point {
+fn statement_point<A: MirAlloc>(kind: &StatementKind<A>) -> Point {
     let mut point = Point::default();
     match kind {
         StatementKind::Assign(place, rvalue) => {
@@ -92,7 +95,7 @@ fn statement_point(kind: &StatementKind) -> Point {
     point
 }
 
-fn terminator_point(kind: &TerminatorKind) -> Point {
+fn terminator_point<A: MirAlloc>(kind: &TerminatorKind<A>) -> Point {
     let mut point = Point::default();
     match kind {
         TerminatorKind::Switch { discr, .. } => operand_uses(discr, &mut point.uses),
@@ -116,7 +119,7 @@ fn terminator_point(kind: &TerminatorKind) -> Point {
 }
 
 /// The locals whose address is taken.
-fn address_taken(body: &Body) -> Vec<usize> {
+fn address_taken<A: MirAlloc>(body: &Body<A>) -> Vec<usize> {
     let mut taken = Vec::new();
     for block in &body.blocks {
         for statement in &block.statements {
@@ -131,7 +134,7 @@ fn address_taken(body: &Body) -> Vec<usize> {
 }
 
 /// The locals live at each point of `body`.
-pub fn analyze(body: &Body) -> LiveIn {
+pub fn analyze<A: MirAlloc>(body: &Body<A>) -> LiveIn<A> {
     let locals = body.locals.len();
     let points: Vec<Vec<Point>> = body
         .blocks
@@ -195,14 +198,15 @@ pub fn analyze(body: &Body) -> LiveIn {
             break;
         }
     }
-    live.into_iter()
-        .map(|block| {
-            block
-                .into_iter()
-                .map(|bits| bits.iter().map(|l| LocalId(to_u32(l))).collect())
-                .collect()
-        })
-        .collect()
+    let alloc = body.alloc();
+    let blocks = live.into_iter().map(|block| {
+        let points = block.into_iter().map(|bits| {
+            let locals = bits.iter().map(|l| LocalId(to_u32(l)));
+            collect_in(locals, alloc.clone()).into_boxed_slice()
+        });
+        collect_in(points, alloc.clone())
+    });
+    collect_in(blocks, alloc.clone())
 }
 
 use cyallo_lexer::error::to_offset as to_u32;

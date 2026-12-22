@@ -2,6 +2,7 @@
 //! member gives that type with the bound's lifetimes, and a caller of a
 //! routine with such a bound proves that its type gives the same.
 
+use crate::mir::MirAlloc;
 use std::borrow::Cow;
 
 use cyallo_air::DefId;
@@ -70,7 +71,7 @@ fn fix(g: &mut Graph, unify: &mut Unify, fixed: &mut Vec<Key>, key: Key, value: 
     }
 }
 
-impl Builder<'_, '_, '_> {
+impl<A: MirAlloc> Builder<'_, '_, '_, A> {
     /// Proves the callee's bound constraints at a call of which `unify`
     /// matched the arguments and result, where the type given is one of
     /// this body's; a concrete type's `impl` is proven where it is chosen

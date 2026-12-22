@@ -18,6 +18,8 @@
 //! [`prune`] tidies a body: it skips blocks that only jump on, and removes
 //! the ones nothing reaches.
 
+use crate::mir::MirAlloc;
+use crate::mir::collect_in;
 use std::collections::HashMap;
 
 use cyallo_air::program::Program;
@@ -42,11 +44,11 @@ const MAX_DEPTH: u32 = 16;
 /// Removes each `drop` of a value that has nothing to destroy, and joins
 /// the blocks that leaves. Run after the borrow checks, which see every
 /// `drop`.
-pub fn forget_inert(
+pub fn forget_inert<A: MirAlloc>(
     program: &Program,
     analysis: AnalysisRef<'_>,
     destructors: &Destructors,
-    body: &mut Body,
+    body: &mut Body<A>,
 ) {
     let types = Types {
         program,
@@ -131,18 +133,18 @@ impl Inert<'_> {
 }
 
 /// What one `drop` becomes: steps run in order.
-enum Step {
+enum Step<A: MirAlloc> {
     /// Drops the place.
-    Drop(Place),
+    Drop(Place<A>),
     /// Drops the place if the drop flag of the path says it is there.
-    Flagged(Place, PathId),
+    Flagged(Place<A>, PathId),
     /// Switches on the variant of the enum at the place, and runs the steps
     /// of the variant's arm; a variant with no arm has nothing to drop.
-    Enum(Place, Vec<(u32, Vec<Step>)>),
+    Enum(Place<A>, Vec<(u32, Vec<Step<A>>)>),
 }
 
 /// Calls `f` on the move path of each flagged step, nested ones too.
-fn for_flagged(steps: &[Step], f: &mut impl FnMut(PathId)) {
+fn for_flagged<A: MirAlloc>(steps: &[Step<A>], f: &mut impl FnMut(PathId)) {
     for step in steps {
         match step {
             Step::Flagged(_, path) => f(*path),
@@ -153,13 +155,13 @@ fn for_flagged(steps: &[Step], f: &mut impl FnMut(PathId)) {
 }
 
 /// Elaborates every `drop` in `body`.
-pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) {
+pub fn elaborate<A: MirAlloc>(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body<A>) {
     let types = Types {
         program,
         table: analysis.types,
     };
     let flow = dataflow::analyze(body);
-    let mut plans: Vec<(BlockId, Vec<Step>, BlockId)> = Vec::new();
+    let mut plans: Vec<(BlockId, Vec<Step<A>>, BlockId)> = Vec::new();
     // One block's state, refilled from its entry for each block.
     let mut state = dataflow::State::new(0);
     for block in body.block_ids() {
@@ -213,9 +215,9 @@ pub fn elaborate(program: &Program, analysis: AnalysisRef<'_>, body: &mut Body) 
 }
 
 /// Blocks that run `steps` in order and then go to `target`; the first.
-fn chain(
-    body: &mut Body,
-    steps: Vec<Step>,
+fn chain<A: MirAlloc>(
+    body: &mut Body<A>,
+    steps: Vec<Step<A>>,
     target: BlockId,
     flags: &HashMap<PathId, LocalId>,
     span: cyallo_lexer::Span,
@@ -244,8 +246,8 @@ fn chain(
                     Some(flag) => push_block(
                         body,
                         TerminatorKind::Switch {
-                            discr: Operand::Copy(Place::local(flag)),
-                            targets: vec![(0, next)],
+                            discr: Operand::Copy(body.place(flag)),
+                            targets: collect_in([(0, next)], body.alloc()),
                             otherwise: drop,
                         },
                         span,
@@ -273,14 +275,15 @@ fn chain(
                 let switch = push_block(
                     body,
                     TerminatorKind::Switch {
-                        discr: Operand::Copy(Place::local(tag)),
-                        targets,
+                        discr: Operand::Copy(body.place(tag)),
+                        targets: collect_in(targets, body.alloc()),
                         otherwise: next,
                     },
                     span,
                 );
+                let tag = body.place(tag);
                 body.blocks[switch.index()].statements.push(Statement {
-                    kind: StatementKind::Assign(Place::local(tag), Rvalue::Discriminant(place)),
+                    kind: StatementKind::Assign(tag, Rvalue::Discriminant(place)),
                     span,
                 });
                 switch
@@ -290,24 +293,28 @@ fn chain(
     next
 }
 
-fn push_block(body: &mut Body, kind: TerminatorKind, span: cyallo_lexer::Span) -> BlockId {
+fn push_block<A: MirAlloc>(
+    body: &mut Body<A>,
+    kind: TerminatorKind<A>,
+    span: cyallo_lexer::Span,
+) -> BlockId {
     let id = BlockId(body.blocks.len() as u32);
     body.blocks.push(BlockData {
-        statements: Vec::new(),
+        statements: Vec::new_in(body.alloc()),
         terminator: Terminator { kind, span },
     });
     id
 }
 
 /// What dropping `place`, the move path `path`, takes in `state`.
-fn plan(
+fn plan<A: MirAlloc>(
     types: Types<'_>,
-    body: &Body,
-    flow: &Flow,
+    body: &Body<A>,
+    flow: &Flow<A>,
     state: &State,
-    place: &Place,
+    place: &Place<A>,
     path: PathId,
-    out: &mut impl Extend<Step>,
+    out: &mut impl Extend<Step<A>>,
 ) {
     let paths = &flow.paths;
     let all = paths.with_children(path);
@@ -377,7 +384,11 @@ fn plan(
 }
 
 /// The fields of the value at `place`, if it is a tuple or record.
-fn fields(types: Types<'_>, body: &Body, place: &Place) -> Option<Vec<(Projection, TyId)>> {
+fn fields<A: MirAlloc>(
+    types: Types<'_>,
+    body: &Body<A>,
+    place: &Place<A>,
+) -> Option<Vec<(Projection, TyId)>> {
     let ty = place_ty(types, body, place);
     if let TyKind::Tuple(items) = types.kind(ty) {
         return Some(
@@ -399,11 +410,17 @@ fn fields(types: Types<'_>, body: &Body, place: &Place) -> Option<Vec<(Projectio
 }
 
 /// Sets each drop flag where its path is set or moved.
-fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>) {
+fn maintain_flags<A: MirAlloc>(
+    body: &mut Body<A>,
+    flow: &Flow<A>,
+    flags: &HashMap<PathId, LocalId>,
+) {
     let paths = &flow.paths;
+    let alloc = body.alloc();
+    let local_place = move |local| Place::local(local, alloc.clone());
     let set_flag = |local: LocalId, value: bool, span| Statement {
         kind: StatementKind::Assign(
-            Place::local(local),
+            local_place(local),
             Rvalue::Use(Operand::Constant(Constant::Lit {
                 kind: LitKind::Bool(value),
                 text: if value { "true" } else { "false" }.into(),
@@ -413,7 +430,7 @@ fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>
         span,
     };
     // Which flags an event sets, and to what.
-    let changes = |e: &Event<'_>| -> Vec<(LocalId, bool)> {
+    let changes = |e: &Event<'_, A>| -> Vec<(LocalId, bool)> {
         let (path, value) = match e {
             Event::Write(place) => match paths.lookup(place) {
                 Some(l) if l.exact && l.through.is_none() => (l.path, true),
@@ -438,7 +455,7 @@ fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>
     let original = body.blocks.len();
     for b in 0..original {
         let block = &body.blocks[b];
-        let mut statements = Vec::with_capacity(block.statements.len());
+        let mut statements = Vec::with_capacity_in(block.statements.len(), body.alloc());
         for stmt in &block.statements {
             statements.push(stmt.clone());
             for e in dataflow::statement_events(&stmt.kind) {
@@ -450,7 +467,7 @@ fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>
         // A branch's moves happen as it starts; what a call sets, once it
         // returns, on the way to its target.
         let span = block.terminator.span;
-        let mut after = Vec::new();
+        let mut after = Vec::new_in(body.alloc());
         for e in dataflow::terminator_events(&block.terminator.kind) {
             for (flag, value) in changes(&e) {
                 match e {
@@ -474,7 +491,7 @@ fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>
         }
     }
     // At the start, a flag says whether its path is an argument.
-    let mut start = Vec::new();
+    let mut start = Vec::new_in(body.alloc());
     let entry = &flow.entry[BlockId::START.index()];
     let mut sorted: Vec<_> = flags.iter().collect();
     sorted.sort_by_key(|(_, l)| l.0);
@@ -492,10 +509,10 @@ fn maintain_flags(body: &mut Body, flow: &Flow, flags: &HashMap<PathId, LocalId>
 
 /// Skips blocks that are empty and only jump on, then removes the blocks
 /// nothing reaches from `bb0` and numbers the rest in order.
-pub fn prune(body: &mut Body) {
+pub fn prune<A: MirAlloc>(body: &mut Body<A>) {
     let count = body.blocks.len();
     // Where an empty jump-only block really leads.
-    let forward = |body: &Body, mut b: BlockId| -> BlockId {
+    let forward = |body: &Body<A>, mut b: BlockId| -> BlockId {
         for _ in 0..count {
             let data = body.block(b);
             match data.terminator.kind {
@@ -530,7 +547,8 @@ pub fn prune(body: &mut Body) {
                 break;
             }
             merged[n] = true;
-            let taken = std::mem::take(&mut body.blocks[n].statements);
+            let empty = Vec::new_in(body.alloc());
+            let taken = std::mem::replace(&mut body.blocks[n].statements, empty);
             body.blocks[b].statements.extend(taken);
             body.blocks[b].terminator = body.blocks[n].terminator.clone();
         }
