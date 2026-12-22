@@ -7,7 +7,7 @@ A web page for looking at what the compiler makes of a piece of source, in the s
 It needs [Vite+](https://viteplus.dev) (the `vp` command) and the project's pinned nightly with the `wasm32-unknown-unknown` target:
 
 ```bash
-rustup target add wasm32-unknown-unknown --toolchain nightly-2026-10-19
+rustup target add wasm32-unknown-unknown --toolchain nightly-2026-12-22
 ```
 
 ```bash
