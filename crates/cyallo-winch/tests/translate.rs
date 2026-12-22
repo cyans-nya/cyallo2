@@ -6,6 +6,8 @@
 //! The interpreter is a debug build here, which checks addresses outside
 //! the frame block, so code is translated not to trust them.
 
+#![warn(clippy::all)]
+
 use cyallo_bytecode::encode::{Arg, Assembler};
 use cyallo_bytecode::{Function, Module, Op, StackMaps, TrapCode};
 use cyallo_interp::Vm;

@@ -1,8 +1,8 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index be5760b..a904fce 100644
+index be5760b..2c4b58c 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -1,34 +1,42 @@
+@@ -1,34 +1,47 @@
 +# Vendored from Wasmtime v52.0.0, `winch/codegen`. Every change to an
 +# upstream file, this one included, is in `upstream.diff`.
  [package]
@@ -55,6 +55,11 @@ index be5760b..a904fce 100644
 +
 +[dev-dependencies]
 +cyallo-interp.workspace = true
++
++# Upstream is written to Wasmtime's lints, not clippy's defaults. Our own
++# `translate` turns them back on.
++[lints.clippy]
++all = { level = "allow", priority = -1 }
  
  [features]
 +# Both back ends, so a check on one machine covers both.

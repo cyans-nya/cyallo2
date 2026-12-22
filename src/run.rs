@@ -62,13 +62,23 @@ impl std::fmt::Display for NotWork {
 
 impl std::error::Error for NotWork {}
 
-/// Runs the component `path` belongs to, stopping it after `work_limit`
-/// if one is given. What `main` returns goes to `out`; what it prints
+/// How `main` is run.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Execution {
+    /// Stop after this much work.
+    pub work_limit: Option<u64>,
+    /// Translate hot functions to native code.
+    pub jit: bool,
+    /// Report what the JIT did, once `main` returns.
+    pub jit_stats: bool,
+}
+
+/// Runs the component `path` belongs to, as `how` says. What `main` returns goes to `out`; what it prints
 /// through `debug`, problems, and why it didn't run or stopped, to `err`.
 pub fn run(
     path: &Path,
     color: bool,
-    work_limit: Option<u64>,
+    how: Execution,
     out: &mut dyn Write,
     err: &mut dyn Write,
     options: Options,
@@ -94,7 +104,8 @@ pub fn run(
         return Ok(RunOutcome::NotRun);
     };
     let limits = Limits {
-        work: work_limit.unwrap_or(u64::MAX),
+        work: how.work_limit.unwrap_or(u64::MAX),
+        jit: how.jit,
         ..Limits::default()
     };
     match cyallo_run::run(program, &analysis, component, limits, err) {
@@ -104,6 +115,12 @@ pub fn run(
                 Returned::Value(value) => writeln!(out, "{value}")?,
                 Returned::Unshown { ty } => {
                     writeln!(err, "note: `main` returned a `{ty}`, which isn't shown yet")?;
+                }
+            }
+            if how.jit_stats {
+                match ran.jit {
+                    Some(stats) => writeln!(err, "jit: {stats}")?,
+                    None => writeln!(err, "jit: none for this machine")?,
                 }
             }
             Ok(RunOutcome::Returned)
@@ -132,7 +149,7 @@ mod tests {
 
     use cyallo_air::Options;
 
-    use super::{RunOutcome, parse_work, run};
+    use super::{Execution, RunOutcome, parse_work, run};
 
     /// A fresh directory for one test, under the system's temporary
     /// directory.
@@ -151,8 +168,15 @@ mod tests {
     /// Runs `path`, giving how it ended, stdout and stderr.
     fn run_at(path: &Path) -> (RunOutcome, String, String) {
         let (mut out, mut err) = (Vec::new(), Vec::new());
-        let outcome = run(path, false, None, &mut out, &mut err, Options::default())
-            .unwrap_or_else(|_| panic!("{} runs", path.display()));
+        let outcome = run(
+            path,
+            false,
+            Execution::default(),
+            &mut out,
+            &mut err,
+            Options::default(),
+        )
+        .unwrap_or_else(|_| panic!("{} runs", path.display()));
         let text = |bytes| String::from_utf8(bytes).expect("UTF-8");
         (outcome, text(out), text(err))
     }
@@ -232,7 +256,10 @@ mod tests {
         let outcome = run(
             &path,
             false,
-            Some(1_000),
+            Execution {
+                work_limit: Some(1_000),
+                ..Execution::default()
+            },
             &mut out,
             &mut err,
             Options::default(),

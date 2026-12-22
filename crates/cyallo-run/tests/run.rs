@@ -1179,3 +1179,24 @@ fn an_impl_written_as_an_associated_path_is_for_that_type_alone() {
          proc main() -> i64 { g(true) * 10 + g(5i64) }";
     assert_eq!(returned(source), value("21"));
 }
+
+#[test]
+fn the_jit_changes_nothing_a_program_shows() {
+    let source = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+                  proc main() -> i64 { fib(20) }";
+    let plain = run_with(source, Limits::default()).expect("it runs");
+    let limits = Limits {
+        jit: true,
+        ..Limits::default()
+    };
+    let native = run_with(source, limits).expect("it runs");
+    assert_eq!(native.result, plain.result);
+    assert_eq!(native.interrupts, plain.interrupts);
+    if cfg!(all(
+        unix,
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        let stats = native.jit.expect("this machine has a back end");
+        assert!(stats.entries > 0 && stats.failed == 0, "{stats}");
+    }
+}

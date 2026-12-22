@@ -18,6 +18,8 @@
 //! [`cyallo_bytecode::op`] says registers are kept: `math.add.i8` adds the
 //! whole register and checks that the sum is an `i8`.
 
+#![warn(clippy::all)]
+
 mod code;
 mod emit;
 mod ops;

@@ -530,6 +530,7 @@ dependencies = [
  "cyallo-air",
  "cyallo-bytecode",
  "cyallo-mir",
+ "cyallo-winch",
  "dashu-int",
 ]
 

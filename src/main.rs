@@ -84,6 +84,14 @@ enum Command {
         /// second. Without it, a run goes on until it ends.
         #[arg(long, value_name = "WORK", value_parser = run::parse_work)]
         work_limit: Option<u64>,
+        /// Translate functions that run long into native code, where this
+        /// machine has a back end. Experimental.
+        #[arg(long = "enable-jit")]
+        jit: bool,
+        /// With `--enable-jit`, report on stderr what it did, once `main`
+        /// returns.
+        #[arg(long, requires = "jit")]
+        jit_stats: bool,
     },
     /// Run the language server on standard input and output, for editors.
     Lsp,
@@ -215,7 +223,16 @@ fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
             file,
             color,
             work_limit,
-        } => run_program(&file, color, work_limit, options),
+            jit,
+            jit_stats,
+        } => {
+            let how = run::Execution {
+                work_limit,
+                jit,
+                jit_stats,
+            };
+            run_program(&file, color, how, options)
+        }
         Command::Lsp => lsp(options),
     }
 }
@@ -271,7 +288,7 @@ fn check(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, C
 fn run_program(
     file: &Path,
     color: ColorChoice,
-    work_limit: Option<u64>,
+    how: run::Execution,
     options: Options,
 ) -> Result<Outcome, CliError> {
     // As for `check`: an entry file that can't be read is an I/O failure.
@@ -283,14 +300,7 @@ fn run_program(
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     Ok(
-        match run::run(
-            file,
-            stderr_color,
-            work_limit,
-            &mut stdout,
-            &mut stderr,
-            options,
-        )? {
+        match run::run(file, stderr_color, how, &mut stdout, &mut stderr, options)? {
             run::RunOutcome::Returned => Outcome::Clean,
             run::RunOutcome::NotRun => Outcome::HasProblems,
             run::RunOutcome::Stopped => Outcome::Trapped,

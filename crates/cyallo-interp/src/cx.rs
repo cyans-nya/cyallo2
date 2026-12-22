@@ -12,6 +12,7 @@ use crate::area::Block;
 use crate::collect::Collector;
 use crate::heap::Heap;
 use crate::intrinsic::Intrinsic;
+use crate::jit::{self, Tier};
 use crate::runtime::{Memory, Runtime, RuntimeRoutine};
 
 /// How many bytes before an `rc` value its counts are: the strong count,
@@ -58,6 +59,8 @@ pub(crate) struct Cx<'m> {
     pub(crate) runtime: Option<&'m mut dyn Runtime>,
     /// The runtime routines the module calls, by index.
     pub(crate) runtime_routines: &'m [RuntimeRoutine],
+    /// The tier this run tiers up to, if it may.
+    jit: Option<&'m mut dyn Tier>,
     /// The function running.
     pub(crate) function: &'m Function,
     pub(crate) current: u32,
@@ -106,8 +109,7 @@ pub(crate) struct Fuel {
 }
 
 /// How many times its size a function runs before its budget runs out;
-/// V8's first threshold is 8 (Q39.9). A placeholder until there is a JIT
-/// to tier up to.
+/// V8's first threshold is 8 (Q39.9).
 pub const BUDGET_FACTOR: i64 = 8;
 
 /// How many times its length the register stack grows each time it fills.
@@ -143,6 +145,7 @@ pub(crate) struct Calls<'m> {
     pub(crate) intrinsics: &'m [&'static Intrinsic],
     pub(crate) runtime: Option<&'m mut dyn Runtime>,
     pub(crate) runtime_routines: &'m [RuntimeRoutine],
+    pub(crate) jit: Option<&'m mut dyn Tier>,
 }
 
 /// What a [`Cx`] is made from and gives back.
@@ -184,6 +187,7 @@ impl<'m> Cx<'m> {
             intrinsics: calls.intrinsics,
             runtime: calls.runtime,
             runtime_routines: calls.runtime_routines,
+            jit: calls.jit,
             function: &module.functions[function as usize],
             current: function,
             stack,
@@ -483,7 +487,43 @@ impl<'m> Cx<'m> {
         if let Err(trap) = self.charge(callee.code.len()) {
             return Step::Done(Err(trap));
         }
-        Step::Go(callee.code.as_ptr(), self.frame(base))
+        let fp = self.frame(base);
+        Step::Go(self.start(fp), fp)
+    }
+
+    /// Where to go on in the function just entered, whose frame is at `fp`:
+    /// its first instruction, or where its native code left off.
+    #[inline(always)]
+    pub(crate) fn start(&mut self, fp: Fp) -> Ip {
+        let code = self.function.code.as_ptr();
+        if self.jit.is_none() {
+            return code;
+        }
+        code.wrapping_add(self.run_native(fp))
+    }
+
+    /// Runs the native code of the function just entered, if it has some:
+    /// the offset it left at, zero if it has none.
+    #[inline(never)]
+    fn run_native(&mut self, fp: Fp) -> usize {
+        let mut frame = jit::Frame {
+            registers: fp,
+            frame_area: self.frame_address(0),
+            block_start: self.area.ptr_mut(0).expose_provenance() as u64,
+            block_len: self.area.len() as u64,
+            area_end: self.area_end() as u64,
+            budget: self.budgets[self.current as usize],
+        };
+        let Some(jit) = &mut self.jit else {
+            return 0;
+        };
+        // SAFETY: the function was just entered, its frame at `fp` and its
+        // area reserved, and the VM verified the module when it was made.
+        let Some(offset) = (unsafe { jit.run(self.current, &mut frame) }) else {
+            return 0;
+        };
+        self.budgets[self.current as usize] = frame.budget;
+        offset as usize
     }
 
     /// Returns to the caller, or stops if the outermost function returned.
@@ -545,9 +585,8 @@ impl<'m> Cx<'m> {
         Ok(())
     }
 
-    /// The budget's slow path, as V8's: the stack check, and later the
-    /// safepoint poll and a request to tier up. With no JIT yet, it counts
-    /// and refills. Frames are checked here, not on every call: a call
+    /// The budget's slow path, as V8's: the stack check, a request to tier
+    /// up, and later the safepoint poll. It counts and refills. Frames are checked here, not on every call: a call
     /// whose callee takes no registers grows no stack, only frames. So is
     /// the work limit, which is how a host stops a run that goes on. It
     /// counts the budget that ran out, not the interrupt: a budget is the
@@ -565,6 +604,9 @@ impl<'m> Cx<'m> {
         }
         if self.work > self.work_limit {
             return Err(Trap::WorkLimit);
+        }
+        if let Some(jit) = &mut self.jit {
+            jit.request(self.current);
         }
         Ok(())
     }

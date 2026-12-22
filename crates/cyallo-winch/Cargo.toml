@@ -34,6 +34,11 @@ icache = { version = "=52.0.0", package = "wasmtime-internal-jit-icache-coherenc
 [dev-dependencies]
 cyallo-interp.workspace = true
 
+# Upstream is written to Wasmtime's lints, not clippy's defaults. Our own
+# `translate` turns them back on.
+[lints.clippy]
+all = { level = "allow", priority = -1 }
+
 [features]
 # Both back ends, so a check on one machine covers both.
 default = ["x64", "arm64"]

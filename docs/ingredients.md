@@ -47,3 +47,4 @@ What changed, and why:
 - **Moved, not removed:** `visit_drop` (into `codegen/mod.rs`) and the `WasmValType` to `OperandSize` conversion (into `masm.rs`) lived in `visitor.rs`, and kept code uses them.
 - **The manifest** names its dependency versions itself, without Wasmtime's workspace lints, and builds both back ends by default, so one check covers both. That also turns on upstream's `allow(dead_code)` in `lib.rs`, which covers the code that lost its caller.
 - **The translator** in `src/translate/` reads our bytecode and drives the macro assembler and register allocator. For it, `lib.rs` declares the module, the manifest gains its dependencies, and each back end gains `translation_host`, which builds what `compile_function` used to.
+- **Clippy is off for the crate**, whose upstream code is written to Wasmtime's lints; `src/translate/` and our tests turn it back on.

@@ -16,7 +16,8 @@
 //! Each function has a tier-up budget, as V8's: entering a function charges
 //! its size and each `br.loop` the loop's, and when the budget runs out its
 //! slow path is where the safepoint poll, the stack check and a request to
-//! tier up go (Q39.9). There is no JIT yet, so a request only counts.
+//! tier up go (Q39.9). A request reaches the baseline JIT ([`jit`]) if the
+//! VM has one ([`Vm::with_baseline`]).
 //!
 //! **Shadow mode** ([`Vm::with_shadow`], `docs/shadow_mode.md`) runs the same
 //! handlers from a loop of its own that first checks each instruction
@@ -54,6 +55,7 @@ mod exec;
 mod heap;
 mod int;
 mod intrinsic;
+mod jit;
 mod relocate;
 mod runtime;
 mod shadow;
@@ -70,6 +72,7 @@ use intrinsic::{Intrinsic, MAX_REGISTERS};
 pub use bigint::int_value;
 pub use cx::{BUDGET_FACTOR, RC_HEADER};
 pub use heap::DEFAULT_HEAP_BYTES;
+pub use jit::JitStats;
 pub use runtime::{Memory, Runtime, RuntimeRoutine};
 pub use shadow::{Unmodelled, Unsound};
 
@@ -220,6 +223,8 @@ pub struct Vm<'m> {
     trapped_at: Vec<(u32, u32)>,
     /// True if calls run in shadow mode.
     shadow: bool,
+    /// The baseline JIT, if asked for and this machine has one.
+    jit: Option<Box<dyn jit::Tier + 'm>>,
 }
 
 impl<'m> Vm<'m> {
@@ -285,7 +290,22 @@ impl<'m> Vm<'m> {
             stats: Stats::default(),
             trapped_at: Vec::new(),
             shadow: false,
+            jit: None,
         })
+    }
+
+    /// Translates a function to native code once its budget runs out, and
+    /// enters that when the function is called again (Q39.9). It changes
+    /// nothing a program can see. Not in shadow mode or with fuel, and
+    /// nothing on a machine it has no code for.
+    pub fn with_baseline(mut self) -> Self {
+        self.jit = jit::baseline(self.module);
+        self
+    }
+
+    /// What the baseline JIT did over every call, if the VM has one.
+    pub fn jit_stats(&self) -> Option<JitStats> {
+        self.jit.as_deref().map(|jit| jit.stats())
     }
 
     /// Runs in shadow mode: every instruction is checked against what the
@@ -396,6 +416,12 @@ impl<'m> Vm<'m> {
             intrinsics: &self.intrinsics,
             runtime: self.runtime.as_deref_mut().map(|r| r as &mut dyn Runtime),
             runtime_routines: &self.runtime_routines,
+            // Shadow mode watches each instruction, and fuel counts each
+            // call and back edge: both need the interpreter.
+            jit: match self.jit.as_deref_mut() {
+                Some(jit) if !self.shadow && self.limits.fuel.is_none() => Some(jit),
+                _ => None,
+            },
         };
         let mut cx = Cx::new(self.module, calls, function, parts, self.limits);
         let result = run(&mut cx, args, self.shadow);
@@ -473,6 +499,7 @@ fn run(cx: &mut Cx<'_>, args: &[u64], shadow: bool) -> Result<(), Trap> {
     if shadow {
         shadow::run(cx, f.code.as_ptr(), fp)
     } else {
-        dispatch::run(cx, f.code.as_ptr(), fp)
+        let ip = cx.start(fp);
+        dispatch::run(cx, ip, fp)
     }
 }

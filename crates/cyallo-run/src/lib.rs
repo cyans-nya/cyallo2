@@ -24,6 +24,7 @@ use cyallo_bytecode::lower::{
     LowerError, MirChecks, Rejected, Scalar, Unlowered, gate, gate_earlier, lower, lower_shadow,
 };
 use cyallo_hir::hir::RoutineKind;
+pub use cyallo_interp::JitStats;
 use cyallo_interp::{
     DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
 };
@@ -55,6 +56,9 @@ pub struct Limits {
     /// How many bytes the heap may take, if not the interpreter's default
     /// ([`Vm::with_heap_limit`]).
     pub heap: Option<usize>,
+    /// True to translate hot functions to native code
+    /// ([`Vm::with_baseline`]).
+    pub jit: bool,
 }
 
 impl Default for Limits {
@@ -67,6 +71,7 @@ impl Default for Limits {
             stable_frames: false,
             gc_stress: false,
             heap: None,
+            jit: false,
         }
     }
 }
@@ -83,6 +88,8 @@ pub struct Ran {
     pub live_blocks: usize,
     /// How many times the collector ran.
     pub gc_cycles: u64,
+    /// What the baseline JIT did, if the run had one.
+    pub jit: Option<JitStats>,
 }
 
 /// What `main` returned, as a run shows it.
@@ -269,6 +276,9 @@ fn run_in(
     if let Some(bytes) = limits.heap {
         vm = vm.with_heap_limit(bytes);
     }
+    if limits.jit {
+        vm = vm.with_baseline();
+    }
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
     let result = match analysis.types.kind(sig.ret) {
         TyKind::Tuple(items) if items.is_empty() => Returned::Unit,
@@ -283,6 +293,7 @@ fn run_in(
         interrupts: vm.stats.interrupts,
         live_blocks: vm.live_blocks(),
         gc_cycles: vm.gc_cycles(),
+        jit: vm.jit_stats(),
     })
 }
 

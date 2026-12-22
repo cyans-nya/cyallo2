@@ -24,6 +24,7 @@ cyallo-manifest = { path = "crates/cyallo-manifest" }
 cyallo-mir = { path = "crates/cyallo-mir" }
 cyallo-parser = { path = "crates/cyallo-parser" }
 cyallo-run = { path = "crates/cyallo-run" }
+cyallo-winch = { path = "crates/cyallo-winch", default-features = false }
 dashu-int = "0.6.3"
 derive-where = "1.7.0"
 hashbrown = "0.17.2"

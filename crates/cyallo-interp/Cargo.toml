@@ -20,6 +20,13 @@ dispatch-become = []
 cyallo-bytecode.workspace = true
 dashu-int.workspace = true
 
+# The baseline JIT, where there is native code for the machine.
+[target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]
+cyallo-winch = { workspace = true, features = ["x64"] }
+
+[target.'cfg(all(unix, target_arch = "aarch64"))'.dependencies]
+cyallo-winch = { workspace = true, features = ["arm64"] }
+
 [dev-dependencies]
 cyallo-air.workspace = true
 cyallo-mir.workspace = true

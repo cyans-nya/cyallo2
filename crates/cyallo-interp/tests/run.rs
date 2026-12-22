@@ -14,6 +14,8 @@ use cyallo_interp::{BUDGET_FACTOR, LoadError, Memory, Runtime, RuntimeRoutine, T
 mod data;
 #[path = "run/inlining.rs"]
 mod inlining;
+#[path = "run/jit.rs"]
+mod jit;
 
 /// Loads `source` as `main.ya`, checks it, and lowers what it can.
 fn lowered(source: &str) -> (Program, Lowered) {
