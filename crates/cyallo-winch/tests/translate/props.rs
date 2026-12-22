@@ -6,7 +6,7 @@
 
 use cyallo_bytecode::encode::Label;
 use proptest::collection::vec;
-use proptest::prelude::{Just, Strategy, any, prop_assert_eq, proptest};
+use proptest::prelude::{Just, Strategy, any, prop_assert, prop_assert_eq, proptest};
 use proptest::prop_oneof;
 use proptest::sample::select;
 
@@ -23,6 +23,13 @@ const COUNTER: u32 = ADDRESS + 1;
 const ONE: u32 = ADDRESS + 2;
 const LIMIT: u32 = ADDRESS + 3;
 const MORE: u32 = ADDRESS + 4;
+/// Where the callee's frame starts.
+const WINDOW: u32 = MORE + 1;
+
+/// The callee's registers: its result, its two parameters, others to work
+/// on, and its area's address.
+const CALLEE_REGISTERS: u32 = 8;
+const CALLEE_ADDRESS: u32 = CALLEE_REGISTERS - 1;
 
 /// Operations on two registers that rarely trap.
 const PLAIN: [Op; 33] = {
@@ -85,6 +92,8 @@ enum Insn {
     Store(Op, i64, u32),
     /// Jumps over the next instructions if the register isn't zero.
     Skip(u32, usize),
+    /// Calls the other function on two registers.
+    Call(u32, u32, u32),
 }
 
 /// What makes a register an operand of `op`, if `op` is of a narrow integer
@@ -135,20 +144,110 @@ fn instruction() -> impl Strategy<Value = Insn> {
             .prop_map(|(op, d, at)| Insn::Load(op, d, at)),
         3 => (select(&STORES[..]), offset, reg.clone())
             .prop_map(|(op, at, s)| Insn::Store(op, at, s)),
-        1 => (reg, 1..4usize).prop_map(|(r, n)| Insn::Skip(r, n)),
+        1 => (reg.clone(), 1..4usize).prop_map(|(r, n)| Insn::Skip(r, n)),
+        2 => (reg.clone(), reg.clone(), reg).prop_map(|(d, a, b)| Insn::Call(d, a, b)),
     ]
 }
 
-/// A module of one function that runs `body` `times` times on `values`, and
-/// returns the registers and the area.
-fn program(values: &[u64], body: &[Insn], times: i64) -> Module {
+/// Assembles `body`, whose loads and stores go by the address in register
+/// `address`.
+fn emit(asm: &mut Assembler, body: &[Insn], address: u32) {
+    // The labels still to bind, and after which instruction.
+    let mut pending: Vec<(usize, Label)> = Vec::new();
+    for (at, insn) in body.iter().enumerate() {
+        match *insn {
+            Insn::Binary(op, d, a, b) => {
+                if let Some(wrap) = narrowing(op) {
+                    asm.emit(wrap, &[Reg(a), Reg(a)]);
+                    asm.emit(wrap, &[Reg(b), Reg(b)]);
+                }
+                asm.emit(op, &[Reg(d), Reg(a), Reg(b)]);
+            }
+            Insn::Unary(op, d, a) => {
+                if let Some(wrap) = narrowing(op) {
+                    asm.emit(wrap, &[Reg(a), Reg(a)]);
+                }
+                asm.emit(op, &[Reg(d), Reg(a)]);
+            }
+            Insn::Imm(d, value) => asm.emit(Op::MoveImm, &[Reg(d), Imm(value)]),
+            Insn::Load(op, d, offset) => {
+                asm.emit(op, &[Reg(d), Reg(address), Imm(offset)]);
+            }
+            Insn::Store(op, offset, s) => {
+                asm.emit(op, &[Reg(address), Imm(offset), Reg(s)]);
+            }
+            Insn::Skip(condition, over) => {
+                let label = asm.label();
+                asm.emit(Op::BrIf, &[Reg(condition), Target(label)]);
+                pending.push((at + over, label));
+            }
+            Insn::Call(d, a, b) => {
+                asm.emit(Op::MoveReg, &[Reg(WINDOW + 1), Reg(a)]);
+                asm.emit(Op::MoveReg, &[Reg(WINDOW + 2), Reg(b)]);
+                asm.emit(Op::BrCall, &[Arg::Func(1), Reg(WINDOW)]);
+                asm.emit(Op::MoveReg, &[Reg(d), Reg(WINDOW)]);
+            }
+        }
+        pending.retain(|&(after, label)| {
+            let due = after <= at;
+            if due {
+                asm.bind(label);
+            }
+            !due
+        });
+    }
+    for (_, label) in pending {
+        asm.bind(label);
+    }
+}
+
+/// The function called: `body` on its parameters, with an area of its own.
+/// It makes no call, and keeps clear of its area's address.
+fn callee(body: &[Insn]) -> Function {
     let shape = Shape {
-        registers: MORE + 1,
+        registers: CALLEE_REGISTERS,
+        returns: 1,
+        params: 2,
+        area: WORDS * 8,
+    };
+    let keep = |register: u32| register % CALLEE_ADDRESS;
+    let body: Vec<Insn> = body
+        .iter()
+        .filter_map(|insn| match *insn {
+            Insn::Binary(op, d, a, b) => Some(Insn::Binary(op, keep(d), keep(a), keep(b))),
+            Insn::Unary(op, d, a) => Some(Insn::Unary(op, keep(d), keep(a))),
+            Insn::Imm(d, value) => Some(Insn::Imm(keep(d), value)),
+            Insn::Load(op, d, offset) => Some(Insn::Load(op, keep(d), offset)),
+            Insn::Store(op, offset, s) => Some(Insn::Store(op, offset, keep(s))),
+            Insn::Skip(r, over) => Some(Insn::Skip(keep(r), over)),
+            Insn::Call(..) => None,
+        })
+        .collect();
+    let mut module = module(shape, &[], |asm| {
+        for register in [0].into_iter().chain(3..CALLEE_ADDRESS) {
+            asm.emit(Op::MoveImm, &[Reg(register), Imm(0)]);
+        }
+        asm.emit(Op::AddrFrame, &[Reg(CALLEE_ADDRESS), Imm(0)]);
+        for word in 0..WORDS {
+            let at = i64::from(word) * 8;
+            asm.emit(Op::MemStoreI64, &[Reg(CALLEE_ADDRESS), Imm(at), Reg(1)]);
+        }
+        emit(asm, &body, CALLEE_ADDRESS);
+        asm.emit(Op::BrRet, &[]);
+    });
+    module.functions.remove(0)
+}
+
+/// A module whose first function runs `body` `times` times on `values`,
+/// calling its second, and returns the registers and the area.
+fn program(values: &[u64], body: &[Insn], called: &[Insn], times: i64) -> Module {
+    let shape = Shape {
+        registers: WINDOW + CALLEE_REGISTERS,
         returns: ADDRESS,
         params: 0,
         area: WORDS * 8,
     };
-    module(shape, &[], |asm| {
+    let mut module = module(shape, &[], |asm| {
         for (register, &value) in (0..).zip(values) {
             asm.load(register, value);
         }
@@ -166,47 +265,7 @@ fn program(values: &[u64], body: &[Insn], times: i64) -> Module {
         asm.emit(Op::BrIf, &[Reg(MORE), Target(again)]);
         asm.emit(Op::Br, &[Target(end)]);
         asm.bind(again);
-        // The labels still to bind, and after which instruction.
-        let mut pending: Vec<(usize, Label)> = Vec::new();
-        for (at, insn) in body.iter().enumerate() {
-            match *insn {
-                Insn::Binary(op, d, a, b) => {
-                    if let Some(wrap) = narrowing(op) {
-                        asm.emit(wrap, &[Reg(a), Reg(a)]);
-                        asm.emit(wrap, &[Reg(b), Reg(b)]);
-                    }
-                    asm.emit(op, &[Reg(d), Reg(a), Reg(b)]);
-                }
-                Insn::Unary(op, d, a) => {
-                    if let Some(wrap) = narrowing(op) {
-                        asm.emit(wrap, &[Reg(a), Reg(a)]);
-                    }
-                    asm.emit(op, &[Reg(d), Reg(a)]);
-                }
-                Insn::Imm(d, value) => asm.emit(Op::MoveImm, &[Reg(d), Imm(value)]),
-                Insn::Load(op, d, offset) => {
-                    asm.emit(op, &[Reg(d), Reg(ADDRESS), Imm(offset)]);
-                }
-                Insn::Store(op, offset, s) => {
-                    asm.emit(op, &[Reg(ADDRESS), Imm(offset), Reg(s)]);
-                }
-                Insn::Skip(condition, over) => {
-                    let label = asm.label();
-                    asm.emit(Op::BrIf, &[Reg(condition), Target(label)]);
-                    pending.push((at + over, label));
-                }
-            }
-            pending.retain(|&(after, label)| {
-                let due = after <= at;
-                if due {
-                    asm.bind(label);
-                }
-                !due
-            });
-        }
-        for (_, label) in pending {
-            asm.bind(label);
-        }
+        emit(asm, body, ADDRESS);
         asm.emit(Op::MathAddU64, &[Reg(COUNTER), Reg(COUNTER), Reg(ONE)]);
         asm.emit(Op::BrLoop, &[Target(top)]);
         asm.bind(end);
@@ -215,7 +274,9 @@ fn program(values: &[u64], body: &[Insn], times: i64) -> Module {
             asm.emit(Op::MemLoadI64, &[Reg(DATA + word), Reg(ADDRESS), Imm(at)]);
         }
         asm.emit(Op::BrRet, &[]);
-    })
+    });
+    module.functions.push(callee(called));
+    module
 }
 
 /// Native code alone, up to where it leaves, against the interpreter.
@@ -231,10 +292,14 @@ fn natively(module: &Module) -> Result<(), proptest::test_runner::TestCaseError>
             let at = vm.trap_location().map(|(_, offset)| offset);
             prop_assert_eq!(Some(native.offset), at);
         }
-        // It leaves at what it doesn't translate, having got that far.
+        // It leaves at what it doesn't translate, having got that far, and
+        // at a call, with no code for the callee here.
         (Exit::Unsupported, _) => {
             let at = module.functions[0].code[native.offset as usize];
-            prop_assert_eq!(Op::from_byte(at), Some(Op::MathRemF64));
+            prop_assert!(matches!(
+                Op::from_byte(at),
+                Some(Op::MathRemF64 | Op::BrCall)
+            ));
         }
         (exit, expected) => prop_assert_eq!(format!("{exit:?}"), format!("{expected:?}")),
     }
@@ -261,9 +326,10 @@ proptest! {
     fn random_programs_run_the_same(
         values in vec(value(), DATA as usize),
         body in vec(instruction(), 0..24),
+        called in vec(instruction(), 0..12),
         times in prop_oneof![3 => Just(1i64), 2 => 0..6i64, 1 => 20..400i64],
     ) {
-        let module = program(&values, &body, times);
+        let module = program(&values, &body, &called, times);
         natively(&module)?;
         tiered(&module)?;
     }
