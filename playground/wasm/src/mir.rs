@@ -2,6 +2,8 @@
 //! from its AIR, as text, and the problems that checking moves and
 //! `match` exhaustiveness finds there.
 
+use std::alloc::Global;
+
 use cyallo_air::{Analysis, FileId, Program};
 use cyallo_mir::{BuildError, print};
 
@@ -10,7 +12,7 @@ use crate::json::Json;
 
 /// Writes the `mir` object: `{ errors, bodies }`.
 pub fn write_mir(j: &mut Json, program: &Program, analysis: &Analysis, entry: FileId) {
-    let mir = match cyallo_mir::build_file(program, analysis, entry) {
+    let mir = match cyallo_mir::build_file(program, analysis, entry, Global) {
         Ok(mir) => mir,
         Err(error @ BuildError::Unchecked { .. }) => {
             write_not_built(j, &error, "bodies");

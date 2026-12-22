@@ -3,6 +3,8 @@
 //! `core`'s included, as text, and why each routine that isn't lowered yet
 //! wasn't (Q39).
 
+use std::alloc::Global;
+
 use cyallo_air::{Analysis, FileId, Program};
 use cyallo_bytecode::lower::lower;
 use cyallo_bytecode::{disasm, verify};
@@ -16,7 +18,7 @@ use crate::mir::write_not_built;
 pub fn write_bytecode(j: &mut Json, program: &Program, analysis: &Analysis, entry: FileId) {
     // Every body is built: the instances the entry file calls may be
     // anywhere, `core` included.
-    let mir = match cyallo_mir::build(program, analysis) {
+    let mir = match cyallo_mir::build(program, analysis, Global) {
         Ok(mir) => mir,
         Err(error @ BuildError::Unchecked { .. }) => {
             write_not_built(j, &error, "functions");
