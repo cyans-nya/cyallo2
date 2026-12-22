@@ -6,6 +6,7 @@ mod pretty;
 mod run;
 #[cfg(test)]
 mod test_sources;
+mod trace;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -137,6 +138,8 @@ enum CliError {
     TreeHeight { value: OsString },
     /// A thread with the asked-for stack could not be started.
     Thread(ThreadError),
+    /// The trace asked for can't be given.
+    Trace(trace::TraceError),
 }
 
 impl From<check::CheckError> for CliError {
@@ -166,6 +169,7 @@ impl fmt::Display for CliError {
                 "{TREE_HEIGHT_VAR} must be a number of levels above zero, not {value:?}"
             ),
             Self::Thread(source) => write!(f, "{source}"),
+            Self::Trace(source) => write!(f, "{source}"),
         }
     }
 }
@@ -244,7 +248,12 @@ fn main() -> ExitCode {
         std::env::var_os(STACK_SIZE_VAR),
         std::env::var_os(TREE_HEIGHT_VAR),
     );
-    let result = from_environment.and_then(|options| {
+    let traced = trace::start(
+        std::env::var_os(trace::TRACE_VAR),
+        std::env::var_os(trace::TARGET_VAR),
+    )
+    .map_err(CliError::Trace);
+    let result = traced.and(from_environment).and_then(|options| {
         // On a thread of our own: the main thread's stack size is the
         // platform's choice, as little as 1 MiB.
         options

@@ -32,6 +32,12 @@ proptest = "1.12.0"
 rustc-hash = "2.1.4"
 rustfs-mimalloc = "0.8.1"
 smol_str = "0.3.7"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+
+[features]
+# `CYALLO_TRACE` prints what it names on stderr (`src/trace.rs`).
+tracing = ["dep:tracing", "dep:tracing-subscriber", "cyallo-run/tracing"]
 
 [[bin]]
 name = "cyallo"
@@ -51,6 +57,8 @@ cyallo-mir.workspace = true
 cyallo-run.workspace = true
 oxc_diagnostics = "0.162.0"
 rustfs-mimalloc.workspace = true
+tracing = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true

@@ -96,6 +96,7 @@ mod native {
     use cyallo_winch::translate::{Code, Compiler, Context, Exit, Options};
 
     use super::{Frame, JitStats, Tier};
+    use crate::trace;
 
     /// What a function has been translated to.
     enum State {
@@ -140,13 +141,16 @@ mod native {
             if !matches!(state, State::Cold) {
                 return;
             }
+            let of = &self.module.functions[function as usize];
             *state = match self.compiler.compile(function) {
                 Ok(code) => {
                     self.stats.compiled += 1;
+                    trace::jit_compiled(&of.name, of.code.len(), code.size());
                     State::Ready(code)
                 }
-                Err(_) => {
+                Err(error) => {
                     self.stats.failed += 1;
+                    trace::jit_failed(&of.name, &error);
                     State::Failed
                 }
             };
@@ -169,6 +173,10 @@ mod native {
                 exit_offset: 0,
                 exit_reason: 0,
             };
+            // A state other than cold is only ever a function's of the
+            // module.
+            let name = &self.module.functions[function as usize].name;
+            trace::jit_enter(name);
             // SAFETY: the caller's promise about the frame, and the data is
             // the module's. An address outside them is trusted only as the
             // interpreter trusts it.
@@ -178,12 +186,14 @@ mod native {
             let exit = exit.expect("native code says why it left");
             frame.budget = context.budget;
             self.stats.entries += 1;
-            *match exit {
-                Exit::Return => &mut self.stats.returns,
-                Exit::Unsupported => &mut self.stats.unsupported,
-                Exit::Trap => &mut self.stats.traps,
-                Exit::Budget => &mut self.stats.budget,
-            } += 1;
+            let (count, reason) = match exit {
+                Exit::Return => (&mut self.stats.returns, "return"),
+                Exit::Unsupported => (&mut self.stats.unsupported, "unsupported"),
+                Exit::Trap => (&mut self.stats.traps, "trap"),
+                Exit::Budget => (&mut self.stats.budget, "budget"),
+            };
+            *count += 1;
+            trace::jit_exit(name, context.exit_offset, reason);
             Some(context.exit_offset)
         }
 

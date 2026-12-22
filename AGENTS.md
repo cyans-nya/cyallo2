@@ -26,6 +26,8 @@ if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open("/
 ```
 
 <!-- gitbutler-agent-setup:start -->
+To follow what the VM does at run time, build with `--features tracing` and set `CYALLO_TRACE=jit` (or `jit:exit,gc`), which is safe under those locks (`CYALLO_TRACE_TARGET=<path>` writes to a file instead). Add an event in `crates/cyallo-interp/src/trace.rs` only where it is strictly useful.
+
 ## Version control
 
 - Use GitButler (`but`) for version-control inspection and write operations, including status, diffs, branching, committing, pushing, and history edits.

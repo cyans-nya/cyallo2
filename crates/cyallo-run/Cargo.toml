@@ -4,6 +4,10 @@ version.workspace = true
 edition.workspace = true
 description = "Runs a checked program's `main` on the interpreter, for the command line and the playground."
 
+[features]
+# The VM's trace events.
+tracing = ["cyallo-interp/tracing"]
+
 [dependencies]
 cyallo-air.workspace = true
 cyallo-bytecode.workspace = true

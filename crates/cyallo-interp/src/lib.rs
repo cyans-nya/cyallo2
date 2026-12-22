@@ -60,6 +60,7 @@ mod relocate;
 mod runtime;
 mod shadow;
 mod slots;
+mod trace;
 
 use std::fmt;
 

@@ -15,10 +15,13 @@ dispatch-match = []
 # A table of handlers that tail-call each other with `become`, which
 # guarantees each call is a jump.
 dispatch-become = []
+# Trace events (`src/trace.rs`), for a subscriber to hear.
+tracing = ["dep:tracing"]
 
 [dependencies]
 cyallo-bytecode.workspace = true
 dashu-int.workspace = true
+tracing = { workspace = true, optional = true }
 
 # The baseline JIT, where there is native code for the machine.
 [target.'cfg(all(unix, target_arch = "x86_64"))'.dependencies]

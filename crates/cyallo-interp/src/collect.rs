@@ -27,6 +27,7 @@ use crate::Trap;
 use crate::cx::Cx;
 use crate::heap::Heap;
 use crate::slots::{Slots, Strength, walk};
+use crate::trace;
 
 /// How many `gc` bytes are allocated before the first cycle, and at
 /// least between any two.
@@ -297,6 +298,7 @@ impl Cx<'_> {
         collector.since = 0;
         collector.threshold = kept.saturating_mul(GROWTH).max(FLOOR);
         collector.cycles += 1;
+        trace::gc_collected(collector.cycles, kept);
     }
 }
 
