@@ -14,6 +14,11 @@
 //! runs that instruction, so it traps, returns and charges as it always
 //! does. Native code never calls Rust.
 //!
+//! A `br.call` to a function with native code, and a `br.ret` to a caller
+//! with it, stay native: they push and pop the interpreter's own frame
+//! records and jump, with no recursion on the machine's stack. So leaving
+//! takes no unwinding, however deep it is.
+//!
 //! Operands are trusted to be values of their type, as
 //! [`cyallo_bytecode::op`] says registers are kept: `math.add.i8` adds the
 //! whole register and checks that the sum is an `i8`.
@@ -26,10 +31,10 @@ mod ops;
 
 use cranelift_codegen::MachLabel;
 use cyallo_bytecode::decode::DecodeError;
-use cyallo_bytecode::{Module, VerifyError, verify};
+use cyallo_bytecode::{Function, Module, VerifyError, verify};
 use wasmtime_environ::{StaticModuleIndex, VMOffsets};
 
-pub use code::{Code, Context};
+pub use code::{CallFrame, Code, Context};
 
 use crate::codegen::{CodeGenContext, Emission};
 use crate::isa::reg::Reg;
@@ -52,7 +57,7 @@ pub enum Exit {
     Unsupported,
     /// At an instruction that traps, or that native code can't check.
     Trap,
-    /// At a `br.loop` the budget doesn't cover.
+    /// At a `br.loop` or `br.call` whose budget can't be filled here.
     Budget,
 }
 
@@ -62,12 +67,23 @@ impl Exit {
 }
 
 /// How to translate.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct Options {
     /// Whether an address outside the frame block is trusted, as a release
     /// build of the interpreter trusts it. Otherwise native code reads only
     /// the module's data there, and leaves before any other access.
     pub trust_outside: bool,
+    /// A function's full budget is its bytes of code times this.
+    pub budget_factor: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            trust_outside: false,
+            budget_factor: 8,
+        }
+    }
 }
 
 /// Why a function can't be translated, or its code not run.
@@ -120,6 +136,14 @@ pub(crate) struct Host<'a, M> {
     pub(crate) registers: Reg,
 }
 
+/// The function being translated, and the module it calls into.
+#[derive(Clone, Copy)]
+struct Source<'m> {
+    module: &'m Module,
+    function: u32,
+    body: &'m Function,
+}
+
 /// An exit written after the function's code, to where `label` is bound.
 struct Stub {
     label: MachLabel,
@@ -137,8 +161,9 @@ pub struct Compiler<'m> {
     labels: Vec<Option<MachLabel>>,
     /// The exits of the function being translated.
     stubs: Vec<Stub>,
-    /// The loop headers of the function being translated.
-    headers: Vec<u32>,
+    /// Where the function being translated can be started, besides its
+    /// first instruction.
+    entries: Vec<u32>,
 }
 
 impl<'m> Compiler<'m> {
@@ -151,7 +176,7 @@ impl<'m> Compiler<'m> {
             options,
             labels: Vec::new(),
             stubs: Vec::new(),
-            headers: Vec::new(),
+            entries: Vec::new(),
         })
     }
 
@@ -181,11 +206,15 @@ impl<'m> Compiler<'m> {
             let host = crate::isa::aarch64::translation_host(&vmoffsets)?;
             emit::translate(
                 host,
-                body,
+                Source {
+                    module,
+                    function,
+                    body,
+                },
                 self.options,
                 &mut self.labels,
                 &mut self.stubs,
-                &mut self.headers,
+                &mut self.entries,
             )
         }
         #[cfg(all(unix, target_arch = "x86_64"))]
@@ -193,11 +222,15 @@ impl<'m> Compiler<'m> {
             let host = crate::isa::x64::translation_host(&vmoffsets)?;
             emit::translate(
                 host,
-                body,
+                Source {
+                    module,
+                    function,
+                    body,
+                },
                 self.options,
                 &mut self.labels,
                 &mut self.stubs,
-                &mut self.headers,
+                &mut self.entries,
             )
         }
         #[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]

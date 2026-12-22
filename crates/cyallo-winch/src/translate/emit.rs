@@ -9,7 +9,7 @@ use cyallo_bytecode::{Function, Op};
 use smallvec::SmallVec;
 use wasmtime_environ::WasmValType;
 
-use super::{Code, CompileError, Context, Exit, Host, Options, Stub};
+use super::{Code, CompileError, Context, Exit, Host, Options, Source, Stub};
 use crate::codegen::{CodeGenContext, Emission};
 use crate::isa::reg::{Reg, RegClass, writable};
 use crate::masm::{IntCmpKind, MacroAssembler, OperandSize, RegImm};
@@ -21,14 +21,14 @@ const SLOT: u32 = 8;
 /// The most registers one instruction holds at once.
 const LIVE: usize = 12;
 
-/// `body`'s native code.
+/// The native code of the source's function.
 pub(super) fn translate<M: MacroAssembler>(
     host: Host<'_, M>,
-    body: &Function,
+    source: Source<'_>,
     options: Options,
     labels: &mut Vec<Option<MachLabel>>,
     stubs: &mut Vec<Stub>,
-    headers: &mut Vec<u32>,
+    entries: &mut Vec<u32>,
 ) -> Result<Code, CompileError> {
     let Host {
         mut masm,
@@ -37,30 +37,36 @@ pub(super) fn translate<M: MacroAssembler>(
         argument,
         registers,
     } = host;
+    let body = source.body;
     labels.clear();
     labels.resize(body.code.len(), None);
     stubs.clear();
-    headers.clear();
+    entries.clear();
     for insn in instructions(&body.code) {
         let insn = insn.map_err(CompileError::Decode)?;
         labels[insn.offset] = Some(masm.get_label()?);
-        if insn.op == Op::BrLoop {
-            // A verified target is an instruction's offset, and the code
-            // is short, so it fits.
-            headers.push(insn.target(0) as u32);
+        // A verified offset is within the code, which is short, so it fits.
+        match insn.op {
+            Op::BrLoop => entries.push(insn.target(0) as u32),
+            Op::BrCall | Op::BrCallDyn => entries.push((insn.offset + insn.size) as u32),
+            _ => {}
         }
     }
-    headers.sort_unstable();
-    headers.dedup();
+    entries.sort_unstable();
+    entries.dedup();
 
     masm.frame_setup()?;
     masm.mov(writable!(vmctx), RegImm::reg(argument), OperandSize::S64)?;
     // Held until the function ends.
     let registers = context.reg(registers, &mut masm)?;
     let exit = masm.get_label()?;
+    let inside = masm.get_label()?;
+    masm.bind(inside)?;
+    let inside = masm.current_code_offset()? as usize;
     let mut t = Translator {
         masm,
         context,
+        source,
         body,
         options,
         vmctx,
@@ -70,22 +76,7 @@ pub(super) fn translate<M: MacroAssembler>(
         live: SmallVec::new(),
         offset: 0,
     };
-    let from = t.field(offset_of!(Context, registers))?;
-    t.mov(registers, from)?;
-    t.free_all();
-    // Start at a loop's header if asked to: at an instruction's boundary the
-    // frame is all in memory, so there is nothing to set up but the above.
-    // The first instruction comes next anyway.
-    if headers.iter().any(|&header| header != 0) {
-        let wanted = t.field(offset_of!(Context, entry))?;
-        for &header in headers.iter().filter(|&&header| header != 0) {
-            let at = t.constant(u64::from(header))?;
-            let to = t.label(header as usize)?;
-            t.jump_if(IntCmpKind::Eq, wanted, at, to)?;
-            t.free(at);
-        }
-        t.free_all();
-    }
+    t.enter(entries, exit)?;
 
     for insn in instructions(&body.code) {
         let insn: Insn = insn.map_err(CompileError::Decode)?;
@@ -113,18 +104,19 @@ pub(super) fn translate<M: MacroAssembler>(
     if !buffer.relocs().is_empty() {
         return Err(CompileError::Relocation);
     }
-    Code::new(buffer.data(), Box::from(headers.as_slice()))
+    Code::new(buffer.data(), Box::from(entries.as_slice()), inside)
 }
 
 /// The state of one function's translation.
 pub(super) struct Translator<'a, 'f, M> {
     pub(super) masm: M,
     pub(super) context: CodeGenContext<'a, Emission>,
+    pub(super) source: Source<'f>,
     pub(super) body: &'f Function,
     pub(super) options: Options,
     vmctx: Reg,
     /// The register holding the frame's register 0.
-    registers: Reg,
+    pub(super) registers: Reg,
     labels: &'f [Option<MachLabel>],
     stubs: &'f mut Vec<Stub>,
     /// The registers the instruction being translated holds, not those it
@@ -135,6 +127,41 @@ pub(super) struct Translator<'a, 'f, M> {
 }
 
 impl<M: MacroAssembler> Translator<'_, '_, M> {
+    /// What every way in runs, from Rust or a native call or return: takes
+    /// the frame the context describes and goes to where it says.
+    fn enter(&mut self, entries: &[u32], exit: MachLabel) -> Result<(), CompileError> {
+        let from = self.field(offset_of!(Context, registers))?;
+        self.mov(self.registers, from)?;
+        self.free_all();
+
+        let base = self.field(offset_of!(Context, area_base))?;
+        let size = self.constant(u64::from(self.body.area))?;
+        self.add(size, base)?;
+        self.set_field(offset_of!(Context, area_end), size)?;
+        let start = self.field(offset_of!(Context, block_start))?;
+        self.add(start, base)?;
+        self.set_field(offset_of!(Context, frame_area), start)?;
+        self.free_all();
+
+        let wanted = self.field(offset_of!(Context, entry))?;
+        let zero = self.constant(0)?;
+        let first = self.label(0)?;
+        self.jump_if(IntCmpKind::Eq, wanted, zero, first)?;
+        self.free(zero);
+        for &entry in entries {
+            let at = self.constant(u64::from(entry))?;
+            let to = self.label(entry as usize)?;
+            self.jump_if(IntCmpKind::Eq, wanted, at, to)?;
+            self.free(at);
+        }
+        // Nowhere it can start: the interpreter goes on there.
+        self.store32(offset_of!(Context, exit_offset), wanted)?;
+        self.set_field32(offset_of!(Context, exit_reason), Exit::Unsupported as i32)?;
+        self.masm.jmp(exit)?;
+        self.free_all();
+        Ok(())
+    }
+
     /// The label of the instruction at `offset`.
     pub(super) fn label(&self, offset: usize) -> Result<MachLabel, CompileError> {
         self.labels
@@ -280,6 +307,14 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
     pub(super) fn set_field(&mut self, at: usize, reg: Reg) -> Result<(), CompileError> {
         let to = self.masm.address_at_reg(self.vmctx, at as u32)?;
         self.masm.store(RegImm::reg(reg), to, OperandSize::S64)?;
+        Ok(())
+    }
+
+    /// Sets the 32-bit field of the [`Context`] at byte `at` to the low
+    /// half of `reg`.
+    fn store32(&mut self, at: usize, reg: Reg) -> Result<(), CompileError> {
+        let to = self.masm.address_at_reg(self.vmctx, at as u32)?;
+        self.masm.store(RegImm::reg(reg), to, OperandSize::S32)?;
         Ok(())
     }
 

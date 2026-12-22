@@ -463,7 +463,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let cost = back.unsigned_abs() as usize + 1 + W;
             let target = start.wrapping_offset(back as isize);
             match cx.back_edge(cost, target, fp) {
-                Ok(ip) => return Step::Go(ip, fp),
+                Ok((ip, fp)) => return Step::Go(ip, fp),
                 Err(trap) => trap!(trap),
             }
         }

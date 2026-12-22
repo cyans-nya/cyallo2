@@ -1185,6 +1185,14 @@ impl Assembler {
         });
     }
 
+    /// A branch to the address in a register.
+    pub fn jmp_reg(&mut self, target: Reg) {
+        self.emit(Inst::IndirectBr {
+            rn: target.into(),
+            targets: vec![],
+        });
+    }
+
     /// A conditional branch.
     pub fn jmp_if(&mut self, kind: Cond, taken: MachLabel) {
         self.emit(Inst::CondBr {

@@ -7,51 +7,94 @@ use memmap2::{Mmap, MmapMut};
 
 use super::{CompileError, Exit};
 
-/// What native code knows of the frame it runs, and says when it leaves.
+/// What native code knows of the run it is part of, and says when it
+/// leaves. A `br.call` or `br.ret` done natively changes which frame it
+/// describes, so on leaving it describes the frame left in.
 #[derive(Debug)]
 #[repr(C)]
 pub struct Context {
     /// The frame's register 0.
     pub registers: *mut u64,
-    /// The address of the frame's area.
+    /// The address of the frame's area, set on each entry from `area_base`.
     pub frame_area: u64,
     /// The address of the frame block.
     pub block_start: u64,
     /// How many bytes the frame block has.
     pub block_len: u64,
-    /// Where the frame's area ends, as an offset into the block.
+    /// Where the frame's area starts, as an offset into the block.
+    pub area_base: u64,
+    /// Where it ends, set on each entry.
     pub area_end: u64,
     /// The address of the module's read-only data.
     pub data_start: u64,
     /// How many bytes the data has.
     pub data_len: u64,
-    /// The function's budget, which back edges charge.
-    pub budget: i64,
-    /// What a spent budget is filled with again.
-    pub budget_full: i64,
-    /// How many times a back edge may fill the budget and go on, not leave;
-    /// what is left of them on leaving.
-    pub refills: u64,
-    /// Where to start: zero for the first instruction, or a loop's header
-    /// ([`Code::enters_at`]).
+    /// Each function's budget, by index, which back edges and calls charge.
+    pub budgets: *mut i64,
+    /// How much work, in bytes of code, budgets may still be filled with
+    /// here before leaving; what is left of it on leaving.
+    pub work_left: u64,
+    /// How many budgets were filled here.
+    pub interrupts: u64,
+    /// How many calls were made here.
+    pub calls: u64,
+    /// Where to start in the function: zero for its first instruction, or
+    /// an offset [`Code::enters_at`] allows.
     pub entry: u64,
+    /// The index of the function running.
+    pub function: u64,
+    /// Each function's [`Code::address`], by index, zero for one without
+    /// native code.
+    pub functions: *const usize,
+    /// The address of the register stack's first register.
+    pub stack_start: u64,
+    /// The address past its last.
+    pub stack_end: u64,
+    /// The callers waiting, outermost first.
+    pub frames: *mut CallFrame,
+    /// How many there are.
+    pub depth: u64,
+    /// How many there may be for native code to add one more.
+    pub max_depth: u64,
     /// Set on leaving: the offset of the instruction left before.
     pub exit_offset: u32,
     /// Set on leaving: an [`Exit`].
     pub exit_reason: u32,
 }
 
+/// A caller waiting for a call to return, laid out as the interpreter's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct CallFrame {
+    /// The caller's index.
+    pub function: u32,
+    /// The offset in its code to go on at.
+    pub ret: u64,
+    /// Its register 0, as an index into the register stack.
+    pub base: u64,
+    /// Where its frame area starts, as an offset into the block.
+    pub area: u64,
+}
+
 /// A function's native code.
 pub struct Code {
     memory: Mmap,
-    /// The offsets of the loop headers, in order.
-    headers: Box<[u32]>,
+    /// The offsets it can start at besides the first, in order: loop
+    /// headers, and where calls return to.
+    entries: Box<[u32]>,
+    /// Where in the memory other native code jumps in: after the machine
+    /// frame is set up, which all functions lay out alike.
+    body: usize,
 }
 
 impl Code {
-    /// `bytes`, copied into memory that may be run, for a function whose
-    /// loop headers are at `headers`.
-    pub(super) fn new(bytes: &[u8], headers: Box<[u32]>) -> Result<Self, CompileError> {
+    /// `bytes`, copied into memory that may be run, for a function that can
+    /// start at `entries` and is jumped to at byte `body`.
+    pub(super) fn new(
+        bytes: &[u8],
+        entries: Box<[u32]>,
+        body: usize,
+    ) -> Result<Self, CompileError> {
         let mut memory = MmapMut::map_anon(bytes.len())?;
         memory.copy_from_slice(bytes);
         let memory = memory.make_exec()?;
@@ -60,7 +103,17 @@ impl Code {
         // runs them, on this thread or another.
         unsafe { icache::clear_cache(memory.as_ptr().cast::<c_void>(), memory.len())? };
         icache::pipeline_flush_mt()?;
-        Ok(Self { memory, headers })
+        Ok(Self {
+            memory,
+            entries,
+            body,
+        })
+    }
+
+    /// Where a native `br.call` or `br.ret` jumps to run this function,
+    /// for [`Context::functions`].
+    pub fn address(&self) -> usize {
+        self.memory.as_ptr().expose_provenance() + self.body
     }
 
     /// How many bytes the native code takes.
@@ -69,10 +122,10 @@ impl Code {
     }
 
     /// True if the code can start at the instruction at `offset`: the
-    /// first, or one a back edge goes to.
+    /// first, one a back edge goes to, or one after a call.
     pub fn enters_at(&self, offset: u64) -> bool {
         offset == 0
-            || u32::try_from(offset).is_ok_and(|offset| self.headers.binary_search(&offset).is_ok())
+            || u32::try_from(offset).is_ok_and(|offset| self.entries.binary_search(&offset).is_ok())
     }
 
     /// Runs the function from `context.entry` until it leaves, which
@@ -82,9 +135,16 @@ impl Code {
     /// # Safety
     ///
     /// `context` must describe a frame of the function this code was made
-    /// from: `registers` must be valid for all the function's registers,
-    /// the block and the data for the lengths given, with `area_end` within
-    /// the block, and nothing else may use them meanwhile. If the code was
+    /// from, with `function` its index: `registers` must be valid for all
+    /// the function's registers, the block and the data for the lengths
+    /// given, with the function's area within the block; `budgets` and
+    /// `functions` must have an element for every function of the module,
+    /// each nonzero address in `functions` being that of code translated
+    /// for that function by the same [`super::Compiler`] and still alive;
+    /// the register stack must span `stack_start` to `stack_end` and hold
+    /// `registers`; `frames` must be valid for `depth` elements and for
+    /// `max_depth`, each a caller's frame as a call left it; and nothing
+    /// else may use any of these meanwhile. If the code was
     /// made to trust addresses outside the block, the bytecode's must be
     /// good ones, as a release build of the interpreter requires.
     pub unsafe fn run(&self, context: &mut Context) -> Option<Exit> {

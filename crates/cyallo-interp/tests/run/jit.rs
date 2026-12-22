@@ -43,32 +43,98 @@ fn agree(source: &str, name: &str, args: &[u64]) -> (Result<Vec<u64>, Trap>, Jit
     (expected, stats)
 }
 
+const FIB: &str = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }";
+
 #[test]
-fn recursion_without_a_loop_stays_interpreted() {
-    let fib = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }";
-    let (_, lowered) = lowered(fib);
-    let function = lowered.module.function("fib").expect("lowered");
-    let mut vm = Vm::new(&lowered.module)
-        .expect("the bytecode verifies")
-        .with_baseline();
-    assert_eq!(vm.call(function, &[18]), Ok(vec![2584]));
-    if let Some(stats) = vm.jit_stats() {
-        assert_eq!(stats, JitStats::default());
+fn recursion_calls_and_returns_natively() {
+    let (result, stats) = agree(FIB, "fib", &[18]);
+    assert_eq!(result, Ok(vec![2584]));
+    if HAS_JIT {
+        // Once compiled it seldom comes back.
+        assert!(stats.calls > 1000 && stats.entries < 100, "{stats}");
     }
 }
 
+/// Recursion far past the frame records made room for at first: native code
+/// leaves for the interpreter to make more, and goes on.
 #[test]
-fn recursion_with_a_loop_runs_natively_up_to_each_call() {
-    let fib = "
-        fn fib(n: i64) -> i64 {
-            let mut k: i64 = 0;
-            while k < 1 { k += 1; }
-            if n < 2 { n } else { fib(n - k) + fib(n - 2) }
-        }";
-    let (result, stats) = agree(fib, "fib", &[18]);
-    assert_eq!(result, Ok(vec![2584]));
+fn recursion_deeper_than_the_room_for_frames() {
+    let source = "fn down(n: i64) -> i64 { if n == 0 { 0 } else { down(n - 1) + n } }";
+    let (result, stats) = agree(source, "down", &[20_000]);
+    assert_eq!(result, Ok(vec![20_000 * 20_001 / 2]));
     if HAS_JIT {
-        assert!(stats.unsupported > 0 && stats.returns > 0, "{stats}");
+        assert!(stats.calls > 10_000, "{stats}");
+    }
+}
+
+/// Two functions calling each other, each with an area of its own.
+#[test]
+fn calls_between_functions_with_frame_areas() {
+    let source = "
+        fn even(n: i64) -> i64 {
+            let mut xs: [3]i64 = [n, n, n];
+            if n == 0 { return 1; }
+            let under = odd(n - 1);
+            xs[1] = xs[0] + xs[2];
+            under + xs[1] - n - n
+        }
+        fn odd(n: i64) -> i64 {
+            let mut ys: [5]u8 = [7, 7, 7, 7, 7];
+            if n == 0 { return 0; }
+            let under = even(n - 1);
+            ys[4] = ys[0];
+            under + i64::from(ys[4]) - 7
+        }";
+    let (result, stats) = agree(source, "even", &[5000]);
+    assert_eq!(result, Ok(vec![1]));
+    if HAS_JIT {
+        assert!(stats.calls > 1000, "{stats}");
+    }
+}
+
+/// The stack and depth limits stop native calls where they stop the
+/// interpreter's, with the same trace.
+#[test]
+fn the_stack_limit_stops_native_calls_alike() {
+    let (_, lowered) = lowered(FIB);
+    let fib = lowered.module.function("fib").expect("lowered");
+    for limit in [8, 40, 100, 1000, 5000] {
+        let mut plain = Vm::new(&lowered.module)
+            .expect("the bytecode verifies")
+            .with_stack_limit(limit);
+        let mut native = Vm::new(&lowered.module)
+            .expect("the bytecode verifies")
+            .with_stack_limit(limit)
+            .with_baseline();
+        for n in [20, 20, 3] {
+            assert_eq!(
+                native.call(fib, &[n]),
+                plain.call(fib, &[n]),
+                "limit {limit}"
+            );
+            assert_eq!(native.trap_trace(), plain.trap_trace(), "limit {limit}");
+        }
+        assert_eq!(native.stats, plain.stats, "limit {limit}");
+    }
+}
+
+/// A work limit counts what native calls charge as the interpreter does.
+#[test]
+fn a_work_limit_stops_native_calls_at_the_same_call() {
+    let (_, lowered) = lowered(FIB);
+    let fib = lowered.module.function("fib").expect("lowered");
+    for limit in [1_000, 100_000, 1_234_567] {
+        let mut plain = Vm::new(&lowered.module)
+            .expect("the bytecode verifies")
+            .with_work_limit(limit);
+        let mut native = Vm::new(&lowered.module)
+            .expect("the bytecode verifies")
+            .with_work_limit(limit)
+            .with_baseline();
+        assert_eq!(native.call(fib, &[30]), Err(Trap::WorkLimit));
+        assert_eq!(plain.call(fib, &[30]), Err(Trap::WorkLimit));
+        assert_eq!(native.trap_trace(), plain.trap_trace(), "limit {limit}");
+        assert_eq!(native.stats, plain.stats, "limit {limit}");
     }
 }
 
@@ -101,31 +167,21 @@ fn a_loop_runs_natively_filling_its_budget() {
 #[test]
 fn traps_are_the_interpreters_traces_included() {
     let overflow = "
-        fn climb(n: i64, at: i8) -> i8 {
-            let mut k: i64 = 0;
-            while k < 1 { k += 1; }
-            if n == 0 { at } else { climb(n - k, at + 1) }
-        }";
+        fn climb(n: i64, at: i8) -> i8 { if n == 0 { at } else { climb(n - 1, at + 1) } }";
     let (result, stats) = agree(overflow, "climb", &[200, 0]);
     assert_eq!(result, Err(Trap::Overflow));
     if HAS_JIT {
         assert!(stats.traps > 0, "{stats}");
     }
     let divide = "
-        fn down(n: i64) -> i64 {
-            let mut k: i64 = 0;
-            while k < 1 { k += 1; }
-            if n < -3 { 0 } else { 100 / n + down(n - k) }
-        }";
+        fn down(n: i64) -> i64 { if n < -3 { 0 } else { 100 / n + down(n - 1) } }";
     let (result, _) = agree(divide, "down", &[40]);
     assert_eq!(result, Err(Trap::DivideByZero));
     let index = "
         fn walk(i: usize) -> i64 {
             let xs: [16]i64 = [1; 16];
             let here = xs[i];
-            let mut k: usize = 0;
-            while k < 1 { k = k + 1; }
-            here + walk(i + k)
+            here + walk(i + 1)
         }";
     let (result, _) = agree(index, "walk", &[0]);
     assert_eq!(result, Err(Trap::OutOfBounds));
@@ -147,12 +203,7 @@ fn arrays_in_the_frame_and_floats() {
 
 #[test]
 fn endless_recursion_overflows_the_stack_alike() {
-    let source = "
-        fn down(n: i64) -> i64 {
-            let mut k: i64 = 0;
-            while k < 1 { k += 1; }
-            down(n + k) + 1
-        }";
+    let source = "fn down(n: i64) -> i64 { down(n + 1) + 1 }";
     let (result, _) = agree(source, "down", &[0]);
     assert_eq!(result, Err(Trap::StackOverflow));
 }

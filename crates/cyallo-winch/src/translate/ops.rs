@@ -2,16 +2,16 @@
 //! the frame, checks everything that could stop it, and only then writes:
 //! one that leaves has changed nothing.
 
-use std::mem::offset_of;
+use std::mem::{offset_of, size_of};
 
-use cyallo_bytecode::Op;
 use cyallo_bytecode::decode::Insn;
+use cyallo_bytecode::{AREA_ALIGN, Function, Op};
 
 use super::emit::Translator;
-use super::{CompileError, Context, Exit};
+use super::{CallFrame, CompileError, Context, Exit};
 use crate::isa::reg::Reg;
 use crate::masm::{
-    DivKind, Extend, ExtendKind, FloatCmpKind, IntCmpKind, MacroAssembler, MulWideKind,
+    DivKind, Extend, ExtendKind, FloatCmpKind, Imm, IntCmpKind, MacroAssembler, MulWideKind,
     OperandSize, RegImm, RemKind, ShiftKind, Signed, TruncKind, Zero,
 };
 use crate::stack::TypedReg;
@@ -336,7 +336,8 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
                 }
                 self.jump(i64::from(table.otherwise))
             }
-            Op::BrRet => self.leave(Exit::Return),
+            Op::BrCall => self.call(insn),
+            Op::BrRet => self.ret(),
             Op::Trap => self.leave(Exit::Trap),
             // Only the shadow interpreter reads these.
             Op::ShadowBorrow
@@ -365,7 +366,6 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             | Op::TrapChar
             | Op::MathRemF32
             | Op::MathRemF64
-            | Op::BrCall
             | Op::BrCallDyn
             | Op::BrCallIntr
             | Op::BrCallRt => self.leave(Exit::Unsupported),
@@ -389,28 +389,230 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
     fn back_edge(&mut self, insn: &Insn) -> Result<(), CompileError> {
         let back = insn.operand(0);
         let cost = back.unsigned_abs() + 1 + insn.width.bytes() as u64;
-        let budget = self.field(offset_of!(Context, budget))?;
-        let cost = self.constant(cost)?;
-        self.sub(budget, cost)?;
-        let zero = self.constant(0)?;
-        let charged = self.masm.get_label()?;
-        self.jump_if(GtS, budget, zero, charged)?;
-        // Spent: fill it again here if that is still allowed, or leave
-        // without storing, for the interpreter to charge.
-        let refills = self.field(offset_of!(Context, refills))?;
-        let out = self.exit(Exit::Budget)?;
-        self.jump_if(Eq, refills, zero, out)?;
-        let one = self.constant(1)?;
-        self.sub(refills, one)?;
-        self.set_field(offset_of!(Context, refills), refills)?;
-        let full = self.field(offset_of!(Context, budget_full))?;
-        self.mov(budget, full)?;
-        self.masm.bind(charged)?;
-        self.set_field(offset_of!(Context, budget), budget)?;
+        self.charge(self.source.function, self.body, cost)?;
         self.jump(insn.target(0))
     }
 
-    fn add(&mut self, to: Reg, value: Reg) -> Result<(), CompileError> {
+    /// Charges `cost` to `function`'s budget, filling it here if it runs
+    /// out and that is still allowed, as the interpreter's slow path does;
+    /// otherwise leaves, having changed nothing.
+    fn charge(&mut self, function: u32, of: &Function, cost: u64) -> Result<(), CompileError> {
+        let budgets = self.field(offset_of!(Context, budgets))?;
+        let at = self.constant(u64::from(function) * 8)?;
+        self.add(budgets, at)?;
+        self.free(at);
+        let budget = self.load_at(budgets, 0, S64)?;
+        let cost = self.constant(cost)?;
+        self.sub(budget, cost)?;
+        self.free(cost);
+        let zero = self.constant(0)?;
+        let charged = self.masm.get_label()?;
+        self.jump_if(GtS, budget, zero, charged)?;
+        let left = self.field(offset_of!(Context, work_left))?;
+        let full = of.code.len() as u64 * u64::from(self.options.budget_factor);
+        let full_reg = self.constant(full)?;
+        let out = self.exit(Exit::Budget)?;
+        self.jump_if(LtU, left, full_reg, out)?;
+        self.sub(left, full_reg)?;
+        self.set_field(offset_of!(Context, work_left), left)?;
+        self.count(offset_of!(Context, interrupts))?;
+        self.mov(budget, full_reg)?;
+        self.masm.bind(charged)?;
+        self.store_at(budgets, 0, budget, S64)?;
+        for reg in [budgets, budget, zero, left, full_reg] {
+            self.free(reg);
+        }
+        Ok(())
+    }
+
+    /// A call, if the callee has native code and there is room for its
+    /// frame: the interpreter's `enter`, then a jump. Every check comes
+    /// before anything changes, so leaving here leaves the call to do.
+    fn call(&mut self, insn: &Insn) -> Result<(), CompileError> {
+        let callee_index = index(insn, 0);
+        let window = u64::from(index(insn, 1));
+        let module = self.source.module;
+        let callee = &module.functions[callee_index as usize];
+        let out = self.exit(Exit::Unsupported)?;
+
+        let table = self.field(offset_of!(Context, functions))?;
+        let target = self.load_at(table, callee_index * 8, S64)?;
+        self.free(table);
+        let zero = self.constant(0)?;
+        self.jump_if(Eq, target, zero, out)?;
+        self.free(zero);
+
+        // Room for its registers.
+        let window = self.constant(window * 8)?;
+        self.add(window, self.registers)?;
+        let size = self.constant(u64::from(callee.registers) * 8)?;
+        self.add(size, window)?;
+        let end = self.field(offset_of!(Context, stack_end))?;
+        self.jump_if(GtU, size, end, out)?;
+        self.free(size);
+        self.free(end);
+
+        // And for its frame record.
+        let depth = self.field(offset_of!(Context, depth))?;
+        let max = self.field(offset_of!(Context, max_depth))?;
+        self.jump_if(IntCmpKind::GeU, depth, max, out)?;
+        self.free(max);
+
+        // And for its area.
+        let area = self.field(offset_of!(Context, area_end))?;
+        let round = self.constant(u64::from(AREA_ALIGN) - 1)?;
+        self.add(area, round)?;
+        self.free(round);
+        let mask = self.constant(!(u64::from(AREA_ALIGN) - 1))?;
+        self.and(area, mask)?;
+        self.free(mask);
+        if callee.area > 0 {
+            let area_end = self.constant(u64::from(callee.area))?;
+            self.add(area_end, area)?;
+            let len = self.field(offset_of!(Context, block_len))?;
+            self.jump_if(GtU, area_end, len, out)?;
+            self.free(area_end);
+            self.free(len);
+        }
+
+        self.charge(callee_index, callee, callee.code.len() as u64)?;
+
+        // The caller's record, then the callee's frame.
+        let record = self.record(depth)?;
+        let function = self.constant(u64::from(self.source.function))?;
+        self.store_at(
+            record,
+            offset_of!(CallFrame, function) as u32,
+            function,
+            S32,
+        )?;
+        self.free(function);
+        let ret = self.constant((insn.offset + insn.size) as u64)?;
+        self.store_at(record, offset_of!(CallFrame, ret) as u32, ret, S64)?;
+        self.free(ret);
+        let base = self.reg()?;
+        self.mov(base, self.registers)?;
+        let start = self.field(offset_of!(Context, stack_start))?;
+        self.sub(base, start)?;
+        self.free(start);
+        self.masm
+            .shift_ir(Self::to(base), Imm::i64(3), base, ShiftKind::ShrU, S64)?;
+        self.store_at(record, offset_of!(CallFrame, base) as u32, base, S64)?;
+        self.free(base);
+        let caller_area = self.field(offset_of!(Context, area_base))?;
+        self.store_at(record, offset_of!(CallFrame, area) as u32, caller_area, S64)?;
+        self.free(caller_area);
+        self.free(record);
+
+        let one = self.constant(1)?;
+        self.add(depth, one)?;
+        self.free(one);
+        self.set_field(offset_of!(Context, depth), depth)?;
+        self.set_field(offset_of!(Context, registers), window)?;
+        self.set_field(offset_of!(Context, area_base), area)?;
+        for (at, value) in [
+            (offset_of!(Context, entry), 0),
+            (offset_of!(Context, function), u64::from(callee_index)),
+        ] {
+            let value = self.constant(value)?;
+            self.set_field(at, value)?;
+            self.free(value);
+        }
+        self.count(offset_of!(Context, calls))?;
+        self.masm.jmp_reg(target)?;
+        Ok(())
+    }
+
+    /// A return, natively if the caller waiting has native code: the
+    /// interpreter's `leave`, then a jump.
+    fn ret(&mut self) -> Result<(), CompileError> {
+        let out = self.exit(Exit::Return)?;
+        let depth = self.field(offset_of!(Context, depth))?;
+        let zero = self.constant(0)?;
+        self.jump_if(Eq, depth, zero, out)?;
+        let one = self.constant(1)?;
+        self.sub(depth, one)?;
+        self.free(one);
+        let record = self.record(depth)?;
+        let caller = self.load_at(record, offset_of!(CallFrame, function) as u32, S32)?;
+        let table = self.field(offset_of!(Context, functions))?;
+        let eight = self.constant(8)?;
+        let slot = self.reg()?;
+        self.mov(slot, caller)?;
+        self.times(slot, eight)?;
+        self.free(eight);
+        self.add(table, slot)?;
+        self.free(slot);
+        let target = self.load_at(table, 0, S64)?;
+        self.free(table);
+        self.jump_if(Eq, target, zero, out)?;
+        self.free(zero);
+
+        self.set_field(offset_of!(Context, function), caller)?;
+        self.free(caller);
+        let entry = self.load_at(record, offset_of!(CallFrame, ret) as u32, S64)?;
+        self.set_field(offset_of!(Context, entry), entry)?;
+        self.free(entry);
+        let base = self.load_at(record, offset_of!(CallFrame, base) as u32, S64)?;
+        self.masm
+            .shift_ir(Self::to(base), Imm::i64(3), base, ShiftKind::Shl, S64)?;
+        let start = self.field(offset_of!(Context, stack_start))?;
+        self.add(base, start)?;
+        self.set_field(offset_of!(Context, registers), base)?;
+        self.free(base);
+        self.free(start);
+        let area = self.load_at(record, offset_of!(CallFrame, area) as u32, S64)?;
+        self.set_field(offset_of!(Context, area_base), area)?;
+        self.set_field(offset_of!(Context, depth), depth)?;
+        self.masm.jmp_reg(target)?;
+        Ok(())
+    }
+
+    /// The address of the frame record `depth` records in.
+    fn record(&mut self, depth: Reg) -> Result<Reg, CompileError> {
+        let record = self.reg()?;
+        self.mov(record, depth)?;
+        let size = self.constant(size_of::<CallFrame>() as u64)?;
+        self.times(record, size)?;
+        self.free(size);
+        let frames = self.field(offset_of!(Context, frames))?;
+        self.add(record, frames)?;
+        self.free(frames);
+        Ok(record)
+    }
+
+    /// The `size` bytes at `base + offset`, zero-extended.
+    fn load_at(&mut self, base: Reg, offset: u32, size: OperandSize) -> Result<Reg, CompileError> {
+        let from = self.masm.address_at_reg(base, offset)?;
+        let reg = self.reg()?;
+        self.masm.load(from, Self::to(reg), size)?;
+        Ok(reg)
+    }
+
+    fn store_at(
+        &mut self,
+        base: Reg,
+        offset: u32,
+        value: Reg,
+        size: OperandSize,
+    ) -> Result<(), CompileError> {
+        let to = self.masm.address_at_reg(base, offset)?;
+        self.masm.store(RegImm::reg(value), to, size)?;
+        Ok(())
+    }
+
+    /// Adds one to the 64-bit field of the [`Context`] at byte `at`.
+    fn count(&mut self, at: usize) -> Result<(), CompileError> {
+        let count = self.field(at)?;
+        let one = self.constant(1)?;
+        self.add(count, one)?;
+        self.set_field(at, count)?;
+        self.free(one);
+        self.free(count);
+        Ok(())
+    }
+
+    pub(super) fn add(&mut self, to: Reg, value: Reg) -> Result<(), CompileError> {
         self.masm.add(Self::to(to), to, RegImm::reg(value), S64)?;
         Ok(())
     }

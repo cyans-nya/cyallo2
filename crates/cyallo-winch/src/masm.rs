@@ -2075,6 +2075,9 @@ pub(crate) trait MacroAssembler {
     /// Emits and unconditional jump to the given label.
     fn jmp(&mut self, target: MachLabel) -> Result<()>;
 
+    /// Jumps to the address in `target`.
+    fn jmp_reg(&mut self, target: Reg) -> Result<()>;
+
     /// Emits a jump table sequence. The default label is specified as
     /// the last element of the targets slice.
     fn jmp_table(&mut self, targets: &[MachLabel], index: Reg, tmp: Reg) -> Result<()>;

@@ -2,7 +2,8 @@
 //! is translated to native code ([`cyallo_winch::translate`]), which later
 //! calls of it enter. Native code keeps the frame as the interpreter does
 //! and leaves before whatever it won't finish, where the interpreter goes
-//! on. So nothing is converted, and what a program does, traps included, is
+//! on. Calls and returns between translated functions stay native, on the
+//! same frame records. So nothing is converted, and what a program does, traps included, is
 //! the interpreter's.
 //!
 //! It exists on unix x86-64 and aarch64. Elsewhere there is no tier.
@@ -10,6 +11,8 @@
 use std::fmt;
 
 use cyallo_bytecode::Module;
+
+use crate::cx::Frame;
 
 /// What the baseline tier did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -20,6 +23,8 @@ pub struct JitStats {
     pub failed: u64,
     /// Times native code was entered.
     pub entries: u64,
+    /// Calls it made to other native code.
+    pub calls: u64,
     /// Times it left at a `br.ret`.
     pub returns: u64,
     /// Times it left at an instruction it doesn't translate.
@@ -34,11 +39,12 @@ impl fmt::Display for JitStats {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} compiled, {} failed, {} native entries; left {} to return, {} at what isn't \
-             translated, {} to trap, {} on budget",
+            "{} compiled, {} failed, {} native entries, {} native calls; left {} to return, \
+             {} at what isn't translated, {} to trap, {} on budget",
             self.compiled,
             self.failed,
             self.entries,
+            self.calls,
             self.returns,
             self.unsupported,
             self.traps,
@@ -47,19 +53,25 @@ impl fmt::Display for JitStats {
     }
 }
 
-/// What native code is given of the frame it runs, as
+/// What native code is given of the run, and changes, as
 /// `cyallo_winch::translate::Context` says.
-pub(crate) struct Frame {
+pub(crate) struct Machine {
     pub(crate) registers: *mut u64,
-    pub(crate) frame_area: u64,
     pub(crate) block_start: u64,
     pub(crate) block_len: u64,
-    pub(crate) area_end: u64,
-    pub(crate) budget: i64,
-    pub(crate) budget_full: i64,
-    pub(crate) refills: u64,
+    pub(crate) area_base: u64,
+    pub(crate) budgets: *mut i64,
+    pub(crate) work_left: u64,
+    pub(crate) interrupts: u64,
     /// The offset of the instruction to start at.
     pub(crate) entry: u64,
+    /// The function running.
+    pub(crate) function: u32,
+    pub(crate) stack_start: u64,
+    pub(crate) stack_end: u64,
+    pub(crate) frames: *mut Frame,
+    pub(crate) depth: usize,
+    pub(crate) max_depth: usize,
 }
 
 /// The tier a run tiers up to. A trait so that a run borrows it whatever
@@ -72,15 +84,18 @@ pub(crate) trait Tier {
     /// described, which costs more than the question.
     fn ready(&self, function: u32) -> bool;
 
-    /// Runs `function`'s native code on `frame` from `frame.entry`, if it
-    /// has some that can start there, and says at which instruction it
-    /// left.
+    /// Runs `machine.function`'s native code from `machine.entry`, if it
+    /// has some that can start there, and says at which instruction of
+    /// the function then running it left.
     ///
     /// # Safety
     ///
-    /// `frame` must describe the running frame of `function`, its registers
-    /// and area reserved, and the function must be verified.
-    unsafe fn run(&mut self, function: u32, frame: &mut Frame) -> Option<u32>;
+    /// `machine` must describe the run as it stands: the running frame's
+    /// registers and area reserved, `budgets` holding one budget for each
+    /// function, `frames` the callers waiting with room for `max_depth`,
+    /// and nothing else using any of them; and the module must be
+    /// verified.
+    unsafe fn run(&mut self, machine: &mut Machine) -> Option<u32>;
 
     /// What it did.
     fn stats(&self) -> JitStats;
@@ -101,12 +116,24 @@ pub(crate) fn baseline<'m>(_: &'m Module) -> Option<Box<dyn Tier + 'm>> {
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod native {
-    use cyallo_bytecode::decode::instructions;
-    use cyallo_bytecode::{Function, Module, Op};
-    use cyallo_winch::translate::{Code, Compiler, Context, Exit, Options};
+    use std::mem::{offset_of, size_of};
 
-    use super::{Frame, JitStats, Tier};
+    use cyallo_bytecode::Module;
+    use cyallo_winch::translate::{CallFrame, Code, Compiler, Context, Exit, Options};
+
+    use super::{JitStats, Machine, Tier};
+    use crate::cx::BUDGET_FACTOR;
+    use crate::cx::Frame;
     use crate::trace;
+
+    // Native code pushes and pops the interpreter's frame records.
+    const _: () = assert!(
+        size_of::<Frame>() == size_of::<CallFrame>()
+            && offset_of!(Frame, function) == offset_of!(CallFrame, function)
+            && offset_of!(Frame, ret) == offset_of!(CallFrame, ret)
+            && offset_of!(Frame, base) == offset_of!(CallFrame, base)
+            && offset_of!(Frame, area) == offset_of!(CallFrame, area)
+    );
 
     /// What a function has been translated to.
     enum State {
@@ -115,24 +142,6 @@ mod native {
         Ready(Code),
         /// Asked for, and it couldn't be.
         Failed,
-        /// Asked for, and it isn't worth it ([`worth_translating`]).
-        Interpreted,
-    }
-
-    /// False for a function that calls and never loops: its native code
-    /// would be entered at every call only to leave at the first `br.call`,
-    /// which costs more than it saves.
-    fn worth_translating(body: &Function) -> bool {
-        let mut calls = false;
-        // Verified code decodes.
-        for insn in instructions(&body.code).flatten() {
-            match insn.op {
-                Op::BrLoop => return true,
-                Op::BrCall | Op::BrCallDyn | Op::BrCallIntr | Op::BrCallRt => calls = true,
-                _ => {}
-            }
-        }
-        !calls
     }
 
     pub(super) struct Baseline<'m> {
@@ -140,6 +149,8 @@ mod native {
         compiler: Compiler<'m>,
         /// Each function's, by its index.
         functions: Box<[State]>,
+        /// Where native code jumps to run each, zero for one without code.
+        addresses: Box<[usize]>,
         stats: JitStats,
     }
 
@@ -151,11 +162,13 @@ mod native {
             // as this build's interpreter does.
             let options = Options {
                 trust_outside: !cfg!(debug_assertions),
+                budget_factor: BUDGET_FACTOR.unsigned_abs() as u32,
             };
             Some(Self {
                 module,
                 compiler: Compiler::new(module, options).ok()?,
                 functions: module.functions.iter().map(|_| State::Cold).collect(),
+                addresses: module.functions.iter().map(|_| 0).collect(),
                 stats: JitStats::default(),
             })
         }
@@ -170,15 +183,11 @@ mod native {
                 return;
             }
             let of = &self.module.functions[function as usize];
-            if !worth_translating(of) {
-                trace::jit_skipped(&of.name);
-                *state = State::Interpreted;
-                return;
-            }
             *state = match self.compiler.compile(function) {
                 Ok(code) => {
                     self.stats.compiled += 1;
                     trace::jit_compiled(&of.name, of.code.len(), code.size());
+                    self.addresses[function as usize] = code.address();
                     State::Ready(code)
                 }
                 Err(error) => {
@@ -193,43 +202,60 @@ mod native {
             matches!(self.functions.get(function as usize), Some(State::Ready(_)))
         }
 
-        unsafe fn run(&mut self, function: u32, frame: &mut Frame) -> Option<u32> {
+        unsafe fn run(&mut self, machine: &mut Machine) -> Option<u32> {
+            let function = machine.function;
             let Some(State::Ready(code)) = self.functions.get(function as usize) else {
                 return None;
             };
-            if !code.enters_at(frame.entry) {
+            if !code.enters_at(machine.entry) {
                 return None;
             }
             let data = &self.module.data;
             let mut context = Context {
-                registers: frame.registers,
-                frame_area: frame.frame_area,
-                block_start: frame.block_start,
-                block_len: frame.block_len,
-                area_end: frame.area_end,
+                registers: machine.registers,
+                // Each entry works these two out from `area_base`.
+                frame_area: 0,
+                area_end: 0,
+                block_start: machine.block_start,
+                block_len: machine.block_len,
+                area_base: machine.area_base,
                 data_start: data.as_ptr().expose_provenance() as u64,
                 data_len: data.len() as u64,
-                budget: frame.budget,
-                budget_full: frame.budget_full,
-                refills: frame.refills,
-                entry: frame.entry,
+                budgets: machine.budgets,
+                work_left: machine.work_left,
+                interrupts: 0,
+                calls: 0,
+                entry: machine.entry,
+                function: u64::from(function),
+                functions: self.addresses.as_ptr(),
+                stack_start: machine.stack_start,
+                stack_end: machine.stack_end,
+                frames: machine.frames.cast::<CallFrame>(),
+                depth: machine.depth as u64,
+                max_depth: machine.max_depth as u64,
                 exit_offset: 0,
                 exit_reason: 0,
             };
-            // A state other than cold is only ever a function's of the
-            // module.
-            let name = &self.module.functions[function as usize].name;
-            trace::jit_enter(name);
-            // SAFETY: the caller's promise about the frame, and the data is
-            // the module's. An address outside them is trusted only as the
-            // interpreter trusts it.
+            trace::jit_enter(&self.module.functions[function as usize].name);
+            // SAFETY: the caller's promise about the run. The addresses
+            // are of this module's functions, each from this compiler and
+            // kept as long as `self`, and the data is the module's. An
+            // address outside them is trusted only as the interpreter
+            // trusts it.
             let exit = unsafe { code.run(&mut context) };
             // Translated code always says why it left; if it didn't, where
             // it left isn't known and nothing can go on.
             let exit = exit.expect("native code says why it left");
-            frame.budget = context.budget;
-            frame.refills = context.refills;
+            machine.registers = context.registers;
+            machine.area_base = context.area_base;
+            machine.work_left = context.work_left;
+            machine.interrupts = context.interrupts;
+            // An index of the module's functions, as the address it was
+            // jumped to was.
+            machine.function = context.function as u32;
+            machine.depth = context.depth as usize;
             self.stats.entries += 1;
+            self.stats.calls += context.calls;
             let (count, reason) = match exit {
                 Exit::Return => (&mut self.stats.returns, "return"),
                 Exit::Unsupported => (&mut self.stats.unsupported, "unsupported"),
@@ -237,6 +263,7 @@ mod native {
                 Exit::Budget => (&mut self.stats.budget, "budget"),
             };
             *count += 1;
+            let name = &self.module.functions[machine.function as usize].name;
             trace::jit_exit(name, context.exit_offset, reason);
             Some(context.exit_offset)
         }

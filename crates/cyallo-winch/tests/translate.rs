@@ -96,30 +96,52 @@ fn run(module: &Module, code: &Code, args: &[u64], budget: i64) -> Native {
     let params = function.returns as usize;
     registers[params..params + args.len()].copy_from_slice(args);
     let mut block = [0u128; BLOCK_WORDS];
-    let start = block.as_mut_ptr().expose_provenance() as u64;
-    let mut context = Context {
-        registers: registers.as_mut_ptr(),
-        frame_area: start,
-        block_start: start,
-        block_len: size_of_val(&block) as u64,
-        area_end: u64::from(function.area),
-        data_start: module.data.as_ptr().expose_provenance() as u64,
-        data_len: module.data.len() as u64,
-        budget,
-        budget_full: budget,
-        refills: 0,
-        entry: 0,
-        exit_offset: 0,
-        exit_reason: 0,
-    };
-    // SAFETY: the registers, block and data are the function's, sized as
-    // said, and outside addresses are not trusted.
+    let mut budgets = [budget];
+    let mut context = context(module, &mut registers, &mut block, &mut budgets);
+    // SAFETY: the context is of the one function, which calls nothing, and
+    // outside addresses are not trusted.
     let exit = unsafe { code.run(&mut context) }.expect("it says why it left");
     Native {
         exit,
         offset: context.exit_offset,
-        budget: context.budget,
+        budget: budgets[0],
         registers,
+    }
+}
+
+/// The context of a run of the module's first function, with no callers, no
+/// function to call and no budget to fill.
+fn context(
+    module: &Module,
+    registers: &mut [u64],
+    block: &mut [u128; BLOCK_WORDS],
+    budgets: &mut [i64; 1],
+) -> Context {
+    let start = block.as_mut_ptr().expose_provenance() as u64;
+    let stack = registers.as_mut_ptr().expose_provenance() as u64;
+    Context {
+        registers: registers.as_mut_ptr(),
+        frame_area: 0,
+        block_start: start,
+        block_len: size_of_val(block) as u64,
+        area_base: 0,
+        area_end: 0,
+        data_start: module.data.as_ptr().expose_provenance() as u64,
+        data_len: module.data.len() as u64,
+        budgets: budgets.as_mut_ptr(),
+        work_left: 0,
+        interrupts: 0,
+        calls: 0,
+        entry: 0,
+        function: 0,
+        functions: [0].as_ptr(),
+        stack_start: stack,
+        stack_end: stack + size_of_val(registers) as u64,
+        frames: std::ptr::NonNull::dangling().as_ptr(),
+        depth: 0,
+        max_depth: 0,
+        exit_offset: 0,
+        exit_reason: 0,
     }
 }
 
@@ -660,27 +682,16 @@ fn a_loop_is_entered_at_its_header_and_fills_its_budget() {
     // is taken, and with budgets to spare.
     let mut registers = part.registers;
     let mut block = [0u128; BLOCK_WORDS];
-    let start = block.as_mut_ptr().expose_provenance() as u64;
-    let mut context = Context {
-        registers: registers.as_mut_ptr(),
-        frame_area: start,
-        block_start: start,
-        block_len: size_of_val(&block) as u64,
-        area_end: 0,
-        data_start: 0,
-        data_len: 0,
-        budget: 100,
-        budget_full: 100,
-        refills: 1000,
-        entry: header,
-        exit_offset: 0,
-        exit_reason: 0,
-    };
+    let mut budgets = [100];
+    let mut context = context(&module, &mut registers, &mut block, &mut budgets);
+    context.work_left = 1 << 20;
+    context.entry = header;
     // SAFETY: the registers and block are the function's, sized as said.
     let exit = unsafe { code.run(&mut context) };
     assert_eq!(exit, Some(Exit::Return));
-    let left = context.refills;
-    assert!(left < 1000 && left > 0, "{left}");
+    assert!(context.interrupts > 0, "{context:?}");
+    let full = module.functions[0].code.len() as u64 * 8;
+    assert_eq!(context.work_left, (1 << 20) - context.interrupts * full);
     assert_eq!(registers[0], 1000 * 999 / 2);
 }
 
@@ -737,6 +748,7 @@ fn trusted_addresses_outside_the_block() {
     });
     let options = Options {
         trust_outside: true,
+        ..Options::default()
     };
     let code = Compiler::new(&module, options)
         .expect("the bytecode verifies")
@@ -758,6 +770,7 @@ fn a_trusted_store_never_reaches_the_data() {
     });
     let options = Options {
         trust_outside: true,
+        ..Options::default()
     };
     let code = Compiler::new(&module, options)
         .expect("the bytecode verifies")

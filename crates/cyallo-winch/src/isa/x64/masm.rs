@@ -1539,6 +1539,11 @@ impl Masm for MacroAssembler {
         Ok(())
     }
 
+    fn jmp_reg(&mut self, target: Reg) -> Result<()> {
+        self.asm.tail_jump_with_reg(target);
+        Ok(())
+    }
+
     fn jmp_table(&mut self, targets: &[MachLabel], index: Reg, tmp: Reg) -> Result<()> {
         // At least one default target.
         debug_assert!(targets.len() >= 1);
