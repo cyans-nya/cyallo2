@@ -258,6 +258,7 @@ dependencies = [
  "hashbrown",
  "proptest",
  "rustc-hash",
+ "rustfs-mimalloc",
 ]
 
 [[package]]

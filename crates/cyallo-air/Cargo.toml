@@ -12,6 +12,7 @@ cyallo-parser.workspace = true
 dashu-int.workspace = true
 
 [dev-dependencies]
+rustfs-mimalloc.workspace = true
 proptest.workspace = true
 # Integration tests check with compile-time code run as bytecode (Q44).
 cyallo-eval.workspace = true

@@ -12,6 +12,10 @@ use cyallo_hir::lower_file;
 use cyallo_lexer::{Interner, SourceBuffer, lex};
 use cyallo_parser::parse_file;
 
+/// The allocator, as in the `cyallo` binary.
+#[global_allocator]
+static ALLOCATOR: rustfs_mimalloc::MiMalloc = rustfs_mimalloc::MiMalloc;
+
 /// Module files in the generated program.
 const MODULES: usize = 64;
 
