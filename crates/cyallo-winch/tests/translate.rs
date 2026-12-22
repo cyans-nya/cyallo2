@@ -11,7 +11,7 @@
 use cyallo_bytecode::decode::instructions;
 use cyallo_bytecode::encode::{Arg, Assembler};
 use cyallo_bytecode::{Function, Module, Op, StackMaps, TrapCode};
-use cyallo_interp::Vm;
+use cyallo_interp::{Compile, Vm};
 use cyallo_winch::translate::{Code, Compiler, Context, Exit, Options};
 
 use Arg::{Imm, Reg, Target};

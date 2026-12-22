@@ -26,7 +26,7 @@ use cyallo_bytecode::lower::{
 use cyallo_hir::hir::RoutineKind;
 pub use cyallo_interp::JitStats;
 use cyallo_interp::{
-    DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
+    Compile, DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
 };
 use cyallo_mir::{BuildError, MirError};
 
@@ -277,7 +277,7 @@ fn run_in(
         vm = vm.with_heap_limit(bytes);
     }
     if limits.jit {
-        vm = vm.with_baseline();
+        vm = vm.with_baseline(Compile::Background);
     }
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
     let result = match analysis.types.kind(sig.ret) {

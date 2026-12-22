@@ -2,6 +2,7 @@
 //! event, its target `<feature>:<what>`. Without the feature they do
 //! nothing.
 
+#[cfg(baseline_jit)]
 use cyallo_bytecode::decode::instructions;
 
 /// Declares the events, each an event at `TRACE` with its arguments as
@@ -21,8 +22,10 @@ macro_rules! events {
 
 /// The instruction at an offset of some code, decoded only when an event is
 /// written.
+#[cfg(baseline_jit)]
 pub(crate) struct At<'a>(pub(crate) &'a [u8], pub(crate) u32);
 
+#[cfg(baseline_jit)]
 impl std::fmt::Display for At<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let found = instructions(self.0)
@@ -41,24 +44,33 @@ events! {
     /// The interpreter returns from a function.
     interp_return(function: &str, depth: usize) = "interp:return";
     /// A function has run long enough to be translated.
+    #[cfg(baseline_jit)]
     jit_requested(function: &str) = "jit:request";
     /// A function was translated to native code.
+    #[cfg(baseline_jit)]
     jit_compiled(function: &str, bytecode_bytes: usize, code_bytes: usize, micros: u128) = "jit:compile";
     /// A function couldn't be, and stays interpreted.
+    #[cfg(baseline_jit)]
     jit_failed(function: &str, error: &dyn std::fmt::Display) = "jit:compile";
     /// A function is translated ahead, for `caller`'s calls.
+    #[cfg(baseline_jit)]
     jit_ahead(function: &str, caller: &str) = "jit:speculate";
     /// Calls of a function now run its native code.
+    #[cfg(baseline_jit)]
     jit_installed(function: &str) = "jit:install";
     /// Native code is about to run a function from its start.
+    #[cfg(baseline_jit)]
     jit_enter_call(function: &str) = "jit:enter:call";
     /// Native code is about to take over a running loop, at its header
     /// (on-stack replacement).
+    #[cfg(baseline_jit)]
     jit_enter_osr(function: &str, offset: u64) = "jit:enter:osr";
     /// Native code is about to go on after a return, or after an
     /// instruction the interpreter ran.
+    #[cfg(baseline_jit)]
     jit_enter_resume(function: &str, offset: u64) = "jit:enter:resume";
     /// Native code left, before the instruction at `offset`.
+    #[cfg(baseline_jit)]
     jit_exit(function: &str, offset: u32, at: At<'_>, reason: &str, calls: u64) = "jit:exit";
     /// The collector ran a cycle.
     gc_collected(cycle: u64, kept_bytes: usize) = "gc:collect";

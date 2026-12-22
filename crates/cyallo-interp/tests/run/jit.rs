@@ -2,7 +2,7 @@
 //! trap traces and counts, with native code entered. On a machine with no
 //! back end these check nothing.
 
-use cyallo_interp::{JitStats, Trap, Vm};
+use cyallo_interp::{Compile, JitStats, Trap, Vm};
 
 use super::lowered;
 
@@ -21,7 +21,7 @@ fn agree(source: &str, name: &str, args: &[u64]) -> (Result<Vec<u64>, Trap>, Jit
     let mut plain = Vm::new(&lowered.module).expect("the bytecode verifies");
     let mut native = Vm::new(&lowered.module)
         .expect("the bytecode verifies")
-        .with_baseline();
+        .with_baseline(Compile::Wait);
     // Twice: the second run starts with what the first translated, and
     // with the budgets it left.
     let expected = plain.call(function, args);
@@ -105,7 +105,7 @@ fn the_stack_limit_stops_native_calls_alike() {
         let mut native = Vm::new(&lowered.module)
             .expect("the bytecode verifies")
             .with_stack_limit(limit)
-            .with_baseline();
+            .with_baseline(Compile::Wait);
         for n in [20, 20, 3] {
             assert_eq!(
                 native.call(fib, &[n]),
@@ -130,7 +130,7 @@ fn a_work_limit_stops_native_calls_at_the_same_call() {
         let mut native = Vm::new(&lowered.module)
             .expect("the bytecode verifies")
             .with_work_limit(limit)
-            .with_baseline();
+            .with_baseline(Compile::Wait);
         assert_eq!(native.call(fib, &[30]), Err(Trap::WorkLimit));
         assert_eq!(plain.call(fib, &[30]), Err(Trap::WorkLimit));
         assert_eq!(native.trap_trace(), plain.trap_trace(), "limit {limit}");
@@ -225,7 +225,7 @@ fn a_work_limit_stops_native_code_too() {
     let mut native = Vm::new(&lowered.module)
         .expect("the bytecode verifies")
         .with_work_limit(limit)
-        .with_baseline();
+        .with_baseline(Compile::Wait);
     // Deep enough that `spin` is translated before its loop starts.
     for vm in [&mut plain, &mut native] {
         assert_eq!(vm.call(spin, &[20]), Err(Trap::WorkLimit));
@@ -250,7 +250,7 @@ fn a_long_loop_is_entered_part_way() {
     let mut plain = Vm::new(&lowered.module).expect("the bytecode verifies");
     let mut native = Vm::new(&lowered.module)
         .expect("the bytecode verifies")
-        .with_baseline();
+        .with_baseline(Compile::Wait);
     // Called once: only entry at the loop's header runs it natively.
     assert_eq!(native.call(run, &[]), plain.call(run, &[]));
     assert_eq!(native.stats, plain.stats);
@@ -321,5 +321,42 @@ fn an_entry_that_keeps_leaving_at_once_is_given_up() {
     let (_, stats) = agree(source, "run", &[]);
     if HAS_JIT {
         assert!(stats.unsupported < 200, "{stats}");
+    }
+}
+
+/// Translating behind the run changes when native code starts, never what a
+/// run does: the same results, traps and counts, however the two threads
+/// are timed, and a VM dropped with work still asked for.
+#[test]
+fn translating_in_the_background_runs_the_same() {
+    let source = "
+        fn add(a: i64, b: i64) -> i64 { a + b }
+        fn twice(x: i64) -> i64 { add(x, x) }
+        fn run(n: i64) -> i64 {
+            let mut total: i64 = 0;
+            let mut i: i64 = 0;
+            while i < n { total = add(total, twice(i)); i += 1; }
+            total
+        }";
+    let (_, lowered) = lowered(source);
+    let run = lowered.module.function("run").expect("lowered");
+    let mut plain = Vm::new(&lowered.module).expect("the bytecode verifies");
+    let expected = plain.call(run, &[20000]);
+    for round in 0..20 {
+        let mut native = Vm::new(&lowered.module)
+            .expect("the bytecode verifies")
+            .with_baseline(Compile::Background);
+        assert_eq!(native.call(run, &[20000]), expected, "round {round}");
+        assert_eq!(native.stats, plain.stats, "round {round}");
+    }
+    let mut native = Vm::new(&lowered.module)
+        .expect("the bytecode verifies")
+        .with_baseline(Compile::Background);
+    // Long enough for the thread to be done while the loop still runs.
+    let long = 2_000_000;
+    assert_eq!(native.call(run, &[long]), plain.call(run, &[long]));
+    if HAS_JIT {
+        let stats = native.jit_stats().expect("this machine has a back end");
+        assert!(stats.compiled > 0 && stats.entries > 0, "{stats}");
     }
 }

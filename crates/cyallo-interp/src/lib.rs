@@ -61,6 +61,8 @@ mod runtime;
 mod shadow;
 mod slots;
 mod trace;
+#[cfg(baseline_jit)]
+mod worker;
 
 use std::fmt;
 
@@ -73,7 +75,7 @@ use intrinsic::{Intrinsic, MAX_REGISTERS};
 pub use bigint::int_value;
 pub use cx::{BUDGET_FACTOR, RC_HEADER};
 pub use heap::DEFAULT_HEAP_BYTES;
-pub use jit::JitStats;
+pub use jit::{Compile, JitStats};
 pub use runtime::{Memory, Runtime, RuntimeRoutine};
 pub use shadow::{Unmodelled, Unsound};
 
@@ -299,8 +301,8 @@ impl<'m> Vm<'m> {
     /// enters that when the function is called again (Q39.9). It changes
     /// nothing a program can see. Not in shadow mode or with fuel, and
     /// nothing on a machine it has no code for.
-    pub fn with_baseline(mut self) -> Self {
-        self.jit = jit::baseline(self.module);
+    pub fn with_baseline(mut self, compile: Compile) -> Self {
+        self.jit = jit::baseline(self.module, compile);
         self
     }
 

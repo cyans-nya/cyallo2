@@ -359,7 +359,7 @@ fn tiered(module: &Module) -> Result<(), proptest::test_runner::TestCaseError> {
     let mut plain = Vm::new(module).expect("the bytecode verifies");
     let mut tiered = Vm::new(module)
         .expect("the bytecode verifies")
-        .with_baseline();
+        .with_baseline(Compile::Wait);
     for call in 0..12 {
         prop_assert_eq!(tiered.call(0, &[]), plain.call(0, &[]), "call {}", call);
         prop_assert_eq!(tiered.trap_trace(), plain.trap_trace(), "call {}", call);

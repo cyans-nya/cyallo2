@@ -6,6 +6,9 @@
 //! the lexer already does, and, on WebAssembly, the tail-call proposal,
 //! which the playground's build turns on. `dispatch-match` gives the
 //! portable `match` loop instead.
+//!
+//! It also sets the `baseline_jit` cfg where the baseline JIT has a back
+//! end: unix on x86-64 or AArch64.
 
 use std::env;
 
@@ -20,6 +23,15 @@ const CHOICES: [(&str, &str); 2] = [
 ];
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(baseline_jit)");
+    let target = |key: &str| env::var(key).unwrap_or_default();
+    let unix = target("CARGO_CFG_TARGET_FAMILY")
+        .split(',')
+        .any(|family| family == "unix");
+    let arch = target("CARGO_CFG_TARGET_ARCH");
+    if unix && (arch == "x86_64" || arch == "aarch64") {
+        println!("cargo::rustc-cfg=baseline_jit");
+    }
     println!("cargo::rustc-check-cfg=cfg(dispatch, values(\"{LOOP}\", \"{BECOME}\"))");
     let picked: Vec<&str> = CHOICES
         .iter()

@@ -57,6 +57,16 @@ impl fmt::Display for JitStats {
     }
 }
 
+/// When the baseline JIT translates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Compile {
+    /// While the run goes on interpreting.
+    Background,
+    /// Before the run goes on: what runs natively then depends on the
+    /// program alone, as a test needs.
+    Wait,
+}
+
 /// Why native code is being entered.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Via {
@@ -71,6 +81,10 @@ pub(crate) enum Via {
 
 /// What native code is given of the run, and changes, as
 /// `cyallo_winch::translate::Context` says.
+#[cfg_attr(
+    not(baseline_jit),
+    expect(dead_code, reason = "only a back end reads what the run describes")
+)]
 pub(crate) struct Machine {
     pub(crate) registers: *mut u64,
     pub(crate) block_start: u64,
@@ -121,31 +135,32 @@ pub(crate) trait Tier {
 }
 
 /// The tier for `module`, where this machine has one.
-#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
-pub(crate) fn baseline<'m>(module: &'m Module) -> Option<Box<dyn Tier + 'm>> {
-    let tier = native::Baseline::new(module)?;
-    Some(Box::new(tier))
+#[cfg(baseline_jit)]
+pub(crate) fn baseline<'m>(module: &'m Module, compile: Compile) -> Option<Box<dyn Tier + 'm>> {
+    Some(Box::new(native::Baseline::new(module, compile)))
 }
 
 /// No machine but those above has one.
-#[cfg(not(all(unix, any(target_arch = "x86_64", target_arch = "aarch64"))))]
-pub(crate) fn baseline<'m>(_: &'m Module) -> Option<Box<dyn Tier + 'm>> {
+#[cfg(not(baseline_jit))]
+pub(crate) fn baseline<'m>(_: &'m Module, _: Compile) -> Option<Box<dyn Tier + 'm>> {
     None
 }
 
-#[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
+#[cfg(baseline_jit)]
 mod native {
     use std::mem::{offset_of, size_of};
-    use std::time::Instant;
+    use std::sync::Arc;
+    use std::sync::mpsc::TryRecvError;
 
     use cyallo_bytecode::decode::instructions;
     use cyallo_bytecode::{Module, Op};
-    use cyallo_winch::translate::{CallFrame, Code, Compiler, Context, Exit, Options};
+    use cyallo_winch::translate::{CallFrame, Code, CompileError, Context, Exit, Options};
 
-    use super::{JitStats, Machine, Tier, Via};
+    use super::{Compile, JitStats, Machine, Tier, Via};
     use crate::cx::Frame;
     use crate::cx::{BUDGET_FACTOR, RC_HEADER};
     use crate::trace;
+    use crate::worker::{Message, Worker};
 
     // Native code pushes and pops the interpreter's frame records.
     const _: () = assert!(
@@ -156,13 +171,6 @@ mod native {
             && offset_of!(Frame, area) == offset_of!(CallFrame, area)
             && offset_of!(Frame, native) == offset_of!(CallFrame, native)
     );
-
-    /// The most bytes of bytecode a function may have to be translated
-    /// before it has run long, because translated code calls it.
-    const SMALL: usize = 512;
-
-    /// The most functions one request translates ahead.
-    const AHEAD: usize = 32;
 
     /// Native code entered at an instruction that leaves at one it doesn't
     /// translate, having run at most this many bytes of bytecode, loop
@@ -177,6 +185,8 @@ mod native {
     enum State {
         /// Not asked for yet.
         Cold,
+        /// Asked for, and not back yet.
+        Asked,
         Ready {
             code: Code,
             /// For each instruction, the short runs entered at it, less the
@@ -189,53 +199,105 @@ mod native {
 
     pub(super) struct Baseline<'m> {
         module: &'m Module,
-        compiler: Compiler<'m>,
+        compile: Compile,
+        /// The translating thread, started when a function is first asked
+        /// for.
+        worker: Option<Worker>,
+        /// The requests it hasn't finished.
+        outstanding: u32,
         /// Each function's, by its index.
         functions: Box<[State]>,
         /// Where native code jumps to run each, zero for one without code.
         addresses: Box<[usize]>,
-        /// The functions whose callees are still to be looked at, reused by
-        /// each request.
-        pending: Vec<u32>,
         stats: JitStats,
     }
 
     impl<'m> Baseline<'m> {
-        /// The tier for `module`, `None` if it doesn't verify, which the VM
-        /// has checked already.
-        pub(super) fn new(module: &'m Module) -> Option<Self> {
-            // Native code trusts an address outside the frame block as far
-            // as this build's interpreter does.
-            let options = Options {
-                trust_outside: !cfg!(debug_assertions),
-                budget_factor: BUDGET_FACTOR.unsigned_abs() as u32,
-                rc_header: RC_HEADER,
-            };
-            Some(Self {
+        /// The tier for `module`, which the VM has verified.
+        pub(super) fn new(module: &'m Module, compile: Compile) -> Self {
+            Self {
                 module,
-                compiler: Compiler::new(module, options).ok()?,
+                compile,
+                worker: None,
+                outstanding: 0,
                 functions: module.functions.iter().map(|_| State::Cold).collect(),
                 addresses: module.functions.iter().map(|_| 0).collect(),
-                pending: Vec::new(),
                 stats: JitStats::default(),
-            })
+            }
         }
     }
 
     impl Baseline<'_> {
-        /// True if `function` hasn't been asked for.
-        fn cold(&self, function: u32) -> bool {
-            matches!(self.functions.get(function as usize), Some(State::Cold))
+        /// Asks the thread for `function`, starting it if need be; false if
+        /// it can't be asked.
+        fn ask(&mut self, function: u32) -> bool {
+            if self.worker.is_none() {
+                // Native code trusts an address outside the frame block as
+                // far as this build's interpreter does.
+                let options = Options {
+                    trust_outside: !cfg!(debug_assertions),
+                    budget_factor: BUDGET_FACTOR.unsigned_abs() as u32,
+                    rc_header: RC_HEADER,
+                };
+                // Once a run, and only one with a function hot enough.
+                match Worker::start(Arc::new(self.module.clone()), options) {
+                    Ok(worker) => self.worker = Some(worker),
+                    Err(error) => {
+                        let of = &self.module.functions[function as usize];
+                        trace::jit_failed(&of.name, &error);
+                        return false;
+                    }
+                }
+            }
+            (self.worker.as_ref()).is_some_and(|w| w.requests.send(function).is_ok())
         }
 
-        /// Translates `function`, which is cold.
-        fn translate(&mut self, function: u32) {
+        /// Installs what the thread has sent; waits for all it was asked
+        /// for if `wait`.
+        fn receive(&mut self, wait: bool) {
+            while self.outstanding > 0 {
+                let Some(worker) = &self.worker else {
+                    return;
+                };
+                let message = if wait {
+                    worker.results.recv().ok()
+                } else {
+                    match worker.results.try_recv() {
+                        Ok(message) => Some(message),
+                        Err(TryRecvError::Empty) => return,
+                        Err(TryRecvError::Disconnected) => None,
+                    }
+                };
+                match message {
+                    Some(Message::Built {
+                        function,
+                        ahead_of,
+                        code,
+                        micros,
+                    }) => {
+                        if let Some(caller) = ahead_of {
+                            self.stats.ahead += 1;
+                            let functions = &self.module.functions;
+                            let (to, of) =
+                                (&functions[function as usize], &functions[caller as usize]);
+                            trace::jit_ahead(&to.name, &of.name);
+                        }
+                        self.install(function, code, micros);
+                    }
+                    Some(Message::Done) => self.outstanding -= 1,
+                    // The thread is gone: what it didn't send stays
+                    // interpreted.
+                    None => self.outstanding = 0,
+                }
+            }
+        }
+
+        /// Takes in what `function` was translated to.
+        fn install(&mut self, function: u32, code: Result<Code, CompileError>, micros: u128) {
             let of = &self.module.functions[function as usize];
-            let started = Instant::now();
-            self.functions[function as usize] = match self.compiler.compile(function) {
+            self.functions[function as usize] = match code {
                 Ok(code) => {
                     self.stats.compiled += 1;
-                    let micros = started.elapsed().as_micros();
                     trace::jit_compiled(&of.name, of.code.len(), code.size(), micros);
                     self.addresses[function as usize] = code.address();
                     trace::jit_installed(&of.name);
@@ -249,46 +311,23 @@ mod native {
                 }
             };
         }
-
-        /// Translates the small functions `function` calls, and those they
-        /// call: they are likely to run, and a call to one stays native
-        /// only once it is translated.
-        fn translate_callees(&mut self, function: u32) {
-            let module = self.module;
-            self.pending.clear();
-            self.pending.push(function);
-            let (mut next, mut ahead) = (0, 0);
-            while let Some(&caller) = self.pending.get(next) {
-                next += 1;
-                let of = &module.functions[caller as usize];
-                // Verified code decodes, and its calls name functions.
-                for insn in instructions(&of.code).flatten() {
-                    if insn.op != Op::BrCall {
-                        continue;
-                    }
-                    let callee = insn.operand(0) as u32;
-                    let to = &module.functions[callee as usize];
-                    if ahead == AHEAD || to.code.len() > SMALL || !self.cold(callee) {
-                        continue;
-                    }
-                    ahead += 1;
-                    self.stats.ahead += 1;
-                    trace::jit_ahead(&to.name, &of.name);
-                    self.translate(callee);
-                    self.pending.push(callee);
-                }
-            }
-        }
     }
 
     impl Tier for Baseline<'_> {
         fn request(&mut self, function: u32) {
-            if !self.cold(function) {
+            self.receive(false);
+            let Some(state @ State::Cold) = self.functions.get_mut(function as usize) else {
                 return;
-            }
+            };
+            *state = State::Asked;
             trace::jit_requested(&self.module.functions[function as usize].name);
-            self.translate(function);
-            self.translate_callees(function);
+            if self.ask(function) {
+                self.outstanding += 1;
+                self.receive(self.compile == Compile::Wait);
+            } else {
+                self.stats.failed += 1;
+                self.functions[function as usize] = State::Failed;
+            }
         }
 
         fn ready(&self, function: u32, offset: usize) -> bool {
@@ -363,16 +402,25 @@ mod native {
                 // SAFETY: as above; native code is done with the budgets.
                 let looped = budget - unsafe { machine.budgets.add(function as usize).read() };
                 let straight = i64::from(context.exit_offset) - machine.entry as i64;
+                // Leaving at a call says nothing: the callee's code may be
+                // on its way.
+                let at = context.exit_offset as usize;
+                let code_at = self.module.functions[function as usize].code.get(at..);
+                let at_call = instructions(code_at.unwrap_or_default())
+                    .next()
+                    .is_some_and(|insn| insn.is_ok_and(|insn| insn.op == Op::BrCall));
                 // A call, or a budget filled again, is a long run.
                 let brief = context.calls == 0
                     && context.interrupts == 0
                     && context.top == top
                     && looped + straight.max(0) <= SHORT;
-                short[from] = if brief {
-                    short[from].saturating_add(1)
-                } else {
-                    short[from].saturating_sub(1)
-                };
+                if !at_call {
+                    short[from] = if brief {
+                        short[from].saturating_add(1)
+                    } else {
+                        short[from].saturating_sub(1)
+                    };
+                }
             }
             self.stats.entries += 1;
             self.stats.calls += context.calls;
