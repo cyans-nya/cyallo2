@@ -10,11 +10,13 @@ mod trace;
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
-use std::io::{self, BufWriter, IsTerminal, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::str::FromStr;
 
+use anstream::AutoStream;
+use anstream::stream::RawStream;
 use clap::{Parser, Subcommand, ValueEnum};
 use cyallo_air::{Options, ThreadError};
 use cyallo_highlight::highlight;
@@ -22,8 +24,8 @@ use cyallo_lexer::{Interner, SourceBuffer, SourceError, Span, lex};
 use cyallo_lsp::{ServerError, run_stdio};
 use rustfs_mimalloc::MiMalloc;
 
-use crate::diagnostics::{ShownSource, render_problem};
-use crate::pretty::{Style, Underline};
+use crate::diagnostics::{Level, ShownSource, label, render_problem};
+use crate::pretty::{Coloring, Underline};
 
 /// The allocator for the whole program.
 #[global_allocator]
@@ -101,7 +103,8 @@ enum Command {
 /// When output has colors.
 #[derive(Clone, Copy, ValueEnum)]
 enum ColorChoice {
-    /// Only for a terminal, and not if `NO_COLOR` is set.
+    /// Only if the terminal takes colors, as `NO_COLOR`, `CLICOLOR`,
+    /// `CLICOLOR_FORCE` and `TERM` say.
     Auto,
     /// Always.
     Always,
@@ -111,9 +114,9 @@ enum ColorChoice {
 
 impl ColorChoice {
     /// Whether to color output that goes to a stream.
-    fn enabled(self, stream_is_terminal: bool) -> bool {
+    fn enabled<S: RawStream>(self, stream: &S) -> bool {
         match self {
-            Self::Auto => stream_is_terminal && std::env::var_os("NO_COLOR").is_none(),
+            Self::Auto => AutoStream::choice(stream) != anstream::ColorChoice::Never,
             Self::Always => true,
             Self::Never => false,
         }
@@ -218,6 +221,18 @@ fn options_from(
     Ok(options)
 }
 
+impl Command {
+    /// When the command colors its output.
+    fn color(&self) -> ColorChoice {
+        match *self {
+            Self::Pretty { color, .. } | Self::Check { color, .. } | Self::Run { color, .. } => {
+                color
+            }
+            Self::Lsp => ColorChoice::Auto,
+        }
+    }
+}
+
 /// Runs one command, on the caller's stack.
 fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
     match command {
@@ -243,6 +258,7 @@ fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    let color = cli.command.color();
     // The environment is read here, once: the whole run uses these options.
     let from_environment = options_from(
         std::env::var_os(STACK_SIZE_VAR),
@@ -265,7 +281,8 @@ fn main() -> ExitCode {
         Ok(Outcome::HasProblems) => ExitCode::from(EXIT_PROBLEMS),
         Ok(Outcome::Trapped) => ExitCode::from(EXIT_TRAPPED),
         Err(error) => {
-            eprintln!("error: {error}");
+            let label = label(Level::Error, color.enabled(&io::stderr()));
+            eprintln!("{label} {error}");
             ExitCode::from(EXIT_IO_FAILURE)
         }
     }
@@ -280,7 +297,7 @@ fn check(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, C
         path: file.to_path_buf(),
         source,
     })?;
-    let stderr_color = color.enabled(io::stderr().is_terminal());
+    let stderr_color = color.enabled(&io::stderr());
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     let checked = check::check(file, stderr_color, &mut stdout, &mut stderr, options)?;
@@ -305,7 +322,7 @@ fn run_program(
         path: file.to_path_buf(),
         source,
     })?;
-    let stderr_color = color.enabled(io::stderr().is_terminal());
+    let stderr_color = color.enabled(&io::stderr());
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
     Ok(
@@ -339,18 +356,18 @@ fn pretty(file: &Path, color: ColorChoice) -> Result<Outcome, CliError> {
 
     // The text is shown even when it has problems: they are underlined in it,
     // and explained on stderr.
-    let style = if color.enabled(io::stdout().is_terminal()) {
-        Style::Color(Underline::detect())
+    let coloring = if color.enabled(&io::stdout()) {
+        Coloring::Color(Underline::detect())
     } else {
-        Style::Plain
+        Coloring::Plain
     };
     let problem_spans: Vec<Span> = lexed.diagnostics.iter().map(|p| p.span()).collect();
     let spans = highlight(&lexed);
     let mut stdout = BufWriter::new(io::stdout().lock());
-    pretty::render(src.bytes(), &spans, &problem_spans, style, &mut stdout)?;
+    pretty::render(src.bytes(), &spans, &problem_spans, coloring, &mut stdout)?;
     stdout.flush()?;
 
-    let stderr_color = color.enabled(io::stderr().is_terminal());
+    let stderr_color = color.enabled(&io::stderr());
     let shown = ShownSource::new(
         file.display().to_string(),
         src.bytes(),

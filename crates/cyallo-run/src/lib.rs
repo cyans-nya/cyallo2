@@ -174,7 +174,7 @@ impl fmt::Display for RunError {
                 Ok(())
             }
             Self::Load(error) => write!(f, "{error}"),
-            Self::Trap(trap) => write!(f, "the run stopped: {trap}"),
+            Self::Trap(trap) => write!(f, "program terminated: {trap}"),
         }
     }
 }

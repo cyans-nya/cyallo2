@@ -18,7 +18,7 @@ use cyallo_lexer::{Span, lex};
 use cyallo_manifest::{Disk, Loaded, load, locate};
 use cyallo_mir::{BuildError, MirError};
 
-use crate::diagnostics::{ShownSource, render_report};
+use crate::diagnostics::{Level, ShownSource, label, render_report};
 
 /// A problem to report: where, if it has a place, and what.
 pub struct Found {
@@ -63,7 +63,7 @@ pub fn check(
     err: &mut dyn Write,
     options: Options,
 ) -> Result<Checked, CheckError> {
-    let Some(Analyzed { loaded, analysis }) = load_and_analyze(path, err, options)? else {
+    let Some(Analyzed { loaded, analysis }) = load_and_analyze(path, color, err, options)? else {
         writeln!(out, "0 files checked: 1 problem")?;
         return Ok(Checked { problems: 1 });
     };
@@ -119,13 +119,15 @@ pub struct Analyzed {
 /// load, which is reported to `err`.
 pub fn load_component(
     path: &Path,
+    color: bool,
     err: &mut dyn Write,
     options: Options,
 ) -> Result<Option<Loaded>, CheckError> {
     let root = match locate(path, &Disk) {
         Ok(root) => root,
         Err(problem) => {
-            writeln!(err, "error: {}: {}", problem.path.display(), problem.error)?;
+            let label = label(Level::Error, color);
+            writeln!(err, "{label} {}: {}", problem.path.display(), problem.error)?;
             return Ok(None);
         }
     };
@@ -144,10 +146,11 @@ pub fn analyze_component(loaded: &Loaded) -> Result<Option<Analysis>, CheckError
 /// [`load_component`], then [`analyze_component`].
 fn load_and_analyze(
     path: &Path,
+    color: bool,
     err: &mut dyn Write,
     options: Options,
 ) -> Result<Option<Analyzed>, CheckError> {
-    let Some(loaded) = load_component(path, err, options)? else {
+    let Some(loaded) = load_component(path, color, err, options)? else {
         return Ok(None);
     };
     let analysis = analyze_component(&loaded)?;
@@ -280,8 +283,14 @@ pub fn report(
                 )
                 .map_err(CheckError::Render)?
             }
-            None if problem.warning => format!("warning: {}", problem.message),
-            None => format!("error: {}", problem.message),
+            None => {
+                let level = if problem.warning {
+                    Level::Warning
+                } else {
+                    Level::Error
+                };
+                format!("{} {}", label(level, color), problem.message)
+            }
         };
         writeln!(err, "{report}")?;
     }

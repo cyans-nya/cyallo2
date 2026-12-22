@@ -12,6 +12,8 @@
 //! A build without the feature refuses either variable: nobody asking for a
 //! trace should get silence for it.
 
+#[cfg(feature = "tracing")]
+use anstyle::AnsiColor;
 use std::ffi::OsString;
 use std::fmt;
 
@@ -77,7 +79,6 @@ fn names(wanted: &str, target: &str) -> bool {
 /// Traces nothing if neither variable is set.
 #[cfg(feature = "tracing")]
 pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), TraceError> {
-    use std::io::IsTerminal as _;
     use std::sync::Arc;
 
     use tracing_subscriber::filter::filter_fn;
@@ -89,8 +90,7 @@ pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), Tra
     };
     let wanted: Box<str> = wanted.to_string_lossy().into();
     let color = path.is_none()
-        && std::io::stderr().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
+        && anstream::AutoStream::choice(&std::io::stderr()) != anstream::ColorChoice::Never;
     let writer = match path {
         Some(path) => std::fs::File::create(&path).map_err(|source| TraceError::File {
             path: path.into(),
@@ -113,9 +113,14 @@ pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), Tra
 #[cfg(feature = "tracing")]
 struct Line;
 
-/// The ANSI color of each feature's targets.
+/// The color of each feature's targets.
 #[cfg(feature = "tracing")]
-const COLORS: [(&str, u8); 4] = [("jit", 36), ("gc", 32), ("interp", 33), ("lower", 34)];
+const COLORS: [(&str, AnsiColor); 4] = [
+    ("jit", AnsiColor::Cyan),
+    ("gc", AnsiColor::Green),
+    ("interp", AnsiColor::Yellow),
+    ("lower", AnsiColor::Blue),
+];
 
 #[cfg(feature = "tracing")]
 impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for Line
@@ -136,8 +141,9 @@ where
             let color = COLORS
                 .iter()
                 .find(|(feature, _)| names(feature, target))
-                .map_or(35, |&(_, color)| color);
-            write!(writer, "\x1b[{color}m{target:<16}\x1b[0m ")?;
+                .map_or(AnsiColor::Magenta, |&(_, color)| color);
+            let style = color.on_default();
+            write!(writer, "{style}{target:<16}{style:#} ")?;
         } else {
             write!(writer, "{target:<16} ")?;
         }

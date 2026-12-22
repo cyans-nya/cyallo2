@@ -44,6 +44,9 @@ name = "cyallo"
 path = "src/main.rs"
 
 [dependencies]
+anstream = "1.0.1"
+anstyle = "1.0.15"
+anstyle-query = "1.1.6"
 clap = { version = "4.6.10", features = ["derive"] }
 cyallo-air.workspace = true
 cyallo-eval.workspace = true

@@ -11,9 +11,9 @@ use cyallo_air::Options;
 use cyallo_run::{Limits, Returned, RunError};
 
 use crate::check::{
-    CheckError, Reported, air, analyze_component, front_end, has_problem, load_component, mir,
-    report,
+    CheckError, air, analyze_component, front_end, has_problem, load_component, mir, report,
 };
+use crate::diagnostics::{Level, label};
 
 /// How a run ended.
 pub enum RunOutcome {
@@ -83,7 +83,7 @@ pub fn run(
     err: &mut dyn Write,
     options: Options,
 ) -> Result<RunOutcome, CheckError> {
-    let Some(loaded) = load_component(path, err, options)? else {
+    let Some(loaded) = load_component(path, color, err, options)? else {
         return Ok(RunOutcome::NotRun);
     };
     let mut found = front_end(&loaded);
@@ -93,10 +93,8 @@ pub fn run(
         found.extend(analysis.iter().flat_map(|a| air(&loaded.program, a)));
     }
     let failed = has_problem(&found);
-    let Reported { problems, .. } = report(&loaded, found, color, err)?;
+    report(&loaded, found, color, err)?;
     if failed {
-        let error = RunError::Unchecked { errors: problems };
-        writeln!(err, "error: {error}")?;
         return Ok(RunOutcome::NotRun);
     }
     let program = &loaded.program;
@@ -114,7 +112,11 @@ pub fn run(
                 Returned::Unit => {}
                 Returned::Value(value) => writeln!(out, "{value}")?,
                 Returned::Unshown { ty } => {
-                    writeln!(err, "note: `main` returned a `{ty}`, which isn't shown yet")?;
+                    let note = label(Level::Note, color);
+                    writeln!(
+                        err,
+                        "{note} `main` returned a `{ty}`, which isn't shown yet"
+                    )?;
                 }
             }
             if how.jit_stats {
@@ -126,18 +128,16 @@ pub fn run(
             Ok(RunOutcome::Returned)
         }
         Err(error @ RunError::Trap(_)) => {
-            writeln!(err, "error: {error}")?;
+            writeln!(err, "{} {error}", label(Level::Error, color))?;
             Ok(RunOutcome::Stopped)
         }
         // MIR's problems are shown in the source, as the others are.
         Err(RunError::Mir(errors)) => {
-            let Reported { problems, .. } = report(&loaded, mir(&errors), color, err)?;
-            let error = RunError::Unchecked { errors: problems };
-            writeln!(err, "error: {error}")?;
+            report(&loaded, mir(&errors), color, err)?;
             Ok(RunOutcome::NotRun)
         }
         Err(error) => {
-            writeln!(err, "error: {error}")?;
+            writeln!(err, "{} {error}", label(Level::Error, color))?;
             Ok(RunOutcome::NotRun)
         }
     }
@@ -212,10 +212,14 @@ mod tests {
         let (outcome, out, err) = run_at(&root.join("bad.ya"));
         assert!(matches!(outcome, RunOutcome::NotRun));
         assert_eq!(out, "");
-        assert!(err.contains("not run: the program has an error"), "{err}");
+        assert!(err.contains("×"), "{err}");
+        assert!(!err.contains("not run"), "{err}");
         let (outcome, _, err) = run_at(&root.join("trap.ya"));
         assert!(matches!(outcome, RunOutcome::Stopped));
-        assert!(err.contains("overflowed"), "{err}");
+        assert!(
+            err.contains("error: program terminated: integer arithmetic overflowed"),
+            "{err}"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -238,7 +242,6 @@ mod tests {
         let (outcome, _, err) = run_at(&root.join("air.ya"));
         assert!(matches!(outcome, RunOutcome::NotRun));
         assert!(err.contains("cannot find this name"), "{err}");
-        assert!(err.contains("an error to fix first"), "{err}");
         let _ = std::fs::remove_dir_all(root);
     }
 

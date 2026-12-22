@@ -6,9 +6,10 @@
 //! first moved to where its text lies in the copy. The renderer ignores the
 //! escapes when it aligns the underlines.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::ops::Range;
 
+use anstyle::{AnsiColor, Reset, Style};
 use cyallo_highlight::HighlightSpan;
 use cyallo_lexer::error::to_offset;
 use cyallo_lexer::{LexError, Span};
@@ -16,7 +17,7 @@ use oxc_diagnostics::{
     GraphicalReportHandler, GraphicalTheme, LabeledSpan, OxcDiagnostic, SourceCode,
 };
 
-use crate::pretty::{RESET, line_col, style_of};
+use crate::pretty::{line_col, style_of};
 
 /// What the renderer shows for a byte that is not valid UTF-8.
 pub const REPLACEMENT: char = '\u{FFFD}';
@@ -31,6 +32,30 @@ const C0_END: u32 = 0x20;
 /// The delete character, and its picture `␡`.
 const DELETE: char = '\u{7F}';
 const DELETE_PICTURE: char = '\u{2421}';
+
+/// What a message that isn't a report on the source is.
+#[derive(Clone, Copy, Debug)]
+pub enum Level {
+    Error,
+    Warning,
+    Note,
+}
+
+/// The label before such a message: bold, and colored as the reports are,
+/// when `color` is on.
+pub fn label(level: Level, color: bool) -> impl fmt::Display {
+    let (text, hue) = match level {
+        Level::Error => ("error:", AnsiColor::Red),
+        Level::Warning => ("warning:", AnsiColor::Yellow),
+        Level::Note => ("note:", AnsiColor::Cyan),
+    };
+    let style = if color {
+        hue.on_default().bold()
+    } else {
+        Style::new()
+    };
+    fmt::from_fn(move |f| write!(f, "{style}{text}{style:#}"))
+}
 
 /// A source file ready to be shown in reports.
 pub struct ShownSource<'a> {
@@ -91,7 +116,7 @@ impl Builder<'_> {
     ///
     /// The style is started again on each line and ended before each line
     /// break, so every line of the text can be shown by itself.
-    fn push_range(&mut self, range: Range<usize>, style: Option<&str>) {
+    fn push_range(&mut self, range: Range<usize>, style: Option<Style>) {
         let mut line_start = range.start;
         while line_start < range.end {
             let line_end = self.source[line_start..range.end]
@@ -109,11 +134,12 @@ impl Builder<'_> {
             let plain = self.is_plain_line(line_start);
             let style = style.filter(|_| self.color && plain && body_end > line_start);
             if let Some(style) = style {
-                self.text.push_str(style);
+                // Writing to a `String` can't fail.
+                let _ = write!(self.text, "{style}");
             }
             self.push_text(line_start..body_end);
             if style.is_some() {
-                self.text.push_str(RESET);
+                let _ = write!(self.text, "{}", Reset.render());
             }
             // The carriage return and the line break themselves.
             self.push_raw(body_end..(line_end + 1).min(range.end));
@@ -320,11 +346,12 @@ fn with_true_column(report: String, source: &ShownSource<'_>, original_start: u3
 
 #[cfg(test)]
 mod tests {
-    use cyallo_highlight::highlight;
+    use cyallo_highlight::{HighlightClass, highlight};
     use cyallo_lexer::{Interner, SourceBuffer, lex};
     use proptest::prelude::{prop_assert_eq, proptest};
 
     use super::{ShownSource, render_problem};
+    use crate::pretty::style_of;
     use crate::test_sources::sources;
 
     /// Every problem of `source` as a report.
@@ -373,8 +400,9 @@ mod tests {
     #[test]
     fn the_source_in_a_report_is_highlighted() {
         let report = &reports(b"let n = 0b12;\n", true)[0];
-        // `let` is a keyword: bold magenta, as in `cyallo pretty`.
-        assert!(report.contains("\x1b[1;35mlet\x1b[0m"), "{report}");
+        // `let` is a keyword, in the same style as in `cyallo pretty`.
+        let style = style_of(HighlightClass::Keyword).expect("keywords are colored");
+        assert!(report.contains(&format!("{style}let{style:#}")), "{report}");
     }
 
     proptest! {
