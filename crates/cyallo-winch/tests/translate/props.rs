@@ -1,0 +1,270 @@
+//! Property tests over random programs: a loop around instructions on a few
+//! registers, so that operands alias, with forward branches, loads and
+//! stores in and around the frame area, and an instruction that isn't
+//! translated. Each runs natively on its own, and tiered up in the VM,
+//! against the plain interpreter.
+
+use cyallo_bytecode::encode::Label;
+use proptest::collection::vec;
+use proptest::prelude::{Just, Strategy, any, prop_assert_eq, proptest};
+use proptest::prop_oneof;
+use proptest::sample::select;
+
+use super::*;
+
+/// The registers instructions work on.
+const DATA: u32 = 8;
+/// The words of the frame area, copied out into the registers after those.
+const WORDS: u32 = 4;
+/// The frame area's address, then the loop's counter, step and limit, then a
+/// branch's condition.
+const ADDRESS: u32 = DATA + WORDS;
+const COUNTER: u32 = ADDRESS + 1;
+const ONE: u32 = ADDRESS + 2;
+const LIMIT: u32 = ADDRESS + 3;
+const MORE: u32 = ADDRESS + 4;
+
+/// Operations on two registers that rarely trap.
+const PLAIN: [Op; 33] = {
+    use Op::*;
+    [
+        BitsAnd, BitsOr, BitsXor, BitsShrU64, BitsShrI64, BitsShlU64, BitsShlI32, CmpEq, CmpNe,
+        CmpLtI64, CmpLeI64, CmpLtU64, CmpLeU64, CmpLtF64, CmpEqF32, MathAddF64, MathSubF64,
+        MathMulF64, MathDivF64, MathAddF32, MathSubF32, MathMulF32, MathDivF32, MathAddU64,
+        MathSubI64, MathAddI64, MathMulU32, MathAddU8, MathSubI16, BitsShlU8, BitsShrI8,
+        BitsShrU16, MathRemF64,
+    ]
+};
+
+/// Operations that trap on much of what they are given.
+const TRAPPING: [Op; 8] = {
+    use Op::*;
+    [
+        MathDivI64, MathRemI64, MathDivU32, MathRemI8, MathMulI64, MathSubU64, MathAddI8,
+        MathMulU16,
+    ]
+};
+
+const UNARY_OPS: [Op; 13] = {
+    use Op::*;
+    [
+        MoveReg,
+        BitsNotI64,
+        BitsNotU32,
+        ConvWrapI8,
+        ConvWrapU16,
+        ConvWrapI32,
+        ConvI64F64,
+        ConvU64F32,
+        ConvF64I64,
+        ConvF64U8,
+        ConvF32F64,
+        ConvF64F32,
+        MathNegF64,
+    ]
+};
+
+const LOADS: [Op; 7] = {
+    use Op::*;
+    [
+        MemLoadI8, MemLoadU8, MemLoadI16, MemLoadU16, MemLoadI32, MemLoadU32, MemLoadI64,
+    ]
+};
+
+const STORES: [Op; 4] = {
+    use Op::*;
+    [MemStoreI8, MemStoreI16, MemStoreI32, MemStoreI64]
+};
+
+#[derive(Clone, Debug)]
+enum Insn {
+    Binary(Op, u32, u32, u32),
+    Unary(Op, u32, u32),
+    Imm(u32, i64),
+    Load(Op, u32, i64),
+    Store(Op, i64, u32),
+    /// Jumps over the next instructions if the register isn't zero.
+    Skip(u32, usize),
+}
+
+/// What makes a register an operand of `op`, if `op` is of a narrow integer
+/// type: bytecode keeps such a value sign- or zero-extended, and only that
+/// is promised to run the same.
+fn narrowing(op: Op) -> Option<Op> {
+    use Op::*;
+    Some(match op {
+        MathAddI8 | MathSubI8 | MathMulI8 | MathDivI8 | MathRemI8 | MathNegI8 | BitsShlI8
+        | BitsShrI8 => ConvWrapI8,
+        MathAddI16 | MathSubI16 | MathMulI16 | MathDivI16 | MathRemI16 | MathNegI16
+        | BitsShlI16 | BitsShrI16 => ConvWrapI16,
+        MathAddI32 | MathSubI32 | MathMulI32 | MathDivI32 | MathRemI32 | MathNegI32
+        | BitsShlI32 | BitsShrI32 => ConvWrapI32,
+        MathAddU8 | MathSubU8 | MathMulU8 | MathDivU8 | MathRemU8 | BitsNotU8 | BitsShlU8
+        | BitsShrU8 => ConvWrapU8,
+        MathAddU16 | MathSubU16 | MathMulU16 | MathDivU16 | MathRemU16 | BitsNotU16
+        | BitsShlU16 | BitsShrU16 => ConvWrapU16,
+        MathAddU32 | MathSubU32 | MathMulU32 | MathDivU32 | MathRemU32 | BitsNotU32
+        | BitsShlU32 | BitsShrU32 => ConvWrapU32,
+        _ => return None,
+    })
+}
+
+/// A register's value: mostly small, so that arithmetic doesn't trap at
+/// once.
+fn value() -> impl Strategy<Value = u64> {
+    prop_oneof![
+        6 => 0..100u64,
+        1 => select(&[0, 1, u64::MAX, 1 << 63, i64::MAX as u64, 0x7F, 0x8000_0000][..]),
+        1 => any::<u64>(),
+    ]
+}
+
+fn instruction() -> impl Strategy<Value = Insn> {
+    let reg = 0..DATA;
+    // Mostly in the area, sometimes past it or before it.
+    let offset = prop_oneof![8 => 0..i64::from(WORDS) * 8 - 7, 1 => -8..48i64];
+    prop_oneof![
+        12 => (select(&PLAIN[..]), reg.clone(), reg.clone(), reg.clone())
+            .prop_map(|(op, d, a, b)| Insn::Binary(op, d, a, b)),
+        1 => (select(&TRAPPING[..]), reg.clone(), reg.clone(), reg.clone())
+            .prop_map(|(op, d, a, b)| Insn::Binary(op, d, a, b)),
+        4 => (select(&UNARY_OPS[..]), reg.clone(), reg.clone())
+            .prop_map(|(op, d, a)| Insn::Unary(op, d, a)),
+        1 => (reg.clone(), -100..100i64).prop_map(|(d, v)| Insn::Imm(d, v)),
+        3 => (select(&LOADS[..]), reg.clone(), offset.clone())
+            .prop_map(|(op, d, at)| Insn::Load(op, d, at)),
+        3 => (select(&STORES[..]), offset, reg.clone())
+            .prop_map(|(op, at, s)| Insn::Store(op, at, s)),
+        1 => (reg, 1..4usize).prop_map(|(r, n)| Insn::Skip(r, n)),
+    ]
+}
+
+/// A module of one function that runs `body` `times` times on `values`, and
+/// returns the registers and the area.
+fn program(values: &[u64], body: &[Insn], times: i64) -> Module {
+    let shape = Shape {
+        registers: MORE + 1,
+        returns: ADDRESS,
+        params: 0,
+        area: WORDS * 8,
+    };
+    module(shape, &[], |asm| {
+        for (register, &value) in (0..).zip(values) {
+            asm.load(register, value);
+        }
+        asm.emit(Op::AddrFrame, &[Reg(ADDRESS), Imm(0)]);
+        for word in 0..WORDS {
+            let at = i64::from(word) * 8;
+            asm.emit(Op::MemStoreI64, &[Reg(ADDRESS), Imm(at), Reg(word)]);
+        }
+        asm.emit(Op::MoveImm, &[Reg(COUNTER), Imm(0)]);
+        asm.emit(Op::MoveImm, &[Reg(ONE), Imm(1)]);
+        asm.emit(Op::MoveImm, &[Reg(LIMIT), Imm(times)]);
+        let (top, again, end) = (asm.label(), asm.label(), asm.label());
+        asm.bind(top);
+        asm.emit(Op::CmpLtU64, &[Reg(MORE), Reg(COUNTER), Reg(LIMIT)]);
+        asm.emit(Op::BrIf, &[Reg(MORE), Target(again)]);
+        asm.emit(Op::Br, &[Target(end)]);
+        asm.bind(again);
+        // The labels still to bind, and after which instruction.
+        let mut pending: Vec<(usize, Label)> = Vec::new();
+        for (at, insn) in body.iter().enumerate() {
+            match *insn {
+                Insn::Binary(op, d, a, b) => {
+                    if let Some(wrap) = narrowing(op) {
+                        asm.emit(wrap, &[Reg(a), Reg(a)]);
+                        asm.emit(wrap, &[Reg(b), Reg(b)]);
+                    }
+                    asm.emit(op, &[Reg(d), Reg(a), Reg(b)]);
+                }
+                Insn::Unary(op, d, a) => {
+                    if let Some(wrap) = narrowing(op) {
+                        asm.emit(wrap, &[Reg(a), Reg(a)]);
+                    }
+                    asm.emit(op, &[Reg(d), Reg(a)]);
+                }
+                Insn::Imm(d, value) => asm.emit(Op::MoveImm, &[Reg(d), Imm(value)]),
+                Insn::Load(op, d, offset) => {
+                    asm.emit(op, &[Reg(d), Reg(ADDRESS), Imm(offset)]);
+                }
+                Insn::Store(op, offset, s) => {
+                    asm.emit(op, &[Reg(ADDRESS), Imm(offset), Reg(s)]);
+                }
+                Insn::Skip(condition, over) => {
+                    let label = asm.label();
+                    asm.emit(Op::BrIf, &[Reg(condition), Target(label)]);
+                    pending.push((at + over, label));
+                }
+            }
+            pending.retain(|&(after, label)| {
+                let due = after <= at;
+                if due {
+                    asm.bind(label);
+                }
+                !due
+            });
+        }
+        for (_, label) in pending {
+            asm.bind(label);
+        }
+        asm.emit(Op::MathAddU64, &[Reg(COUNTER), Reg(COUNTER), Reg(ONE)]);
+        asm.emit(Op::BrLoop, &[Target(top)]);
+        asm.bind(end);
+        for word in 0..WORDS {
+            let at = i64::from(word) * 8;
+            asm.emit(Op::MemLoadI64, &[Reg(DATA + word), Reg(ADDRESS), Imm(at)]);
+        }
+        asm.emit(Op::BrRet, &[]);
+    })
+}
+
+/// Native code alone, up to where it leaves, against the interpreter.
+fn natively(module: &Module) -> Result<(), proptest::test_runner::TestCaseError> {
+    let mut vm = Vm::new(module).expect("the bytecode verifies");
+    let expected = vm.call(0, &[]);
+    let native = run(module, &translated(module), &[], i64::MAX);
+    match (native.exit, expected) {
+        (Exit::Return, Ok(values)) => {
+            prop_assert_eq!(&native.registers[..values.len()], &values[..]);
+        }
+        (Exit::Trap, Err(_)) => {
+            let at = vm.trap_location().map(|(_, offset)| offset);
+            prop_assert_eq!(Some(native.offset), at);
+        }
+        // It leaves at what it doesn't translate, having got that far.
+        (Exit::Unsupported, _) => {
+            let at = module.functions[0].code[native.offset as usize];
+            prop_assert_eq!(Op::from_byte(at), Some(Op::MathRemF64));
+        }
+        (exit, expected) => prop_assert_eq!(format!("{exit:?}"), format!("{expected:?}")),
+    }
+    Ok(())
+}
+
+/// The VM that tiers up, call after call, against the one that doesn't:
+/// every exit goes on in the interpreter.
+fn tiered(module: &Module) -> Result<(), proptest::test_runner::TestCaseError> {
+    let mut plain = Vm::new(module).expect("the bytecode verifies");
+    let mut tiered = Vm::new(module)
+        .expect("the bytecode verifies")
+        .with_baseline();
+    for call in 0..12 {
+        prop_assert_eq!(tiered.call(0, &[]), plain.call(0, &[]), "call {}", call);
+        prop_assert_eq!(tiered.trap_trace(), plain.trap_trace(), "call {}", call);
+    }
+    prop_assert_eq!(tiered.stats, plain.stats);
+    Ok(())
+}
+
+proptest! {
+    #[test]
+    fn random_programs_run_the_same(
+        values in vec(value(), DATA as usize),
+        body in vec(instruction(), 0..24),
+        times in prop_oneof![3 => Just(1i64), 2 => 0..6i64, 1 => 20..400i64],
+    ) {
+        let module = program(&values, &body, times);
+        natively(&module)?;
+        tiered(&module)?;
+    }
+}

@@ -15,6 +15,9 @@ use cyallo_winch::translate::{Code, Compiler, Context, Exit, Options};
 
 use Arg::{Imm, Reg, Target};
 
+#[path = "translate/props.rs"]
+mod props;
+
 /// The bytes of the native frame block: more than any function's area, so
 /// an access past the area may still be inside the block.
 const BLOCK_WORDS: usize = 4;

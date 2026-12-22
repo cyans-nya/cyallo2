@@ -614,6 +614,7 @@ dependencies = [
  "cyallo-interp",
  "gimli",
  "memmap2",
+ "proptest",
  "regalloc2",
  "smallvec",
  "target-lexicon",
