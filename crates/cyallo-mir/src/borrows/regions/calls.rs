@@ -132,14 +132,14 @@ impl Builder<'_, '_, '_> {
         // item (`for`), whose `impl` was chosen for `Self`: that `impl`'s
         // member of the same name is what is called, where it has one.
         let name = match callee {
-            Callee::Path(file, expr) => sig::path_name(&self.layouts, (*file, *expr)),
-            Callee::Routine(def) => sig::trait_member_name(&self.layouts, *def),
+            Callee::Path(file, expr) => sig::path_name(self.layouts.types, (*file, *expr)),
+            Callee::Routine(def) => sig::trait_member_name(self.layouts.types, *def),
             _ => None,
         };
         if let Some(name) = name
             && let Some(member) = chosen.iter().find_map(|c| {
                 (c.of == ChosenFor::SelfType)
-                    .then(|| sig::impl_member(&self.layouts, c.impl_def, name))
+                    .then(|| sig::impl_member(self.layouts.types, c.impl_def, name))
                     .flatten()
             })
         {

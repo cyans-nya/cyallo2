@@ -16,4 +16,5 @@
 | [Code quality enforcements](./code_quality_enforcements.md) | Rules for writing code in this project |
 | [Playground](../playground/README.md) | The web page that shows the tokens, AST, HIR, AIR and MIR of a source, and how it is built |
 | [`core`](../core/lib.ya) | The source of `core`, the library every component gets, with its lang items |
+| [Proposal: dead locals](./proposal_dead_locals.md) | Dropping dead writes to locals in lowered bytecode: the problem, the decision and what was built |
 | [Ingredients](./ingredients.md) | Third-party libraries and what each is for |

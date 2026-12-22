@@ -1,5 +1,5 @@
-//! Loans, and the accesses that conflict with them (B2, B3), and `mut`
-//! (B2.5).
+//! Loans, and the accesses that conflict with them (B2, B3), `mut`
+//! (B2.5), and gc effects (B5).
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -7,16 +7,18 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use cyallo_air::program::Program;
 use cyallo_lexer::Span;
 
+use super::closures::Closures;
+use super::gc;
 use super::liveness::drop_acts;
 use super::regions::{Regions, Var};
 use super::types::TypeFacts;
 use super::{At, Points, index_locals, operand_place, place_name, rvalue_operands};
 use crate::bits::BitSet;
 use crate::dataflow::{self, Flow, State};
-use crate::error::{Access, Change, Immutable, LoanKind, MirError};
+use crate::error::{Access, Change, GcEffect, Immutable, LoanKind, MirError};
 use crate::mir::{
-    BlockId, Body, Callee, LocalKind, LocalName, Operand, Place, Projection, Rvalue, StatementKind,
-    TerminatorKind,
+    BlockId, Body, BodyId, Callee, LocalKind, LocalName, Operand, Place, Projection, Rvalue,
+    StatementKind, TerminatorKind,
 };
 use crate::ty::steps_ty;
 
@@ -30,6 +32,9 @@ struct Loan {
     /// For a two-phase borrow (B2.6): the point of its one use, where it
     /// becomes a `&mut`, and the local that holds it until then.
     two_phase: Option<(Option<usize>, crate::mir::LocalId)>,
+    /// A gc loan (B5.1): its place goes through a `gc` or `rc` pointer
+    /// that isn't `frozen`.
+    gc: bool,
 }
 
 /// Whether an access reads or changes what it touches (B2.3).
@@ -61,14 +66,16 @@ struct Touch<'a> {
 
 pub(super) fn run(
     program: &Program,
-    body: &Body,
+    (id, body): (BodyId, &Body),
+    closures: &Closures,
     points: &Points,
     regions: &Regions,
     facts: &mut TypeFacts<'_>,
     errors: &mut impl Extend<MirError>,
 ) {
-    let loans = loans(body, points, regions);
+    let loans = loans((id, closures), body, points, regions, facts);
     let mut checker = Checker {
+        closure: (id, closures),
         program,
         body,
         points,
@@ -101,6 +108,11 @@ pub(super) fn run(
             for touch in &touches {
                 checker.check(&state, touch, point, block, at.span());
             }
+            if let Some(effect) =
+                gc::effect(checker.facts, (id, closures), body, &regions.locals, &at)
+            {
+                checker.check_gc(&state, effect, point, block, at.span());
+            }
             checker.transfer(&mut state, &at, point);
             advance(&mut init, &flow, &at);
         }
@@ -109,7 +121,13 @@ pub(super) fn run(
 }
 
 /// Every loan of the body, with where each two-phase one is used.
-fn loans(body: &Body, points: &Points, regions: &Regions) -> Vec<Loan> {
+fn loans(
+    closure: (BodyId, &Closures),
+    body: &Body,
+    points: &Points,
+    regions: &Regions,
+    facts: &TypeFacts<'_>,
+) -> Vec<Loan> {
     let mut out = Vec::new();
     for block in body.block_ids() {
         for (point, at) in points.of_block(body, block) {
@@ -137,6 +155,7 @@ fn loans(body: &Body, points: &Points, regions: &Regions) -> Vec<Loan> {
                 region,
                 span: stmt.span,
                 two_phase,
+                gc: gc::through_gc(facts.types, closure, body, &regions.locals, place),
             });
         }
     }
@@ -204,9 +223,12 @@ fn advance(state: &mut State, flow: &Flow, at: &At<'_>) {
 }
 
 /// True if an access to `access` reaches the loan of `loan` (B2.4).
-fn conflicts(loan: &Place, access: &Place, depth: Depth) -> bool {
+/// `aliased` says if both go through a `gc` or `rc` pointer: two such
+/// pointers may name one object, so the places may overlap whatever local
+/// each starts at (B5.2).
+fn conflicts(loan: &Place, access: &Place, depth: Depth, aliased: impl FnOnce() -> bool) -> bool {
     if loan.local != access.local {
-        return false;
+        return aliased();
     }
     for (a, b) in loan.projection.iter().zip(&access.projection) {
         let disjoint = match (a, b) {
@@ -229,6 +251,8 @@ fn conflicts(loan: &Place, access: &Place, depth: Depth) -> bool {
 }
 
 struct Checker<'a, 'f, 't> {
+    /// The body's id and what closures capture, to type a capture.
+    closure: (BodyId, &'a Closures),
     program: &'a Program,
     body: &'a Body,
     points: &'a Points,
@@ -476,7 +500,20 @@ impl<'a> Checker<'a, '_, '_> {
                 continue;
             }
             let loan = &self.loans[i];
-            if !conflicts(&loan.place, &touch.place, touch.depth) {
+            // A write through a `gc` pointer is a gc effect, checked
+            // against every gc loan on its own (B5.2).
+            let aliased = || {
+                touch.kind == Kind::Read
+                    && loan.gc
+                    && gc::through_gc(
+                        self.facts.types,
+                        self.closure,
+                        self.body,
+                        &self.regions.locals,
+                        &touch.place,
+                    )
+            };
+            if !conflicts(&loan.place, &touch.place, touch.depth, aliased) {
                 continue;
             }
             let lends_mut = loan.mutable && !self.reserved(loan, point);
@@ -511,6 +548,44 @@ impl<'a> Checker<'a, '_, '_> {
             });
             return;
         }
+    }
+
+    /// B5.2: a gc effect is a deep write to every gc loan in scope.
+    fn check_gc(
+        &mut self,
+        state: &BitSet,
+        effect: GcEffect,
+        point: usize,
+        block: BlockId,
+        span: Span,
+    ) {
+        let Some(i) = state.iter().find(|&i| self.loans[i].gc) else {
+            return;
+        };
+        if !self.reported.insert((span.start, span.end)) {
+            return;
+        }
+        let loan = &self.loans[i];
+        let lends_mut = loan.mutable && !self.reserved(loan, point);
+        let (name, borrowed, region) = (
+            place_name(self.program, self.body, &loan.place),
+            loan.span,
+            loan.region,
+        );
+        let later = self.later_use(region, point, block);
+        self.found.push(MirError::Borrowed {
+            file: self.body.file,
+            span,
+            name,
+            access: Access::GcEffect(effect),
+            loan: if lends_mut {
+                LoanKind::Mutable
+            } else {
+                LoanKind::Shared
+            },
+            borrowed,
+            later,
+        });
     }
 
     /// True if a two-phase loan is only reserved at `point` (B2.6): its

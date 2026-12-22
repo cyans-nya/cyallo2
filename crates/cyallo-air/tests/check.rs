@@ -14,6 +14,8 @@ mod markers;
 mod overload;
 #[path = "check/places.rs"]
 mod places;
+#[path = "check/plain_gc.rs"]
+mod plain_gc;
 #[path = "check/projections.rs"]
 mod projections;
 #[path = "check/reports.rs"]

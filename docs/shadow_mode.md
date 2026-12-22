@@ -73,6 +73,8 @@ Shared items and reserved two-phase ones stay through reads, so `v.push(v.len())
 
 **Poison is copied, not used.** A copy of a register or of bytes that were moved out of or ended gives a register or bytes in the same state, and no violation: lowering copies whole values, an enum's unused payload included, and that is no use. Using the register, or borrowing it, is. Storing it to memory makes the bytes live again, for the same reason.
 
+**`gc` objects.** `gc.alloc` registers its block as `heap.alloc` does, and first frees every block the collector has swept since, so a reference into a freed object used again is a use after free: a root the collector missed. `gc.barrier`, `gc.pin`, `gc.unpin` and `gc.root.free` use their operand.
+
 **What it can't follow is an error.** An intrinsic or a runtime routine that shadow mode has no rule for stops the run with `Unsound::Unmodelled`, never a pass. The `core::int` ones, the text and float ones and `debug::write` have rules.
 
 ## Testing the checker with it

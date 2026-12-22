@@ -299,3 +299,146 @@ fn a_type_a_body_cant_see_into_is_copy_only_by_a_bound() {
         accepts(copied);
     }
 }
+
+/// A record behind `gc` pointers, a `proc` and a `fn`, for B5's tests.
+const GC: &str = "const P = record { x: i64, y: i64 };\n\
+     proc touch() {}\n\
+     fn pure() -> i64 { 1 }\n";
+
+#[test]
+fn a_gc_effect_ends_references_into_gc_objects() {
+    // B5.2: a `proc` call.
+    rejects(
+        &format!("{GC}proc f(g: gc P) {{ let r = &g.x; touch(); let v = r.*; }}"),
+        &["`touch()`: reference into a `gc` object used after a `proc` call"],
+    );
+    // B5.2: a call through a `proc` value.
+    rejects(
+        &format!("{GC}proc f(g: gc P, k: proc()) {{ let r = &g.x; k(); let v = r.*; }}"),
+        &["`k()`: reference into a `gc` object used after a `proc` call"],
+    );
+    // B5.1, Q36.4: a `fn` given a `proc` it may call.
+    rejects(
+        &format!(
+            "{GC}fn apply(k: proc()) {{ k(); }}\n\
+             proc f(g: gc P) {{ let r = &g.x; apply(touch); let v = r.*; }}"
+        ),
+        &[
+            "`apply(touch)`: reference into a `gc` object used after a `fn` call that acts as a `proc`",
+        ],
+    );
+    // B5.1, Q29: a `fn` given `&mut` to data that isn't plain.
+    rejects(
+        &format!(
+            "{GC}const H = record {{ p: gc P }};\nfn poke(h: &mut H) {{}}\n\
+             proc f(g: gc P) {{ let mut h = H {{ p: g }}; let r = &g.x; poke(&mut h); let v = r.*; }}"
+        ),
+        &[
+            "`poke(&mut h)`: reference into a `gc` object used after a `fn` call that acts as a `proc`",
+        ],
+    );
+    // B5.2: a write through another `gc` pointer, which may name the same
+    // object.
+    rejects(
+        &format!("{GC}proc f(g: gc P, h: gc P) {{ let r = &g.x; h.y = 2; let v = r.*; }}"),
+        &[
+            "`h.y = 2`: reference into a `gc` object used after a write through a `gc` or `rc` pointer",
+        ],
+    );
+    // B5.2: a `&mut` through another `gc` pointer, which writes through
+    // no `gc` pointer later.
+    rejects(
+        &format!(
+            "{GC}proc f(g: gc P, h: gc P) {{ let r = &g.x; let m = &mut h.x; m.* = 2; let v = r.*; }}"
+        ),
+        &[
+            "`&mut h.x`: reference into a `gc` object used after a `&mut` borrow through a `gc` or `rc` pointer",
+        ],
+    );
+    // B5.2: a `&mut` into one object is no less live because another
+    // pointer reaches it.
+    rejects(
+        &format!(
+            "{GC}proc f(g: gc P, h: gc P) {{ let m = &mut g.x; let r = &h.x; m.* = 2; let v = r.*; }}"
+        ),
+        &["`&h.x`: `h.x` can't be borrowed as shared while it is borrowed as mutable"],
+    );
+    // B5.2: passing a reference into a `gc` object to a `proc`.
+    rejects(
+        &format!("{GC}proc take(r: &i64) {{}}\nproc f(g: gc P) {{ take(&g.x); }}"),
+        &["`take(&g.x)`: reference into a `gc` object used after a `proc` call"],
+    );
+    // B5.2: a method given the object as `&mut`: the borrow comes first.
+    rejects(
+        &format!(
+            "{GC}impl P {{ proc bump(&mut self) {{ self.y += 1; }} }}\n\
+             proc f(g: gc P) {{ let r = &g.x; g.bump(); let v = r.*; }}"
+        ),
+        &[
+            "`g.bump()`: reference into a `gc` object used after a `&mut` borrow through a `gc` or `rc` pointer",
+        ],
+    );
+    // B5.2: a `proc` method given the object as `&`.
+    rejects(
+        &format!(
+            "{GC}impl P {{ proc show(&self) {{}} }}\n\
+             proc f(g: gc P) {{ let r = &g.x; g.show(); let v = r.*; }}"
+        ),
+        &["`g.show()`: reference into a `gc` object used after a `proc` call"],
+    );
+    // B5.1: setting an object's property.
+    rejects(
+        &format!(
+            "{GC}proc f(g: gc P, o: gc object {{ n: i64, .. }}) {{ let r = &g.x; o.m = 1; let v = r.*; }}"
+        ),
+        &["`o.m = 1`: reference into a `gc` object used after a change to an object's properties"],
+    );
+    // B5.1: a drop of data that isn't plain.
+    rejects(
+        &format!("{GC}proc f(g: gc P, v: rc P) {{ let r = &g.x; {{ let w = v; }} let n = r.*; }}"),
+        &[
+            "`{ let w = v; }`: reference into a `gc` object used after a drop of a value that isn't plain",
+        ],
+    );
+}
+
+#[test]
+fn what_isnt_a_gc_effect_keeps_references_into_gc_objects() {
+    // B5.1: a call to a `fn`, which can't read `gc` (Q17).
+    accepts(&format!(
+        "{GC}proc f(g: gc P) {{ let r = &g.x; let n = pure(); let v = r.*; }}"
+    ));
+    accepts(&format!(
+        "{GC}proc f(g: gc P, k: fn() -> i64) {{ let r = &g.x; let n = k(); let v = r.*; }}"
+    ));
+    // B5.1, Q29: `&mut` to plain data leaves a `fn` a `fn`.
+    accepts(&format!(
+        "{GC}fn bump(n: &mut i64) {{ n.* += 1; }}\n\
+         proc f(g: gc P) {{ let mut n = 0i64; let r = &g.x; bump(&mut n); let v = r.*; }}"
+    ));
+    // B5.2: a `fn` method on the object, given it by `&`.
+    accepts(&format!(
+        "{GC}impl P {{ fn get(&self) -> i64 {{ self.y }} }}\n\
+         proc f(g: gc P) {{ let r = &g.x; let n = g.get(); let v = r.*; }}"
+    ));
+    // B5.2: passing one to a `fn`.
+    accepts(&format!(
+        "{GC}fn read(r: &i64) -> i64 {{ r.* }}\nproc f(g: gc P) {{ let n = read(&g.x); }}"
+    ));
+    // B5.2: a reference not used after the effect.
+    accepts(&format!(
+        "{GC}proc f(g: gc P) {{ let r = &g.x; let v = r.*; touch(); }}"
+    ));
+    // B5.1: a drop of plain data.
+    accepts(&format!(
+        "{GC}proc f(g: gc P, v: Vec(i64)) {{ let r = &g.x; {{ let w = v; }} let n = r.*; }}"
+    ));
+    // B5.1: a write through a reference, not through a `gc` pointer.
+    accepts(&format!(
+        "{GC}proc f(g: gc P, mut q: P) {{ let r = &g.x; q.y = 2; let v = r.*; }}"
+    ));
+    // B5.3: references into a `frozen gc` object.
+    accepts(&format!(
+        "{GC}proc f(g: frozen gc P) {{ let r = &g.x; touch(); let v = r.*; }}"
+    ));
+}

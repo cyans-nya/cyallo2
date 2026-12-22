@@ -65,6 +65,17 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// True if the header of a named type, or of one a call builds, gives
+    /// up the marker `name` (`record: !Plain { .. }`, Q34.4).
+    pub fn gives_up(&self, ty: TyId, name: &str) -> bool {
+        match self.body(ty).map(|b| self.kind(b)) {
+            Some(TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up, _)) => {
+                given_up.contains(name)
+            }
+            _ => false,
+        }
+    }
+
     /// The fields of a record, object or view type, with its arguments in.
     pub fn fields(&self, ty: TyId) -> Option<&'a [FieldTy]> {
         match self.kind(self.body(ty)?) {

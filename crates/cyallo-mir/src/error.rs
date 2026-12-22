@@ -45,6 +45,38 @@ pub enum Access {
     StorageEnd,
     /// Drops it.
     Drop,
+    /// A gc effect, which may change every `gc` object (B5.1).
+    GcEffect(GcEffect),
+}
+
+/// What a gc effect does (`docs/borrow_check.md`, B5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GcEffect {
+    /// Calls a `proc`, a `proc` value, or an object's method.
+    Call,
+    /// Calls a `fn` in a way that makes it act as a `proc` (Q29).
+    ImpureCall,
+    /// Sets or deletes an object's property.
+    Prop,
+    /// Writes through a `gc` or `rc` pointer.
+    Write,
+    /// Borrows as `&mut` through a `gc` or `rc` pointer.
+    BorrowMut,
+    /// Drops a value that isn't plain.
+    Drop,
+}
+
+impl GcEffect {
+    fn describe(self) -> &'static str {
+        match self {
+            Self::Call => "a `proc` call",
+            Self::ImpureCall => "a `fn` call that acts as a `proc`",
+            Self::Prop => "a change to an object's properties",
+            Self::Write => "a write through a `gc` or `rc` pointer",
+            Self::BorrowMut => "a `&mut` borrow through a `gc` or `rc` pointer",
+            Self::Drop => "a drop of a value that isn't plain",
+        }
+    }
 }
 
 /// What a loan lends.
@@ -348,6 +380,11 @@ impl fmt::Display for MirError {
                         "{name} doesn't live long enough: it is still borrowed where it goes out of scope"
                     ),
                     (Access::Drop, _) => write!(f, "{name} is dropped while it is still borrowed"),
+                    (Access::GcEffect(effect), _) => write!(
+                        f,
+                        "reference into a `gc` object used after {}",
+                        effect.describe()
+                    ),
                 }
             }
             Self::NotMutable {

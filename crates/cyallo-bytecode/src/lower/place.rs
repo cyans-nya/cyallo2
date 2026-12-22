@@ -55,7 +55,7 @@ pub(super) struct At {
     pub(super) loc: Loc,
     pub(super) ty: CTy,
     pub(super) len: Option<u32>,
-    pub(super) gc: Option<u32>,
+    pub(super) barrier: Option<u32>,
 }
 
 /// Registers of the frame and what each holds.
@@ -150,7 +150,7 @@ impl<'a> BodyLowerer<'_, 'a> {
         let mut gc = None;
         let (mut loc, mut ty, mut len, steps) = match &self.vrefs[local] {
             Some(v) if place.projection.first() == Some(&Projection::Deref) => {
-                gc = v.at.gc;
+                gc = v.at.barrier;
                 (v.at.loc, v.at.ty.clone(), v.at.len, &place.projection[1..])
             }
             Some(v) => {
@@ -239,7 +239,7 @@ impl<'a> BodyLowerer<'_, 'a> {
                 (Projection::Deref, loc) => {
                     let (loc, inner, len) = self.deref_loc(loc, &ty)?;
                     if let (CTy::Pointer { kind, .. }, Loc::Mem { ptr, .. }) = (&ty, loc)
-                        && changes(*kind)
+                        && needs_barrier(*kind)
                     {
                         gc = Some(ptr);
                     }
@@ -284,7 +284,12 @@ impl<'a> BodyLowerer<'_, 'a> {
             ty = next_ty;
             len = next_len;
         }
-        Ok(At { loc, ty, len, gc })
+        Ok(At {
+            loc,
+            ty,
+            len,
+            barrier: gc,
+        })
     }
 
     /// What the reference, `rc` value or `gc` pointer of type `ty` at
@@ -832,7 +837,7 @@ pub(super) fn derefs_as_address(kind: PointerKind) -> bool {
 
 /// True if a pointer of kind `kind` reaches a `gc` object that may be
 /// written, so a write through it is followed by `gc.barrier`.
-fn changes(kind: PointerKind) -> bool {
+fn needs_barrier(kind: PointerKind) -> bool {
     match kind {
         PointerKind::Gc | PointerKind::PinnedGc | PointerKind::IndirectGc => true,
         PointerKind::FrozenGc | PointerKind::WeakGc | PointerKind::Rc | PointerKind::WeakRc => {

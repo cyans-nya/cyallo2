@@ -158,6 +158,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     AllocKind::Rc => PointerKind::Rc,
                     AllocKind::FrozenGc => PointerKind::FrozenGc,
                 };
+                if kind != PointerKind::Rc {
+                    self.gc_values.push(value);
+                }
                 self.intern(TyKind::Pointer { kind, inner })
             }
             ExprKind::Binary { first, rest } => self.binary(first, rest, expected),
@@ -422,7 +425,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     match output {
                         Ok(Some(out)) => out,
                         Ok(None) => self.bad_operand(expr, "[]", slice),
-                        Err(indices) => self.ambiguous_index(expr, base_ty, index, index_ty, &indices),
+                        Err(indices) => {
+                            self.ambiguous_index(expr, base_ty, index, index_ty, &indices)
+                        }
                     }
                 } else {
                     let usize = self.prim(Prim::Usize);
@@ -443,9 +448,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         let resolved = self.resolve(t);
                         self.bad_operand(expr, "[]", resolved)
                     }
-                    Err(indices) => {
-                        self.ambiguous_index(expr, base_ty, index, index_ty, &indices)
-                    }
+                    Err(indices) => self.ambiguous_index(expr, base_ty, index, index_ty, &indices),
                 }
             }
         }

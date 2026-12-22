@@ -106,7 +106,10 @@ fn holds_gc(types: Types<'_>, ty: &CTy, depth: u32) -> bool {
                 Some(CTy::Enum(variants)) => {
                     variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
                 }
-                _ => false,
+                Some(other) => inner(&other),
+                // Not known what it holds, so it may: that only rejects
+                // more.
+                None => true,
             }
         }
     }

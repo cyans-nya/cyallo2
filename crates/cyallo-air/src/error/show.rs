@@ -87,6 +87,7 @@ impl AirError {
             | Self::NoAssociatedType { file, span, .. }
             | Self::AmbiguousAssociatedType { file, span, .. }
             | Self::NotSized { file, span, .. }
+            | Self::PlainGcInHeap { file, span, .. }
             | Self::NotImplemented { file, span, .. }
             | Self::MissingMember { file, span, .. }
             | Self::NotAMember { file, span, .. }
@@ -447,6 +448,14 @@ impl fmt::Display for Shown<'_, AirError> {
                 let ty = words.ty(*ty);
                 let bound = words.ty(*bound);
                 write!(f, "`{ty}` doesn't implement `{bound}`")
+            }
+            AirError::PlainGcInHeap { ty, inner, .. } => {
+                let ty = words.ty(*ty);
+                let inner = words.ty(*inner);
+                write!(
+                    f,
+                    "`{ty}` keeps `{inner}`, which holds a `gc` pointer, in memory the collector doesn't scan: make the pointer a registered root, `pinned gc T` with `x.pin()` or `indirect gc T` with `x.indirect()`, or put the container itself on the gc heap, as `gc Vec(gc Node)`"
+                )
             }
             AirError::NotSized { ty, param, .. } => {
                 let ty = words.ty(*ty);

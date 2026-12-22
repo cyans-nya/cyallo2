@@ -19,9 +19,9 @@ use cyallo_hir::hir::CaptureMode;
 use cyallo_lexer::Symbol;
 
 use crate::mir::{
-    Body, BodyId, BodyOwner, LocalId, LocalName, Operand, Place, Projection, Rvalue, StatementKind,
+    Body, BodyId, BodyOwner, LocalId, LocalName, Operand, Projection, Rvalue, StatementKind,
 };
-use crate::ty::{Types, place_ty};
+use crate::ty::{Types, steps_ty};
 
 /// The name of the field a closure captures `self` in.
 pub(super) const SELF: &str = "self";
@@ -123,7 +123,7 @@ impl Closures {
                                 Operand::Move(p) | Operand::Copy(p),
                             ) => out.referent(types, id, body, p.local),
                             (_, Operand::Move(p) | Operand::Copy(p)) => {
-                                out.place(types, id, body, p)
+                                out.place(types, id, body, p.local, &p.projection)
                             }
                             (_, Operand::Constant(_)) => None,
                         };
@@ -196,7 +196,7 @@ impl Closures {
                 _ => None,
             });
         let (mutable, place) = place?;
-        let inner = self.place(types, id, body, place)?;
+        let inner = self.place(types, id, body, place.local, &place.projection)?;
         // A reference to a reference captured by reference isn't laid out.
         inner.by_ref.is_none().then_some(Captured {
             ty: inner.ty,
@@ -206,22 +206,30 @@ impl Closures {
 
     /// The type at `place` in the body `id`, through its own captures if
     /// it is a closure's.
-    fn place(&self, types: Types<'_>, id: BodyId, body: &Body, place: &Place) -> Option<Captured> {
-        let start = match (&body.owner, place.projection.first()) {
-            (BodyOwner::Closure { .. }, Some(Projection::Field(name)))
-                if place.local == LocalId(1) =>
-            {
+    ///
+    /// The place is `local` then `steps`, so a prefix of one is typed with
+    /// no place built for it.
+    pub(super) fn place(
+        &self,
+        types: Types<'_>,
+        id: BodyId,
+        body: &Body,
+        local: LocalId,
+        steps: &[Projection],
+    ) -> Option<Captured> {
+        let start = match (&body.owner, steps.first()) {
+            (BodyOwner::Closure { .. }, Some(Projection::Field(name))) if local == LocalId(1) => {
                 Some(self.captured(id, *name)?)
             }
             _ => None,
         };
         let Some(start) = start else {
             return Some(Captured {
-                ty: place_ty(types, body, place),
+                ty: steps_ty(types, body, local, steps),
                 by_ref: None,
             });
         };
-        let mut rest = &place.projection[1..];
+        let mut rest = &steps[1..];
         let mut ty = start.ty;
         match (start.by_ref, rest.first()) {
             (Some(_), Some(Projection::Deref)) => rest = &rest[1..],

@@ -4,7 +4,7 @@ The rules the borrow checker enforces, written before the code ([Q45](./open_que
 
 The checker runs on MIR, after move checking ([MIR, Checks](./design_note.md#checks)), in the order rustc's borrow checker runs ([dev guide: the borrow checker](https://rustc-dev-guide.rust-lang.org/borrow-check.html)). The rules are Rust's (Q32, Q33), checked NLL-style inside each body (Q37.1), with two changes: one rule closes Rust's implied-bounds hole (B0), and references into `gc` objects end at the next gc effect (Q34.1, B5).
 
-It is built in three steps (Q45.1): loans in a body (B1–B3), signatures (B4), the gc-effect rule (B5). **Step 1 is built** (`crates/cyallo-mir/src/borrows/`), and **step 2 is built**, with the limits the notes below give; step 3 is not.
+It is built in three steps (Q45.1): loans in a body (B1–B3), signatures (B4), the gc-effect rule (B5). **All three are built** (`crates/cyallo-mir/src/borrows/`), with the limits the notes below give.
 
 ## What it guarantees
 
@@ -12,7 +12,7 @@ In code with no `unsafe`, once a body passes:
 
 - **G1.** No reference is used after what it points to is freed, moved out of, or overwritten.
 - **G2.** While a `&mut` may still be used, its place is reached through nothing else; while a `&` may still be used, its place isn't changed.
-- **G3.** No reference into a mutable `gc` or `rc` object is used after a gc effect (B5.1).
+- **G3.** No reference into a mutable `gc` or `rc` object is used after a gc effect (B5.1), except one a `proc` returns from a borrow of the pointer itself (see B5, *Not built*).
 - **G4.** No local is changed that isn't declared `mut`, except by its first assignment.
 
 Moves and initialization, a use after a move and a read before a set, are already checked ([MIR, Checks](./design_note.md#checks)).
@@ -277,16 +277,30 @@ Step 3 (Q45.1), with Q34.1's rule as decided.
 
 - a call to a `proc`;
 - a call through a `proc` routine value;
+- a call to a `fn` that is given a `&mut` to data that isn't `Plain`, or a `proc`, and so acts as a `proc` (Q29, Q36.4, Q36.8);
 - an object's method looked up at runtime (`call_prop`);
-- a write through a `gc` or `rc` pointer;
+- a write through a `gc` or `rc` pointer, or a `&mut` borrow through one;
 - `set_prop` and `delete_prop`;
 - a drop of a value that isn't `Plain`.
 
-A call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
+Any other call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
 
 **B5.2.** A gc effect is a deep write to every gc loan in scope: it conflicts with each one whose region contains the effect's point. This covers passing such a reference to a `proc`, since the argument's region contains the call. It is the same machinery as B2.3, with one more kind of access (Q37.2).
 
 **B5.3.** References into a `frozen gc` object are not gc loans: its fields never change (Q34.2).
+
+*Built* (`borrows/gc.rs`), with these choices:
+
+- **What is dereferenced.** A dereference of a type MIR doesn't know counts as one of a `gc` pointer, except the first of a temporary a borrow set, which is a reference. `weak`, `pinned` and `indirect` pointers count as `gc` and `rc` ones do.
+- **A `&mut` through a `gc` or `rc` pointer is a gc effect**, as a write through one is: what it changes later is changed through a reference, not a `gc` pointer, so the borrow stands for the write. So `g.bump()`, with `proc bump(&mut self)`, ends every gc loan at the borrow of its receiver.
+- **Two `gc` pointers may name one object**, so a read through one conflicts with a mutable gc loan through another, whatever locals the two places start at: `let m = &mut g.x; let r = &h.x; m.* = 2;` is rejected. A write through either is a gc effect, so it needs no such rule.
+- **Which calls are to a `fn`:** a routine whose signature says `fn`, the member of the `impl` chosen for `Self` where one was (B4.6), and a routine value whose type is a `fn` type. A trait's `fn` member called through a bound counts as a `proc` if it takes `self` or `&mut self`, since an `impl` on data that isn't plain may make it one (Q35.4, Q36.8); only `&self` holds it to `fn`. An operator, `Type::[..]` and `Type::{ .. }` call a `proc` unless the `impl` chosen for them has only `fn` members. A call whose callee isn't known counts as a `proc`.
+- **A `fn` given a `proc`** counts whether or not it calls it. AIR knows which parameters a `fn` calls from and MIR doesn't, so this rejects more than Q36.4 does. A generic value may hold a `proc`.
+- **A capture in a closure's body** is typed from where the closure is made.
+- **What is plain** is computed from structure as AIR computes `Plain`: no `gc` or `rc` pointer, object or `proc` value inside, and no header that gives `Plain` up. A type not known, or known only through its bounds, isn't plain. A drop is a gc effect only if it does something (B3.1): dropping a `gc` pointer doesn't, and dropping an `rc` pointer does.
+- **The error** is reported at the effect, named for what the effect is: `` reference into a `gc` object used after a `proc` call ``, `` … after a `fn` call that acts as a `proc` ``, `` … after a write through a `gc` or `rc` pointer ``, `` … after a `&mut` borrow through a `gc` or `rc` pointer ``, `… after a change to an object's properties` and `… after a drop of a value that isn't plain`.
+
+*Not built:* a reference into a `gc` object that a `proc` returns from a borrow of the `gc` pointer itself is not a gc loan in the caller. With `proc get(p: &gc P) -> &i64 { &p.x }`, `let r = get(&g); touch(); r.*` is accepted, though `touch()` may change `g.x`. The loan of `&g` doesn't go through `g`'s dereference, and making every loan of a place that holds a `gc` pointer a gc loan would forbid passing `&g` to any `proc`. It needs its own decision.
 
 ## Diagnostics
 
@@ -296,7 +310,7 @@ Rust's wording and labels, as moves already use (`` `v` is used after it was mov
 - `` cannot assign to `x` because it is borrowed ``
 - `` `x` does not live long enough ``
 - `lifetime may not live long enough`
-- `` reference into a `gc` object used after a `proc` call ``
+- `` reference into a `gc` object used after a `proc` call ``, and the other gc effects (B5)
 
 A lifetime error names the regions as Rust does: a written lifetime by its name, an elided one by its position among the parameters (`'1`, `'2`). Its variants: `` a text literal lives only as long as this body, so it can't outlive `'a` `` (B1.4), `` `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing `` (Q45.5), `this routine isn't general enough for its type` (B4.5), and `missing lifetime` (B4.2). It is shown at the code that made the one region outlive the other.
 
@@ -314,6 +328,6 @@ Chosen with the rules (Q45.4):
    - closure requirements;
    - gc-effect cases.
 
-   Beside them, a suite that must be accepted: NLL's problem cases #1 and #2, and `v.push(v.len())`. Each test names the rule it exercises. *Step 1's,* in `crates/cyallo-mir/tests/mir/borrows.rs`: conflicts, overlap, storage ends, closures, drop check, two-phase misuse and `mut`; and every body of `core` checks clean. *Step 2's,* in `crates/cyallo-mir/tests/mir/signatures.rs`: cve-rs and #25860 by a call, a routine value and a coercion; a body checked against its signature; written and implied facts; elision; variance from fields; Q45.5; closures and their requirements; an `impl`'s method held to its trait's facts (#84591). #100051's form needs a trait method whose signature names the `impl`'s lifetimes through `Self`, which the tests don't reach yet.
+   Beside them, a suite that must be accepted: NLL's problem cases #1 and #2, and `v.push(v.len())`. Each test names the rule it exercises. *Step 1's,* in `crates/cyallo-mir/tests/mir/borrows.rs`: conflicts, overlap, storage ends, closures, drop check, two-phase misuse and `mut`; and every body of `core` checks clean. *Step 2's,* in `crates/cyallo-mir/tests/mir/signatures.rs`: cve-rs and #25860 by a call, a routine value and a coercion; a body checked against its signature; written and implied facts; elision; variance from fields; Q45.5; closures and their requirements; an `impl`'s method held to its trait's facts (#84591). *Step 3's,* in `borrows.rs` too: each kind of gc effect (a `fn` acting as a `proc` among them), passing a reference into a `gc` object to a `proc`, two `gc` pointers to one object, and what is accepted: a `fn` call, passing one to a `fn`, a drop of plain data, and a `frozen gc` object. #100051's form needs a trait method whose signature names the `impl`'s lifetimes through `Self`, which the tests don't reach yet.
 2. **Rules first.** This document. Each rule has an id; the code cites it, and a test names it.
 3. **Runtime cross-check.** A debug mode of the interpreter that tracks loans as they run, in the manner of Miri's stacked borrows. Programs the checker accepts are fuzzed under it, and any violation it finds is a checker bug. It needs its own short design: MIR's loans have to reach the bytecode as debug instructions. It is built after step 1.

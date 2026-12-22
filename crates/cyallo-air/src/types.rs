@@ -549,6 +549,9 @@ pub fn build<'a>(
         eval_reported: HashSet::default(),
         marker_cache: HashMap::default(),
         marking: check::Marking::default(),
+        plain_gc_cache: HashMap::default(),
+        plain_gc_open: HashSet::default(),
+        plain_gc_uses: Vec::new(),
         purity: check::Purity::default(),
         checker_buffers: check::Buffers::default(),
         type_args: Vec::new(),
@@ -608,6 +611,7 @@ pub fn build<'a>(
     builder.expand_reached();
     builder.record_markers(&cx);
     builder.check_type_args(&cx);
+    builder.check_plain_gc_in_heap(&cx);
     // Last, so every type checking made is in the table.
     builder.record_supertraits();
     builder.record_const_args();
@@ -741,6 +745,14 @@ struct Builder<'a> {
     marker_cache: HashMap<(TyId, check::Marker), bool>,
     /// The markers being computed, for a type that contains itself.
     marking: check::Marking,
+    /// Whether each type with no variable holds a plain `gc` pointer.
+    plain_gc_cache: HashMap<TyId, bool>,
+    /// The types whose plain `gc` pointers are being looked for, for a
+    /// type that contains itself.
+    plain_gc_open: HashSet<TyId>,
+    /// Expressions whose types keep a plain `gc` pointer in non-gc memory,
+    /// reported after every body unless a written type says so first.
+    plain_gc_uses: Vec<AirError>,
     /// What purity checking keeps between bodies.
     purity: check::Purity,
     /// Working lists that each body's checker borrows.

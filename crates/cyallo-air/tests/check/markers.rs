@@ -26,7 +26,7 @@ fn markers_are_computed_and_copy_is_checked() {
              let s: Sink(i32) = .{ x: 1 };
              needs(s);
              needs(Tree{ kids: Vec::new() });
-             let v: Vec(gc P) = Vec::new();
+             let v: Vec(pinned gc P) = Vec::new();
              needs(v);
          }",
     );
@@ -40,7 +40,7 @@ fn markers_are_computed_and_copy_is_checked() {
             "`needs`: `G` doesn't implement `Plain`, which `T` requires here",
             "`needs`: `Promise` doesn't implement `Plain`, which `T` requires here",
             "`needs`: `Sink(i32)` doesn't implement `Plain`, which `T` requires here",
-            "`needs`: `Vec(gc P)` doesn't implement `Plain`, which `T` requires here",
+            "`needs`: `Vec(pinned gc P)` doesn't implement `Plain`, which `T` requires here",
         ]
     );
 }
@@ -159,7 +159,7 @@ fn a_fn_stays_pure() {
          fn uses_fn() { apply(fn |x| {}, 1); }
          fn fill[T](v: &mut Vec(T), x: T) { v.push(x); }
          fn fill_plain[T: Plain](v: &mut Vec(T), x: T) { v.push(x); }
-         fn local_mut() { let mut v: Vec(gc P) = Vec::new(); let r = &mut v; }
+         fn local_mut() { let mut v: Vec(pinned gc P) = Vec::new(); let r = &mut v; }
          fn plain_mut() { let mut v: Vec(i32) = Vec::new(); v.push(1); }
          unsafe proc raw() {}
          proc safe() { unsafe { raw(); } }
@@ -175,7 +175,7 @@ fn a_fn_stays_pure() {
             "`apply(proc [] |x| {}, 1)`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
             "`pass(proc [] |x| {})`: a `fn` can't make this call, which runs the `proc` given as its argument 1",
             "`v`: a `fn` can't take `&mut` to `Vec(T)`, which isn't plain data",
-            "`&mut v`: a `fn` can't take `&mut` to `Vec(gc P)`, which isn't plain data",
+            "`&mut v`: a `fn` can't take `&mut` to `Vec(pinned gc P)`, which isn't plain data",
             "`raw()`: this calls an `unsafe proc`, so it goes in an `unsafe { .. }` block, where its caller answers for what the compiler can't check",
         ]
     );

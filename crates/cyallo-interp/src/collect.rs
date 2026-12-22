@@ -259,58 +259,35 @@ impl Cx<'_> {
         for (function, base, area_at, ret) in waiting.chain(running) {
             let f = &module.functions[function as usize];
             let maps = &f.stack_maps;
-            if let Some(registers) = stack.get_mut(base..) {
-                walk(
-                    &maps.registers,
-                    0,
-                    registers,
-                    &mut |slots, slot, strength| {
-                        let Some(value) = Slots::get(slots, slot) else {
-                            return;
-                        };
-                        match strength {
-                            Strength::Strong => mark(heap, gray, value),
-                            Strength::Weak => weak.push(WeakSlot::Register(base + slot)),
-                        }
-                    },
-                );
-            }
+            let Some(registers) = stack.get_mut(base..) else {
+                unreachable!("a frame's registers are on the stack");
+            };
+            walk(&maps.registers, 0, registers, &mut |slots, slot, held| {
+                root(heap, gray, weak, slots, slot, held, || {
+                    WeakSlot::Register(base + slot)
+                });
+            });
             let Some(frame_area) = bytes.get_mut(area_at..area_at + f.area as usize) else {
-                continue;
+                unreachable!("a frame's area was made when it was entered");
             };
             let call = ret
                 .and_then(|ret| u32::try_from(ret).ok())
                 .and_then(|ret| maps.at_call(ret));
             let traces = std::iter::once(&maps.area).chain(call.map(|c| &c.area));
             for traces in traces {
-                walk(traces, 0, frame_area, &mut |slots, slot, strength| {
-                    let Some(value) = Slots::get(slots, slot) else {
-                        return;
-                    };
-                    match strength {
-                        Strength::Strong => mark(heap, gray, value),
-                        Strength::Weak => weak.push(WeakSlot::Area(area_at + slot)),
-                    }
+                walk(traces, 0, frame_area, &mut |slots, slot, held| {
+                    root(heap, gray, weak, slots, slot, held, || {
+                        WeakSlot::Area(area_at + slot)
+                    });
                 });
             }
         }
         let outermost = frames.first().map_or(self.current, |f| f.function);
         let f = &module.functions[outermost as usize];
         if let Some(result) = bytes.get_mut(..f.indirect_result as usize) {
-            walk(
-                &f.stack_maps.result,
-                0,
-                result,
-                &mut |slots, slot, strength| {
-                    let Some(value) = Slots::get(slots, slot) else {
-                        return;
-                    };
-                    match strength {
-                        Strength::Strong => mark(heap, gray, value),
-                        Strength::Weak => weak.push(WeakSlot::Area(slot)),
-                    }
-                },
-            );
+            walk(&f.stack_maps.result, 0, result, &mut |slots, slot, held| {
+                root(heap, gray, weak, slots, slot, held, || WeakSlot::Area(slot));
+            });
         }
         trace_objects(module, heap, gray, weak);
         for &slot in weak.iter() {
@@ -323,6 +300,26 @@ impl Cx<'_> {
     }
 }
 
+/// Marks what a slot holds strongly, or keeps a weak one, as `weak_slot`
+/// names it, to clear once marking is done.
+fn root<S: Slots + ?Sized>(
+    heap: &mut Heap,
+    gray: &mut Vec<usize>,
+    weak: &mut impl Extend<WeakSlot>,
+    slots: &S,
+    slot: usize,
+    held: Strength,
+    weak_slot: impl FnOnce() -> WeakSlot,
+) {
+    let Some(value) = slots.get(slot) else {
+        return;
+    };
+    match held {
+        Strength::Strong => mark(heap, gray, value),
+        Strength::Weak => weak.extend([weak_slot()]),
+    }
+}
+
 /// Traces the fields of every object marked, until none is left.
 fn trace_objects(
     module: &Module,
@@ -332,21 +329,15 @@ fn trace_objects(
 ) {
     while let Some(start) = gray.pop() {
         let Some(ty) = module.gc_types.get(header(start)) else {
-            debug_assert!(false, "a `gc` block's header names a `gc` type");
-            continue;
+            unreachable!("a `gc` block's header names a `gc` type");
         };
         let mut payload = Payload {
             start: start + GC_HEADER as usize,
             len: ty.size as usize,
         };
-        walk(&ty.traces, 0, &mut payload, &mut |slots, slot, strength| {
-            let Some(value) = Slots::get(slots, slot) else {
-                return;
-            };
-            match strength {
-                Strength::Strong => mark(heap, gray, value),
-                Strength::Weak => weak.push(WeakSlot::Object(slots.start + slot)),
-            }
+        walk(&ty.traces, 0, &mut payload, &mut |slots, slot, held| {
+            let at = slots.start + slot;
+            root(heap, gray, weak, slots, slot, held, || WeakSlot::Object(at));
         });
     }
 }

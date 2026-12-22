@@ -57,6 +57,7 @@ mod obligation;
 mod operator;
 mod path;
 mod pattern;
+mod plain_gc;
 mod purity;
 mod trait_object;
 mod traits;
@@ -381,6 +382,9 @@ struct Checker<'c, 'b, 'a> {
     /// What each initializer passes its trait's routine: the array of a
     /// `::[..]`, by the initializer.
     inits: Vec<(ExprId, TyId)>,
+    /// The values of `gc` and `frozen gc` allocations: one put straight
+    /// on the `gc` heap, as `gc Vec::new()`, is traced there.
+    gc_values: Vec<ExprId>,
     /// Each expression whose anonymous record became a record type, and
     /// that type.
     records: Vec<(ExprId, TyId)>,
@@ -471,6 +475,7 @@ pub(in crate::types) struct Buffers {
     goals: Vec<(TyId, DefId)>,
     projections: Vec<(TyId, Symbol)>,
     inits: Vec<(ExprId, TyId)>,
+    gc_values: Vec<ExprId>,
     records: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
@@ -500,6 +505,7 @@ impl Buffers {
         self.goals.clear();
         self.projections.clear();
         self.inits.clear();
+        self.gc_values.clear();
         self.records.clear();
         self.pending_sites.clear();
         self.targets.clear();
@@ -532,6 +538,7 @@ impl Drop for Checker<'_, '_, '_> {
             goals: std::mem::take(&mut self.goals),
             projections: std::mem::take(&mut self.projections),
             inits: std::mem::take(&mut self.inits),
+            gc_values: std::mem::take(&mut self.gc_values),
             records: std::mem::take(&mut self.records),
             pending_sites: std::mem::take(&mut self.pending_sites),
             targets: std::mem::take(&mut self.targets),
@@ -592,6 +599,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             arg_types: buffers.arg_types,
             goals: buffers.goals,
             inits: buffers.inits,
+            gc_values: buffers.gc_values,
             records: buffers.records,
             unsafe_depth: 0,
             proc_operator: false,

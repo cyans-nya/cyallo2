@@ -16,6 +16,7 @@ use cyallo_lexer::Symbol;
 
 use super::layout::{Cx, Layouts};
 use super::rty::{Graph, Key, Lt, RTy, Universal, Var};
+use crate::ty::Types;
 
 /// What a signature's lifetimes become.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,7 +201,7 @@ pub(super) fn instantiate(
     let mut cx = SigCx::new(mode, layouts.owned);
     // `Self` is the `impl`'s self type; AIR's `self_types` holds the type
     // of the `self` value, which may be `&Self`.
-    if let Some((_, Some(ty))) = impl_of(layouts, def) {
+    if let Some((_, Some(ty))) = impl_of(layouts.types, def) {
         let rty = layouts.layout(g, ty, &mut cx);
         cx.self_rty = Some(rty);
     }
@@ -388,7 +389,7 @@ fn written_facts(layouts: &Layouts<'_>, def: DefId, sig: &RoutineSig) -> (Writte
             GenericSig::Type { .. } => None,
         })
         .collect();
-    let header = match impl_of(layouts, def) {
+    let header = match impl_of(layouts.types, def) {
         Some((item, _)) => impl_written(
             layouts,
             DefId {
@@ -446,8 +447,8 @@ fn impl_written(layouts: &Layouts<'_>, def: DefId) -> Written {
 }
 
 /// The name a call's callee goes by: the last segment of the path `path`.
-pub(super) fn path_name(layouts: &Layouts<'_>, (file, path): (FileId, ExprId)) -> Option<Symbol> {
-    let at = &layouts.types.program.file(file).hir;
+pub(super) fn path_name(types: Types<'_>, (file, path): (FileId, ExprId)) -> Option<Symbol> {
+    let at = &types.program.file(file).hir;
     let ExprKind::Path(PathRef::Written(p)) = at.expr(path).kind else {
         return None;
     };
@@ -458,19 +459,19 @@ pub(super) fn path_name(layouts: &Layouts<'_>, (file, path): (FileId, ExprId)) -
 }
 
 /// The name of `def`, if it is a member of a trait, not of an `impl`.
-pub(super) fn trait_member_name(layouts: &Layouts<'_>, def: DefId) -> Option<Symbol> {
-    if impl_of(layouts, def).is_some() {
+pub(super) fn trait_member_name(types: Types<'_>, def: DefId) -> Option<Symbol> {
+    if impl_of(types, def).is_some() {
         return None;
     }
-    match layouts.types.program.file(def.file).hir.item(def.item).kind {
+    match types.program.file(def.file).hir.item(def.item).kind {
         ItemKind::Routine(r) => Some(r.name.name),
         _ => None,
     }
 }
 
 /// The routine named `name` among the members of the `impl` item `def`.
-pub(super) fn impl_member(layouts: &Layouts<'_>, def: DefId, name: Symbol) -> Option<DefId> {
-    let hir = &layouts.types.program.file(def.file).hir;
+pub(super) fn impl_member(types: Types<'_>, def: DefId, name: Symbol) -> Option<DefId> {
+    let hir = &types.program.file(def.file).hir;
     let ItemKind::Impl { items, .. } = hir.item(def.item).kind else {
         return None;
     };
@@ -573,17 +574,22 @@ pub(super) fn impl_header(
 /// The `impl` that `def` is an item of, with its self type.
 /// The `impl` item `def` is a member of.
 pub(super) fn impl_item(layouts: &Layouts<'_>, def: DefId) -> Option<DefId> {
-    impl_of(layouts, def).map(|(item, _)| DefId {
+    impl_of(layouts.types, def).map(|(item, _)| DefId {
         file: def.file,
         item,
     })
 }
 
-fn impl_of(layouts: &Layouts<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> {
-    let hir = &layouts.types.program.file(def.file).hir;
+/// True if `def` is a member of an `impl`.
+pub(super) fn is_impl_member(types: Types<'_>, def: DefId) -> bool {
+    impl_of(types, def).is_some()
+}
+
+fn impl_of(types: Types<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> {
+    let hir = &types.program.file(def.file).hir;
     hir.item_ids().find_map(|item| match hir.item(item).kind {
         ItemKind::Impl { items, self_ty, .. } if hir.list(items).contains(&def.item) => {
-            Some((item, layouts.types.table.of(def.file, self_ty)))
+            Some((item, types.table.of(def.file, self_ty)))
         }
         _ => None,
     })
@@ -612,7 +618,7 @@ pub(super) fn from_types(
 pub(super) fn trait_member(layouts: &Layouts<'_>, def: DefId) -> Option<Option<DefId>> {
     let program = layouts.types.program;
     let hir = &program.file(def.file).hir;
-    let (item, _) = impl_of(layouts, def)?;
+    let (item, _) = impl_of(layouts.types, def)?;
     let ItemKind::Impl {
         trait_ref: Some(trait_ref),
         ..

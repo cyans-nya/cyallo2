@@ -1,6 +1,6 @@
-//! Borrow checking, steps 1 and 2 of `docs/borrow_check.md` (Q45.1):
-//! loans and the accesses that conflict with them inside each body
-//! (B1–B3), and signatures (B4).
+//! Borrow checking, `docs/borrow_check.md` (Q45.1): loans and the
+//! accesses that conflict with them inside each body (B1–B3),
+//! signatures (B4), and the gc-effect rule (B5).
 //!
 //! 1. [`regions`]: each local's regions are laid out as its type is
 //!    ([`rty`], [`layout`]); an argument's and the result's are the
@@ -15,10 +15,12 @@
 //! 2. [`check`]: each `&` is a loan, in scope while its region holds the
 //!    point (B2.1); every access is checked against the loans in scope
 //!    (B2.3), with two-phase borrows (B2.6), drops (B3) and `mut`
-//!    (B2.5).
+//!    (B2.5). A loan through a `gc` or `rc` pointer ends at the next gc
+//!    effect ([`gc`], B5).
 
 mod check;
 mod closures;
+mod gc;
 mod layout;
 mod liveness;
 mod regions;
@@ -61,7 +63,15 @@ pub fn check(
     let (regions, needs, flows) =
         regions::solve(program, (id, body), &points, &mut facts, closures, errors);
     closures.record(id, needs, flows);
-    check::run(program, body, &points, &regions, &mut facts, errors);
+    check::run(
+        program,
+        (id, body),
+        closures,
+        &points,
+        &regions,
+        &mut facts,
+        errors,
+    );
 }
 
 /// Every point of a body in one numbering: a block's statements, then its

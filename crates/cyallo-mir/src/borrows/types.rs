@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet};
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::types::{TyArg, TyId, TyKind};
 use cyallo_air::{AnalysisRef, DefId};
-use cyallo_hir::hir::{ItemKind, PointerKind};
+use cyallo_hir::hir::{ItemKind, PointerKind, RoutineKind, ShapeKind};
 
 use crate::ty::Types;
 
@@ -20,6 +20,9 @@ const OWNED: &str = "Owned";
 
 /// The `#[lang]` name of the destructor trait.
 const DROP: &str = "Drop";
+
+/// The marker for data that holds no `gc` or `rc` pointer (B5.1).
+const PLAIN: &str = "Plain";
 
 /// The types with a `Drop` impl: a named type, or a type-building routine
 /// whose every instance has one; and those `impl` items.
@@ -90,6 +93,11 @@ pub(super) struct TypeFacts<'a> {
     pub types: Types<'a>,
     destructors: &'a Destructors,
     destructor: HashMap<TyId, bool>,
+    /// Whether each type is not plain (B5.1), as `destructor`.
+    impure: HashMap<TyId, bool>,
+    /// The types one search for what isn't plain has entered, kept for
+    /// the next.
+    impure_seen: HashSet<TyId>,
 }
 
 impl<'a> TypeFacts<'a> {
@@ -98,6 +106,8 @@ impl<'a> TypeFacts<'a> {
             types,
             destructors,
             destructor: HashMap::new(),
+            impure: HashMap::new(),
+            impure_seen: HashSet::new(),
         }
     }
 
@@ -164,6 +174,173 @@ impl<'a> TypeFacts<'a> {
             TyKind::Shape { .. } | TyKind::Enum(..) => self.parts(ty, seen).unwrap_or(false),
             _ => true,
         }
+    }
+
+    /// True if `ty` is plain (B5.1): it holds no `gc` or `rc` pointer, no
+    /// object, and no `proc` value, and its header doesn't give `Plain`
+    /// up. A type not known, or only known through its bounds, isn't:
+    /// that only makes more drops gc effects, which rejects more.
+    ///
+    /// Only finished searches are remembered, as for
+    /// [`has_destructor`](Self::has_destructor).
+    pub fn is_plain(&mut self, ty: TyId) -> bool {
+        let mut seen = std::mem::take(&mut self.impure_seen);
+        seen.clear();
+        let impure = self.reaches_impure(ty, &mut seen);
+        if impure {
+            self.impure.insert(ty, true);
+        } else {
+            self.impure.extend(seen.drain().map(|t| (t, false)));
+        }
+        self.impure_seen = seen;
+        !impure
+    }
+
+    /// Searches what `ty` holds for what isn't plain, entering each type
+    /// once.
+    fn reaches_impure(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> bool {
+        if ty == TyId::NONE {
+            return true;
+        }
+        if let Some(&known) = self.impure.get(&ty) {
+            return known;
+        }
+        if !seen.insert(ty) {
+            return false;
+        }
+        let types = self.types;
+        match types.kind(ty) {
+            TyKind::Prim(_) | TyKind::Literal(_) => false,
+            TyKind::Ref { inner, .. } => self.reaches_impure(*inner, seen),
+            TyKind::Pointer { .. } => true,
+            TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
+            TyKind::Tuple(items) => items.iter().any(|&t| self.reaches_impure(t, seen)),
+            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.reaches_impure(*elem, seen),
+            TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up, _)
+                if given_up.contains(PLAIN) =>
+            {
+                true
+            }
+            // An object may gain properties, so it lives behind `gc`.
+            TyKind::Shape {
+                kind: ShapeKind::Object | ShapeKind::Dynamic,
+                ..
+            } => true,
+            TyKind::Shape { .. } | TyKind::Enum(..) | TyKind::Named(_) => {
+                types.gives_up(ty, PLAIN) || self.impure_parts(ty, seen).unwrap_or(true)
+            }
+            TyKind::Apply { args, .. } => {
+                if types.gives_up(ty, PLAIN) {
+                    return true;
+                }
+                if let Some(answer) = self.impure_parts(ty, seen) {
+                    return answer;
+                }
+                args.iter()
+                    .any(|a| matches!(a, TyArg::Ty(t) if self.reaches_impure(*t, seen)))
+            }
+            // Not known here, or only through bounds: saying it isn't
+            // plain only rejects more.
+            TyKind::Error
+            | TyKind::Const(_)
+            | TyKind::Param { .. }
+            | TyKind::ConstParam { .. }
+            | TyKind::SelfTy(_)
+            | TyKind::Deferred(..)
+            | TyKind::Projection { .. }
+            | TyKind::Constrained { .. }
+            | TyKind::Inline(..)
+            | TyKind::Dyn(..)
+            | TyKind::Bounds(_)
+            | TyKind::Maybe(_)
+            | TyKind::Var(_)
+            | TyKind::Unknown => true,
+        }
+    }
+
+    /// True if a `fn` given a `ty` may find a `proc` in it to call. A type
+    /// not known, or only known through its bounds, may hold one: that
+    /// only rejects more.
+    pub fn may_hold_proc(&mut self, ty: TyId) -> bool {
+        let mut seen = std::mem::take(&mut self.impure_seen);
+        seen.clear();
+        let found = self.reaches_proc(ty, &mut seen);
+        self.impure_seen = seen;
+        found
+    }
+
+    fn reaches_proc(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> bool {
+        if ty == TyId::NONE {
+            return true;
+        }
+        if !seen.insert(ty) {
+            return false;
+        }
+        let types = self.types;
+        match types.kind(ty) {
+            // A trait object's `proc` methods take `&mut self`, which is
+            // answered as a `&mut` to data that isn't plain.
+            TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Dyn(..) => false,
+            TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
+            TyKind::Ref { inner, .. } => self.reaches_proc(*inner, seen),
+            // A `fn` can read through only a `frozen gc` pointer (Q36.5).
+            TyKind::Pointer { kind, inner } => {
+                *kind == PointerKind::FrozenGc && self.reaches_proc(*inner, seen)
+            }
+            TyKind::Tuple(items) => items.iter().any(|&t| self.reaches_proc(t, seen)),
+            TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.reaches_proc(*elem, seen),
+            TyKind::Shape { .. } | TyKind::Enum(..) | TyKind::Named(_) => {
+                self.proc_parts(ty, seen).unwrap_or(true)
+            }
+            TyKind::Apply { args, .. } => self.proc_parts(ty, seen).unwrap_or_else(|| {
+                args.iter()
+                    .any(|a| matches!(a, TyArg::Ty(t) if self.reaches_proc(*t, seen)))
+            }),
+            TyKind::Error
+            | TyKind::Const(_)
+            | TyKind::Param { .. }
+            | TyKind::ConstParam { .. }
+            | TyKind::SelfTy(_)
+            | TyKind::Deferred(..)
+            | TyKind::Projection { .. }
+            | TyKind::Constrained { .. }
+            | TyKind::Inline(..)
+            | TyKind::Bounds(_)
+            | TyKind::Maybe(_)
+            | TyKind::Var(_)
+            | TyKind::Unknown => true,
+        }
+    }
+
+    /// As [`Self::impure_parts`], for a `proc`.
+    fn proc_parts(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> Option<bool> {
+        let types = self.types;
+        if let Some(fields) = types.fields(ty) {
+            return Some(fields.iter().any(|f| self.reaches_proc(f.ty, seen)));
+        }
+        let variants = types.variants(ty)?;
+        Some(
+            variants
+                .iter()
+                .filter_map(|(_, payload)| *payload)
+                .any(|t| self.reaches_proc(t, seen)),
+        )
+    }
+
+    /// True if a field or variant payload of `ty` isn't plain; `None` if
+    /// its parts aren't known.
+    fn impure_parts(&mut self, ty: TyId, seen: &mut HashSet<TyId>) -> Option<bool> {
+        let types = self.types;
+        if let Some(fields) = types.fields(ty) {
+            return Some(fields.iter().any(|f| self.reaches_impure(f.ty, seen)));
+        }
+        let variants = types.variants(ty)?;
+        Some(
+            variants
+                .iter()
+                .filter_map(|(_, payload)| *payload)
+                .any(|t| self.reaches_impure(t, seen)),
+        )
     }
 
     /// True if dropping a value of type `ty` does nothing (B3.1): it is

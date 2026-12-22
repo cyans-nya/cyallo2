@@ -299,20 +299,13 @@ impl<'a> Glue<'_, 'a> {
                 inner,
             } => self.rc(inner),
             CTy::Pointer {
-                kind: kind @ (PointerKind::PinnedGc | PointerKind::IndirectGc),
+                kind: PointerKind::PinnedGc,
                 ..
-            } => {
-                self.asm.emit(
-                    Op::MemLoadI64,
-                    &[Arg::Reg(T1), Arg::Reg(VALUE), Arg::Imm(0)],
-                );
-                let op = match kind {
-                    PointerKind::PinnedGc => Op::GcUnpin,
-                    _ => Op::GcRootFree,
-                };
-                self.asm.emit(op, &[Arg::Reg(T1)]);
-                Ok(())
-            }
+            } => self.release_root(Op::GcUnpin),
+            CTy::Pointer {
+                kind: PointerKind::IndirectGc,
+                ..
+            } => self.release_root(Op::GcRootFree),
             CTy::Tuple(items) => {
                 for i in 0..to_u32(items.len()) {
                     let (at, item) = types.mem_element(ty, i).map_err(Unlowered::Type)?;
@@ -337,6 +330,16 @@ impl<'a> Glue<'_, 'a> {
                 _ => Ok(()),
             },
         }
+    }
+
+    /// Unregisters the root `r0` points to, with `op`.
+    fn release_root(&mut self, op: Op) -> Result<(), Unlowered> {
+        self.asm.emit(
+            Op::MemLoadI64,
+            &[Arg::Reg(T1), Arg::Reg(VALUE), Arg::Imm(0)],
+        );
+        self.asm.emit(op, &[Arg::Reg(T1)]);
+        Ok(())
     }
 
     /// Counts one owner fewer of the `rc` value `r0` points to; once none

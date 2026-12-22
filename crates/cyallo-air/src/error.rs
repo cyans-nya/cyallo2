@@ -602,6 +602,19 @@ pub enum AirError {
         /// The trait.
         trait_ty: TyId,
     },
+    /// A type that keeps a `gc` pointer in memory the collector doesn't
+    /// scan: `rc X`, `weak rc X`, `Box(X)` or `Vec(X)` where `X` holds a
+    /// `gc T`, `frozen gc T` or `weak gc T` (Q60.8).
+    PlainGcInHeap {
+        /// The file.
+        file: FileId,
+        /// Where the type is written, or the expression that has it.
+        span: Span,
+        /// The `rc`, `Box` or `Vec`.
+        ty: TyId,
+        /// What it keeps.
+        inner: TyId,
+    },
     /// A type that isn't `Sized` given for a parameter that needs it: every
     /// generic parameter does unless its bound says `?Sized` (Q41.3).
     NotSized {

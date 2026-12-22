@@ -139,6 +139,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             let count = self.b.program.file(self.file).hir.exprs().len();
             self.b.table.set_expr_type(self.file, count, expr, ty);
             self.record_copy(ty);
+            self.note_plain_gc_in_heap(expr, ty);
             // What a type value names, for code run while checking.
             if matches!(self.kind(ty), TyKind::Prim(Prim::Type | Prim::Constraint))
                 && let Some(denoted) = self.b.expr_type(self.file, expr)

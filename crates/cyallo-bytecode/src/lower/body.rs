@@ -371,7 +371,7 @@ impl BodyLowerer<'_, '_> {
             },
             ty: at.ty.clone(),
             len: None,
-            gc: None,
+            barrier: None,
         };
         self.copy_memory(ptr, offset, &built, &at.ty)?;
         self.barrier(&at);
@@ -381,7 +381,7 @@ impl BodyLowerer<'_, '_> {
     /// Follows a write to `at` with `gc.barrier` if it lies in a `gc`
     /// object (Q60.7).
     fn barrier(&mut self, at: &At) {
-        if let Some(object) = at.gc {
+        if let Some(object) = at.barrier {
             self.asm.emit(Op::GcBarrier, &[Arg::Reg(object)]);
         }
     }
