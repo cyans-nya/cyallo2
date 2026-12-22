@@ -1182,8 +1182,12 @@ fn an_impl_written_as_an_associated_path_is_for_that_type_alone() {
 
 #[test]
 fn the_jit_changes_nothing_a_program_shows() {
-    let source = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
-                  proc main() -> i64 { fib(20) }";
+    let source = "proc main() -> i64 {
+                      let mut total: i64 = 0;
+                      let mut i: i64 = 0;
+                      while i < 10000 { total += i; i += 1; }
+                      total
+                  }";
     let plain = run_with(source, Limits::default()).expect("it runs");
     let limits = Limits {
         jit: true,

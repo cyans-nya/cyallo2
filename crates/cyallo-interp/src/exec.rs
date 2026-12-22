@@ -460,8 +460,12 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             // operand. Without the jump, `loop {}`, a jump to itself
             // (`back == 0`), would charge nothing, and its budget would
             // never run out to check the work limit.
-            try_trap!(cx.charge(back.unsigned_abs() as usize + 1 + W));
-            jump!(back);
+            let cost = back.unsigned_abs() as usize + 1 + W;
+            let target = start.wrapping_offset(back as isize);
+            match cx.back_edge(cost, target, fp) {
+                Ok(ip) => return Step::Go(ip, fp),
+                Err(trap) => trap!(trap),
+            }
         }
         Op::BrIf => {
             if get(cx, fp, operand!(0)) != 0 {

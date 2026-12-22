@@ -44,8 +44,27 @@ fn agree(source: &str, name: &str, args: &[u64]) -> (Result<Vec<u64>, Trap>, Jit
 }
 
 #[test]
-fn recursion_runs_natively_up_to_each_call() {
+fn recursion_without_a_loop_stays_interpreted() {
     let fib = "fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }";
+    let (_, lowered) = lowered(fib);
+    let function = lowered.module.function("fib").expect("lowered");
+    let mut vm = Vm::new(&lowered.module)
+        .expect("the bytecode verifies")
+        .with_baseline();
+    assert_eq!(vm.call(function, &[18]), Ok(vec![2584]));
+    if let Some(stats) = vm.jit_stats() {
+        assert_eq!(stats, JitStats::default());
+    }
+}
+
+#[test]
+fn recursion_with_a_loop_runs_natively_up_to_each_call() {
+    let fib = "
+        fn fib(n: i64) -> i64 {
+            let mut k: i64 = 0;
+            while k < 1 { k += 1; }
+            if n < 2 { n } else { fib(n - k) + fib(n - 2) }
+        }";
     let (result, stats) = agree(fib, "fib", &[18]);
     assert_eq!(result, Ok(vec![2584]));
     if HAS_JIT {
@@ -70,32 +89,43 @@ const SUM: &str = "
     }";
 
 #[test]
-fn a_loop_runs_natively_and_leaves_to_charge_its_budget() {
+fn a_loop_runs_natively_filling_its_budget() {
     let (result, stats) = agree(SUM, "many", &[50, 1000]);
     assert_eq!(result, Ok(vec![50 * 499_500]));
     if HAS_JIT {
-        assert!(stats.budget > 0, "{stats}");
+        // Only a work limit makes it leave at a back edge.
+        assert_eq!(stats.budget, 0, "{stats}");
     }
 }
 
 #[test]
 fn traps_are_the_interpreters_traces_included() {
     let overflow = "
-        fn climb(n: i64, at: i8) -> i8 { if n == 0 { at } else { climb(n - 1, at + 1) } }";
+        fn climb(n: i64, at: i8) -> i8 {
+            let mut k: i64 = 0;
+            while k < 1 { k += 1; }
+            if n == 0 { at } else { climb(n - k, at + 1) }
+        }";
     let (result, stats) = agree(overflow, "climb", &[200, 0]);
     assert_eq!(result, Err(Trap::Overflow));
     if HAS_JIT {
         assert!(stats.traps > 0, "{stats}");
     }
     let divide = "
-        fn down(n: i64) -> i64 { if n < -3 { 0 } else { 100 / n + down(n - 1) } }";
+        fn down(n: i64) -> i64 {
+            let mut k: i64 = 0;
+            while k < 1 { k += 1; }
+            if n < -3 { 0 } else { 100 / n + down(n - k) }
+        }";
     let (result, _) = agree(divide, "down", &[40]);
     assert_eq!(result, Err(Trap::DivideByZero));
     let index = "
         fn walk(i: usize) -> i64 {
             let xs: [16]i64 = [1; 16];
             let here = xs[i];
-            here + walk(i + 1)
+            let mut k: usize = 0;
+            while k < 1 { k = k + 1; }
+            here + walk(i + k)
         }";
     let (result, _) = agree(index, "walk", &[0]);
     assert_eq!(result, Err(Trap::OutOfBounds));
@@ -117,7 +147,12 @@ fn arrays_in_the_frame_and_floats() {
 
 #[test]
 fn endless_recursion_overflows_the_stack_alike() {
-    let source = "fn down(n: i64) -> i64 { down(n + 1) + 1 }";
+    let source = "
+        fn down(n: i64) -> i64 {
+            let mut k: i64 = 0;
+            while k < 1 { k += 1; }
+            down(n + k) + 1
+        }";
     let (result, _) = agree(source, "down", &[0]);
     assert_eq!(result, Err(Trap::StackOverflow));
 }
@@ -147,5 +182,30 @@ fn a_work_limit_stops_native_code_too() {
     assert_eq!(native.stats, plain.stats);
     if let Some(stats) = native.jit_stats() {
         assert!(stats.entries > 0 && stats.budget > 0, "{stats}");
+    }
+}
+
+#[test]
+fn a_long_loop_is_entered_part_way() {
+    let source = "
+        fn run() -> i64 {
+            let mut total: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 100000 { total += i; i += 1; }
+            total
+        }";
+    let (_, lowered) = lowered(source);
+    let run = lowered.module.function("run").expect("lowered");
+    let mut plain = Vm::new(&lowered.module).expect("the bytecode verifies");
+    let mut native = Vm::new(&lowered.module)
+        .expect("the bytecode verifies")
+        .with_baseline();
+    // Called once: only entry at the loop's header runs it natively.
+    assert_eq!(native.call(run, &[]), plain.call(run, &[]));
+    assert_eq!(native.stats, plain.stats);
+    if let Some(stats) = native.jit_stats() {
+        assert!(stats.entries > 0 && stats.returns == 1, "{stats}");
+        // Budgets are filled in native code, so it seldom comes back.
+        assert!(stats.entries < 10, "{stats}");
     }
 }

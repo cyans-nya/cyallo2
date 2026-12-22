@@ -393,8 +393,19 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         let cost = self.constant(cost)?;
         self.sub(budget, cost)?;
         let zero = self.constant(0)?;
+        let charged = self.masm.get_label()?;
+        self.jump_if(GtS, budget, zero, charged)?;
+        // Spent: fill it again here if that is still allowed, or leave
+        // without storing, for the interpreter to charge.
+        let refills = self.field(offset_of!(Context, refills))?;
         let out = self.exit(Exit::Budget)?;
-        self.jump_if(LeS, budget, zero, out)?;
+        self.jump_if(Eq, refills, zero, out)?;
+        let one = self.constant(1)?;
+        self.sub(refills, one)?;
+        self.set_field(offset_of!(Context, refills), refills)?;
+        let full = self.field(offset_of!(Context, budget_full))?;
+        self.mov(budget, full)?;
+        self.masm.bind(charged)?;
         self.set_field(offset_of!(Context, budget), budget)?;
         self.jump(insn.target(0))
     }

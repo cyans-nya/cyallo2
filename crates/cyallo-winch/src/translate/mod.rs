@@ -137,6 +137,8 @@ pub struct Compiler<'m> {
     labels: Vec<Option<MachLabel>>,
     /// The exits of the function being translated.
     stubs: Vec<Stub>,
+    /// The loop headers of the function being translated.
+    headers: Vec<u32>,
 }
 
 impl<'m> Compiler<'m> {
@@ -149,6 +151,7 @@ impl<'m> Compiler<'m> {
             options,
             labels: Vec::new(),
             stubs: Vec::new(),
+            headers: Vec::new(),
         })
     }
 
@@ -176,12 +179,26 @@ impl<'m> Compiler<'m> {
         #[cfg(all(unix, target_arch = "aarch64"))]
         {
             let host = crate::isa::aarch64::translation_host(&vmoffsets)?;
-            emit::translate(host, body, self.options, &mut self.labels, &mut self.stubs)
+            emit::translate(
+                host,
+                body,
+                self.options,
+                &mut self.labels,
+                &mut self.stubs,
+                &mut self.headers,
+            )
         }
         #[cfg(all(unix, target_arch = "x86_64"))]
         {
             let host = crate::isa::x64::translation_host(&vmoffsets)?;
-            emit::translate(host, body, self.options, &mut self.labels, &mut self.stubs)
+            emit::translate(
+                host,
+                body,
+                self.options,
+                &mut self.labels,
+                &mut self.stubs,
+                &mut self.headers,
+            )
         }
         #[cfg(not(all(unix, any(target_arch = "aarch64", target_arch = "x86_64"))))]
         {

@@ -56,6 +56,10 @@ pub(crate) struct Frame {
     pub(crate) block_len: u64,
     pub(crate) area_end: u64,
     pub(crate) budget: i64,
+    pub(crate) budget_full: i64,
+    pub(crate) refills: u64,
+    /// The offset of the instruction to start at.
+    pub(crate) entry: u64,
 }
 
 /// The tier a run tiers up to. A trait so that a run borrows it whatever
@@ -64,13 +68,18 @@ pub(crate) trait Tier {
     /// Function `function`'s budget ran out: translates it, once.
     fn request(&mut self, function: u32);
 
-    /// Runs `function`'s native code on `frame` from its first
-    /// instruction, if it has some, and says at which instruction it left.
+    /// True if `function` has native code: asked before a frame is
+    /// described, which costs more than the question.
+    fn ready(&self, function: u32) -> bool;
+
+    /// Runs `function`'s native code on `frame` from `frame.entry`, if it
+    /// has some that can start there, and says at which instruction it
+    /// left.
     ///
     /// # Safety
     ///
-    /// `frame` must describe a frame of `function` just entered, its
-    /// registers and area reserved, and the function must be verified.
+    /// `frame` must describe the running frame of `function`, its registers
+    /// and area reserved, and the function must be verified.
     unsafe fn run(&mut self, function: u32, frame: &mut Frame) -> Option<u32>;
 
     /// What it did.
@@ -92,7 +101,8 @@ pub(crate) fn baseline<'m>(_: &'m Module) -> Option<Box<dyn Tier + 'm>> {
 
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod native {
-    use cyallo_bytecode::Module;
+    use cyallo_bytecode::decode::instructions;
+    use cyallo_bytecode::{Function, Module, Op};
     use cyallo_winch::translate::{Code, Compiler, Context, Exit, Options};
 
     use super::{Frame, JitStats, Tier};
@@ -105,6 +115,24 @@ mod native {
         Ready(Code),
         /// Asked for, and it couldn't be.
         Failed,
+        /// Asked for, and it isn't worth it ([`worth_translating`]).
+        Interpreted,
+    }
+
+    /// False for a function that calls and never loops: its native code
+    /// would be entered at every call only to leave at the first `br.call`,
+    /// which costs more than it saves.
+    fn worth_translating(body: &Function) -> bool {
+        let mut calls = false;
+        // Verified code decodes.
+        for insn in instructions(&body.code).flatten() {
+            match insn.op {
+                Op::BrLoop => return true,
+                Op::BrCall | Op::BrCallDyn | Op::BrCallIntr | Op::BrCallRt => calls = true,
+                _ => {}
+            }
+        }
+        !calls
     }
 
     pub(super) struct Baseline<'m> {
@@ -142,6 +170,11 @@ mod native {
                 return;
             }
             let of = &self.module.functions[function as usize];
+            if !worth_translating(of) {
+                trace::jit_skipped(&of.name);
+                *state = State::Interpreted;
+                return;
+            }
             *state = match self.compiler.compile(function) {
                 Ok(code) => {
                     self.stats.compiled += 1;
@@ -156,10 +189,17 @@ mod native {
             };
         }
 
+        fn ready(&self, function: u32) -> bool {
+            matches!(self.functions.get(function as usize), Some(State::Ready(_)))
+        }
+
         unsafe fn run(&mut self, function: u32, frame: &mut Frame) -> Option<u32> {
             let Some(State::Ready(code)) = self.functions.get(function as usize) else {
                 return None;
             };
+            if !code.enters_at(frame.entry) {
+                return None;
+            }
             let data = &self.module.data;
             let mut context = Context {
                 registers: frame.registers,
@@ -170,6 +210,9 @@ mod native {
                 data_start: data.as_ptr().expose_provenance() as u64,
                 data_len: data.len() as u64,
                 budget: frame.budget,
+                budget_full: frame.budget_full,
+                refills: frame.refills,
+                entry: frame.entry,
                 exit_offset: 0,
                 exit_reason: 0,
             };
@@ -185,6 +228,7 @@ mod native {
             // it left isn't known and nothing can go on.
             let exit = exit.expect("native code says why it left");
             frame.budget = context.budget;
+            frame.refills = context.refills;
             self.stats.entries += 1;
             let (count, reason) = match exit {
                 Exit::Return => (&mut self.stats.returns, "return"),

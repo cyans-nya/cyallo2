@@ -4,8 +4,8 @@
 use std::mem::offset_of;
 
 use cranelift_codegen::{MachLabel, Writable};
-use cyallo_bytecode::Function;
 use cyallo_bytecode::decode::{Insn, instructions};
+use cyallo_bytecode::{Function, Op};
 use smallvec::SmallVec;
 use wasmtime_environ::WasmValType;
 
@@ -28,6 +28,7 @@ pub(super) fn translate<M: MacroAssembler>(
     options: Options,
     labels: &mut Vec<Option<MachLabel>>,
     stubs: &mut Vec<Stub>,
+    headers: &mut Vec<u32>,
 ) -> Result<Code, CompileError> {
     let Host {
         mut masm,
@@ -39,10 +40,18 @@ pub(super) fn translate<M: MacroAssembler>(
     labels.clear();
     labels.resize(body.code.len(), None);
     stubs.clear();
+    headers.clear();
     for insn in instructions(&body.code) {
         let insn = insn.map_err(CompileError::Decode)?;
         labels[insn.offset] = Some(masm.get_label()?);
+        if insn.op == Op::BrLoop {
+            // A verified target is an instruction's offset, and the code
+            // is short, so it fits.
+            headers.push(insn.target(0) as u32);
+        }
     }
+    headers.sort_unstable();
+    headers.dedup();
 
     masm.frame_setup()?;
     masm.mov(writable!(vmctx), RegImm::reg(argument), OperandSize::S64)?;
@@ -64,6 +73,19 @@ pub(super) fn translate<M: MacroAssembler>(
     let from = t.field(offset_of!(Context, registers))?;
     t.mov(registers, from)?;
     t.free_all();
+    // Start at a loop's header if asked to: at an instruction's boundary the
+    // frame is all in memory, so there is nothing to set up but the above.
+    // The first instruction comes next anyway.
+    if headers.iter().any(|&header| header != 0) {
+        let wanted = t.field(offset_of!(Context, entry))?;
+        for &header in headers.iter().filter(|&&header| header != 0) {
+            let at = t.constant(u64::from(header))?;
+            let to = t.label(header as usize)?;
+            t.jump_if(IntCmpKind::Eq, wanted, at, to)?;
+            t.free(at);
+        }
+        t.free_all();
+    }
 
     for insn in instructions(&body.code) {
         let insn: Insn = insn.map_err(CompileError::Decode)?;
@@ -91,7 +113,7 @@ pub(super) fn translate<M: MacroAssembler>(
     if !buffer.relocs().is_empty() {
         return Err(CompileError::Relocation);
     }
-    Code::new(buffer.data())
+    Code::new(buffer.data(), Box::from(headers.as_slice()))
 }
 
 /// The state of one function's translation.

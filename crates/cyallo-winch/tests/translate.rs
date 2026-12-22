@@ -8,6 +8,7 @@
 
 #![warn(clippy::all)]
 
+use cyallo_bytecode::decode::instructions;
 use cyallo_bytecode::encode::{Arg, Assembler};
 use cyallo_bytecode::{Function, Module, Op, StackMaps, TrapCode};
 use cyallo_interp::Vm;
@@ -105,6 +106,9 @@ fn run(module: &Module, code: &Code, args: &[u64], budget: i64) -> Native {
         data_start: module.data.as_ptr().expose_provenance() as u64,
         data_len: module.data.len() as u64,
         budget,
+        budget_full: budget,
+        refills: 0,
+        entry: 0,
         exit_offset: 0,
         exit_reason: 0,
     };
@@ -635,6 +639,49 @@ fn a_back_edge_leaves_when_the_budget_runs_out() {
     assert_eq!(native.exit, Exit::Budget);
     assert!(native.registers[2] > 1 && native.registers[2] < 1000);
     assert!(native.budget > 0);
+}
+
+#[test]
+fn a_loop_is_entered_at_its_header_and_fills_its_budget() {
+    let module = sum();
+    let code = translated(&module);
+    // Left at the back edge, part way.
+    let part = run(&module, &code, &[1000], 100);
+    assert_eq!(part.exit, Exit::Budget);
+    let back = instructions(&module.functions[0].code)
+        .map(|insn| insn.expect("it decodes"))
+        .find(|insn| insn.op == Op::BrLoop)
+        .expect("there is a loop");
+    let header = back.target(0) as u64;
+    assert!(code.enters_at(header));
+    assert!(!code.enters_at(header + 1));
+
+    // From the header with the registers as they stood, once the back edge
+    // is taken, and with budgets to spare.
+    let mut registers = part.registers;
+    let mut block = [0u128; BLOCK_WORDS];
+    let start = block.as_mut_ptr().expose_provenance() as u64;
+    let mut context = Context {
+        registers: registers.as_mut_ptr(),
+        frame_area: start,
+        block_start: start,
+        block_len: size_of_val(&block) as u64,
+        area_end: 0,
+        data_start: 0,
+        data_len: 0,
+        budget: 100,
+        budget_full: 100,
+        refills: 1000,
+        entry: header,
+        exit_offset: 0,
+        exit_reason: 0,
+    };
+    // SAFETY: the registers and block are the function's, sized as said.
+    let exit = unsafe { code.run(&mut context) };
+    assert_eq!(exit, Some(Exit::Return));
+    let left = context.refills;
+    assert!(left < 1000 && left > 0, "{left}");
+    assert_eq!(registers[0], 1000 * 999 / 2);
 }
 
 #[test]

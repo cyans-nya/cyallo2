@@ -108,6 +108,9 @@ pub(crate) struct Fuel {
     pub(crate) depth: usize,
 }
 
+/// The most budgets native code runs through before it comes back.
+const MAX_REFILLS: u64 = 1 << 16;
+
 /// How many times its size a function runs before its budget runs out;
 /// V8's first threshold is 8 (Q39.9).
 pub const BUDGET_FACTOR: i64 = 8;
@@ -491,21 +494,55 @@ impl<'m> Cx<'m> {
         Step::Go(self.start(fp), fp)
     }
 
+    /// Where to go on after a back edge to `target` that cost `cost`: there,
+    /// or where native code entered at it left off.
+    #[inline(always)]
+    pub(crate) fn back_edge(&mut self, cost: usize, target: Ip, fp: Fp) -> Result<Ip, Trap> {
+        if self.fuel.is_some() {
+            self.burn()?;
+            return Ok(target);
+        }
+        let budget = &mut self.budgets[self.current as usize];
+        *budget -= i64::try_from(cost).unwrap_or(i64::MAX);
+        if *budget > 0 {
+            return Ok(target);
+        }
+        self.interrupt()?;
+        if self.jit.is_none() {
+            return Ok(target);
+        }
+        // A target is in the function's code, at or after its start.
+        let code = self.function.code.as_ptr();
+        let entry = target.addr() - code.addr();
+        Ok(code.wrapping_add(self.run_native(fp, entry)))
+    }
+
     /// Where to go on in the function just entered, whose frame is at `fp`:
     /// its first instruction, or where its native code left off.
     #[inline(always)]
     pub(crate) fn start(&mut self, fp: Fp) -> Ip {
         let code = self.function.code.as_ptr();
-        if self.jit.is_none() {
-            return code;
+        match &self.jit {
+            Some(jit) if jit.ready(self.current) => code.wrapping_add(self.run_native(fp, 0)),
+            _ => code,
         }
-        code.wrapping_add(self.run_native(fp))
     }
 
-    /// Runs the native code of the function just entered, if it has some:
-    /// the offset it left at, zero if it has none.
+    /// Runs the running function's native code from the instruction at
+    /// `entry`, if it has code that can start there: the offset it left at,
+    /// `entry` if it didn't run.
     #[inline(never)]
-    fn run_native(&mut self, fp: Fp) -> usize {
+    fn run_native(&mut self, fp: Fp, entry: usize) -> usize {
+        let full = full_budget(self.function);
+        // The budgets that may run out without the run stopping, which
+        // native code then counts for itself. Bounded, so that a long loop
+        // still comes back now and then.
+        let refills = if self.frames.len() >= self.limit {
+            0
+        } else {
+            (self.work_limit.saturating_sub(self.work) / full.unsigned_abs().max(1))
+                .min(MAX_REFILLS)
+        };
         let mut frame = jit::Frame {
             registers: fp,
             frame_area: self.frame_address(0),
@@ -513,16 +550,24 @@ impl<'m> Cx<'m> {
             block_len: self.area.len() as u64,
             area_end: self.area_end() as u64,
             budget: self.budgets[self.current as usize],
+            budget_full: full,
+            refills,
+            entry: entry as u64,
         };
         let Some(jit) = &mut self.jit else {
-            return 0;
+            return entry;
         };
-        // SAFETY: the function was just entered, its frame at `fp` and its
-        // area reserved, and the VM verified the module when it was made.
+        // SAFETY: the function is running, its frame at `fp` and its area
+        // reserved, and the VM verified the module when it was made.
         let Some(offset) = (unsafe { jit.run(self.current, &mut frame) }) else {
-            return 0;
+            return entry;
         };
         self.budgets[self.current as usize] = frame.budget;
+        let spent = refills - frame.refills;
+        self.interrupts += spent;
+        self.work = self
+            .work
+            .saturating_add(spent.saturating_mul(full.unsigned_abs()));
         offset as usize
     }
 

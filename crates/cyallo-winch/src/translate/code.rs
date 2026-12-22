@@ -27,6 +27,14 @@ pub struct Context {
     pub data_len: u64,
     /// The function's budget, which back edges charge.
     pub budget: i64,
+    /// What a spent budget is filled with again.
+    pub budget_full: i64,
+    /// How many times a back edge may fill the budget and go on, not leave;
+    /// what is left of them on leaving.
+    pub refills: u64,
+    /// Where to start: zero for the first instruction, or a loop's header
+    /// ([`Code::enters_at`]).
+    pub entry: u64,
     /// Set on leaving: the offset of the instruction left before.
     pub exit_offset: u32,
     /// Set on leaving: an [`Exit`].
@@ -36,11 +44,14 @@ pub struct Context {
 /// A function's native code.
 pub struct Code {
     memory: Mmap,
+    /// The offsets of the loop headers, in order.
+    headers: Box<[u32]>,
 }
 
 impl Code {
-    /// `bytes`, copied into memory that may be run.
-    pub(super) fn new(bytes: &[u8]) -> Result<Self, CompileError> {
+    /// `bytes`, copied into memory that may be run, for a function whose
+    /// loop headers are at `headers`.
+    pub(super) fn new(bytes: &[u8], headers: Box<[u32]>) -> Result<Self, CompileError> {
         let mut memory = MmapMut::map_anon(bytes.len())?;
         memory.copy_from_slice(bytes);
         let memory = memory.make_exec()?;
@@ -49,7 +60,7 @@ impl Code {
         // runs them, on this thread or another.
         unsafe { icache::clear_cache(memory.as_ptr().cast::<c_void>(), memory.len())? };
         icache::pipeline_flush_mt()?;
-        Ok(Self { memory })
+        Ok(Self { memory, headers })
     }
 
     /// How many bytes the native code takes.
@@ -57,9 +68,16 @@ impl Code {
         self.memory.len()
     }
 
-    /// Runs the function from its first instruction until it leaves, which
-    /// `context` then says where; why is returned, `None` if the code wrote
-    /// no reason it could.
+    /// True if the code can start at the instruction at `offset`: the
+    /// first, or one a back edge goes to.
+    pub fn enters_at(&self, offset: u64) -> bool {
+        offset == 0
+            || u32::try_from(offset).is_ok_and(|offset| self.headers.binary_search(&offset).is_ok())
+    }
+
+    /// Runs the function from `context.entry` until it leaves, which
+    /// `context` then says where; why is returned, `None` if it can't start
+    /// there or wrote no reason it could.
     ///
     /// # Safety
     ///
@@ -70,6 +88,9 @@ impl Code {
     /// made to trust addresses outside the block, the bytecode's must be
     /// good ones, as a release build of the interpreter requires.
     pub unsafe fn run(&self, context: &mut Context) -> Option<Exit> {
+        if !self.enters_at(context.entry) {
+            return None;
+        }
         context.exit_reason = u32::MAX;
         // SAFETY: the mapping holds a whole function that takes a context
         // and returns, and the caller promises the context is good.
