@@ -502,7 +502,9 @@ fn run(cx: &mut Cx<'_>, args: &[u64], shadow: bool) -> Result<(), Trap> {
     if shadow {
         shadow::run(cx, f.code.as_ptr(), fp)
     } else {
-        let (ip, fp) = cx.start(fp);
-        dispatch::run(cx, ip, fp)
+        match cx.start(fp) {
+            cx::Step::Go(ip, fp) => dispatch::run(cx, ip, fp),
+            cx::Step::Done(result) => result,
+        }
     }
 }

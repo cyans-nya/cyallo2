@@ -282,3 +282,26 @@ fn small_callees_are_translated_ahead() {
         assert!(stats.entries < 100, "{stats}");
     }
 }
+
+/// An instruction that isn't translated, a float remainder here, costs that
+/// instruction alone: native code goes on after it, and the calls around it
+/// stay native.
+#[test]
+fn native_code_goes_on_after_an_instruction_it_leaves_to_the_interpreter() {
+    let source = "
+        fn wrap(x: f64, deeper: i64) -> f64 {
+            if deeper > 0 { wrap(x, deeper - 1) } else { x % 7.0 + 1.0 }
+        }
+        fn run() -> f64 {
+            let mut total: f64 = 0.0;
+            let mut x: f64 = 0.0;
+            let mut i: i64 = 0;
+            while i < 5000 { total += wrap(x, 1); x += 1.0; i += 1; }
+            total
+        }";
+    let (_, stats) = agree(source, "run", &[]);
+    if HAS_JIT {
+        assert!(stats.unsupported > 9000, "{stats}");
+        assert!(stats.calls > 9000, "{stats}");
+    }
+}

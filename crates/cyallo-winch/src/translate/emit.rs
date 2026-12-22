@@ -48,6 +48,9 @@ pub(super) fn translate<M: MacroAssembler>(
         // A verified offset is within the code, which is short, so it fits.
         match insn.op {
             Op::BrLoop => entries.push(insn.target(0) as u32),
+            // Where the interpreter may come back: after a call it returns
+            // from, and after an instruction it runs for native code.
+            op if goes_on_after(op) => entries.push((insn.offset + insn.size) as u32),
             _ => {}
         }
     }
@@ -122,6 +125,37 @@ pub(super) fn translate<M: MacroAssembler>(
         return Err(CompileError::Relocation);
     }
     Code::new(buffer.data(), Box::from(entries.as_slice()), called)
+}
+
+/// True for a call, and for an instruction that isn't translated, after
+/// which native code may be entered again.
+fn goes_on_after(op: Op) -> bool {
+    matches!(
+        op,
+        Op::BrCall
+            | Op::BrCallDyn
+            | Op::BrCallIntr
+            | Op::BrCallRt
+            | Op::MemCopy
+            | Op::MemFill
+            | Op::HeapAlloc
+            | Op::HeapFree
+            | Op::HeapResize
+            | Op::GcAlloc
+            | Op::GcBarrier
+            | Op::GcPin
+            | Op::GcUnpin
+            | Op::GcRootNew
+            | Op::GcRootGet
+            | Op::GcRootFree
+            | Op::RcRetain
+            | Op::RcRelease
+            | Op::IntRetain
+            | Op::IntRelease
+            | Op::TrapChar
+            | Op::MathRemF32
+            | Op::MathRemF64
+    )
 }
 
 /// The state of one function's translation.

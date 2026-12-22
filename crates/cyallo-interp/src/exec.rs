@@ -18,6 +18,8 @@ use crate::Trap;
 use crate::cx::{Cx, Fp, Ip, Step};
 use crate::int::IntReg;
 use crate::intrinsic::MAX_REGISTERS;
+use cyallo_bytecode::encode::Width;
+use cyallo_bytecode::op::{WIDE16, WIDE32};
 
 /// The byte `at` bytes past `ip`.
 #[cfg(not(feature = "checked"))]
@@ -162,6 +164,52 @@ fn f32_reg(value: f32) -> u64 {
 #[inline(always)]
 fn f64_of(bits: u64) -> f64 {
     f64::from_bits(bits)
+}
+
+/// Runs the instruction at `at` alone, if it is one native code leaves to
+/// the interpreter and that enters no function: a `br.ret`, or an
+/// instruction that isn't translated. Native code goes on after it. `None`,
+/// with nothing done, for any other: running a call from here would nest a
+/// run of native code in this one.
+#[inline(never)]
+pub(crate) fn step(cx: &mut Cx<'_>, at: Ip, fp: Fp) -> Option<Step> {
+    let (width, ip) = match byte(cx, at, 0) {
+        WIDE16 => (Width::Wide16, at.wrapping_add(1)),
+        WIDE32 => (Width::Wide32, at.wrapping_add(1)),
+        _ => (Width::Narrow, at),
+    };
+    let op = opcode(byte(cx, ip, 0));
+    let ip = ip.wrapping_add(1);
+    match op {
+        Op::BrRet => return Some(cx.pop_frame()),
+        Op::MemCopy
+        | Op::MemFill
+        | Op::HeapAlloc
+        | Op::HeapFree
+        | Op::HeapResize
+        | Op::GcAlloc
+        | Op::GcBarrier
+        | Op::GcPin
+        | Op::GcUnpin
+        | Op::GcRootNew
+        | Op::GcRootGet
+        | Op::GcRootFree
+        | Op::RcRetain
+        | Op::RcRelease
+        | Op::IntRetain
+        | Op::IntRelease
+        | Op::TrapChar
+        | Op::MathRemF32
+        | Op::MathRemF64
+        | Op::BrCallIntr
+        | Op::BrCallRt => {}
+        _ => return None,
+    }
+    Some(match width {
+        Width::Narrow => exec::<{ Width::Narrow as usize }>(op, cx, ip, fp),
+        Width::Wide16 => exec::<{ Width::Wide16 as usize }>(op, cx, ip, fp),
+        Width::Wide32 => exec::<{ Width::Wide32 as usize }>(op, cx, ip, fp),
+    })
 }
 
 /// Runs `op`, whose operands are `W` bytes each and start at `ip`, in the
@@ -463,7 +511,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let cost = back.unsigned_abs() as usize + 1 + W;
             let target = start.wrapping_offset(back as isize);
             match cx.back_edge(cost, target, fp) {
-                Ok((ip, fp)) => return Step::Go(ip, fp),
+                Ok(step) => return step,
                 Err(trap) => trap!(trap),
             }
         }

@@ -79,7 +79,8 @@ pub struct CallFrame {
 /// A function's native code.
 pub struct Code {
     memory: Mmap,
-    /// The offsets of the loop headers, in order.
+    /// The offsets it can start at besides the first, in order: loop
+    /// headers, and where the interpreter may come back.
     entries: Box<[u32]>,
     /// Where in the memory a native call jumps in: at the first
     /// instruction, past the machine frame's set-up, which all functions
@@ -122,7 +123,8 @@ impl Code {
     }
 
     /// True if the code can start at the instruction at `offset`: the
-    /// first, or one a back edge goes to.
+    /// first, one a back edge goes to, or one after a call or an
+    /// instruction that isn't translated.
     pub fn enters_at(&self, offset: u64) -> bool {
         offset == 0
             || u32::try_from(offset).is_ok_and(|offset| self.entries.binary_search(&offset).is_ok())

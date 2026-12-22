@@ -10,6 +10,7 @@ use cyallo_bytecode::{AREA_ALIGN, Function, Module};
 use crate::Trap;
 use crate::area::Block;
 use crate::collect::Collector;
+use crate::exec;
 use crate::heap::Heap;
 use crate::intrinsic::Intrinsic;
 use crate::jit::{self, Tier};
@@ -506,49 +507,68 @@ impl<'m> Cx<'m> {
             return Step::Done(Err(trap));
         }
         let fp = self.frame(base);
-        let (ip, fp) = self.start(fp);
-        Step::Go(ip, fp)
+        self.start(fp)
     }
 
     /// Where to go on after a back edge to `target` that cost `cost`: there,
     /// or wherever native code entered at it left off.
     #[inline(always)]
-    pub(crate) fn back_edge(&mut self, cost: usize, target: Ip, fp: Fp) -> Result<(Ip, Fp), Trap> {
+    pub(crate) fn back_edge(&mut self, cost: usize, target: Ip, fp: Fp) -> Result<Step, Trap> {
         if self.fuel.is_some() {
             self.burn()?;
-            return Ok((target, fp));
+            return Ok(Step::Go(target, fp));
         }
         let budget = &mut self.budgets[self.current as usize];
         *budget -= i64::try_from(cost).unwrap_or(i64::MAX);
         if *budget > 0 {
-            return Ok((target, fp));
+            return Ok(Step::Go(target, fp));
         }
         self.interrupt()?;
-        match &self.jit {
-            Some(jit) if jit.ready(self.current) => {
-                // A target is in the function's code, at or after its start.
-                let entry = target.addr() - self.function.code.as_ptr().addr();
-                Ok(self.run_native(fp, entry))
-            }
-            _ => Ok((target, fp)),
-        }
+        Ok(self.resume(target, fp))
     }
 
     /// Where to go on in the function just entered, whose frame is at `fp`:
     /// its first instruction, or wherever native code left off.
     #[inline(always)]
-    pub(crate) fn start(&mut self, fp: Fp) -> (Ip, Fp) {
+    pub(crate) fn start(&mut self, fp: Fp) -> Step {
+        self.resume(self.function.code.as_ptr(), fp)
+    }
+
+    /// Goes on at `ip` in the running function, whose frame is at `fp`:
+    /// natively, if it has code that can start there.
+    #[inline(always)]
+    fn resume(&mut self, ip: Ip, fp: Fp) -> Step {
         match &self.jit {
-            Some(jit) if jit.ready(self.current) => self.run_native(fp, 0),
-            _ => (self.function.code.as_ptr(), fp),
+            Some(jit) if jit.ready(self.current) => self.run_native(ip, fp),
+            _ => Step::Go(ip, fp),
+        }
+    }
+
+    /// Runs native code from `ip` in the running function, whose frame is at
+    /// `fp`, and says where the interpreter goes on. Where native code left
+    /// at one instruction it can't do, that one is run here and native code
+    /// entered again after it, so that the rest isn't interpreted.
+    #[inline(never)]
+    fn run_native(&mut self, mut ip: Ip, mut fp: Fp) -> Step {
+        loop {
+            // An instruction of the running function, at or after its start.
+            let entry = ip.addr() - self.function.code.as_ptr().addr();
+            let Some(left) = self.run_machine(entry, fp) else {
+                return Step::Go(ip, fp);
+            };
+            (ip, fp) = left;
+            match exec::step(self, ip, fp) {
+                Some(Step::Go(next, frame)) => (ip, fp) = (next, frame),
+                Some(done) => return done,
+                None => return Step::Go(ip, fp),
+            }
         }
     }
 
     /// Runs native code from the instruction at `entry` of the running
-    /// function, whose frame is at `fp`, and says where it left: maybe in
-    /// another function, having called or returned.
-    #[inline(never)]
-    fn run_native(&mut self, fp: Fp, entry: usize) -> (Ip, Fp) {
+    /// function and says where it left: maybe in another function, having
+    /// called or returned. `None` if there is none that can start there.
+    fn run_machine(&mut self, entry: usize, fp: Fp) -> Option<(Ip, Fp)> {
         // The work whose budgets may run out without the run stopping,
         // which native code then counts for itself. Bounded, so that a long
         // run still comes back now and then.
@@ -577,17 +597,12 @@ impl<'m> Cx<'m> {
             depth: self.frames.len(),
             max_depth,
         };
-        let stayed = |this: &Self| (this.function.code.as_ptr().wrapping_add(entry), fp);
-        let Some(jit) = &mut self.jit else {
-            return stayed(self);
-        };
+        let jit = self.jit.as_mut()?;
         // SAFETY: the function is running, its frame at `fp` and its area
         // reserved; the budgets are one for each function, and the frames
         // are the callers waiting, with `max_depth` within their capacity.
         // The VM verified the module when it was made.
-        let Some(offset) = (unsafe { jit.run(&mut machine) }) else {
-            return stayed(self);
-        };
+        let offset = unsafe { jit.run(&mut machine) }?;
         // SAFETY: native code leaves `depth` records, within the capacity:
         // those that were there, or ones it wrote each field of.
         unsafe { self.frames.set_len(machine.depth) };
@@ -597,12 +612,21 @@ impl<'m> Cx<'m> {
         self.function = &self.module.functions[machine.function as usize];
         self.area_base = machine.area_base as usize;
         let ip = self.function.code.as_ptr().wrapping_add(offset as usize);
-        (ip, machine.registers)
+        Some((ip, machine.registers))
     }
 
     /// Returns to the caller, or stops if the outermost function returned.
     #[inline(always)]
     pub(crate) fn leave(&mut self) -> Step {
+        match self.pop_frame() {
+            Step::Go(ip, fp) => self.resume(ip, fp),
+            done => done,
+        }
+    }
+
+    /// Takes the caller's frame back.
+    #[inline(always)]
+    pub(crate) fn pop_frame(&mut self) -> Step {
         let Some(caller) = self.frames.pop() else {
             return Step::Done(Ok(()));
         };
