@@ -72,6 +72,9 @@ events! {
     /// Native code left, before the instruction at `offset`.
     #[cfg(baseline_jit)]
     jit_exit(function: &str, offset: u32, at: At<'_>, reason: &str, calls: u64) = "jit:exit";
+    /// The register stack or the frame block, `which`, grew, `depth` calls
+    /// deep; `moved` if what it held is now elsewhere.
+    stack_grew(which: &str, from_bytes: usize, to_bytes: usize, depth: usize, moved: bool) = "stack:grow";
     /// The collector ran a cycle.
     gc_collected(cycle: u64, kept_bytes: usize) = "gc:collect";
 }

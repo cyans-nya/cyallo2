@@ -258,7 +258,11 @@ impl<'m> Cx<'m> {
         let len = registers
             .max(self.stack.len() * STACK_GROWTH)
             .min(self.limit);
+        let (from, start) = (self.stack.len(), self.stack.as_ptr().addr());
         self.stack.resize(len, 0);
+        let moved = from > 0 && self.stack.as_ptr().addr() != start;
+        let (from, to) = (from * size_of::<u64>(), len * size_of::<u64>());
+        trace::stack_grew("registers", from, to, self.frames.len(), moved);
     }
 
     /// The frame pointer for the frame at stack index `base`.
@@ -284,7 +288,11 @@ impl<'m> Cx<'m> {
         if bytes > self.area_limit {
             return Err(Trap::StackOverflow);
         }
-        if let Some(moved) = self.area.grow(bytes, self.area_limit) {
+        let from = self.area.len();
+        let moved = self.area.grow(bytes, self.area_limit);
+        let (to, depth) = (self.area.len(), self.frames.len());
+        trace::stack_grew("frames", from, to, depth, moved.is_some());
+        if let Some(moved) = moved {
             self.relocate(moved, base);
         }
         Ok(())
