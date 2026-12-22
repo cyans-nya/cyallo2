@@ -5,7 +5,7 @@ Before writing code, read [docs/code_quality_enforcements.md](docs/code_quality_
 **Don't allocate on demand.** It is the easiest rule to break unnoticed: `cargo clippy` and the tests pass either way. Read [Allocation and generic outputs](docs/code_quality_enforcements.md#allocation-and-generic-outputs) before writing code, and check your diff against it before committing:
 
 ```bash
-git diff -U0 -- 'crates/*/src/*' | rg '^\+.*(Vec::|vec!|HashMap::|HashSet::|collect\b|clone\(|cloned\(|to_vec|to_string|to_owned|format!|Box::new|Arc::from|-> .*Vec<)'
+{ git diff -U0 HEAD -- 'crates/*/src/*'; git ls-files -o --exclude-standard 'crates/*/src/*' | xargs -I{} git diff -U0 --no-index /dev/null {}; } | rg '^\+.*(Vec::|vec!|HashMap::|HashSet::|collect\b|clone\(|cloned\(|to_vec|to_string|to_owned|format!|Box::new|Arc::from|-> .*Vec<)'
 ```
 
 Each hit must be a result that outlives the call, something made once per file or run, a cold path or a test. Anything else is a bug here, even when it is small:
