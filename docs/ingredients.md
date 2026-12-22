@@ -4,7 +4,7 @@ Third-party libraries Cyallo builds on, and what each one is for.
 
 | Role | Choice | Notes |
 | --- | --- | --- |
-| Allocator | [mimalloc](https://crates.io/crates/mimalloc) | In `Cargo.toml` |
+| Allocator | [rustfs-mimalloc](https://crates.io/crates/rustfs-mimalloc) (mimalloc v3) | In `Cargo.toml` |
 | JIT, baseline | [Winch](https://github.com/bytecodealliance/wasmtime/tree/main/winch), modified and vendored | Upstream Winch is Wasmtime's baseline compiler and translates WebAssembly. Ours is modified to translate Cyallo bytecode (see [Bytecode](./design_note.md#bytecode)) |
 | JIT, efficiency and performance tiers | [Cranelift](https://github.com/bytecodealliance/wasmtime/tree/main/cranelift), used directly | Efficiency: `opt_level = none`. Performance: `opt_level = speed`. Both use the `backtracking` register allocator. See [Execution tiers](./design_note.md#execution-tiers) |
 | Fast hash maps | [rustc-hash](https://crates.io/crates/rustc-hash) | `FxHashMap`, for the type table in `crates/cyallo-air/src/types.rs`, where the standard hasher cost about 15 ms on the front-end benchmark |

@@ -43,8 +43,8 @@ cyallo-lsp.workspace = true
 cyallo-manifest.workspace = true
 cyallo-mir.workspace = true
 cyallo-run.workspace = true
-mimalloc = "0.1.52"
 oxc_diagnostics = "0.162.0"
+rustfs-mimalloc = "0.8.1"
 
 [dev-dependencies]
 proptest.workspace = true

@@ -19,7 +19,7 @@ use cyallo_air::{Options, ThreadError};
 use cyallo_highlight::highlight;
 use cyallo_lexer::{Interner, SourceBuffer, SourceError, Span, lex};
 use cyallo_lsp::{ServerError, run_stdio};
-use mimalloc::MiMalloc;
+use rustfs_mimalloc::MiMalloc;
 
 use crate::diagnostics::{ShownSource, render_problem};
 use crate::pretty::{Style, Underline};
