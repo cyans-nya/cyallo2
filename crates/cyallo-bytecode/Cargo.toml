@@ -3,9 +3,14 @@ name = "cyallo-bytecode"
 version.workspace = true
 edition.workspace = true
 
+[features]
+# Trace events, for a subscriber to hear.
+tracing = ["dep:tracing"]
+
 [dependencies]
 cyallo-air.workspace = true
 cyallo-hir.workspace = true
 cyallo-lexer.workspace = true
 cyallo-mir.workspace = true
 dashu-int.workspace = true
+tracing = { workspace = true, optional = true }

@@ -57,6 +57,18 @@ impl fmt::Display for JitStats {
     }
 }
 
+/// Why native code is being entered.
+#[derive(Clone, Copy)]
+pub(crate) enum Via {
+    /// A call: the function's start.
+    Call,
+    /// A running loop, at its header.
+    Osr,
+    /// Where the interpreter got to, after a return or an instruction of its
+    /// own.
+    Resume,
+}
+
 /// What native code is given of the run, and changes, as
 /// `cyallo_winch::translate::Context` says.
 pub(crate) struct Machine {
@@ -69,6 +81,8 @@ pub(crate) struct Machine {
     pub(crate) interrupts: u64,
     /// The offset of the instruction to start at.
     pub(crate) entry: u64,
+    /// Why there, for the trace.
+    pub(crate) via: Via,
     /// The function running.
     pub(crate) function: u32,
     pub(crate) stack_start: u64,
@@ -121,12 +135,13 @@ pub(crate) fn baseline<'m>(_: &'m Module) -> Option<Box<dyn Tier + 'm>> {
 #[cfg(all(unix, any(target_arch = "x86_64", target_arch = "aarch64")))]
 mod native {
     use std::mem::{offset_of, size_of};
+    use std::time::Instant;
 
     use cyallo_bytecode::decode::instructions;
     use cyallo_bytecode::{Module, Op};
     use cyallo_winch::translate::{CallFrame, Code, Compiler, Context, Exit, Options};
 
-    use super::{JitStats, Machine, Tier};
+    use super::{JitStats, Machine, Tier, Via};
     use crate::cx::BUDGET_FACTOR;
     use crate::cx::Frame;
     use crate::trace;
@@ -200,11 +215,14 @@ mod native {
         /// Translates `function`, which is cold.
         fn translate(&mut self, function: u32) {
             let of = &self.module.functions[function as usize];
+            let started = Instant::now();
             self.functions[function as usize] = match self.compiler.compile(function) {
                 Ok(code) => {
                     self.stats.compiled += 1;
-                    trace::jit_compiled(&of.name, of.code.len(), code.size());
+                    let micros = started.elapsed().as_micros();
+                    trace::jit_compiled(&of.name, of.code.len(), code.size(), micros);
                     self.addresses[function as usize] = code.address();
+                    trace::jit_installed(&of.name);
                     State::Ready(code)
                 }
                 Err(error) => {
@@ -251,6 +269,7 @@ mod native {
             if !self.cold(function) {
                 return;
             }
+            trace::jit_requested(&self.module.functions[function as usize].name);
             self.translate(function);
             self.translate_callees(function);
         }
@@ -291,7 +310,12 @@ mod native {
                 exit_offset: 0,
                 exit_reason: 0,
             };
-            trace::jit_enter(&self.module.functions[function as usize].name);
+            let name = &self.module.functions[function as usize].name;
+            match machine.via {
+                Via::Call => trace::jit_enter_call(name),
+                Via::Osr => trace::jit_enter_osr(name, machine.entry),
+                Via::Resume => trace::jit_enter_resume(name, machine.entry),
+            }
             // SAFETY: the caller's promise about the run. The addresses
             // are of this module's functions, each from this compiler and
             // kept as long as `self`, and the data is the module's. An
@@ -319,8 +343,10 @@ mod native {
                 Exit::Budget => (&mut self.stats.budget, "budget"),
             };
             *count += 1;
-            let name = &self.module.functions[machine.function as usize].name;
-            trace::jit_exit(name, context.exit_offset, reason);
+            let left = &self.module.functions[machine.function as usize];
+            let offset = context.exit_offset;
+            let at = trace::At(&left.code, offset);
+            trace::jit_exit(&left.name, offset, at, reason, context.calls);
             Some(context.exit_offset)
         }
 

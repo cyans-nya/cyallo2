@@ -13,8 +13,9 @@ use crate::collect::Collector;
 use crate::exec;
 use crate::heap::Heap;
 use crate::intrinsic::Intrinsic;
-use crate::jit::{self, Tier};
+use crate::jit::{self, Tier, Via};
 use crate::runtime::{Memory, Runtime, RuntimeRoutine};
+use crate::trace;
 
 /// How many bytes before an `rc` value its counts are: the strong count,
 /// then the weak one, as Rust's `RcBox` has them (Q44.7).
@@ -506,6 +507,7 @@ impl<'m> Cx<'m> {
         if let Err(trap) = self.charge(callee.code.len()) {
             return Step::Done(Err(trap));
         }
+        trace::interp_call(&callee.name, self.frames.len());
         let fp = self.frame(base);
         self.start(fp)
     }
@@ -524,22 +526,22 @@ impl<'m> Cx<'m> {
             return Ok(Step::Go(target, fp));
         }
         self.interrupt()?;
-        Ok(self.resume(target, fp))
+        Ok(self.resume(target, fp, Via::Osr))
     }
 
     /// Where to go on in the function just entered, whose frame is at `fp`:
     /// its first instruction, or wherever native code left off.
     #[inline(always)]
     pub(crate) fn start(&mut self, fp: Fp) -> Step {
-        self.resume(self.function.code.as_ptr(), fp)
+        self.resume(self.function.code.as_ptr(), fp, Via::Call)
     }
 
     /// Goes on at `ip` in the running function, whose frame is at `fp`:
     /// natively, if it has code that can start there.
     #[inline(always)]
-    fn resume(&mut self, ip: Ip, fp: Fp) -> Step {
+    fn resume(&mut self, ip: Ip, fp: Fp, via: Via) -> Step {
         match &self.jit {
-            Some(jit) if jit.ready(self.current) => self.run_native(ip, fp),
+            Some(jit) if jit.ready(self.current) => self.run_native(ip, fp, via),
             _ => Step::Go(ip, fp),
         }
     }
@@ -549,14 +551,15 @@ impl<'m> Cx<'m> {
     /// at one instruction it can't do, that one is run here and native code
     /// entered again after it, so that the rest isn't interpreted.
     #[inline(never)]
-    fn run_native(&mut self, mut ip: Ip, mut fp: Fp) -> Step {
+    fn run_native(&mut self, mut ip: Ip, mut fp: Fp, mut via: Via) -> Step {
         loop {
             // An instruction of the running function, at or after its start.
             let entry = ip.addr() - self.function.code.as_ptr().addr();
-            let Some(left) = self.run_machine(entry, fp) else {
+            let Some(left) = self.run_machine(entry, fp, via) else {
                 return Step::Go(ip, fp);
             };
             (ip, fp) = left;
+            via = Via::Resume;
             match exec::step(self, ip, fp) {
                 Some(Step::Go(next, frame)) => (ip, fp) = (next, frame),
                 Some(done) => return done,
@@ -568,7 +571,7 @@ impl<'m> Cx<'m> {
     /// Runs native code from the instruction at `entry` of the running
     /// function and says where it left: maybe in another function, having
     /// called or returned. `None` if there is none that can start there.
-    fn run_machine(&mut self, entry: usize, fp: Fp) -> Option<(Ip, Fp)> {
+    fn run_machine(&mut self, entry: usize, fp: Fp, via: Via) -> Option<(Ip, Fp)> {
         // The work whose budgets may run out without the run stopping,
         // which native code then counts for itself. Bounded, so that a long
         // run still comes back now and then.
@@ -590,6 +593,7 @@ impl<'m> Cx<'m> {
             work_left: allowed,
             interrupts: 0,
             entry: entry as u64,
+            via,
             function: self.current,
             stack_start,
             stack_end: stack_start + (self.stack.len() * size_of::<u64>()) as u64,
@@ -619,7 +623,7 @@ impl<'m> Cx<'m> {
     #[inline(always)]
     pub(crate) fn leave(&mut self) -> Step {
         match self.pop_frame() {
-            Step::Go(ip, fp) => self.resume(ip, fp),
+            Step::Go(ip, fp) => self.resume(ip, fp, Via::Resume),
             done => done,
         }
     }
@@ -627,6 +631,7 @@ impl<'m> Cx<'m> {
     /// Takes the caller's frame back.
     #[inline(always)]
     pub(crate) fn pop_frame(&mut self) -> Step {
+        trace::interp_return(&self.function.name, self.frames.len());
         let Some(caller) = self.frames.pop() else {
             return Step::Done(Ok(()));
         };

@@ -6,6 +6,9 @@
 //! `jit:enter` and `jit:exit`. `CYALLO_TRACE_TARGET` names a file to write
 //! them to in place of stderr; it is created, or emptied.
 //!
+//! Each line is the target and its fields, the target colored by feature on
+//! a terminal. A file gets no color, nor does anything with `NO_COLOR` set.
+//!
 //! A build without the feature refuses either variable: nobody asking for a
 //! trace should get silence for it.
 
@@ -74,6 +77,7 @@ fn names(wanted: &str, target: &str) -> bool {
 /// Traces nothing if neither variable is set.
 #[cfg(feature = "tracing")]
 pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), TraceError> {
+    use std::io::IsTerminal as _;
     use std::sync::Arc;
 
     use tracing_subscriber::filter::filter_fn;
@@ -84,6 +88,9 @@ pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), Tra
         return Ok(());
     };
     let wanted: Box<str> = wanted.to_string_lossy().into();
+    let color = path.is_none()
+        && std::io::stderr().is_terminal()
+        && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty());
     let writer = match path {
         Some(path) => std::fs::File::create(&path).map_err(|source| TraceError::File {
             path: path.into(),
@@ -92,13 +99,51 @@ pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), Tra
         None => stderr().map_err(TraceError::Stderr)?,
     };
     let layer = tracing_subscriber::fmt::layer()
-        .without_time()
+        .with_ansi(color)
+        .event_format(Line)
         .with_writer(Arc::new(writer))
         .with_filter(filter_fn(move |event| names(&wanted, event.target())));
     tracing_subscriber::registry()
         .with(layer)
         .try_init()
         .map_err(TraceError::Subscriber)
+}
+
+/// An event's line: its target, then its fields.
+#[cfg(feature = "tracing")]
+struct Line;
+
+/// The ANSI color of each feature's targets.
+#[cfg(feature = "tracing")]
+const COLORS: [(&str, u8); 4] = [("jit", 36), ("gc", 32), ("interp", 33), ("lower", 34)];
+
+#[cfg(feature = "tracing")]
+impl<S, N> tracing_subscriber::fmt::FormatEvent<S, N> for Line
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    N: for<'a> tracing_subscriber::fmt::FormatFields<'a> + 'static,
+{
+    fn format_event(
+        &self,
+        context: &tracing_subscriber::fmt::FmtContext<'_, S, N>,
+        mut writer: tracing_subscriber::fmt::format::Writer<'_>,
+        event: &tracing::Event<'_>,
+    ) -> fmt::Result {
+        use tracing_subscriber::fmt::FormatFields as _;
+
+        let target = event.metadata().target();
+        if writer.has_ansi_escapes() {
+            let color = COLORS
+                .iter()
+                .find(|(feature, _)| names(feature, target))
+                .map_or(35, |&(_, color)| color);
+            write!(writer, "\x1b[{color}m{target:<16}\x1b[0m ")?;
+        } else {
+            write!(writer, "{target:<16} ")?;
+        }
+        context.format_fields(writer.by_ref(), event)?;
+        writeln!(writer)
+    }
 }
 
 /// Stderr, to write to without `std`'s lock: a command holds that for its

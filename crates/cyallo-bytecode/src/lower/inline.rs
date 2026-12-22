@@ -154,6 +154,15 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
         match result {
             Ok(()) => {
                 self.inline_cost += cost;
+                // The names are built only if someone listens. One inlined
+                // within a callee that then fails to lower is traced too.
+                #[cfg(feature = "tracing")]
+                tracing::trace!(
+                    target: "lower:inline",
+                    function = %self.driver.instance_name(def, subst, true),
+                    into = %self.driver.instance_name(self.def, &self.subst, true),
+                    cost,
+                );
                 Ok(true)
             }
             Err(_) => {

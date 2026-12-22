@@ -498,6 +498,7 @@ fn run(cx: &mut Cx<'_>, args: &[u64], shadow: bool) -> Result<(), Trap> {
         cx.stack[0] = cx.frame_address(0) - cx.area_base as u64;
     }
     cx.charge(f.code.len())?;
+    trace::interp_call(&f.name, 0);
     let fp = cx.frame(0);
     if shadow {
         shadow::run(cx, f.code.as_ptr(), fp)

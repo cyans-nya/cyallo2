@@ -33,7 +33,7 @@ rustc-hash = "2.1.4"
 rustfs-mimalloc = "0.8.1"
 smol_str = "0.3.7"
 tracing = { version = "0.1", default-features = false, features = ["std"] }
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["ansi", "fmt"] }
 
 [features]
 # `CYALLO_TRACE` prints what it names on stderr (`src/trace.rs`).
