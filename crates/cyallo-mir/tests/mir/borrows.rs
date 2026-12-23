@@ -363,6 +363,14 @@ fn a_gc_effect_ends_references_into_gc_objects() {
         ),
         &["`&h.x`: `h.x` can't be borrowed as shared while it is borrowed as mutable"],
     );
+    // B2.1: writing the pointer again doesn't end a loan into its object,
+    // which it may still reach. Found by the soundness fuzzer.
+    rejects(
+        &format!(
+            "{GC}proc f(g: gc P) {{ let mut g = g; let r = &g.y; g = g; let m = &mut g.*; let v = r.*; }}"
+        ),
+        &["`&mut g.*`: `g.*` can't be borrowed as mutable while it is borrowed as shared"],
+    );
     // B5.2: passing a reference into a `gc` object to a `proc`.
     rejects(
         &format!("{GC}proc take(r: &i64) {{}}\nproc f(g: gc P) {{ take(&g.x); }}"),

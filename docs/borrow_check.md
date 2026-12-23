@@ -81,7 +81,7 @@ A routine type's own elided lifetimes stay bound (B4.5).
 - the point stays in the loan's region;
 - the borrowed place isn't overwritten.
 
-Overwriting a local `p` ends the loans whose place goes through `p.*` (`p = &y` ends a loan of `p.*`). This is a forward dataflow like the ones moves use (`dataflow.rs`).
+Overwriting a local `p` ends the loans whose place goes through `p.*` (`p = &y` ends a loan of `p.*`), except a gc loan (B5.1): another `gc` or `rc` pointer, or the one written again, may still reach the object, so `g = g; let m = &mut g.*;` conflicts with a reference made into `g.*` before. This is a forward dataflow like the ones moves use (`dataflow.rs`).
 
 **B2.2. Accesses.** Each MIR statement and terminator accesses places:
 

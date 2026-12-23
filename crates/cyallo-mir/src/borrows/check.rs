@@ -353,8 +353,13 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
             let ended: Vec<usize> = state
                 .iter()
                 .filter(|&i| {
-                    let place = &self.loans[i].place;
-                    place.local == local && place.has_deref()
+                    // A gc loan stays: the object it borrows from may still
+                    // be reached through another `gc` or `rc` pointer, or
+                    // through the one written again, so it doesn't end
+                    // with the pointer that reached it. That only rejects
+                    // more.
+                    let loan = &self.loans[i];
+                    loan.place.local == local && loan.place.has_deref() && !loan.gc
                 })
                 .collect();
             for i in ended {
