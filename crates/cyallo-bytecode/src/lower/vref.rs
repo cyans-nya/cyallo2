@@ -14,6 +14,7 @@
 //! *escapes*: it needs an address, so its root is denied promotion and the
 //! body is lowered again. Returning one is such a use, so a result is
 //! never virtual: the caller reads it after the body, inlined or not.
+//! `&r.*` of a virtual `r`, given to what can't be virtual, escapes too.
 
 use cyallo_mir::MirAlloc;
 use std::collections::HashSet;
@@ -37,17 +38,23 @@ pub(super) struct Vref {
 }
 
 /// How many times each local is assigned: by a statement, or as a call's
-/// destination.
+/// destination. A write through a reference (`r.* = x`) assigns what it
+/// points to, not the local.
 pub(super) fn def_counts<A: MirAlloc>(body: &Body<A>) -> Vec<u32> {
     let mut counts = vec![0u32; body.locals.len()];
+    let mut assign = |place: &Place<A>| {
+        if !place.projection.contains(&Projection::Deref) {
+            counts[place.local.index()] += 1;
+        }
+    };
     for block in &body.blocks {
         for statement in &block.statements {
             if let StatementKind::Assign(place, _) = &statement.kind {
-                counts[place.local.index()] += 1;
+                assign(place);
             }
         }
         if let TerminatorKind::Call { dest, .. } = &block.terminator.kind {
-            counts[dest.local.index()] += 1;
+            assign(dest);
         }
     }
     counts
@@ -103,6 +110,21 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     pub(super) fn escape(&mut self, root: usize) -> Unlowered {
         self.denied.insert(root);
         Unlowered::Place
+    }
+
+    /// Gives up keeping `place` in registers, as its address goes where no
+    /// virtual reference can stand for it: `&r.*` to a local assigned more
+    /// than once, say.
+    pub(super) fn needs_address(&mut self, place: &Place<A>) -> Unlowered {
+        let local = place.local.index();
+        let root = match &self.vrefs[local] {
+            Some(v) => Some(v.root),
+            None => (self.inline_depth == 0 && self.promoted.contains(&local)).then_some(local),
+        };
+        match root {
+            Some(root) => self.escape(root),
+            None => Unlowered::Place,
+        }
     }
 
     /// The virtual reference an operand is, if it is one.

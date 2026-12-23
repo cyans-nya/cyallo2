@@ -121,6 +121,41 @@ fn a_reference_to_a_field_is_followed_through_an_inlined_callee() {
 }
 
 #[test]
+fn a_reborrow_written_through_keeps_its_target_in_registers() {
+    let source = "const P = record { a: i64, b: i64 };
+                  fn go(a: i64) -> i64 {
+                      let mut p = P { a: a, b: 5 };
+                      let r = &mut p;
+                      let s = &mut r.*.a;
+                      let mut k: i64 = 0;
+                      while k < 2 { let t = &mut s.*; t.* = t.* + 1; s.* = s.* * 2; k = k + 1; }
+                      p.a + p.b
+                  }";
+    let (_, lowered) = lowered(source);
+    let at = lowered.module.function("go").expect("lowered");
+    let f = &lowered.module.functions[at as usize];
+    assert_eq!(f.area, 0, "no frame area for what is borrowed");
+    // ((1 + 1) * 2 + 1) * 2 + 5
+    assert_eq!(run(source, "go", &[i(1)]), Ok(vec![i(15)]));
+}
+
+#[test]
+fn a_reborrow_that_cant_be_virtual_sends_its_target_back_to_memory() {
+    // `s` is assigned twice, so it holds an address, though each `&` of `n`
+    // itself is given to a local assigned once.
+    let source = "fn go(a: i64) -> i64 {
+                      let mut n: i64 = a;
+                      let r = &mut n;
+                      let mut s = &mut r.*;
+                      s.* = s.* + 1;
+                      s = &mut r.*;
+                      s.* = s.* * 2;
+                      n
+                  }";
+    assert_eq!(run(source, "go", &[i(4)]), Ok(vec![i(10)]));
+}
+
+#[test]
 fn an_array_of_one_value_is_filled_not_stored_one_by_one() {
     let source = "fn f(i: usize) -> u8 { let a: [6]u8 = [7, 7, 7, 7, 7, 7]; a[i] }
                   fn g(i: usize) -> u8 { let a: [3]u8 = [1, 2, 1]; a[i] }";

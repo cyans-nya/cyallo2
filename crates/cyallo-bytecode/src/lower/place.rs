@@ -475,12 +475,13 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     }
 
     /// `&place`: its address. Whatever has its address taken lives in
-    /// memory.
+    /// memory; if this is in registers, what it is part of goes back there
+    /// and the body is lowered again.
     /// A slice's reference also takes its length.
     pub(super) fn address(&mut self, dest: &Regs, place: &Place<A>) -> Result<At, Unlowered> {
         let at = self.place(place)?;
         let Loc::Mem { ptr, offset } = at.loc else {
-            return Err(Unlowered::Place);
+            return Err(self.needs_address(place));
         };
         self.set_address(dest.first, ptr, offset);
         if let Some(len) = at.len {
