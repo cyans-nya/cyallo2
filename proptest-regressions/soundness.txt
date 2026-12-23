@@ -5,3 +5,5 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc f008220aa7303d486a7e93e1f0763b31d52a1ea1b7b837e82bd962df2382353a # shrinks to Program { body: [PushRef { vec: 0, from: 0 }, Call { helper: 1, args: [0, 0, 0] }, Pop(1), LetInt(0)] }
+cc b6b7784a4f3a8c16662b170902077150a35039fcc4bd2972855274f82e178c30 # shrinks to Program { body: [Churn, LetGc(0, 0), Call { helper: 2, args: [0, 0, 0] }, LetInt(0)] }
+cc 19160f019706e85bebb67219da830cdf4649c6dcfa8242c2fe2f74e4ef8db73a # shrinks to Program { body: [LetGc(0, 0), LetRef { mutable: false, to: 0, from: 0 }, GcAssign { var: 0, from: 0 }, LetRef { mutable: true, to: 1, from: 0 }, Call { helper: 102, args: [0, 0, 0] }, Loop(1, [Dyn(0), Read(1)])] }

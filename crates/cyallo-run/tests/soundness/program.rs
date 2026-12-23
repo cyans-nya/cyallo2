@@ -71,6 +71,18 @@ pub enum Stmt {
     If(Sel, Vec<Stmt>, Vec<Stmt>),
     /// A loop that runs this many times.
     Loop(u8, Vec<Stmt>),
+    /// `let mut g = gc Pair { a, b };`: an object the collector traces
+    /// (Q60).
+    LetGc(i8, i8),
+    /// `g = h;`: a `gc` variable points elsewhere, so what it pointed to
+    /// may be garbage, unless a reference into it holds it.
+    GcAssign { var: Sel, from: Sel },
+    /// `let w: weak gc Pair = g;`
+    LetWeak(Sel),
+    /// `match w.upgrade() { Some(g) => acc += g.a, None => {} }`
+    Upgrade(Sel),
+    /// `churn();`: allocates what nothing holds, so the collector runs.
+    Churn,
 }
 
 /// A program: the body of `main`.
@@ -118,6 +130,11 @@ fn leaf() -> impl Strategy<Value = Stmt> {
         2 => sel().prop_map(Stmt::Dyn),
         3 => sel().prop_map(Stmt::LetClosure),
         3 => sel().prop_map(Stmt::CallClosure),
+        3 => (small(), small()).prop_map(|(a, b)| Stmt::LetGc(a, b)),
+        2 => (sel(), sel()).prop_map(|(var, from)| Stmt::GcAssign { var, from }),
+        1 => sel().prop_map(Stmt::LetWeak),
+        1 => sel().prop_map(Stmt::Upgrade),
+        2 => Just(Stmt::Churn),
     ]
 }
 

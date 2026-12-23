@@ -9,8 +9,9 @@
 //! do.
 
 /// What every program starts with: `Vec`, `Option`, a record of two
-/// numbers, a record that holds a reference, and a trait with a lifetime
-/// in its argument that the second implements.
+/// numbers, a record that holds a reference, a trait with a lifetime in
+/// its argument that the second implements, and `churn`, which allocates
+/// `gc` garbage so the collector runs.
 pub const START: &str = "use core::vec::Vec; use core::option::Option;
 const Pair = record { a: i64, b: i64 };
 fn Get(const T: type) -> constraint { trait { fn get(&self) -> T; } }
@@ -21,6 +22,7 @@ impl Pair {
     fn a_mut(&mut self) -> &mut i64 { &mut self.a }
     fn take(&mut self, other: &i64) { self.b = other.*; }
 }
+proc churn() { let mut i: i64 = 0; while i < 64 { let g = gc Pair { a: i, b: i }; i += 1; } }
 ";
 
 /// How a call of a helper is written, and what it gives.

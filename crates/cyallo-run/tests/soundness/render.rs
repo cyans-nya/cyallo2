@@ -38,6 +38,10 @@ enum Ty {
     Ref { mutable: bool, to: Pointee },
     /// A `proc` closure that gives back a reference to an `i64`.
     Closure,
+    /// `gc Pair`.
+    Gc,
+    /// `weak gc Pair`.
+    Weak,
 }
 
 #[derive(Debug)]
@@ -194,6 +198,13 @@ impl Env {
                 } if to == Pointee::Int && (m || !mutable) => {
                     found.push(format!("{borrow}{name}.*.a"));
                 }
+                // A reference into a `gc` object: it holds the object while
+                // it lives, and ends at the next gc effect (B5).
+                Ty::Gc if to == Pointee::Int => {
+                    found.push(format!("{borrow}{name}.a"));
+                    found.push(format!("{borrow}{name}.b"));
+                }
+                Ty::Gc if to == Pointee::Pair => found.push(format!("{borrow}{name}.*")),
                 _ => {}
             }
         }
@@ -244,6 +255,10 @@ impl Env {
                     to: Pointee::IntRef,
                     ..
                 } => found.push(format!("{name}.*.*")),
+                Ty::Gc => {
+                    found.push(format!("{name}.a"));
+                    found.push(format!("{name}.b"));
+                }
                 _ => {}
             }
         }
@@ -266,6 +281,7 @@ impl Env {
                     mutable: true,
                     to: Pointee::Pair,
                 } => found.push(format!("{name}.*.b")),
+                Ty::Gc => found.push(format!("{name}.b")),
                 _ => {}
             }
         }
@@ -292,6 +308,14 @@ impl Env {
     fn owners(&self, to: Pointee) -> Vec<usize> {
         (self.movable_from..self.vars.len())
             .filter(|&i| !self.vars[i].moved && self.vars[i].ty == Ty::Own(to))
+            .collect()
+    }
+
+    /// The names of the live variables of type `ty`.
+    fn of(&self, ty: Ty) -> Vec<String> {
+        self.live()
+            .filter(|v| v.ty == ty)
+            .map(|v| v.name.clone())
             .collect()
     }
 
@@ -484,6 +508,33 @@ impl Env {
                 self.scoped(otherwise, false);
                 self.out.push_str("}\n");
             }
+            Stmt::LetGc(a, b) => {
+                let name = self.fresh();
+                let _ = writeln!(self.out, "let mut {name} = gc Pair {{ a: {a}, b: {b} }};");
+                self.declare(name, Ty::Gc);
+            }
+            Stmt::GcAssign { var, from } => {
+                let gcs = self.of(Ty::Gc);
+                if let (Some(dst), Some(src)) = (pick(&gcs, *var), pick(&gcs, *from)) {
+                    let _ = writeln!(self.out, "{dst} = {src};");
+                }
+            }
+            Stmt::LetWeak(sel) => {
+                if let Some(g) = pick(&self.of(Ty::Gc), *sel).cloned() {
+                    let name = self.fresh();
+                    let _ = writeln!(self.out, "let mut {name}: weak gc Pair = {g};");
+                    self.declare(name, Ty::Weak);
+                }
+            }
+            Stmt::Upgrade(sel) => {
+                if let Some(w) = pick(&self.of(Ty::Weak), *sel).cloned() {
+                    let _ = writeln!(
+                        self.out,
+                        "match {w}.upgrade() {{ Option::Some(g) => acc += g.a, Option::None => {{}} }}"
+                    );
+                }
+            }
+            Stmt::Churn => self.out.push_str("churn();\n"),
             Stmt::Loop(times, body) => {
                 let counter = self.fresh();
                 let _ = writeln!(

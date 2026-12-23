@@ -39,9 +39,12 @@ pub fn judge(source: &str, through: bool) -> Verdict {
     // before it makes it do, and shadow mode inlines nothing. So the block
     // stays where it is here, and what the fuzzer finds is what the
     // checker lets through, not that.
+    // Collecting at every `gc` allocation finds a reference the collector
+    // misses at the first chance it has to free its object.
     let limits = Limits {
         shadow: true,
         stable_frames: true,
+        gc_stress: true,
         ..Limits::default()
     };
     let sink = &mut std::io::sink();
