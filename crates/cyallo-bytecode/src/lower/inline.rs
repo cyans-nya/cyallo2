@@ -130,6 +130,8 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             call_maps: self.call_maps.len(),
             call_area: self.call_area.clone(),
             traces: self.inline_traces.len(),
+            object_next: self.object_next,
+            object_traces: self.object_traces.len(),
             cost: self.inline_cost,
         };
         let first = self.inline_next;
@@ -172,6 +174,8 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
                 self.call_maps.truncate(saved.call_maps);
                 self.call_area = saved.call_area;
                 self.inline_traces.truncate(saved.traces);
+                self.object_next = saved.object_next;
+                self.object_traces.truncate(saved.object_traces);
                 self.inline_cost = saved.cost;
                 Ok(false)
             }
@@ -228,6 +232,7 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
         let labels: Vec<Label> = callee.block_ids().map(|_| self.asm.label()).collect();
         let exit = self.asm.label();
         let mut scope = Scope {
+            stays: super::escape::staying(callee, &tys),
             body: callee,
             subst: subst.clone(),
             tys,
@@ -281,6 +286,8 @@ struct Saved {
     call_maps: usize,
     call_area: Vec<Trace>,
     traces: usize,
+    object_next: u64,
+    object_traces: usize,
     cost: u32,
 }
 
@@ -330,6 +337,7 @@ struct Scope<'a, A: MirAlloc> {
     base: Option<u32>,
     vrefs: Vec<Option<Vref>>,
     defs: Vec<u32>,
+    stays: Vec<bool>,
 }
 
 impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
@@ -346,5 +354,6 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
         swap(&mut self.base, &mut scope.base);
         swap(&mut self.vrefs, &mut scope.vrefs);
         swap(&mut self.defs, &mut scope.defs);
+        swap(&mut self.stays, &mut scope.stays);
     }
 }

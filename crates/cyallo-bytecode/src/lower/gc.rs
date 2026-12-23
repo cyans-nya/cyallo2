@@ -5,7 +5,9 @@
 //! [`GC_HEADER`] bytes holding the index of its type in the table. The
 //! type says how big the payload is and where it holds `gc` pointers, so
 //! the collector can trace it. `gc x` and `frozen gc x` allocate with
-//! `gc.alloc`, which may collect, then move `x` in.
+//! `gc.alloc`, which may collect, then move `x` in. An object that never
+//! leaves its body ([`super::escape`]) lies in the frame area instead,
+//! with no header.
 
 use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
@@ -18,7 +20,7 @@ use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::{CTy, Types};
 use super::layout::MAX_DEPTH;
-use super::place::{Dir, Regs};
+use super::place::{Dir, Regs, imm};
 use super::unlowered::Built;
 use crate::encode::Arg;
 use crate::module::{GC_HEADER, GcType};
@@ -143,6 +145,40 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             scalars,
         };
         self.assign(&value, operand)?;
+        self.transfer(Dir::Store, value.first, object, 0, inner)?;
+        self.copy(dest.first, object, 1);
+        Ok(())
+    }
+
+    /// `dest = gc operand` or `frozen gc operand` for an object that stays
+    /// in the frame, in a slot of its own.
+    pub(super) fn gc_in_frame(
+        &mut self,
+        dest: &Regs,
+        ty: &CTy,
+        operand: &Operand<A>,
+    ) -> Result<(), Unlowered> {
+        let CTy::Pointer { inner, .. } = ty else {
+            return Err(Unlowered::Rvalue(Built::GcOfType));
+        };
+        let types = self.types;
+        let mem = types.mem(inner).map_err(Unlowered::Type)?;
+        let slot = self.object_next.next_multiple_of(mem.align);
+        self.object_next = slot.checked_add(mem.size).ok_or(Unlowered::TooLarge)?;
+        types
+            .trace_mem(inner, slot, &mut self.object_traces)
+            .map_err(Unlowered::Type)?;
+        // Read whole before the slot is written: it may be read from the
+        // object that is there.
+        let scalars = types.layout(inner).map_err(Unlowered::Type)?;
+        let value = Regs {
+            first: self.scratch(scalars.len()),
+            scalars,
+        };
+        self.assign(&value, operand)?;
+        let object = self.scratch(1);
+        self.asm
+            .emit(Op::AddrFrame, &[Arg::Reg(object), Arg::Imm(imm(slot))]);
         self.transfer(Dir::Store, value.first, object, 0, inner)?;
         self.copy(dest.first, object, 1);
         Ok(())

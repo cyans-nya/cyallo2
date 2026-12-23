@@ -22,7 +22,7 @@ impl Pair {
     fn a_mut(&mut self) -> &mut i64 { &mut self.a }
     fn take(&mut self, other: &i64) { self.b = other.*; }
 }
-proc churn() { let mut i: i64 = 0; while i < 64 { let g = gc Pair { a: i, b: i }; i += 1; } }
+proc churn() { let mut i: i64 = 0; while i < 64 { let g = gc Pair { a: i, b: i }; let w: weak gc Pair = g; i += 1; } }
 ";
 
 /// How a call of a helper is written, and what it gives.

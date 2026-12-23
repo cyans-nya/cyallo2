@@ -57,10 +57,20 @@ pub(super) fn lower_instance<A: MirAlloc>(
     };
     let mut denied: HashSet<usize> = HashSet::new();
     let mut reserve = 0u32;
+    // The `gc` objects that stay in the frame, those of inlined callees
+    // included, lie below the area's scratch part, and are counted by the
+    // first pass too.
+    let mut objects = 0u64;
+    // Shadow mode checks how `gc` objects are used, so there each is one.
+    let mut stays = if driver.shadow {
+        Vec::new()
+    } else {
+        super::escape::staying(body, &tys)
+    };
     let (mut lowerer, mut frame, area_start) = loop {
         let promoted: HashSet<usize> = candidates.difference(&denied).copied().collect();
         let frame = plan_frame(types, body, &tys, &promoted)?;
-        let area_start = frame.area.next_multiple_of(u64::from(AREA_ALIGN));
+        let area_start = (frame.area + objects).next_multiple_of(u64::from(AREA_ALIGN));
         let mut lowerer = BodyLowerer {
             types,
             driver: &mut *driver,
@@ -90,6 +100,9 @@ pub(super) fn lower_instance<A: MirAlloc>(
             denied: denied.clone(),
             inline_next: frame.registers,
             inline_traces: Vec::new(),
+            stays: std::mem::take(&mut stays),
+            object_next: frame.area,
+            object_traces: Vec::new(),
         };
         lowerer.labels = body.block_ids().map(|_| lowerer.asm.label()).collect();
         lowerer.resolve_vrefs();
@@ -104,6 +117,7 @@ pub(super) fn lower_instance<A: MirAlloc>(
                 }
             }
         }
+        stays = std::mem::take(&mut lowerer.stays);
         if lowerer.denied.len() > denied.len() {
             denied = lowerer.denied.clone();
             continue;
@@ -112,6 +126,11 @@ pub(super) fn lower_instance<A: MirAlloc>(
         let used = lowerer.inline_next - frame.registers;
         if used > reserve {
             reserve = used;
+            continue;
+        }
+        let used = lowerer.object_next - frame.area;
+        if used > objects {
+            objects = used;
             continue;
         }
         break (lowerer, frame, area_start);
@@ -126,6 +145,10 @@ pub(super) fn lower_instance<A: MirAlloc>(
         .traces
         .registers
         .extend(std::mem::take(&mut lowerer.inline_traces));
+    frame
+        .traces
+        .area
+        .extend(std::mem::take(&mut lowerer.object_traces));
     // The registers each point must keep, from the locals live there; and
     // every local's registers.
     let regs_of = |local: usize| -> Option<(u32, u32)> {
@@ -250,6 +273,13 @@ pub(super) struct BodyLowerer<'d, 'a, A: MirAlloc> {
     pub(super) inline_cost: u32,
     /// Where the registers of inlined callees hold references.
     pub(super) inline_traces: Vec<Trace>,
+    /// For each local, whether the `gc` objects assigned to it stay in the
+    /// frame area; empty if none does.
+    pub(super) stays: Vec<bool>,
+    /// Where the next such object goes in the area.
+    pub(super) object_next: u64,
+    /// Where those objects hold references.
+    pub(super) object_traces: Vec<Trace>,
     /// Where the arguments the call being lowered copied into the area's
     /// scratch hold references.
     pub(super) call_area: Vec<Trace>,
@@ -343,7 +373,15 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             } else {
                 self.target(&at)?
             };
-            self.rvalue(&dest, &at.ty, rvalue)?;
+            match rvalue {
+                Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, operand)
+                    if place.projection.is_empty()
+                        && self.stays.get(place.local.index()) == Some(&true) =>
+                {
+                    self.gc_in_frame(&dest, &at.ty, operand)?;
+                }
+                _ => self.rvalue(&dest, &at.ty, rvalue)?,
+            }
             match at.loc {
                 Loc::Regs(first) if apart => self.copy(first, dest.first, dest.scalars.len()),
                 _ => self.commit(&at, &dest)?,

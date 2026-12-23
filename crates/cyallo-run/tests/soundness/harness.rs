@@ -54,6 +54,30 @@ pub fn judge(source: &str, through: bool) -> Verdict {
         run(&program, &analysis, component, limits, sink)
     };
     match ran {
+        // Again as programs are run, where a `gc` object may stay in its
+        // frame and native code allocates, neither of which shadow mode
+        // does. When a weak pointer is cleared may differ, so what it
+        // gives is compared only without one.
+        Ok(checked) if !through => {
+            let limits = Limits {
+                shadow: false,
+                jit: true,
+                ..limits
+            };
+            match run(&program, &analysis, component, limits, sink) {
+                Ok(plain) if plain.result == checked.result || source.contains("upgrade") => {
+                    Verdict::Clean
+                }
+                Ok(plain) => Verdict::Fails(format!(
+                    "gives {:?} in shadow mode and {:?} outside it",
+                    checked.result, plain.result
+                )),
+                // Lowering says so where it can't do something yet, and
+                // more can be asked of it here, where it inlines.
+                Err(RunError::NotLowered(_)) => Verdict::Clean,
+                Err(why) => Verdict::Fails(format!("not run outside shadow mode: {why}")),
+            }
+        }
         Ok(_) => Verdict::Clean,
         Err(RunError::Mir(_)) => Verdict::Rejected,
         Err(RunError::Unchecked { .. }) => Verdict::IllTyped,

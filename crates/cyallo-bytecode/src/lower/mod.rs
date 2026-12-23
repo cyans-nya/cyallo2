@@ -59,6 +59,7 @@ mod call;
 mod closure;
 mod cty;
 mod drop;
+mod escape;
 mod frame;
 mod gate;
 mod gc;

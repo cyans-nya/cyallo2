@@ -30,8 +30,20 @@ fn both_ways(source: &str, expected: &str) {
             value(expected),
             "gc_stress: {gc_stress}, shadow: {shadow}, jit: {jit}"
         );
-        assert!(!gc_stress || ran.gc_cycles > 0, "{ran:?}");
+        // Only in shadow mode is every object allocated: elsewhere one that
+        // stays in its frame isn't.
+        assert!(!shadow || ran.gc_cycles > 0, "{ran:?}");
     }
+}
+
+/// How many cycles `source` runs when it collects at every allocation:
+/// one for each object allocated.
+fn allocations(source: &str) -> u64 {
+    let limits = Limits {
+        gc_stress: true,
+        ..Limits::default()
+    };
+    run_with(source, limits).expect("it runs").gc_cycles
 }
 
 /// Native code allocates, and leaves before a `gc.alloc` only where the
@@ -168,12 +180,14 @@ fn a_closure_capturing_a_gc_pointer_is_stopped() {
     );
 }
 
-/// Allocates until the collector has run, whatever the limits.
+/// Allocates until the collector has run, whatever the limits. The weak
+/// pointer keeps each object from staying in the frame.
 const CHURN: &str = "
     proc churn() {
         let mut i: i64 = 0;
         while i < 100000 {
             let g = gc Node { val: i };
+            let w: weak gc Node = g;
             i = i + 1;
         }
     }";
@@ -278,4 +292,110 @@ fn dropping_a_pin_lets_its_object_go() {
         }}"
     );
     both_ways(&source, "5100");
+}
+
+/// An object that never leaves its body isn't allocated, in a loop, in an
+/// inlined callee or copied between locals.
+#[test]
+fn an_object_that_stays_is_not_allocated() {
+    let source = "
+        const P = record { x: i64, y: i64 };
+        proc add(a: i64, b: i64) -> i64 { let p = gc P { x: a, y: b }; p.x + p.y }
+        proc main() -> i64 {
+            let mut sum: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 1000 {
+                let p = gc P { x: i, y: 1 };
+                let q = p;
+                q.x = q.x + 1;
+                sum = sum + p.x + add(p.y, 2);
+                i = i + 1;
+            }
+            sum
+        }";
+    both_ways(source, "503500");
+    assert_eq!(allocations(source), 0);
+}
+
+/// Each way out of its body has an object allocated.
+#[test]
+fn an_object_that_leaves_is_allocated() {
+    let ways = [
+        ("proc f() -> gc P { let p = gc P { x: 7 }; p }", "f().x"),
+        (
+            "proc g(p: gc P) -> i64 { p.x }
+             proc f() -> i64 { let p = gc P { x: 7 }; g(p) }",
+            "f()",
+        ),
+        (
+            "proc f(h: gc Holder) { let p = gc P { x: 7 }; h.p = p; }",
+            "{ let h = gc Holder { p: gc P { x: 1 } }; f(h); h.p.x }",
+        ),
+        (
+            "proc f() -> (gc P, i64) { let p = gc P { x: 7 }; let q = p; (q, 1) }",
+            "f().0.x",
+        ),
+    ];
+    for (f, call) in ways {
+        let source = format!(
+            "const P = record {{ x: i64 }};
+            const Holder = record {{ p: gc P }};
+            {f}
+            proc main() -> i64 {{ {call} }}"
+        );
+        both_ways(&source, "7");
+        assert!(allocations(&source) > 0, "{source}");
+    }
+}
+
+/// A slot isn't used again while an older object of it may still be read.
+#[test]
+fn objects_of_one_loop_are_kept_apart() {
+    let source = "
+        const P = record { x: i64 };
+        proc main() -> i64 {
+            let mut last = gc P { x: 100 };
+            let mut sum: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 50 {
+                let next = gc P { x: i };
+                next.x = next.x + 1;
+                sum = sum * 3 % 1000 + last.x;
+                last = next;
+                i = i + 1;
+            }
+            let mut a = gc P { x: 1 };
+            let b = a;
+            a = gc P { x: b.x + 1 };
+            a = gc P { x: a.x + 1 };
+            sum * 100 + a.x * 10 + b.x
+        }";
+    let mut sum = 0i64;
+    let mut last = 100;
+    for i in 0..50 {
+        sum = sum * 3 % 1000 + last;
+        last = i + 1;
+    }
+    both_ways(source, &(sum * 100 + 31).to_string());
+}
+
+/// What an object in a frame points to is traced, and its address follows
+/// the frame block when that grows and moves.
+#[test]
+fn an_object_in_a_frame_is_traced_and_moves_with_it() {
+    let source = format!(
+        "{LIST}
+        proc deep(n: i64) -> i64 {{
+            let here = gc Node {{ val: n, next: Link::To(gc Node {{ val: n * 2, next: Link::End }}) }};
+            let below = if n == 0 {{ 0 }} else {{ deep(n - 1) }};
+            let next = match here.next {{ Link::To(m) => m.val, Link::End => 1000000 }};
+            here.val = here.val + 1;
+            below + here.val + next
+        }}
+        proc main() -> i64 {{ deep(300) }}"
+    );
+    // n + 1 + 2n, for each n up to 300.
+    both_ways(&source, &(3 * 300 * 301 / 2 + 301).to_string());
+    // One of the two objects of each call.
+    assert_eq!(allocations(&source), 301);
 }
