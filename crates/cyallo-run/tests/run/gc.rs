@@ -7,21 +7,75 @@ use super::{run_with, value};
 
 /// Runs `source` normally, collecting at every `gc` allocation, and so in
 /// shadow mode too, where using an object the collector freed traps, and
+/// with the baseline JIT, plainly and collecting at every allocation; and
 /// checks that each gives `expected`.
 fn both_ways(source: &str, expected: &str) {
-    for (gc_stress, shadow) in [(false, false), (true, false), (true, true)] {
+    let modes = [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+        (true, false, true),
+    ];
+    for (gc_stress, shadow, jit) in modes {
         let limits = Limits {
             gc_stress,
             shadow,
+            jit,
             ..Limits::default()
         };
         let ran = run_with(source, limits).expect("it runs");
         assert_eq!(
             ran.result,
             value(expected),
-            "gc_stress: {gc_stress}, shadow: {shadow}"
+            "gc_stress: {gc_stress}, shadow: {shadow}, jit: {jit}"
         );
         assert!(!gc_stress || ran.gc_cycles > 0, "{ran:?}");
+    }
+}
+
+/// Native code leaves before `gc.alloc`, and the interpreter runs it with
+/// the frames as the stack maps describe them: a list built in a hot loop
+/// survives collections made from translated code.
+#[test]
+fn translated_code_allocates_through_the_interpreter() {
+    let source = format!(
+        "{LIST}
+        proc main() -> i64 {{
+            let mut head = Link::End;
+            let mut i: i64 = 0;
+            while i < 20000 {{
+                head = Link::To(gc Node {{ val: i % 10, next: head }});
+                let garbage = gc Node {{ val: i, next: Link::End }};
+                i = i + 1;
+            }}
+            let mut sum: i64 = 0;
+            loop {{
+                let n = match &head {{ Link::To(n) => n, Link::End => break }};
+                sum = sum + n.val;
+                head = match &n.next {{ Link::To(m) => Link::To(m), Link::End => Link::End }};
+            }}
+            sum
+        }}"
+    );
+    let limits = Limits {
+        jit: true,
+        heap: Some(4 << 20),
+        ..Limits::default()
+    };
+    let ran = run_with(&source, limits).expect("it runs");
+    assert_eq!(ran.result, value("90000"));
+    assert!(ran.gc_cycles > 0, "{ran:?}");
+    if cfg!(all(
+        unix,
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        let stats = ran.jit.expect("this machine has a back end");
+        assert!(stats.entries > 0 && stats.failed == 0, "{stats}");
+        assert!(
+            stats.unsupported > 0,
+            "native code left at `gc.alloc`: {stats}"
+        );
     }
 }
 
