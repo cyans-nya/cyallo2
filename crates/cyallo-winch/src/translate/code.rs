@@ -53,6 +53,16 @@ pub struct Context {
     pub top: *mut CallFrame,
     /// Where native code pushes no further.
     pub limit: *mut CallFrame,
+    /// How many `gc` bytes were allocated since the last collection.
+    pub gc_since: u64,
+    /// How many may be before the next, which is the interpreter's to run.
+    pub gc_threshold: u64,
+    /// The first free block of each size class of [`super::GcHeap`], each
+    /// holding the address of the next; zero for none.
+    pub gc_free: *mut usize,
+    /// The page of each size class with room it never handed out; zero
+    /// for none.
+    pub gc_open: *mut usize,
     /// Set on leaving: the offset of the instruction left before.
     pub exit_offset: u32,
     /// Set on leaving: an [`Exit`].
@@ -152,7 +162,10 @@ impl Code {
     /// `registers`; `bottom`, `top` and `limit` must lie in one allocation,
     /// in that order or with `limit` below `top`, the records below `top`
     /// each a caller's frame as a call left it; and nothing else may use
-    /// any of these meanwhile. If the code was
+    /// any of these meanwhile. If the code was made for a
+    /// [`super::GcHeap`], `gc_free` and `gc_open` must have an element for
+    /// each of its classes, every block and page they lead to being one of
+    /// that heap, laid out as it says. If the code was
     /// made to trust addresses outside the block, the bytecode's must be
     /// good ones, as a release build of the interpreter requires.
     pub unsafe fn run(&self, context: &mut Context) -> Option<Exit> {

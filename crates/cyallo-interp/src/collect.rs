@@ -48,6 +48,16 @@ enum WeakSlot {
     Object(usize),
 }
 
+/// When the next cycle is due. Translated code reads and counts here too.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pace {
+    /// `gc` bytes allocated since the last cycle.
+    pub(crate) since: usize,
+    /// How many may be before the next. Zero when collecting at every
+    /// allocation, which then always passes it.
+    pub(crate) threshold: usize,
+}
+
 /// The collector's state, kept between runs with the heap.
 #[derive(Debug)]
 pub(crate) struct Collector {
@@ -55,12 +65,9 @@ pub(crate) struct Collector {
     gray: Vec<usize>,
     /// Weak slots seen in this cycle.
     weak: Vec<WeakSlot>,
-    /// `gc` bytes allocated since the last cycle.
-    since: usize,
-    /// How many may be before the next.
-    threshold: usize,
+    pub(crate) pace: Pace,
     /// Collect at every allocation, to find a missing root.
-    pub(crate) stress: bool,
+    stress: bool,
     /// How many times each object is pinned, by its block's start.
     pins: HashMap<usize, u32>,
     /// The root table: the `gc` pointer of each `indirect gc`, by its
@@ -80,8 +87,10 @@ impl Default for Collector {
         Self {
             gray: Vec::new(),
             weak: Vec::new(),
-            since: 0,
-            threshold: FLOOR,
+            pace: Pace {
+                since: 0,
+                threshold: FLOOR,
+            },
             stress: false,
             pins: HashMap::new(),
             roots: Vec::new(),
@@ -89,6 +98,14 @@ impl Default for Collector {
             swept: Vec::new(),
             cycles: 0,
         }
+    }
+}
+
+impl Collector {
+    /// Collects at every allocation from now on.
+    pub(crate) fn stress(&mut self) {
+        self.stress = true;
+        self.pace.threshold = 0;
     }
 }
 
@@ -148,8 +165,8 @@ impl Cx<'_> {
         // The verifier checked the index.
         let size = GC_HEADER as usize + module.gc_types[ty].size as usize;
         self.collector.swept.clear();
-        let gc = &self.collector;
-        if gc.stress || gc.since.saturating_add(size) > gc.threshold {
+        let pace = self.collector.pace;
+        if pace.since.saturating_add(size) > pace.threshold {
             self.collect(base);
         }
         let (start, bytes) = match self.heap.alloc_gc(size) {
@@ -159,7 +176,7 @@ impl Cx<'_> {
             }
             other => other?,
         };
-        self.collector.since += bytes;
+        self.collector.pace.since += bytes;
         let at: *mut u64 = std::ptr::with_exposed_provenance_mut(start);
         // SAFETY: `start` begins a new block of at least `GC_HEADER` bytes.
         unsafe { at.write_unaligned(ty as u64) };
@@ -295,8 +312,14 @@ impl Cx<'_> {
             clear_weak(heap, stack, bytes, slot);
         }
         let kept = heap.sweep(swept);
-        collector.since = 0;
-        collector.threshold = kept.saturating_mul(GROWTH).max(FLOOR);
+        collector.pace = Pace {
+            since: 0,
+            threshold: if collector.stress {
+                0
+            } else {
+                kept.saturating_mul(GROWTH).max(FLOOR)
+            },
+        };
         collector.cycles += 1;
         trace::gc_collected(collector.cycles, kept);
     }

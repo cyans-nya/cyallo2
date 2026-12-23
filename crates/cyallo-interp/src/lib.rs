@@ -356,7 +356,7 @@ impl<'m> Vm<'m> {
     /// Collects at every `gc` allocation: slow, and meant for tests, where
     /// it shows a `gc` pointer the stack maps miss.
     pub fn with_gc_stress(mut self) -> Self {
-        self.parts.collector.stress = true;
+        self.parts.collector.stress();
         self
     }
 

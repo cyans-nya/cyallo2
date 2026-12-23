@@ -13,21 +13,30 @@
 //! the frame block against the live blocks.
 //!
 //! A `gc` object is a block too, marked as one in its page (Q60.1), with a
-//! mark bit the collector sets. Sweeping frees the `gc` blocks it didn't
+//! mark the collector sets. Sweeping frees the `gc` blocks it didn't
 //! mark and leaves every other block alone. Pages never move, so an
 //! address anywhere inside a block finds the block.
+//!
+//! Translated code allocates small `gc` blocks itself (`cyallo-winch`,
+//! `translate/alloc.rs`), from the same lists: [`Heads`] is what it reads
+//! and changes, and what a page knows of its blocks lies right past them,
+//! where the page's alignment lets it be found from a block's address
+//! alone. A change to either layout is a change there.
 
+use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::collections::BTreeMap;
+use std::ptr::NonNull;
 
 use crate::Trap;
-use crate::area::{CHUNK, Chunk};
+use crate::area::CHUNK;
 
-/// How many bytes a page of small blocks has.
-const PAGE: usize = 1 << 16;
+/// How many bytes a page of small blocks has, and what its start is a
+/// multiple of.
+pub(crate) const PAGE: usize = 1 << 16;
 
 /// The sizes of small blocks, each a multiple of [`CHUNK`], so every block
 /// is aligned as a frame area is. A request takes the first that fits.
-const CLASSES: [usize; 16] = [
+pub(crate) const CLASSES: [usize; 16] = [
     16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048, 3072, 4096,
 ];
 
@@ -39,101 +48,144 @@ const _: () = {
     }
 };
 
-/// How many bits a word of a page's live set holds.
-const BITS: usize = u64::BITS as usize;
+/// Where a page's state bytes start, past its blocks. The word at the
+/// blocks' end says how many bytes have been handed out at least once.
+pub(crate) const STATES: usize = CHUNK;
+
+/// The state of a block, in the byte for its first chunk: a live block...
+pub(crate) const LIVE: u8 = 1;
+/// ...that is a `gc` object...
+pub(crate) const GC: u8 = 1 << 1;
+/// ...that the collector reached in this cycle.
+const MARKED: u8 = 1 << 2;
 
 /// The most bytes the heap takes by default: 64 MiB.
 pub const DEFAULT_HEAP_BYTES: usize = 64 << 20;
 
-/// One page: its bytes, which never move, and its blocks.
+/// One page: its blocks, which never move, then how many bytes of them
+/// were handed out ([`Page::used`]), then a state byte for each chunk a
+/// block may start at. It is reached through its address alone, since
+/// translated code changes it too.
 struct Page {
-    chunks: Vec<Chunk>,
+    memory: NonNull<u8>,
+    layout: Layout,
+    /// How many bytes its blocks take.
+    len: usize,
     /// Its size class, or `None` for a large block's own page.
     class: Option<usize>,
-    /// How many bytes from its start have been handed out at least once.
-    used: usize,
-    /// Which blocks are live, one bit each.
-    live: Vec<u64>,
-    /// Which blocks are `gc` objects.
-    gc: Vec<u64>,
-    /// Which `gc` objects the collector reached in this cycle.
-    marked: Vec<u64>,
 }
 
 impl Page {
-    fn new(bytes: usize, class: Option<usize>) -> Self {
-        let chunks = vec![Chunk([0; CHUNK]); bytes.div_ceil(CHUNK)];
-        let blocks = class.map_or(1, |c| chunks.len() * CHUNK / CLASSES[c]);
-        let words = blocks.div_ceil(BITS);
-        Self {
-            chunks,
+    /// A page of `len` zero bytes, a multiple of [`CHUNK`]; `None` if a
+    /// page can't be that long.
+    fn new(len: usize, class: Option<usize>) -> Option<Self> {
+        // A large page is one block, so it has one state.
+        let states = class.map_or(1, |_| len / CHUNK);
+        let align = class.map_or(CHUNK, |_| PAGE);
+        let bytes = len.checked_add(STATES + states)?;
+        let layout = Layout::from_size_align(bytes, align).ok()?;
+        // SAFETY: the layout is at least `STATES` bytes long.
+        let memory = unsafe { alloc_zeroed(layout) };
+        let Some(memory) = NonNull::new(memory) else {
+            handle_alloc_error(layout);
+        };
+        // The heap is read and written through addresses alone, as the
+        // data is (Q43.14).
+        let _ = memory.as_ptr().expose_provenance();
+        Some(Self {
+            memory,
+            layout,
+            len,
             class,
-            used: 0,
-            live: vec![0; words],
-            gc: vec![0; words],
-            marked: vec![0; words],
-        }
+        })
     }
 
     fn start(&self) -> usize {
-        self.chunks.as_ptr().addr()
-    }
-
-    fn len(&self) -> usize {
-        self.chunks.len() * CHUNK
+        self.memory.addr().get()
     }
 
     /// How many bytes each of its blocks has.
     fn block(&self) -> usize {
-        self.class.map_or(self.len(), |c| CLASSES[c])
+        self.class.map_or(self.len, |c| CLASSES[c])
+    }
+
+    /// How many bytes from its start have been handed out at least once.
+    fn used(&self) -> usize {
+        // SAFETY: the page has `STATES` bytes past its blocks, aligned as
+        // its length is, whose first word is this.
+        unsafe { self.memory.as_ptr().add(self.len).cast::<usize>().read() }
+    }
+
+    fn set_used(&mut self, used: usize) {
+        // SAFETY: as in `used`.
+        unsafe {
+            self.memory
+                .as_ptr()
+                .add(self.len)
+                .cast::<usize>()
+                .write(used)
+        };
+    }
+
+    /// Where the state of block `block` is.
+    fn state_at(&self, block: usize) -> *mut u8 {
+        let chunk = block * self.block() / CHUNK;
+        self.memory.as_ptr().wrapping_add(self.len + STATES + chunk)
+    }
+
+    /// The state of block `block`, one of [`Self::blocks`].
+    fn state(&self, block: usize) -> u8 {
+        debug_assert!(block < self.blocks());
+        // SAFETY: a block of the page starts at a chunk of it, and the page
+        // has a state byte for each.
+        unsafe { self.state_at(block).read() }
+    }
+
+    fn set_state(&mut self, block: usize, state: u8) {
+        debug_assert!(block < self.blocks());
+        // SAFETY: as in `state`.
+        unsafe { self.state_at(block).write(state) };
     }
 
     fn is_live(&self, block: usize) -> bool {
-        bit(&self.live, block)
-    }
-
-    fn set_live(&mut self, block: usize, live: bool) {
-        set_bit(&mut self.live, block, live);
-        if !live {
-            set_bit(&mut self.gc, block, false);
-            set_bit(&mut self.marked, block, false);
-        }
+        self.state(block) & LIVE != 0
     }
 
     /// How many blocks it has room for.
     fn blocks(&self) -> usize {
-        self.len() / self.block()
+        self.len / self.block()
     }
 
     /// A pointer to byte `offset`, to write through.
     fn ptr_mut(&mut self, offset: usize) -> *mut u8 {
-        self.chunks.as_mut_ptr().cast::<u8>().wrapping_add(offset)
+        self.memory.as_ptr().wrapping_add(offset)
     }
 }
 
-/// Bit `i` of a page's set.
-fn bit(set: &[u64], i: usize) -> bool {
-    set[i / BITS] & (1 << (i % BITS)) != 0
+impl Drop for Page {
+    fn drop(&mut self) {
+        // SAFETY: the memory was allocated with this layout, and is given
+        // back once.
+        unsafe { dealloc(self.memory.as_ptr(), self.layout) };
+    }
 }
 
-fn set_bit(set: &mut [u64], i: usize, value: bool) {
-    let mask = 1 << (i % BITS);
-    if value {
-        set[i / BITS] |= mask;
-    } else {
-        set[i / BITS] &= !mask;
-    }
+/// Where the next block of each class comes from.
+#[derive(Default)]
+pub(crate) struct Heads {
+    /// The first free block of each class, threaded through the free
+    /// blocks' first words; 0 when there is none.
+    pub(crate) free: [usize; CLASSES.len()],
+    /// The start of the page of each class that still has room past what
+    /// it handed out; 0 when there is none.
+    pub(crate) open: [usize; CLASSES.len()],
 }
 
 /// A task's heap.
 pub(crate) struct Heap {
     /// Every page, by its first byte's address.
     pages: BTreeMap<usize, Page>,
-    /// The first free block of each class, threaded through the free
-    /// blocks' first words; 0 when there is none.
-    free: [usize; CLASSES.len()],
-    /// The page of each class that still has room past what it handed out.
-    open: [Option<usize>; CLASSES.len()],
+    heads: Heads,
     /// How many bytes its pages take.
     bytes: usize,
     /// How many bytes they may take.
@@ -154,8 +206,7 @@ impl Heap {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             pages: BTreeMap::new(),
-            free: [0; CLASSES.len()],
-            open: [None; CLASSES.len()],
+            heads: Heads::default(),
             bytes: 0,
             limit,
             dead: Vec::new(),
@@ -165,6 +216,12 @@ impl Heap {
     /// Sets how many bytes its pages may take.
     pub(crate) fn set_limit(&mut self, limit: usize) {
         self.limit = limit;
+    }
+
+    /// Where the next block of each class comes from, for translated code
+    /// to allocate from as [`Self::alloc_gc`] does.
+    pub(crate) fn heads(&mut self) -> &mut Heads {
+        &mut self.heads
     }
 
     /// How many bytes its pages take.
@@ -190,7 +247,7 @@ impl Heap {
 
     fn alloc_small(&mut self, class: usize) -> Result<usize, Trap> {
         let size = CLASSES[class];
-        let head = self.free[class];
+        let head = self.heads.free[class];
         if head != 0 {
             let (page, block) = self.find(head).ok_or(Trap::BadAddress)?;
             let page = self.pages.get_mut(&page).ok_or(Trap::BadAddress)?;
@@ -201,24 +258,21 @@ impl Heap {
             let next = unsafe { at.cast::<u64>().read_unaligned() };
             // SAFETY: as above; the block is the page's, `size` bytes.
             unsafe { at.write_bytes(0, size) };
-            page.set_live(block, true);
-            self.free[class] = next as usize;
+            page.set_state(block, LIVE);
+            self.heads.free[class] = next as usize;
             return Ok(head);
         }
-        let start = match self.open[class] {
-            Some(start) => start,
-            None => {
-                let page = self.grow(PAGE, Some(class))?;
-                self.open[class] = Some(page);
-                page
-            }
-        };
+        if self.heads.open[class] == 0 {
+            self.heads.open[class] = self.grow(PAGE, Some(class))?;
+        }
+        let start = self.heads.open[class];
         let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
-        let offset = page.used;
-        page.used += size;
-        page.set_live(offset / size, true);
-        if page.used + size > page.len() {
-            self.open[class] = None;
+        let offset = page.used();
+        let used = offset + size;
+        page.set_used(used);
+        page.set_state(offset / size, LIVE);
+        if used + size > page.len {
+            self.heads.open[class] = 0;
         }
         Ok(start + offset)
     }
@@ -226,8 +280,8 @@ impl Heap {
     fn alloc_large(&mut self, size: usize) -> Result<usize, Trap> {
         let start = self.grow(size, None)?;
         if let Some(page) = self.pages.get_mut(&start) {
-            page.used = page.len();
-            page.set_live(0, true);
+            page.set_used(page.len);
+            page.set_state(0, LIVE);
         }
         Ok(start)
     }
@@ -238,11 +292,8 @@ impl Heap {
         if self.bytes.saturating_add(bytes) > self.limit {
             return Err(Trap::OutOfMemory);
         }
-        let page = Page::new(bytes, class);
+        let page = Page::new(bytes, class).ok_or(Trap::OutOfMemory)?;
         let start = page.start();
-        // A release build reads and writes the heap through addresses
-        // alone, as it does the data (Q43.14).
-        let _ = page.chunks.as_ptr().expose_provenance();
         self.bytes += bytes;
         self.pages.insert(start, page);
         Ok(start)
@@ -259,15 +310,15 @@ impl Heap {
             return Err(Trap::BadAddress);
         }
         let Some(class) = page.class else {
-            self.bytes -= page.len();
+            self.bytes -= page.len;
             self.pages.remove(&start);
             return Ok(());
         };
-        page.set_live(block, false);
-        let next = self.free[class] as u64;
+        page.set_state(block, 0);
+        let next = self.heads.free[class] as u64;
         // SAFETY: the block is this page's, at least a word long.
         unsafe { page.ptr_mut(offset).cast::<u64>().write_unaligned(next) };
-        self.free[class] = at;
+        self.heads.free[class] = at;
         Ok(())
     }
 
@@ -311,7 +362,7 @@ impl Heap {
     fn find(&self, at: usize) -> Option<(usize, usize)> {
         let (&start, page) = self.pages.range(..=at).next_back()?;
         let offset = at - start;
-        (offset < page.used).then(|| (start, offset / page.block()))
+        (offset < page.used()).then(|| (start, offset / page.block()))
     }
 
     /// True if the `bytes` bytes at `at` are all in one live block.
@@ -342,7 +393,7 @@ impl Heap {
         let at = usize::try_from(self.alloc(size)?).map_err(|_| Trap::BadAddress)?;
         let (start, block) = self.find(at).ok_or(Trap::BadAddress)?;
         let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
-        set_bit(&mut page.gc, block, true);
+        page.set_state(block, LIVE | GC);
         Ok((at, page.block()))
     }
 
@@ -353,7 +404,7 @@ impl Heap {
         let at = usize::try_from(at).ok()?;
         let (start, block) = self.find(at)?;
         let page = self.pages.get(&start)?;
-        (page.is_live(block) && bit(&page.gc, block)).then(|| start + block * page.block())
+        (page.state(block) & GC != 0).then(|| start + block * page.block())
     }
 
     /// Marks the `gc` block starting at `start`, which [`Self::gc_block`]
@@ -365,15 +416,17 @@ impl Heap {
         let Some(page) = self.pages.get_mut(&page_start) else {
             return false;
         };
-        let new = !bit(&page.marked, block);
-        set_bit(&mut page.marked, block, true);
-        new
+        let state = page.state(block);
+        page.set_state(block, state | MARKED);
+        state & MARKED == 0
     }
 
     /// True if the `gc` block starting at `start` is marked.
     pub(crate) fn is_marked(&self, start: usize) -> bool {
         self.find(start)
-            .and_then(|(page_start, block)| Some(bit(&self.pages.get(&page_start)?.marked, block)))
+            .and_then(|(page_start, block)| {
+                Some(self.pages.get(&page_start)?.state(block) & MARKED != 0)
+            })
             .unwrap_or(false)
     }
 
@@ -386,12 +439,13 @@ impl Heap {
         for (&start, page) in &mut self.pages {
             let size = page.block();
             for block in 0..page.blocks() {
-                if !bit(&page.gc, block) {
+                let state = page.state(block);
+                if state & GC == 0 {
                     continue;
                 }
-                if bit(&page.marked, block) {
+                if state & MARKED != 0 {
                     kept += size;
-                    set_bit(&mut page.marked, block, false);
+                    page.set_state(block, state & !MARKED);
                 } else {
                     self.dead.push(start + block * size);
                 }
@@ -412,12 +466,7 @@ impl Heap {
     pub(crate) fn live_blocks(&self) -> usize {
         self.pages
             .values()
-            .map(|p| {
-                p.live
-                    .iter()
-                    .map(|w| w.count_ones() as usize)
-                    .sum::<usize>()
-            })
+            .map(|p| (0..p.blocks()).filter(|&b| p.is_live(b)).count())
             .sum()
     }
 }
@@ -482,5 +531,136 @@ mod tests {
         let c = heap.resize(b, 8).unwrap();
         assert_eq!(heap.bytes_at(c as usize, 8), Some(&[7; 8][..]));
         assert_eq!(heap.live_blocks(), 1);
+    }
+
+    /// A page of a class's blocks, with what differs between two runs, its
+    /// address, taken out.
+    #[derive(PartialEq, Eq, PartialOrd, Ord)]
+    struct Shape {
+        class: usize,
+        used: usize,
+        states: Vec<u8>,
+        /// The blocks' bytes, but for the links in the free ones.
+        blocks: Vec<u8>,
+        /// The free list, as offsets into the page.
+        free: Vec<usize>,
+        open: bool,
+    }
+
+    /// The pages of a heap with one for each class it uses.
+    fn shape(heap: &Heap) -> Vec<Shape> {
+        let mut pages: Vec<_> = heap
+            .pages
+            .values()
+            .map(|page| {
+                let start = page.start();
+                let states = (0..page.blocks()).map(|b| page.state(b)).collect();
+                // SAFETY: the page is `len` initialized bytes.
+                let blocks = unsafe { std::slice::from_raw_parts(page.memory.as_ptr(), page.len) };
+                let mut blocks = blocks.to_vec();
+                let mut free = Vec::new();
+                let class = page.class.expect("only small blocks");
+                let mut at = heap.heads.free[class];
+                while at != 0 {
+                    let offset = at - start;
+                    free.push(offset);
+                    let link = &mut blocks[offset..offset + size_of::<usize>()];
+                    at = usize::from_ne_bytes((&*link).try_into().expect("a word"));
+                    link.fill(0);
+                }
+                let open = heap.heads.open[class] == start;
+                Shape {
+                    class,
+                    used: page.used(),
+                    states,
+                    blocks,
+                    free,
+                    open,
+                }
+            })
+            .collect();
+        pages.sort();
+        pages
+    }
+
+    /// Translated code leaves the heap and the collector's count as the
+    /// interpreter does, taking blocks from an open page and then, once
+    /// some were freed, from the free lists. One page of each class, so
+    /// that a free list's order doesn't depend on where pages lie.
+    #[test]
+    fn native_allocations_are_the_interpreters() {
+        use cyallo_bytecode::encode::{Arg, Assembler};
+        use cyallo_bytecode::{Function, GC_HEADER, GcType, Module, Op, StackMaps};
+
+        // One of a few words, and one cleared in a loop.
+        let sizes = [40, 600];
+        const PASSES: i64 = 100;
+        let mut asm = Assembler::new();
+        let top = asm.label();
+        asm.emit(Op::MoveImm, &[Arg::Reg(0), Arg::Imm(0)]);
+        asm.emit(Op::MoveImm, &[Arg::Reg(1), Arg::Imm(1)]);
+        asm.emit(Op::MoveImm, &[Arg::Reg(2), Arg::Imm(PASSES)]);
+        asm.bind(top);
+        asm.emit(Op::GcAlloc, &[Arg::Reg(3), Arg::Imm(0)]);
+        asm.emit(Op::GcAlloc, &[Arg::Reg(4), Arg::Imm(1)]);
+        asm.emit(Op::MathAddU64, &[Arg::Reg(0), Arg::Reg(0), Arg::Reg(1)]);
+        asm.emit(Op::CmpLtU64, &[Arg::Reg(5), Arg::Reg(0), Arg::Reg(2)]);
+        let (again, end) = (asm.label(), asm.label());
+        asm.emit(Op::BrIf, &[Arg::Reg(5), Arg::Target(again)]);
+        asm.emit(Op::Br, &[Arg::Target(end)]);
+        asm.bind(again);
+        asm.emit(Op::BrLoop, &[Arg::Target(top)]);
+        asm.bind(end);
+        asm.emit(Op::BrRet, &[]);
+        let code = asm.finish().expect("it lays out");
+        let module = Module {
+            functions: vec![Function {
+                name: "f".to_owned(),
+                code: code.bytes.into_boxed_slice(),
+                registers: 6,
+                returns: 1,
+                params: 0,
+                area: 0,
+                indirect_result: 0,
+                constants: code.constants.into_boxed_slice(),
+                tables: code.tables.into_boxed_slice(),
+                feedback_slots: 0,
+                locations: Box::new([]),
+                locals: Box::new([]),
+                area_locals: Box::new([]),
+                stack_maps: StackMaps::default(),
+            }],
+            gc_types: sizes
+                .map(|size| GcType {
+                    size,
+                    traces: Box::new([]),
+                })
+                .into(),
+            ..Module::default()
+        };
+        assert_eq!(GC_HEADER as usize, CHUNK);
+        let mut plain = crate::Vm::new(&module).expect("the bytecode verifies");
+        let mut native = crate::Vm::new(&module)
+            .expect("the bytecode verifies")
+            .with_baseline(crate::Compile::Wait);
+        // Collects partway through the first call, before any page is full.
+        for vm in [&mut plain, &mut native] {
+            vm.parts.collector.pace.threshold = 40_000;
+        }
+        for call in 0..2 {
+            assert_eq!(native.call(0, &[]), plain.call(0, &[]), "call {call}");
+            assert!(
+                shape(&native.parts.heap) == shape(&plain.parts.heap),
+                "the heaps differ after call {call}"
+            );
+            let count = |vm: &crate::Vm<'_>| (vm.parts.collector.pace.since, vm.gc_cycles());
+            assert_eq!(count(&native), count(&plain), "call {call}");
+        }
+        assert!(plain.gc_cycles() > 0);
+        if let Some(stats) = native.jit_stats() {
+            assert!(stats.entries > 0, "{stats}");
+            // To collect once, and to make pages before it is translated.
+            assert!(stats.unsupported < 10, "{stats}");
+        }
     }
 }

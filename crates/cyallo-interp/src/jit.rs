@@ -12,7 +12,9 @@ use std::fmt;
 
 use cyallo_bytecode::Module;
 
+use crate::collect::Pace;
 use crate::cx::Frame;
+use crate::heap::Heads;
 
 /// What the baseline tier did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -104,6 +106,9 @@ pub(crate) struct Machine {
     pub(crate) frames: *mut Frame,
     pub(crate) depth: usize,
     pub(crate) max_depth: usize,
+    /// The collector's and the heap's, for `gc.alloc`.
+    pub(crate) pace: Pace,
+    pub(crate) heads: *mut Heads,
 }
 
 /// The tier a run tiers up to. A trait so that a run borrows it whatever
@@ -126,6 +131,7 @@ pub(crate) trait Tier {
     /// `machine` must describe the run as it stands: the running frame's
     /// registers and area reserved, `budgets` holding one budget for each
     /// function, `frames` the callers waiting with room for `max_depth`,
+    /// `heads` those of the run's heap,
     /// and nothing else using any of them; and the module must be
     /// verified.
     unsafe fn run(&mut self, machine: &mut Machine) -> Option<u32>;
@@ -154,11 +160,13 @@ mod native {
 
     use cyallo_bytecode::decode::instructions;
     use cyallo_bytecode::{Module, Op};
-    use cyallo_winch::translate::{CallFrame, Code, CompileError, Context, Exit, Options};
+    use cyallo_winch::translate::{CallFrame, Code, CompileError, Context, Exit, GcHeap, Options};
 
     use super::{Compile, JitStats, Machine, Tier, Via};
+    use crate::area::CHUNK;
     use crate::cx::Frame;
     use crate::cx::{BUDGET_FACTOR, RC_HEADER};
+    use crate::heap::{CLASSES, GC, LIVE, PAGE, STATES};
     use crate::trace;
     use crate::worker::{Message, Worker};
 
@@ -171,6 +179,15 @@ mod native {
             && offset_of!(Frame, area) == offset_of!(CallFrame, area)
             && offset_of!(Frame, native) == offset_of!(CallFrame, native)
     );
+
+    /// How the heap lays out its pages of small blocks.
+    const GC_HEAP: GcHeap = GcHeap {
+        page: PAGE as u32,
+        chunk: CHUNK as u32,
+        states: STATES as u32,
+        live: LIVE | GC,
+        classes: &CLASSES,
+    };
 
     /// Native code entered at an instruction that leaves at one it doesn't
     /// translate, having run at most this many bytes of bytecode, loop
@@ -238,6 +255,7 @@ mod native {
                     trust_outside: !cfg!(debug_assertions),
                     budget_factor: BUDGET_FACTOR.unsigned_abs() as u32,
                     rc_header: RC_HEADER,
+                    gc: Some(GC_HEAP),
                 };
                 // Once a run, and only one with a function hot enough.
                 match Worker::start(Arc::new(self.module.clone()), options) {
@@ -347,6 +365,11 @@ mod native {
             let from = code.index_of(machine.entry)?;
             let data = &self.module.data;
             let frames = machine.frames.cast::<CallFrame>();
+            // SAFETY: the caller promises they are the heap's.
+            let (free, open) = unsafe {
+                let heads = machine.heads;
+                (&raw mut (*heads).free, &raw mut (*heads).open)
+            };
             let mut context = Context {
                 registers: machine.registers,
                 block_start: machine.block_start,
@@ -366,6 +389,10 @@ mod native {
                 bottom: frames,
                 top: frames.wrapping_add(machine.depth),
                 limit: frames.wrapping_add(machine.max_depth),
+                gc_since: machine.pace.since as u64,
+                gc_threshold: machine.pace.threshold as u64,
+                gc_free: free.cast(),
+                gc_open: open.cast(),
                 exit_offset: 0,
                 exit_reason: 0,
             };
@@ -391,6 +418,7 @@ mod native {
             machine.area_base = context.area_base;
             machine.work_left = context.work_left;
             machine.interrupts = context.interrupts;
+            machine.pace.since = context.gc_since as usize;
             // An index of the module's functions, as the address it was
             // jumped to was.
             machine.function = context.function as u32;

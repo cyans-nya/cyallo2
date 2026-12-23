@@ -617,6 +617,8 @@ impl<'m> Cx<'m> {
             frames: self.frames.as_mut_ptr(),
             depth: self.frames.len(),
             max_depth,
+            pace: self.collector.pace,
+            heads: self.heap.heads(),
         };
         let jit = self.jit.as_mut()?;
         // SAFETY: the function is running, its frame at `fp` and its area
@@ -628,6 +630,7 @@ impl<'m> Cx<'m> {
         // those that were there, or ones it wrote each field of.
         unsafe { self.frames.set_len(machine.depth) };
         self.interrupts += machine.interrupts;
+        self.collector.pace.since = machine.pace.since;
         self.work = self.work.saturating_add(allowed - machine.work_left);
         self.current = machine.function;
         self.function = &self.module.functions[machine.function as usize];

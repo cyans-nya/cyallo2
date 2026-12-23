@@ -25,6 +25,7 @@
 
 #![warn(clippy::all)]
 
+mod alloc;
 mod code;
 mod emit;
 mod ops;
@@ -34,6 +35,7 @@ use cyallo_bytecode::decode::DecodeError;
 use cyallo_bytecode::{Function, Module, VerifyError, verify};
 use wasmtime_environ::{StaticModuleIndex, VMOffsets};
 
+pub use alloc::GcHeap;
 pub use code::{CallFrame, Code, Context};
 
 use crate::codegen::{CodeGenContext, Emission};
@@ -78,6 +80,9 @@ pub struct Options {
     /// The bytes before an `rc` value's address at which its strong count
     /// is.
     pub rc_header: u64,
+    /// The heap `gc.alloc` takes small blocks from; without one, native
+    /// code leaves before it.
+    pub gc: Option<GcHeap>,
 }
 
 impl Default for Options {
@@ -86,6 +91,7 @@ impl Default for Options {
             trust_outside: false,
             budget_factor: 8,
             rc_header: 16,
+            gc: None,
         }
     }
 }

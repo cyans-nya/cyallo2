@@ -360,11 +360,11 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             // No barrier while marking stops the task, as in the
             // interpreter.
             Op::GcBarrier => Ok(()),
+            Op::GcAlloc => self.gc_alloc(r(0), r(1)),
             // The interpreter runs these: they need the heap or the host.
             Op::HeapAlloc
             | Op::HeapFree
             | Op::HeapResize
-            | Op::GcAlloc
             | Op::GcPin
             | Op::GcUnpin
             | Op::GcRootNew
@@ -560,14 +560,19 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
     }
 
     /// The `size` bytes at `base + offset`, zero-extended.
-    fn load_at(&mut self, base: Reg, offset: u32, size: OperandSize) -> Result<Reg, CompileError> {
+    pub(super) fn load_at(
+        &mut self,
+        base: Reg,
+        offset: u32,
+        size: OperandSize,
+    ) -> Result<Reg, CompileError> {
         let from = self.masm.address_at_reg(base, offset)?;
         let reg = self.reg()?;
         self.masm.load(from, Self::to(reg), size)?;
         Ok(reg)
     }
 
-    fn store_at(
+    pub(super) fn store_at(
         &mut self,
         base: Reg,
         offset: u32,
@@ -595,13 +600,13 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         Ok(())
     }
 
-    fn sub(&mut self, from: Reg, value: Reg) -> Result<(), CompileError> {
+    pub(super) fn sub(&mut self, from: Reg, value: Reg) -> Result<(), CompileError> {
         self.masm
             .sub(Self::to(from), from, RegImm::reg(value), S64)?;
         Ok(())
     }
 
-    fn and(&mut self, to: Reg, value: Reg) -> Result<(), CompileError> {
+    pub(super) fn and(&mut self, to: Reg, value: Reg) -> Result<(), CompileError> {
         self.masm.and(Self::to(to), to, RegImm::reg(value), S64)?;
         Ok(())
     }

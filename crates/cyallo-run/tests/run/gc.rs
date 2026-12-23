@@ -34,11 +34,11 @@ fn both_ways(source: &str, expected: &str) {
     }
 }
 
-/// Native code leaves before `gc.alloc`, and the interpreter runs it with
-/// the frames as the stack maps describe them: a list built in a hot loop
-/// survives collections made from translated code.
+/// Native code allocates, and leaves before a `gc.alloc` only where the
+/// interpreter must collect or make a page: a list built in a hot loop
+/// survives those collections.
 #[test]
-fn translated_code_allocates_through_the_interpreter() {
+fn translated_code_allocates_natively() {
     let source = format!(
         "{LIST}
         proc main() -> i64 {{
@@ -46,7 +46,7 @@ fn translated_code_allocates_through_the_interpreter() {
             let mut i: i64 = 0;
             while i < 20000 {{
                 head = Link::To(gc Node {{ val: i % 10, next: head }});
-                let garbage = gc Node {{ val: i, next: Link::End }};
+                let garbage = Link::To(gc Node {{ val: i, next: Link::End }});
                 i = i + 1;
             }}
             let mut sum: i64 = 0;
@@ -72,10 +72,9 @@ fn translated_code_allocates_through_the_interpreter() {
     )) {
         let stats = ran.jit.expect("this machine has a back end");
         assert!(stats.entries > 0 && stats.failed == 0, "{stats}");
-        assert!(
-            stats.unsupported > 0,
-            "native code left at `gc.alloc`: {stats}"
-        );
+        // Of 40,000 allocations. A debug build leaves at each write to the
+        // heap too, which counts apart.
+        assert!(stats.unsupported < 400, "{stats}");
     }
 }
 
