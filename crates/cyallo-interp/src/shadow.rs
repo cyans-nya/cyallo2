@@ -552,11 +552,18 @@ impl Shadow {
                 // What the collector freed is dead: a reference into it
                 // used again would be the collector's bug.
                 for &start in &cx.collector.swept {
-                    self.mem.free((start + GC_HEADER as usize) as u64);
+                    self.mem.free(start as u64);
                 }
-                let address = cx.stack[base + insn.operand(0) as usize];
+                // The block is followed from its start, header and all, as
+                // the heap hands it out: a block that later takes its place
+                // replaces it.
+                let payload = cx.stack[base + insn.operand(0) as usize];
                 let size = cx.module().gc_types[insn.operand(1) as usize].size;
-                self.mem.alloc(address, size as usize, &[]);
+                self.mem.alloc(
+                    payload - u64::from(GC_HEADER),
+                    (GC_HEADER + size) as usize,
+                    &[],
+                );
             }
             Op::HeapResize => {
                 let address = cx.stack[base + insn.operand(0) as usize];
