@@ -841,7 +841,7 @@ Every rule a moving collector needs is in force from the start:
 - frame-local interior references;
 - never relying on an object's address unless it is pinned.
 
-The first collector is **non-moving**: concurrent mark-sweep, as Go does. Because the rules are already enforced, adding moving later won't break any code, and the first collector is the simplest one that is correct. How Go, V8 and the JVM do it, and why this plan follows mostly Go, is in [the collector comparison](./gc_comparison.md).
+The first collector is **non-moving**: concurrent mark-sweep, as Go does. *Built* so far in the interpreter as a non-moving mark-sweep that stops the task while it runs, with the write-barrier hook in place ([Q60](./open_questions.md#q60-the-interpreters-collector)); marking alongside the program comes with tasks. Because the rules are already enforced, adding moving later won't break any code, and the first collector is the simplest one that is correct. How Go, V8 and the JVM do it, and why this plan follows mostly Go, is in [the collector comparison](./gc_comparison.md).
 
 - **Spans per resource group.** Each [resource group](#resource-groups) allocates from its own spans, so its live bytes are known after each marking cycle.
 - **Heap layout: Go-style spans.** Size-segregated, aligned spans, with mark bits kept per span ("seen" and "scanned" for each object). Green Tea-style marking (scanning a whole span at a time, Go 1.26) can then be added later as a change to the mark loop alone.
