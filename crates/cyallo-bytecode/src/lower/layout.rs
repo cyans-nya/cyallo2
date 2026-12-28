@@ -352,6 +352,18 @@ impl Types<'_> {
         Err(self.unlaid(ty))
     }
 
+    /// The type of the field `name` of `ty`, whether or not the value can
+    /// be in registers, which one with an array in it can't.
+    pub(super) fn field_ty(&self, ty: &CTy, name: Symbol) -> Option<CTy> {
+        let Some(CTy::Shape(_, fields)) = self.expand(ty) else {
+            return None;
+        };
+        fields
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, field)| field.clone())
+    }
+
     /// Where, from the start of a tuple of type `ty`, its element `index`
     /// starts, and the element's type.
     pub fn element(&self, ty: &CTy, index: u32) -> Result<(usize, CTy), Unlaid> {

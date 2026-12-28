@@ -281,3 +281,27 @@ fn a_reference_does_not_outlive_a_change() {
         assert!(matches!(ran, Err(RunError::Mir(_))), "{name}: {ran:?}");
     }
 }
+
+/// A field after an array has its type, though the record can't be in
+/// registers: it is matched, given to an operator and dropped by itself.
+#[test]
+fn a_field_after_an_array_has_its_type() {
+    both(
+        "const Held = record { xs: [2]i64, o: Option(gc Node), s: gc string, v: Vec(i64), w: Vec(i64) };
+        proc list() -> Vec(i64) { let mut v: Vec(i64) = Vec::new(); v.push(4); v }
+        proc taken(h: Held) -> i64 {
+            let v = h.v;
+            let s = h.s + h.s;
+            churn();
+            let kept: i64 = match h.o { Some(n) => n.val, None => 0 };
+            let tuple = (h.xs, list(), list());
+            let moved = tuple.1;
+            if s.is_empty() { 0 } else { kept }
+        }
+        proc main() -> i64 {
+            let o: Option(gc Node) = Some(gc Node { val: 8 });
+            taken(Held { xs: [1, 2], o: o, s: string::from_utf8(\"a\"), v: list(), w: list() })
+        }",
+        "8",
+    );
+}

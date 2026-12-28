@@ -410,16 +410,16 @@ pub(in crate::lower) fn place_ty<A: MirAlloc>(
             (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             // A field of a reference is a field of what it points to (see
             // `BodyLowerer::place`).
-            (Projection::Field(name), CTy::Ref { inner, .. }) => (
-                types.field(&inner, *name).map_or(CTy::Unknown, |f| f.1),
+            (Projection::Field(name), CTy::Ref { inner, .. }) => {
+                (types.field_ty(&inner, *name).unwrap_or(CTy::Unknown), true)
+            }
+            (Projection::Field(name), t) => {
+                (types.field_ty(&t, *name).unwrap_or(CTy::Unknown), true)
+            }
+            (Projection::TupleField(i), CTy::Tuple(items)) => (
+                items.get(*i as usize).cloned().unwrap_or(CTy::Unknown),
                 true,
             ),
-            (Projection::Field(name), t) => {
-                (types.field(&t, *name).map_or(CTy::Unknown, |f| f.1), true)
-            }
-            (Projection::TupleField(i), t) => {
-                (types.element(&t, *i).map_or(CTy::Unknown, |f| f.1), true)
-            }
             (Projection::Downcast { index, .. }, t) => (
                 types.payload(&t, *index).map_or(CTy::Unknown, |f| f.1),
                 true,
