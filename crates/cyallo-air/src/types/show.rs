@@ -116,6 +116,22 @@ impl Show<'_> {
         match self.table.kind(ty) {
             TyKind::Error => out.push_str("{error}"),
             TyKind::Prim(p) => out.push_str(p.name()),
+            TyKind::Ranged(range) => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{range}");
+            }
+            TyKind::InRange { base, start, end } => {
+                self.ty(out, *base);
+                out.push_str(" in ");
+                if let Some(start) = start {
+                    self.written(out, *start);
+                }
+                out.push_str("..");
+                if let Some(end) = end {
+                    out.push('=');
+                    self.written(out, *end);
+                }
+            }
             TyKind::Tuple(items) => {
                 out.push('(');
                 self.list(out, items, ", ");

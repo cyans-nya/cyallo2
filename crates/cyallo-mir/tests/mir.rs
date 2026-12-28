@@ -401,6 +401,26 @@ fn matches_that_cover_everything_pass() {
 }
 
 #[test]
+fn a_match_on_a_ranged_integer_covers_its_range() {
+    assert_eq!(
+        mir_errors(
+            "fn all(n: u8 in 1..=3) -> i32 { match n { 1 => 10, 2 => 20, 3 => 30 } }
+             fn up(n: u64 in 1..) -> i32 { match n { 1 => 0, 2.. => 1 } }
+             fn signed(n: i8 in ..=0) -> i32 { match n { -128..=-1 => 0, 0 => 1 } }
+             fn wide(n: u128 in 0..=3) -> i32 { match n { 0..=3 => 0 } }
+             fn low(n: u8 in 1..=3) -> i32 { match n { 2 | 3 => 0 } }
+             fn high(n: u8 in 1..=3) -> i32 { match n { 1 | 2 => 0 } }
+             fn huge(n: u128 in 1..) -> i32 { match n { 1.. => 0 } }"
+        ),
+        [
+            "`n`: this `match` doesn't cover pattern `1`",
+            "`n`: this `match` doesn't cover pattern `3`",
+            "`n`: this `match` doesn't cover pattern `_`",
+        ]
+    );
+}
+
+#[test]
 fn negative_literals_in_patterns_count_toward_coverage() {
     assert_eq!(
         mir_errors(

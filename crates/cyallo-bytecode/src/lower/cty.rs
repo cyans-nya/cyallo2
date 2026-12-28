@@ -21,8 +21,10 @@ use cyallo_lexer::number::IntLiteral;
 
 use super::layout::is_run;
 
+use cyallo_air::int_range::IntRange;
 use cyallo_air::program::FileId;
 use cyallo_air::res::{Local, Res};
+use cyallo_air::types::ranged::{Converts, Scalar as ScalarTy};
 
 /// A type with nothing left to fill in. Its parts are shared, so a copy
 /// costs a count, not the tree.
@@ -30,6 +32,8 @@ use cyallo_air::res::{Local, Res};
 pub enum CTy {
     /// A built-in type, such as `i32`.
     Prim(Prim),
+    /// A ranged integer, `u8 in 0..=9` (Q61), laid out as its base.
+    Ranged(Arc<IntRange>),
     /// `(a, b)`.
     Tuple(Arc<[CTy]>),
     /// A named type, the value of a `const` item.
@@ -180,6 +184,11 @@ impl<'a> Types<'a> {
         let boxed = |t: TyId| Arc::new(self.concrete_at(t, subst, depth + 1));
         match self.kind(ty) {
             TyKind::Prim(p) => CTy::Prim(*p),
+            TyKind::Ranged(range) => CTy::Ranged(Arc::new(*range)),
+            TyKind::InRange { .. } => match self.analysis.types.expansion(ty) {
+                Some(Expansion::Alias(to)) => go(*to),
+                _ => CTy::Unknown,
+            },
             TyKind::Literal(LitTy::Int) => match self.int_def() {
                 Some(def) if self.checking => CTy::Named(def),
                 _ => CTy::Prim(Prim::I64),
@@ -514,7 +523,7 @@ impl<'a> Types<'a> {
         }
         // A primitive's built-in operators give the primitive itself.
         match base {
-            CTy::Prim(_) if self.program.name_is(name, "Output") => base.clone(),
+            CTy::Prim(_) | CTy::Ranged(_) if self.program.name_is(name, "Output") => base.clone(),
             _ => CTy::Unknown,
         }
     }
@@ -609,7 +618,15 @@ impl<'a> Types<'a> {
             CTy::Prim(p) if self.analysis.types.builtin_impls.contains(&(trait_def, *p)) => {
                 return true;
             }
+            CTy::Ranged(_) if self.analysis.types.ranged_impls.contains(&trait_def) => {
+                return true;
+            }
             _ => {}
+        }
+        if let Some(Some(CArg::Ty(source))) = args.first()
+            && self.widens_from(ty, trait_def, source)
+        {
+            return true;
         }
         let question = (ty.clone(), trait_def);
         if asked.contains(&question) {
@@ -630,6 +647,18 @@ impl<'a> Types<'a> {
             });
         asked.pop();
         found
+    }
+
+    /// True if the built-in rule gives `ty` the trait `trait_def` made with
+    /// `source`: `From`, one of the two a ranged integer, and every value
+    /// of `source` one of `ty`'s (Q61.4).
+    pub fn widens_from(&self, ty: &CTy, trait_def: DefId, source: &CTy) -> bool {
+        self.analysis.lang.decls.get("From") == Some(&trait_def)
+            && source != ty
+            && match (scalar_ty(source), scalar_ty(ty)) {
+                (Some(from), Some(to)) => from.converts(to) == Converts::Fits,
+                _ => false,
+            }
     }
 
     /// The value of the `const` item `name` in the `impl` `def`.
@@ -858,7 +887,12 @@ impl<'a> Types<'a> {
                 }
             },
             (TyKind::Prim(p), CTy::Prim(q)) => p == q,
-            (TyKind::Literal(_), CTy::Prim(_)) => true,
+            (TyKind::Ranged(p), CTy::Ranged(q)) => *p == **q,
+            (TyKind::InRange { .. }, _) => match self.analysis.types.expansion(pat) {
+                Some(&Expansion::Alias(to)) => sub(to, actual, subst),
+                _ => false,
+            },
+            (TyKind::Literal(_), CTy::Prim(_) | CTy::Ranged(_)) => true,
             (TyKind::Tuple(items), CTy::Tuple(actuals)) => {
                 items.len() == actuals.len()
                     && items
@@ -965,6 +999,7 @@ impl<'a> Types<'a> {
         let show = |t: &CTy| self.written_as(t, item);
         match ty {
             CTy::Prim(p) => p.name().to_owned(),
+            CTy::Ranged(range) => range.to_string(),
             CTy::Tuple(items) => {
                 let parts: Vec<String> = items.iter().map(show).collect();
                 format!("({})", parts.join(", "))
@@ -1179,5 +1214,14 @@ fn pointer_word(kind: PointerKind) -> &'static str {
         PointerKind::PinnedGc => "pinned gc",
         PointerKind::IndirectGc => "indirect gc",
         PointerKind::FrozenGc => "frozen gc",
+    }
+}
+
+/// `ty` as a primitive or a ranged integer, if it is one.
+fn scalar_ty(ty: &CTy) -> Option<ScalarTy> {
+    match *ty {
+        CTy::Prim(prim) => Some(ScalarTy::Prim(prim)),
+        CTy::Ranged(ref range) => Some(ScalarTy::Ranged(**range)),
+        _ => None,
     }
 }

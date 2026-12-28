@@ -17,7 +17,7 @@ use super::cty::{CArg, CTy, Subst, Types};
 use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
 use super::layout::{Scalar, Scalars};
-use super::ops::{binary_op, emit_convert, literal, to_u32, unary_op};
+use super::ops::{binary_op, emit_convert, emit_in_range, literal, to_u32, unary_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::unlowered::{Built, CallKind};
 use super::{Driver, Instance, Unlowered};
@@ -465,8 +465,17 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
     fn rvalue(&mut self, dest: &Regs, ty: &CTy, rvalue: &Rvalue<A>) -> Result<(), Unlowered> {
         match rvalue {
             Rvalue::Use(operand) => self.assign(dest, operand),
-            Rvalue::Binary(op, left, right) => self.binary(dest, *op, left, right),
-            Rvalue::Unary(op, operand) => self.unary(dest, *op, operand),
+            Rvalue::Binary(op, left, right) => {
+                self.binary(dest, *op, left, right)?;
+                if is_comparison(*op) {
+                    return Ok(());
+                }
+                self.check_range(dest, [Some(left), Some(right)], ty)
+            }
+            Rvalue::Unary(op, operand) => {
+                self.unary(dest, *op, operand)?;
+                self.check_range(dest, [Some(operand), None], ty)
+            }
             Rvalue::Cast {
                 kind: CastKind::As,
                 operand,
@@ -594,6 +603,35 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         self.emit_binary(dest.first, op, scalar, a.first, b.first)
     }
 
+    /// Traps if `dest`, what arithmetic on `operands` gave, is outside the
+    /// ranged integer type it is of (Q61.5): an operand's, or `ty`, the
+    /// type it is written to.
+    fn check_range(
+        &mut self,
+        dest: &Regs,
+        operands: [Option<&Operand<A>>; 2],
+        ty: &CTy,
+    ) -> Result<(), Unlowered> {
+        let ranged = |ty: &CTy| match ty {
+            CTy::Ranged(range) => Some(**range),
+            _ => None,
+        };
+        let range = ranged(ty).or_else(|| {
+            operands
+                .into_iter()
+                .flatten()
+                .find_map(|operand| ranged(&operand_ty(self.types, &self.tys, operand)))
+        });
+        let Some(range) = range else {
+            return Ok(());
+        };
+        let scalar = dest
+            .scalar()
+            .ok_or(Unlowered::Rvalue(Built::CompoundOperator))?;
+        emit_in_range(&mut self.asm, dest.first, scalar, range);
+        Ok(())
+    }
+
     /// `dst = a op b` on `scalar`.
     pub(super) fn emit_binary(
         &mut self,
@@ -624,7 +662,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         Ok(())
     }
 
-    fn cast(&mut self, dest: &Regs, operand: &Operand<A>) -> Result<(), Unlowered> {
+    pub(super) fn cast(&mut self, dest: &Regs, operand: &Operand<A>) -> Result<(), Unlowered> {
         if self.operand_scalars(operand).as_deref() == Some(&[Scalar::Int]) {
             return self.int_cast(dest, operand);
         }

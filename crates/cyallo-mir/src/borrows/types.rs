@@ -156,7 +156,11 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
         }
         let types = self.types;
         match types.kind(ty) {
-            TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Ref { .. } => false,
+            TyKind::Prim(_)
+            | TyKind::Ranged(_)
+            | TyKind::InRange { .. }
+            | TyKind::Literal(_)
+            | TyKind::Ref { .. } => false,
             // A routine value may be a closure owning what it captured.
             TyKind::Routine { .. } => true,
             // `gc` values have no destructors (Q28).
@@ -214,7 +218,9 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
         }
         let types = self.types;
         match types.kind(ty) {
-            TyKind::Prim(_) | TyKind::Literal(_) => false,
+            TyKind::Prim(_) | TyKind::Ranged(_) | TyKind::InRange { .. } | TyKind::Literal(_) => {
+                false
+            }
             TyKind::Ref { inner, .. } => self.reaches_impure(*inner, seen),
             TyKind::Pointer { .. } => true,
             TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
@@ -284,7 +290,11 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
         match types.kind(ty) {
             // A trait object's `proc` methods take `&mut self`, which is
             // answered as a `&mut` to data that isn't plain.
-            TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Dyn(..) => false,
+            TyKind::Prim(_)
+            | TyKind::Ranged(_)
+            | TyKind::InRange { .. }
+            | TyKind::Literal(_)
+            | TyKind::Dyn(..) => false,
             TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
             TyKind::Ref { inner, .. } => self.reaches_proc(*inner, seen),
             // A `fn` can read through only a `frozen gc` pointer (Q36.5).

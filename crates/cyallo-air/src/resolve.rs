@@ -816,6 +816,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 self.ty(elem);
                 self.expr(len);
             }
+            TypeKind::Ranged { base, start, end } => {
+                self.ty(base);
+                for end in [start, end].into_iter().flatten() {
+                    self.expr(end);
+                }
+            }
             TypeKind::Shape {
                 gives_up, fields, ..
             } => {

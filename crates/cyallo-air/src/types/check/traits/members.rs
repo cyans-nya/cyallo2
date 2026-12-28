@@ -81,7 +81,8 @@ impl Checker<'_, '_, '_> {
             }
             let mut found = found
                 .into_iter()
-                .map(|(index, member)| Candidate::Impl { index, member });
+                .map(|(index, member)| Candidate::Impl { index, member })
+                .chain(self.widening(ty, of, name));
             let Some(first) = found.next() else { continue };
             return match found.next() {
                 None => self.found(first, ty).map(Lookup::One),
@@ -92,6 +93,17 @@ impl Checker<'_, '_, '_> {
         }
         // A primitive's built-in traits give no routines here.
         None
+    }
+
+    /// The built-in `From` for a number type `ty`, if `trait_def` is `From`
+    /// and `name` its member.
+    fn widening(&mut self, ty: TyId, trait_def: Option<DefId>, name: Symbol) -> Option<Candidate> {
+        let trait_def = trait_def.filter(|t| self.cx.lang.decls.get("From") == Some(t))?;
+        if !matches!(self.kind(ty), TyKind::Prim(_) | TyKind::Ranged(_)) {
+            return None;
+        }
+        let member = self.trait_member(trait_def, name)?;
+        Some(Candidate::Widens { trait_def, member })
     }
 
     /// The traits in `scope` (all, if `None`) whose `impl` for `ty` gives

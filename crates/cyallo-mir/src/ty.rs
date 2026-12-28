@@ -164,12 +164,17 @@ impl<'a> Types<'a> {
         }
     }
 
-    /// True for a built-in type, or a literal type no annotation fixed:
+    /// True for a built-in type, a ranged integer, or a literal type no annotation fixed:
     /// operators on these are the machine's, not a trait's.
     pub fn is_primitive(&self, ty: TyId) -> bool {
         matches!(
             self.kind(ty),
-            TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Error | TyKind::Unknown | TyKind::Var(_)
+            TyKind::Prim(_)
+                | TyKind::Ranged(_)
+                | TyKind::Literal(_)
+                | TyKind::Error
+                | TyKind::Unknown
+                | TyKind::Var(_)
         ) || ty == TyId::NONE
     }
 
@@ -241,7 +246,11 @@ impl<'a> Types<'a> {
             .copy
             .get(&ty)
             .copied()
-            .unwrap_or_else(|| matches!(self.kind(ty), TyKind::Prim(p) if !p.is_text()))
+            .unwrap_or_else(|| match self.kind(ty) {
+                TyKind::Prim(p) => !p.is_text(),
+                TyKind::Ranged(_) => true,
+                _ => false,
+            })
     }
 }
 

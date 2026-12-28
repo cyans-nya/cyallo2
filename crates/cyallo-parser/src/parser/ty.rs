@@ -17,6 +17,18 @@ impl Parser<'_> {
     /// Parses a type.
     pub(crate) fn ty(&mut self) -> TypeId {
         let start = self.start();
+        let ty = self.ty_without_range();
+        if self.at(TokenKind::KwIn) {
+            return self.ranged_type(ty, start);
+        }
+        ty
+    }
+
+    /// Parses the type after a prefix, as after `&`, which leaves an `in`
+    /// for the whole type to report: a range is a suffix, so after a prefix
+    /// it doesn't show which of the two applies first (S44).
+    fn ty_without_range(&mut self) -> TypeId {
+        let start = self.start();
         if !self.enter() {
             let span = self.span_from(start);
             return self.ast.alloc_type(TypeKind::Error, span);
@@ -109,7 +121,7 @@ impl Parser<'_> {
                 self.bump();
                 let lifetime = self.lifetime();
                 let mutable = self.eat(TokenKind::KwMut);
-                let inner = self.ty();
+                let inner = self.ty_without_range();
                 TypeKind::Ref {
                     lifetime,
                     mutable,
@@ -121,7 +133,7 @@ impl Parser<'_> {
                 self.bump();
                 let lifetime = self.lifetime();
                 let mutable = self.eat(TokenKind::KwMut);
-                let inner = self.ty();
+                let inner = self.ty_without_range();
                 let span = self.span_from(start + AMPERSAND_LEN);
                 let inner = self.ast.alloc_type(
                     TypeKind::Ref {
@@ -143,7 +155,7 @@ impl Parser<'_> {
                 } else {
                     PointerKind::Rc
                 };
-                let inner = self.ty();
+                let inner = self.ty_without_range();
                 TypeKind::Pointer { kind, inner }
             }
             TokenKind::KwWeak => self.qualified_pointer(Qualifier::Weak),
@@ -474,6 +486,8 @@ impl Parser<'_> {
                     }
                 }
                 TokenKind::Comma if depth == 0 => return false,
+                // `u8 in 0..=9` is a type, whatever its ends are.
+                TokenKind::KwIn if depth == 0 || (tuple && depth == 1) => return false,
                 _ if (depth == 0 || (tuple && depth == 1))
                     && (lit_kind(kind).is_some() || is_value_operator(kind)) =>
                 {
@@ -671,7 +685,7 @@ impl Parser<'_> {
         match kind {
             Some(kind) => {
                 self.bump();
-                let inner = self.ty();
+                let inner = self.ty_without_range();
                 TypeKind::Pointer { kind, inner }
             }
             None => {
@@ -701,11 +715,11 @@ impl Parser<'_> {
         }
         let open = self.bump().span;
         if self.eat(TokenKind::RBracket) {
-            return TypeKind::Slice(self.ty());
+            return TypeKind::Slice(self.ty_without_range());
         }
         let len = self.expr();
         self.close(Delimiter::Bracket, open);
-        let elem = self.ty();
+        let elem = self.ty_without_range();
         TypeKind::Array { elem, len }
     }
 

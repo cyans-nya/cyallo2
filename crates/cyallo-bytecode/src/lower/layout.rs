@@ -262,6 +262,9 @@ impl Types<'_> {
             // A type value, run while checking (Q44.8).
             CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => out.extend([Scalar::Word]),
             CTy::Prim(p) => out.extend([Scalar::of(*p).ok_or_else(|| self.unlaid(ty))?]),
+            CTy::Ranged(range) => {
+                out.extend([Scalar::of(range.base()).ok_or_else(|| self.unlaid(ty))?]);
+            }
             CTy::Tuple(items) => {
                 for item in items.iter() {
                     self.lay(item, out, depth + 1)?;
@@ -360,6 +363,7 @@ impl Types<'_> {
             CTy::Prim(Prim::Never) => Mem::EMPTY,
             CTy::Prim(Prim::Type | Prim::Constraint) if self.checking => Mem::scalar(Scalar::Word),
             CTy::Prim(p) => Mem::scalar(Scalar::of(*p).ok_or_else(unlaid)?),
+            CTy::Ranged(range) => Mem::scalar(Scalar::of(range.base()).ok_or_else(unlaid)?),
             CTy::Ref { sized: true, .. } => Mem::scalar(Scalar::Word),
             _ if is_word_pointer(ty) => Mem::scalar(Scalar::Word),
             _ if self.is_int(ty) => Mem::scalar(Scalar::Int),

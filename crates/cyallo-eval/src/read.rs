@@ -60,6 +60,7 @@ impl Reader<'_> {
                 .collect::<Option<Vec<_>>>()
                 .map(Value::Tuple),
             CTy::Prim(prim) => scalar(*prim, next.next()?),
+            CTy::Ranged(range) => scalar(range.base(), next.next()?),
             _ => match self.types.expand(ty)? {
                 CTy::Shape(ShapeKind::Record, fields) => fields
                     .iter()
@@ -103,6 +104,9 @@ impl Reader<'_> {
                 .collect::<Option<Vec<_>>>()
                 .map(Value::Tuple),
             CTy::Prim(prim) => scalar(*prim, self.word(address, Scalar::of(*prim)?)?),
+            CTy::Ranged(range) => {
+                scalar(range.base(), self.word(address, Scalar::of(range.base())?)?)
+            }
             CTy::Array { .. } => {
                 let array = types.array(ty).ok()?;
                 (0..array.len)

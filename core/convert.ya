@@ -15,6 +15,7 @@ use crate::result::Result::{Err, Ok};
 ///
 /// A trait built by a `fn`: the source type is chosen by the user of the
 /// trait.
+#[lang = "From"]
 pub fn From(const T: type) -> constraint {
     trait {
         fn from(value: T) -> Self;
@@ -133,11 +134,15 @@ impl[T, U: TryFrom(T)] TryInto(U) for T {
 /// as 300 in a `u8`, -1 in a `u16`, 2.5 or a NaN in an `i32`.
 pub const TryFromNumberError = record {};
 
-/// A fixed-width integer or float type: what `TryFrom` converts to.
+/// A fixed-width integer or float type: what `TryFrom` converts to. The
+/// compiler gives it to every ranged integer.
+#[lang = "Number"]
 pub const Number = trait {};
 
 /// A type whose values are numbers, a `Number` or a `char`, whose value is
-/// its code: what `TryFrom` converts from.
+/// its code: what `TryFrom` converts from. The compiler gives it to every
+/// ranged integer.
+#[lang = "Numeric"]
 pub const Numeric = trait {};
 
 /// A fixed-width integer type: what `TruncateFrom` converts between.

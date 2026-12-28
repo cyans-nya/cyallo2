@@ -28,7 +28,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
                 (TyKind::Prim(Prim::Never), _) | (_, TyKind::Prim(Prim::Never)) => return true,
                 // Two distinct primitives, or a primitive and a named type.
-                (TyKind::Prim(_) | TyKind::Named(_), TyKind::Prim(_) | TyKind::Named(_)) => {
+                (
+                    TyKind::Prim(_) | TyKind::Ranged(_) | TyKind::Named(_),
+                    TyKind::Prim(_) | TyKind::Ranged(_) | TyKind::Named(_),
+                ) => {
                     return false;
                 }
                 (&TyKind::Var(x), &TyKind::Var(y)) => return self.join_vars(x, a, y, b),
@@ -327,7 +330,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     pub(super) fn is_numeric(&mut self, ty: TyId) -> bool {
-        matches!(*self.b.table.kind(ty), TyKind::Prim(p) if p.is_int() || p.is_float())
+        match *self.b.table.kind(ty) {
+            TyKind::Prim(p) => p.is_int() || p.is_float(),
+            TyKind::Ranged(_) => true,
+            _ => false,
+        }
     }
 
     pub(super) fn is_float(&mut self, ty: TyId) -> bool {

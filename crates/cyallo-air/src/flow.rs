@@ -215,6 +215,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 w.ty(elem);
                 w.expr(len);
             }
+            TypeKind::Ranged { base, start, end } => {
+                w.ty(base);
+                for end in [start, end].into_iter().flatten() {
+                    w.expr(end);
+                }
+            }
             TypeKind::Shape { fields, .. } => {
                 for field in w.hir.list(fields).iter().copied() {
                     w.ty(field.ty);

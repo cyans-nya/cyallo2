@@ -1,5 +1,6 @@
 //! Choosing instructions, and reading literals.
 
+use cyallo_air::int_range::IntRange;
 use cyallo_air::types::Value;
 use cyallo_hir::hir::{BinaryOp, LitKind, UnaryOp};
 use cyallo_lexer::number::{IntLiteral, split_suffix};
@@ -121,6 +122,49 @@ pub(super) fn emit_convert(
                 emit(op, dst, src);
             }
         }
+    }
+    Some(())
+}
+
+/// The first and last value of `range` as a register of its base's type
+/// `scalar` holds them.
+fn range_ends(range: IntRange, scalar: Scalar) -> (u64, u64) {
+    let bits = scalar.bits();
+    let (first, last) = if scalar.signed() {
+        let half = 1u64 << (bits - 1);
+        (half, half - 1)
+    } else {
+        (0, u64::MAX >> (u64::BITS - bits))
+    };
+    let end = |end: Option<u128>, own: u64| scalar.normalize(end.map_or(own, |end| end as u64));
+    (end(range.low_bits(), first), end(range.high_bits(), last))
+}
+
+/// Emits a trap for a `value`, a `scalar`, outside `range` (Q61.5).
+pub(super) fn emit_in_range(asm: &mut Assembler, value: u32, scalar: Scalar, range: IntRange) {
+    let (low, high) = range_ends(range, scalar);
+    let (low, high) = (asm.constant(low), asm.constant(high));
+    asm.emit(
+        Op::TrapOutside,
+        &[Arg::Reg(value), Arg::Const(low), Arg::Const(high)],
+    );
+}
+
+/// Emits `tag |= value` outside `range`, `value` a `scalar`: the rest of
+/// [`emit_exact`] to a ranged integer. `temp` is as there.
+pub(super) fn emit_outside(
+    asm: &mut Assembler,
+    (tag, value): (u32, u32),
+    scalar: Scalar,
+    range: IntRange,
+    temp: &mut impl FnMut() -> u32,
+) -> Option<()> {
+    let (low, high) = range_ends(range, scalar);
+    for (op, end) in [(BinaryOp::Lt, low), (BinaryOp::Gt, high)] {
+        let (bound, outside) = (temp(), temp());
+        asm.load(bound, end);
+        emit_op(asm, outside, op, scalar, value, bound)?;
+        emit_op(asm, tag, BinaryOp::BitOr, Scalar::U64, tag, outside)?;
     }
     Some(())
 }

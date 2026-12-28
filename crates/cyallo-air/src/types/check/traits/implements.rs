@@ -6,8 +6,9 @@ use std::sync::Arc;
 
 use super::{
     Candidates, Checker, DefId, ImplEntry, Inst, ItemKind, MAX_GOAL_DEPTH, Prim, PrimClass,
-    Selected, TyId, TyKind, head,
+    Selected, TyArg, TyId, TyKind, head,
 };
+use crate::types::ranged::Converts;
 
 impl Checker<'_, '_, '_> {
     /// The `impl`s that might be for `ty`: those with its head, then the
@@ -304,10 +305,16 @@ impl Checker<'_, '_, '_> {
             return self.has_marker(ty, m).then_some(None);
         }
         let ty = self.shallow(ty);
+        if self.ranged_from(ty, trait_def, trait_ty) {
+            return Some(None);
+        }
         match self.kind(ty) {
             // A primitive has the built-in rules, and the `impl`s written
             // for it, as `impl Num for f64`.
             TyKind::Prim(p) if self.builtin(trait_def, p) => return Some(None),
+            TyKind::Ranged(_) if self.b.table.ranged_impls.contains(&trait_def) => {
+                return Some(None);
+            }
             TyKind::Param { def, index } => {
                 return self
                     .bounds_of(def, index)
@@ -457,6 +464,31 @@ impl Checker<'_, '_, '_> {
         }
     }
 
+    /// True if `trait_ty` is `From(S)` and `ty` holds every value of `S`,
+    /// one of them a ranged integer: the conversions `as` makes (Q61.4),
+    /// which no `impl` could list. A type's own `From` is `core`'s `impl`.
+    fn ranged_from(&mut self, ty: TyId, trait_def: DefId, trait_ty: TyId) -> bool {
+        if self.cx.lang.decls.get("From") != Some(&trait_def) {
+            return false;
+        }
+        let TyKind::Apply { args, .. } = self.kind(trait_ty) else {
+            return false;
+        };
+        let Some(&TyArg::Ty(source)) = args.first() else {
+            return false;
+        };
+        self.ranged_widens(source, ty)
+    }
+
+    /// True if `source` and `ty` differ, one is a ranged integer, and every
+    /// value of `source` is one of `ty`.
+    pub(super) fn ranged_widens(&mut self, source: TyId, ty: TyId) -> bool {
+        let source = self.shallow(source);
+        let ranged = matches!(self.kind(source), TyKind::Ranged(_))
+            || matches!(self.kind(ty), TyKind::Ranged(_));
+        ranged && source != ty && self.b.table.converts(source, ty) == Converts::Fits
+    }
+
     /// The traits a primitive type implements by built-in rules (Q23.7).
     pub(super) fn builtin(&mut self, trait_def: DefId, prim: Prim) -> bool {
         let Some(name) = self
@@ -471,6 +503,32 @@ impl Checker<'_, '_, '_> {
         };
         builtin_rule(name, prim)
     }
+}
+
+/// True if the built-in rules give every ranged integer the trait with the
+/// lang name `name` (Q61.5): what its operators go through. A range says
+/// nothing useful of a number's bits, so it has no bitwise operators.
+pub(super) fn ranged_rule(name: &str) -> bool {
+    matches!(
+        name,
+        "PartialEq"
+            | "PartialOrd"
+            | "Eq"
+            | "Ord"
+            | "Add"
+            | "Sub"
+            | "Mul"
+            | "Div"
+            | "Rem"
+            | "Neg"
+            | "AddAssign"
+            | "SubAssign"
+            | "MulAssign"
+            | "DivAssign"
+            | "RemAssign"
+            | "Number"
+            | "Numeric"
+    )
 }
 
 /// True if the built-in rules give `prim` the trait with the lang name

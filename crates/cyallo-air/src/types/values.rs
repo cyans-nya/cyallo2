@@ -5,7 +5,7 @@
 //! evaluated for each call's arguments.
 
 use cyallo_hir::ExprId;
-use cyallo_hir::hir::{ExprKind, ItemKind, LitKind};
+use cyallo_hir::hir::{ExprKind, ItemKind, LitKind, UnaryOp};
 use cyallo_lexer::Span;
 use cyallo_lexer::number::IntLiteral;
 use dashu_int::IBig;
@@ -35,6 +35,9 @@ impl Builder<'_> {
         for ty in ids {
             match self.table.kind(ty).clone() {
                 TyKind::Array { len, .. } => written.push((len, usize_ty)),
+                TyKind::InRange { base, start, end } => {
+                    written.extend([start, end].into_iter().flatten().map(|end| (end, base)));
+                }
                 TyKind::Apply { def, args } => {
                     for (i, arg) in args.iter().enumerate() {
                         if let TyArg::Value(w) = arg {
@@ -231,7 +234,7 @@ impl Builder<'_> {
     }
 
     /// As [`Builder::param_dependent`], for a value at `at`.
-    fn param_dependent_at(&mut self, (file, span): (FileId, Span), def: DefId) {
+    pub(super) fn param_dependent_at(&mut self, (file, span): (FileId, Span), def: DefId) {
         if self.builds_type(def) {
             return;
         }
@@ -267,6 +270,7 @@ impl Builder<'_> {
         let expected = match slot {
             Slot::Length => self.table.intern(TyKind::Prim(Prim::Usize)),
             Slot::Arg(def, index) => self.arg_ty(def, index as usize),
+            Slot::RangeEnd(base) => self.end_ty(base),
         };
         let Some((file, span)) = self.written_at(written) else {
             return true;
@@ -307,7 +311,7 @@ impl Builder<'_> {
     }
 
     /// Where `written` is written; nowhere for a count a desugaring made.
-    fn written_at(&self, written: Written) -> Option<(FileId, Span)> {
+    pub(super) fn written_at(&self, written: Written) -> Option<(FileId, Span)> {
         match written {
             Written::Expr(file, expr) => Some((file, self.hir(file).expr(expr).span)),
             Written::Path(file, ty) => Some((file, self.hir(file).ty(ty).span)),
@@ -434,6 +438,21 @@ impl Builder<'_> {
                 // path naming anything else has no value.
                 _ => return None,
             },
+            // `-10` is one literal, known without running anything.
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                operand,
+            } if matches!(
+                self.hir(file).expr(operand).kind,
+                ExprKind::Lit(LitKind::Int)
+            ) =>
+            {
+                let span = self.hir(file).expr(operand).span;
+                return match self.int_literal(file, span)? {
+                    Value::Int { value, ty } => Some(Value::Int { value: -value, ty }),
+                    _ => None,
+                };
+            }
             // A `$` is the value piped in.
             ExprKind::Generated(local) => {
                 let piped = self.hir(file).piped_value(local)?;

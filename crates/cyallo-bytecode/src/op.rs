@@ -237,6 +237,10 @@ opcodes! { $
     MathNegI16 = "math.neg.i16" (Reg, Reg);
     MathNegI32 = "math.neg.i32" (Reg, Reg);
     MathNegI64 = "math.neg.i64" (Reg, Reg);
+    /// Traps as an overflow unless `low <= src <= high`, all three as a
+    /// register holds the integer type they are of: what follows
+    /// arithmetic on a ranged integer (Q61.5).
+    TrapOutside = "trap.outside" (Reg, Const, Const);
 
     /// Bitwise operations on the 64 bits; for `bool`, the logical ones.
     BitsAnd = "bits.and" (Reg, Reg, Reg);

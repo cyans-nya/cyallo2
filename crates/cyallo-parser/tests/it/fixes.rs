@@ -168,3 +168,13 @@ fn what_is_missing_is_added() {
         (As::Type, "indirect T", "indirect gc T"),
     ]);
 }
+
+#[test]
+fn a_ranged_integer_includes_its_end() {
+    check(&[
+        (As::Type, "u8 in 0..10", "u8 in 0..=9"),
+        (As::Type, "u8 in 0..N", "u8 in 0..=N - 1"),
+        (As::Type, "u8 in 0..0x10", "u8 in 0..=0x10 - 1"),
+        (As::Type, "u8 in 1..=", "u8 in 1.."),
+    ]);
+}

@@ -75,7 +75,7 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
         CTy::Pointer { kind, .. } => {
             matches!(kind, PointerKind::PinnedGc | PointerKind::IndirectGc)
         }
-        CTy::Prim(_) | CTy::Ref { .. } => false,
+        CTy::Prim(_) | CTy::Ranged(_) | CTy::Ref { .. } => false,
         // Unsized, so never held by value.
         CTy::Slice(_) | CTy::Dyn(_) => false,
         // It owns what it captured.

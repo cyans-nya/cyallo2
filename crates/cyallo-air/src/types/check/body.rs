@@ -1,9 +1,11 @@
 //! Checking a routine's or `const`'s body as a whole, and finishing it.
 
 use super::{
-    AirError, Checker, ExprId, ExprKind, ItemKind, ParamKind, ParamSig, Prim, Res, RoutineKind,
-    Span, TyId, TyKind, int_fits, literal_text, value_fits,
+    AirError, Checker, ExprId, ExprKind, IntLiteral, ItemKind, ParamKind, ParamSig, Prim, Res,
+    RoutineKind, Span, TyId, TyKind, int_fits, literal_text,
 };
+use crate::int_range::Ints;
+use crate::types::ranged::holds;
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn routine(&mut self, body: ExprId) {
@@ -177,7 +179,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         for (span, ty, negative) in std::mem::take(&mut self.literals) {
             let ty = self.resolve(ty);
-            if let TyKind::Prim(name) = self.kind(ty) {
+            if let TyKind::Ranged(range) = self.kind(ty) {
+                let text = literal_text(self.b.program, self.file, span);
+                let value = crate::literal::int_value(&IntLiteral::new(text));
+                let value = value.map(|value| if negative { -value } else { value });
+                if value.is_none_or(|value| !range.contains(&value)) {
+                    self.b.errors.push(AirError::LiteralOutOfRange {
+                        file: self.file,
+                        span,
+                        ty,
+                    });
+                }
+            } else if let TyKind::Prim(name) = self.kind(ty) {
                 let program = self.b.program;
                 if !int_fits(literal_text(program, self.file, span), negative, name) {
                     self.b.errors.push(AirError::LiteralTooLarge {
@@ -190,9 +203,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         for (span, ty, operator) in std::mem::take(&mut self.literal_operands) {
             let ty = self.resolve(ty);
-            if let TyKind::Prim(name) = self.kind(ty)
-                && !operator.takes(name)
-            {
+            let takes = match self.kind(ty) {
+                TyKind::Prim(name) => operator.takes(name),
+                TyKind::Ranged(range) => operator.takes_ints(Ints::Part(range)),
+                _ => true,
+            };
+            if !takes {
                 self.b.errors.push(AirError::BadOperand {
                     file: self.file,
                     span,
@@ -203,8 +219,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         }
         for (span, ty, value) in std::mem::take(&mut self.const_uses) {
             let ty = self.resolve(ty);
-            if let TyKind::Prim(name) = self.kind(ty)
-                && !value_fits(&value, name)
+            // A number `const` used as a float converts, so it always fits.
+            if let Some(ints) = self.b.table.ints(ty)
+                && !holds(ints, &value)
             {
                 self.b.errors.push(AirError::ConstTooLarge {
                     file: self.file,

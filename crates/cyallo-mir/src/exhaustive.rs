@@ -14,6 +14,7 @@
 //! wildcard and the algorithm only asks which values a matrix misses.
 
 use cyallo_air::LangTarget;
+use cyallo_air::int_range::IntRange;
 use cyallo_air::prim::Prim;
 use cyallo_air::res::Res;
 use cyallo_air::types::{TyId, TyKind};
@@ -316,7 +317,29 @@ impl<'a> Checker<'a> {
 
     /// The smallest and largest value of an integer or `char` type.
     fn int_range(&self, ty: TyId) -> Option<(i128, i128)> {
-        let prim = self.cx.types.prim(ty)?;
+        let prim = match *self.cx.types.kind(ty) {
+            TyKind::Ranged(range) => return self.ranged(range),
+            TyKind::Prim(prim) => prim,
+            _ => return None,
+        };
+        self.prim_range(prim)
+    }
+
+    /// The first and last value of a ranged integer (Q61); `None` for one
+    /// past what `i128` holds, which is asked for a `_` arm.
+    fn ranged(&self, range: IntRange) -> Option<(i128, i128)> {
+        let base = range.base();
+        let (min, max) = self.prim_range(base)?;
+        let end = |end: Option<u128>, own: i128| match end {
+            None if base == Prim::U128 && own == max => None,
+            None => Some(own),
+            Some(bits) if base.is_signed() => Some(bits.cast_signed()),
+            Some(bits) => i128::try_from(bits).ok(),
+        };
+        Some((end(range.low_bits(), min)?, end(range.high_bits(), max)?))
+    }
+
+    fn prim_range(&self, prim: Prim) -> Option<(i128, i128)> {
         if prim == Prim::Char {
             return Some((0, 0x10_FFFF));
         }
@@ -609,12 +632,15 @@ impl<'a> Checker<'a> {
     fn show_range(&self, lo: i128, hi: i128, ty: TyId) -> String {
         let prim = self.cx.types.prim(ty);
         let (min, max) = self.int_range(ty).unwrap_or((i128::MIN, i128::MAX));
+        let ranged = matches!(self.cx.types.kind(ty), TyKind::Ranged(_));
         let one = |v: i128| -> String {
             if prim == Some(Prim::Char) {
                 return char::from_u32(v as u32)
                     .map_or_else(|| format!("'\\u{{{v:x}}}'"), |c| format!("{c:?}"));
             }
-            if v == min && v != 0 {
+            if ranged {
+                v.to_string()
+            } else if v == min && v != 0 {
                 format!("{}::MIN", prim.map_or("", Prim::name))
             } else if v == max {
                 format!("{}::MAX", prim.map_or("", Prim::name))

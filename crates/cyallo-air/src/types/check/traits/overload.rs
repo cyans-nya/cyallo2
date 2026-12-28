@@ -22,13 +22,18 @@ pub(in crate::types::check) enum Candidate {
         trait_def: DefId,
         member: DefId,
     },
+    /// `From::from` by the built-in rule, from each type a ranged integer
+    /// makes `as` widen (Q61.4). Comes after the `impl`s.
+    Widens { trait_def: DefId, member: DefId },
 }
 
 impl Candidate {
     /// The routine it gives.
     fn member(self) -> DefId {
         match self {
-            Self::Impl { member, .. } | Self::Bound { member, .. } => member,
+            Self::Impl { member, .. }
+            | Self::Bound { member, .. }
+            | Self::Widens { member, .. } => member,
         }
     }
 }
@@ -105,6 +110,16 @@ impl Checker<'_, '_, '_> {
                 self.bind_trait_args(written, trait_def, &mut inst);
                 Some(Found { def: member, inst })
             }
+            Candidate::Widens { trait_def, member } => {
+                let source = self.fresh(VarKind::Any);
+                let mut inst = Inst {
+                    self_ty: Some(ty),
+                    trait_def: Some(trait_def),
+                    ..Inst::default()
+                };
+                inst.const_params.insert((trait_def, 0), source);
+                Some(Found { def: member, inst })
+            }
         }
     }
 
@@ -158,6 +173,7 @@ impl Checker<'_, '_, '_> {
                 .filter_map(|&c| match c {
                     Candidate::Impl { index, .. } => self.written_impl(index),
                     Candidate::Bound { written, .. } => Some((written, ty)),
+                    Candidate::Widens { .. } => None,
                 })
                 .collect();
             self.b.errors.push(AirError::AmbiguousImpl {
@@ -173,7 +189,12 @@ impl Checker<'_, '_, '_> {
 
     /// Which of the `count` arguments the candidates take differently.
     fn differing(&mut self, candidates: &[Candidate], ty: TyId, count: usize) -> Vec<bool> {
-        let mut differ = vec![false; count];
+        // The built-in `From` takes any type, so its one argument always
+        // tells it from the others.
+        let widens = candidates
+            .iter()
+            .any(|c| matches!(c, Candidate::Widens { .. }));
+        let mut differ = vec![widens; count];
         // Nothing the probe binds is kept.
         self.probe(|c| {
             let params: Vec<Vec<TyId>> = candidates
@@ -235,6 +256,7 @@ impl Checker<'_, '_, '_> {
                         _ => true,
                     })
                 && expected.is_none_or(|e| c.coerces(ret, e))
+                && c.widens_source(candidate, ty, &found.inst)
                 // What the arguments and the result fixed may leave a
                 // bound of a blanket `impl` unmet.
                 && found.inst.impl_index.is_none_or(|i| {
@@ -244,6 +266,18 @@ impl Checker<'_, '_, '_> {
             false
         });
         fits
+    }
+
+    /// True unless `candidate` is the built-in `From` and the source type
+    /// `inst` found for it isn't one that widens to `ty`.
+    fn widens_source(&mut self, candidate: Candidate, ty: TyId, inst: &Inst) -> bool {
+        let Candidate::Widens { trait_def, .. } = candidate else {
+            return true;
+        };
+        let Some(&source) = inst.const_params.get(&(trait_def, 0)) else {
+            return false;
+        };
+        self.ranged_widens(source, ty)
     }
 
     /// The type a number literal nothing has fixed takes by default.

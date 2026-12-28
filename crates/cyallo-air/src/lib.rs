@@ -42,6 +42,7 @@ pub mod describe;
 pub mod error;
 pub mod fields;
 pub mod flow;
+pub mod int_range;
 pub mod interface;
 pub mod lang;
 pub mod literal;

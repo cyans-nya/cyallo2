@@ -62,6 +62,8 @@ pub(super) fn through_gc<A: MirAlloc>(
             // is a type only a later stage knows: it may be a `gc`
             // pointer, and saying so only rejects more.
             TyKind::Prim(_)
+            | TyKind::Ranged(_)
+            | TyKind::InRange { .. }
             | TyKind::Tuple(_)
             | TyKind::Array { .. }
             | TyKind::Slice(_)

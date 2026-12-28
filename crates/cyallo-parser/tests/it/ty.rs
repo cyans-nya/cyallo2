@@ -295,3 +295,21 @@ fn frozen_pointers() {
         ],
     );
 }
+
+#[test]
+fn ranged_integers() {
+    check_all(
+        ty,
+        &[
+            ("u8 in 0..=100", "(in u8 0 100)"),
+            ("u64 in 1..", "(in u64 1 ~)"),
+            ("i8 in ..=0", "(in i8 ~ 0)"),
+            ("i32 in -10..=10", "(in i32 (neg 10) 10)"),
+            ("u8 in 0..=N - 1", "(in u8 0 (- N 1))"),
+            ("Option(u64 in 1..)", "(app Option (in u64 1 ~))"),
+            ("Option(u8 in 0..=9)", "(app Option (in u8 0 9))"),
+            ("(u8 in 0..=9, u8)", "(tuple (in u8 0 9) u8)"),
+            ("&Digit", "(& Digit)"),
+        ],
+    );
+}

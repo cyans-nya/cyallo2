@@ -239,6 +239,11 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             Op::MathNegI16 => self.negate(insn, Int::I16),
             Op::MathNegI32 => self.negate(insn, Int::I32),
             Op::MathNegI64 => self.negate(insn, Int::I64),
+            Op::TrapOutside => {
+                let constant = |i| self.body.constants[r(i) as usize];
+                let (low, high) = (constant(1), constant(2));
+                self.trap_outside(r(0), low, high)
+            }
             Op::BitsAnd => self.bitwise(insn, Bit::And),
             Op::BitsOr => self.bitwise(insn, Bit::Or),
             Op::BitsXor => self.bitwise(insn, Bit::Xor),
@@ -789,6 +794,18 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         let result = self.constant(0)?;
         self.sub(result, value)?;
         self.write(index(insn, 0), result)
+    }
+
+    /// Exits unless register `at` is from `low` to `high`, by one unsigned
+    /// comparison of how far past `low` it is, as the interpreter's.
+    fn trap_outside(&mut self, at: u32, low: u64, high: u64) -> Result<(), CompileError> {
+        let past = self.read(at)?;
+        if low != 0 {
+            let low = self.constant(low)?;
+            self.sub(past, low)?;
+        }
+        let span = self.constant(high.wrapping_sub(low))?;
+        self.trap_if(GtU, past, span)
     }
 
     fn bitwise(&mut self, insn: &Insn, bit: Bit) -> Result<(), CompileError> {

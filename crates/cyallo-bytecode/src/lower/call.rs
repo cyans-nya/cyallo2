@@ -19,11 +19,11 @@ use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types, t
 use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
 use super::layout::{FAT_REF, Mem, Scalar, Scalars};
-use super::ops::{to_u32, unary_op};
+use super::ops::{emit_in_range, to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use super::stub::native_signature;
 use super::unlowered::{Built, CallKind};
-use crate::encode::Arg;
+use crate::encode::{Arg, Assembler};
 use crate::op::Op;
 
 /// The bytes of a word.
@@ -499,10 +499,18 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         args: &[Operand<A>],
         dest: &Place<A>,
     ) -> Result<(), Unlowered> {
-        let CTy::Prim(p) = self_ty else {
-            return Err(Unlowered::Callee(CallKind::BuiltinRuleOnCompound));
+        let (prim, range) = match self_ty {
+            CTy::Prim(prim) => (*prim, None),
+            CTy::Ranged(range) => (range.base(), Some(**range)),
+            _ => return Err(Unlowered::Callee(CallKind::BuiltinRuleOnCompound)),
         };
-        let scalar = Scalar::of(*p).ok_or(Unlowered::Callee(CallKind::BuiltinRuleOnType))?;
+        // A result outside a ranged integer's values is an overflow (Q61.5).
+        let check = |asm: &mut Assembler, value: u32, scalar: Scalar| {
+            if let Some(range) = range {
+                emit_in_range(asm, value, scalar, range);
+            }
+        };
+        let scalar = Scalar::of(prim).ok_or(Unlowered::Callee(CallKind::BuiltinRuleOnType))?;
         let one = [scalar];
         let word = [Scalar::Word];
         let at = self.place(dest)?;
@@ -513,6 +521,9 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 let a = self.value(&args[0], scalar, by_ref)?;
                 let b = self.value(&args[1], scalar, by_ref)?;
                 self.emit_binary(out.first, op, scalar, a, b)?;
+                if !by_ref {
+                    check(&mut self.asm, out.first, scalar);
+                }
             }
             Builtin::Cmp => {
                 let a = self.value(&args[0], scalar, true)?;
@@ -538,6 +549,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 };
                 let b = self.operand(&args[1], &one)?.first;
                 self.emit_binary(r, op, scalar, r, b)?;
+                check(&mut self.asm, r, scalar);
             }
             Builtin::Assign(op) => {
                 let ptr = self.operand(&args[0], &word)?.first;
@@ -545,13 +557,16 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 let v = self.scratch(1);
                 self.load_scalar(v, ptr, 0, scalar);
                 self.emit_binary(v, op, scalar, v, b)?;
+                check(&mut self.asm, v, scalar);
                 self.store_scalar(v, ptr, 0, scalar);
             }
             Builtin::Unary(op) => {
                 let a = self.operand(&args[0], &one)?.first;
                 let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue(Built::Operator))?;
                 self.asm.emit(op, &[Arg::Reg(out.first), Arg::Reg(a)]);
+                check(&mut self.asm, out.first, scalar);
             }
+            Builtin::Widen => self.cast(&out, &args[0])?,
             Builtin::Forward if let Some(v) = self.vref_arg(&args[0]) => {
                 let Loc::Regs(r) = v.at.loc else {
                     return Err(Unlowered::Place);

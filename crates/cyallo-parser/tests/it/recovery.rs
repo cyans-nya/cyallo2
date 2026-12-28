@@ -5,7 +5,7 @@ use cyallo_lexer::{Interner, lex};
 use cyallo_parser::{DEFAULT_MAX_HEIGHT, ParseError, ParseOptions, parse_expr_with};
 
 use crate::common::{
-    buffer, check_all, expr, file, fixed_expr, fixed_file, fixed_ty, pat, ty, without_fixes,
+    body, buffer, check_all, expr, file, fixed_expr, fixed_file, fixed_ty, pat, ty, without_fixes,
 };
 
 #[test]
@@ -691,4 +691,74 @@ fn angle_bracket_arguments_are_reported_once() {
     }
     // Without a `>`, the skip stops at the end of the statement.
     assert!(file("fn f() { a::<T; b }").contains(message));
+}
+
+#[test]
+fn a_range_follows_only_a_name() {
+    check_all(
+        ty,
+        &[
+            (
+                "&u8 in 0..=9",
+                "(& u8)\nerror 0..12: a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
+            ),
+            (
+                "&mut u8 in 0..=9",
+                "(&mut u8)\nerror 0..16: a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
+            ),
+            (
+                "gc u8 in 0..=9",
+                "(gc u8)\nerror 0..14: a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
+            ),
+            (
+                "[4]u8 in 0..=9",
+                "(array u8 4)\nerror 0..14: a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
+            ),
+            (
+                "u8 in 5",
+                "u8\nerror 7..7: expected `..=`, found end of input",
+            ),
+        ],
+    );
+    check_all(
+        expr,
+        &[
+            (
+                "&u8 in 0..=9",
+                "(& u8)\nerror 0..12: a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
+            ),
+            (
+                "x.y in 0..=9",
+                "(. x y)\nerror 4..6: `in` gives an integer type its range, and doesn't test a value: write `(0..=9).contains(&x)`",
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_ranged_type_ends_where_what_holds_it_goes_on() {
+    check_all(
+        body,
+        &[
+            (
+                "let p: u8 in 0..=100 = 5;",
+                "(block (let p : (in u8 0 100) = 5))",
+            ),
+            (
+                "let f = fn |d: u8 in 0..=9| d;",
+                "(block (let f = (fn (params (: d (in u8 0 9))) d)))",
+            ),
+            (
+                "let f = fn |d: u64 in 1..| d;",
+                "(block (let f = (fn (params (: d (in u64 1 ~))) d)))",
+            ),
+        ],
+    );
+    check_all(
+        file,
+        &[(
+            "fn f() -> u64 in 1.. { 1 }",
+            "(file (fn f (params) -> (in u64 1 ~) (block 1)))",
+        )],
+    );
 }

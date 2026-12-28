@@ -78,7 +78,10 @@ impl Checker<'_, '_, '_> {
                     Known::Is(ty)
                 }
             },
+            // Reduced by `shallow` once its base and ends are known.
+            TyKind::InRange { .. } => Known::Pending,
             TyKind::Prim(_)
+            | TyKind::Ranged(_)
             | TyKind::Tuple(_)
             | TyKind::Array { .. }
             | TyKind::Slice(_)

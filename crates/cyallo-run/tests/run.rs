@@ -12,6 +12,8 @@ mod gc;
 mod overload;
 #[path = "run/projections.rs"]
 mod projections;
+#[path = "run/ranged.rs"]
+mod ranged;
 #[path = "run/routines.rs"]
 mod routines;
 #[path = "run/shadow.rs"]

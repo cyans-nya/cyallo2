@@ -272,6 +272,25 @@ pub enum ParseError {
         /// The suggested replacement.
         fix: Fix,
     },
+    /// `u8 in 0..10`: a ranged integer's end is included, so that one range
+    /// has one spelling (S44).
+    ExclusiveRangeType {
+        /// The `..`.
+        span: Span,
+        /// The suggested replacement.
+        fix: Fix,
+    },
+    /// `&u8 in 0..=9`: a range after a prefixed type (S44).
+    RangeAfterPrefix {
+        /// The type, with its range.
+        span: Span,
+    },
+    /// `f(x) in 0..=9`: `in` gives a type its range, and tests nothing
+    /// (S44).
+    RangeAfterValue {
+        /// The `in`.
+        span: Span,
+    },
     /// `x as T?`, `x as T.f` or `x as T[i]`: a cast needs parentheses
     /// before a postfix operator.
     PostfixAfterCast {
@@ -599,6 +618,7 @@ impl ParseError {
             | Self::ImplBracketType { fix, .. }
             | Self::Unclosed { fix, .. }
             | Self::InclusiveRangeWithoutEnd { fix, .. }
+            | Self::ExclusiveRangeType { fix, .. }
             | Self::PostfixAfterCast { fix, .. }
             | Self::PrefixDeref { fix, .. }
             | Self::TypeArgumentsNotInParens { fix, .. }
@@ -643,6 +663,9 @@ impl ParseError {
             | Self::ImplBracketType { span, .. }
             | Self::ChainedRange { span }
             | Self::InclusiveRangeWithoutEnd { span, .. }
+            | Self::ExclusiveRangeType { span, .. }
+            | Self::RangeAfterPrefix { span }
+            | Self::RangeAfterValue { span }
             | Self::PostfixAfterCast { span, .. }
             | Self::PrefixDeref { span, .. }
             | Self::AngleBracketArguments { span, .. }
@@ -739,6 +762,15 @@ impl fmt::Display for ParseError {
                 f.write_str("range operators cannot be chained; use parentheses")
             }
             Self::InclusiveRangeWithoutEnd { .. } => f.write_str("`..=` needs an end"),
+            Self::ExclusiveRangeType { .. } => {
+                f.write_str("a ranged integer includes its end: write `0..=9`, not `0..10`")
+            }
+            Self::RangeAfterPrefix { .. } => f.write_str(
+                "a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
+            ),
+            Self::RangeAfterValue { .. } => f.write_str(
+                "`in` gives an integer type its range, and doesn't test a value: write `(0..=9).contains(&x)`",
+            ),
             Self::PostfixAfterCast { .. } => {
                 f.write_str("a cast must be put in parentheses before a postfix operator")
             }

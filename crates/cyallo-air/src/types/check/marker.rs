@@ -108,6 +108,11 @@ impl Checker<'_, '_, '_> {
     fn compute_marker(&mut self, ty: TyId, m: Marker) -> bool {
         use Marker as M;
         match self.kind(ty) {
+            TyKind::Ranged(_) => true,
+            TyKind::InRange { .. } => match self.shallow(ty) {
+                to if to == ty => true,
+                to => self.has_marker(to, m),
+            },
             TyKind::Prim(p) => match m {
                 M::Sized => p.is_sized(),
                 M::Copy => !p.is_text(),

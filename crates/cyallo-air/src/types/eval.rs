@@ -89,7 +89,12 @@ impl Builder<'_> {
             .table
             .written
             .iter()
-            .filter(|(_, ty)| matches!(self.table.kind(**ty), TyKind::Apply { .. }))
+            .filter(|(_, ty)| {
+                matches!(
+                    self.table.kind(**ty),
+                    TyKind::Apply { .. } | TyKind::InRange { .. }
+                )
+            })
             .map(|(&(file, ty), &id)| (id, file, self.hir(file).ty(ty).span))
             .collect();
         // The map's order is arbitrary; expand in source order.
@@ -110,6 +115,10 @@ impl Builder<'_> {
                 TyKind::Apply { def, .. } => {
                     let span = self.hir(def.file).item(def.item).span;
                     Some((ty, def.file, span))
+                }
+                TyKind::InRange { start, end, .. } => {
+                    let (file, span) = start.or(*end).and_then(|end| self.written_at(end))?;
+                    Some((ty, file, span))
                 }
                 _ => None,
             })
@@ -136,10 +145,14 @@ impl Builder<'_> {
                 return;
             }
             fuel -= 1;
-            let TyKind::Apply { def, args } = self.table.kind(ty).clone() else {
-                continue;
+            let expansion = match self.table.kind(ty).clone() {
+                TyKind::Apply { def, args } => self.expand(def, &args),
+                TyKind::InRange { base, start, end } => match self.in_range(base, start, end) {
+                    Some(to) => Expansion::Alias(to),
+                    None => Expansion::Stuck,
+                },
+                _ => continue,
             };
-            let expansion = self.expand(def, &args);
             let inside = match expansion {
                 Expansion::Nominal { body, .. } => Some(body),
                 Expansion::Alias(to) => Some(to),
@@ -233,7 +246,7 @@ impl Builder<'_> {
     /// Every call inside `ty`, itself included.
     fn calls_in(&self, ty: TyId, out: &mut impl Extend<TyId>) {
         let kind = self.table.kind(ty);
-        if matches!(kind, TyKind::Apply { .. }) {
+        if matches!(kind, TyKind::Apply { .. } | TyKind::InRange { .. }) {
             out.extend([ty]);
         }
         for child in children(kind) {
@@ -627,6 +640,7 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
         TyKind::Tuple(items) | TyKind::Dyn(items, _) | TyKind::Bounds(items) => ids = items,
         TyKind::Array { elem, .. }
         | TyKind::Slice(elem)
+        | TyKind::InRange { base: elem, .. }
         | TyKind::Projection { base: elem, .. } => one = Some(*elem),
         TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } | TyKind::Maybe(inner) => {
             one = Some(*inner)
@@ -647,6 +661,7 @@ pub fn children(kind: &TyKind) -> impl Iterator<Item = TyId> + '_ {
         }
         TyKind::Error
         | TyKind::Prim(_)
+        | TyKind::Ranged(_)
         | TyKind::Named(_)
         | TyKind::Const(_)
         | TyKind::Param { .. }
@@ -711,6 +726,11 @@ pub(super) fn fold_kind(kind: TyKind, fold: &mut impl TypeFold) -> Option<TyKind
             len: fold.length(len),
         },
         TyKind::Slice(elem) => TyKind::Slice(fold.ty(elem)),
+        TyKind::InRange { base, start, end } => TyKind::InRange {
+            base: fold.ty(base),
+            start: start.map(|start| fold.length(start)),
+            end: end.map(|end| fold.length(end)),
+        },
         TyKind::Ref {
             region,
             mutable,
@@ -766,6 +786,7 @@ pub(super) fn fold_kind(kind: TyKind, fold: &mut impl TypeFold) -> Option<TyKind
         },
         TyKind::Error
         | TyKind::Prim(_)
+        | TyKind::Ranged(_)
         | TyKind::Named(_)
         | TyKind::Const(_)
         | TyKind::Param { .. }

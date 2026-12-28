@@ -31,7 +31,10 @@ pub struct TypeTable {
     pub impl_requirements: HashMap<DefId, Box<[(u32, TyId)]>>,
     /// The traits primitives have by built-in rules, with no `impl`.
     pub builtin_impls: HashSet<(DefId, Prim)>,
-    /// What each call of a type-building `fn` expands to (stage 2).
+    /// The traits every ranged integer has by built-in rules (Q61.5).
+    pub ranged_impls: HashSet<DefId>,
+    /// What each call of a type-building `fn` expands to (stage 2), and the
+    /// type each written range is.
     /// Written only through [`TypeTable::record_expansion`], which keeps
     /// `instances` in step.
     pub expansions: HashMap<TyId, Expansion>,

@@ -233,6 +233,9 @@ impl Builder<'_> {
                 .filter(|&p| implements::builtin_rule(name, p))
                 .map(|p| (def, p));
             self.table.builtin_impls.extend(given);
+            if implements::ranged_rule(name) {
+                self.table.ranged_impls.insert(def);
+            }
         }
     }
 
@@ -621,7 +624,7 @@ impl Checker<'_, '_, '_> {
         // A named type, at the end of a path of any length (`m::E::A`).
         if let Some(Res::Deferred { base: Some(def) }) = res {
             let base = match self.b.program.file(def.file).hir.item(def.item).kind {
-                ItemKind::Const { .. } => self.intern(TyKind::Named(def)),
+                ItemKind::Const { .. } => self.const_base(def),
                 ItemKind::Routine(_) => {
                     let args = self.open_args(def);
                     self.intern(TyKind::Apply { def, args })
@@ -660,6 +663,20 @@ impl Checker<'_, '_, '_> {
             _ => return None,
         };
         Some((base, name))
+    }
+
+    /// The type a path through the `const` item `def` starts with: what an
+    /// alias names, so `Digit::from(..)` for `const Digit = u8 in 0..=9;`
+    /// asks the range's `impl`s.
+    pub(super) fn const_base(&mut self, def: DefId) -> TyId {
+        match self.b.const_class(def) {
+            crate::types::ConstClass::Alias(ty) => ty,
+            crate::types::ConstClass::Computed => self.intern(TyKind::Const(def)),
+            // A value has no members, which looking one up reports.
+            crate::types::ConstClass::Nominal(_) | crate::types::ConstClass::Value => {
+                self.intern(TyKind::Named(def))
+            }
+        }
     }
 
     /// The position of the type parameter `name` among the generic

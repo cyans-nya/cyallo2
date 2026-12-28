@@ -736,7 +736,7 @@ pub(super) fn transfer(
         transfer(asm, types, at, dir, t)
     };
     match ty {
-        CTy::Prim(_) | CTy::Ref { .. } => {
+        CTy::Prim(_) | CTy::Ranged(_) | CTy::Ref { .. } => {
             // One scalar, or a slice's address and length, a word each.
             flat(asm, reg, offset, &scalars, scalar);
         }

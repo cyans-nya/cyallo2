@@ -956,6 +956,60 @@ pub enum AirError {
         /// The target type.
         to: Prim,
     },
+    /// [`Self::NarrowingCast`] where a type is a ranged integer (Q61).
+    NarrowingRange {
+        /// The file.
+        file: FileId,
+        /// The cast.
+        span: Span,
+        /// The value's type.
+        from: TyId,
+        /// The target type.
+        to: TyId,
+    },
+    /// `bool in 0..=1`: only an integer type takes a range (Q61).
+    RangeBase {
+        /// The file.
+        file: FileId,
+        /// The range's first written end.
+        span: Span,
+        /// The type.
+        ty: TyId,
+    },
+    /// An end of a ranged integer its base can't hold on every target.
+    RangeEndOutside {
+        /// The file.
+        file: FileId,
+        /// The range's first written end.
+        span: Span,
+        /// The end.
+        value: dashu_int::IBig,
+        /// The base.
+        ty: Prim,
+    },
+    /// An end of a ranged integer that isn't an integer.
+    RangeEndNotInteger {
+        /// The file.
+        file: FileId,
+        /// The end.
+        span: Span,
+    },
+    /// `u8 in 9..=0`, which holds nothing.
+    EmptyRange {
+        /// The file.
+        file: FileId,
+        /// The range's first end.
+        span: Span,
+    },
+    /// An integer literal that isn't in its ranged type.
+    LiteralOutOfRange {
+        /// The file.
+        file: FileId,
+        /// The literal.
+        span: Span,
+        /// Its type.
+        ty: TyId,
+    },
     /// `as?` between numbers, which convert with `TryFrom` (Q47).
     CheckedNumberCast {
         /// The file.

@@ -394,6 +394,7 @@ impl Shadow {
                 let tag = self.reg(at(1)).tag;
                 self.set(at(0), tag);
             }
+            Op::TrapOutside => self.used(at(0))?,
             Op::TrapRange | Op::TrapChar => {
                 for slot in 0..3 {
                     self.used(at(slot))?;

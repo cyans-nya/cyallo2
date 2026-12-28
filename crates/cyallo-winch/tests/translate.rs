@@ -612,6 +612,37 @@ fn element_addresses_and_ranges() {
     }
 }
 
+#[test]
+fn a_range_check_stops_where_the_interpreter_does() {
+    let (min, max) = (i64::MIN.cast_unsigned(), i64::MAX.cast_unsigned());
+    let minus = |n: i64| (-n).cast_unsigned();
+    // `u8 in 0..=9`, `u64 in 1..`, `i8 in -3..=4`, `i64 in ..=0`, `i64 in 5..`.
+    for (low, high) in [
+        (0, 9),
+        (1, u64::MAX),
+        (minus(3), 4),
+        (min, 0),
+        (5, max),
+        (7, 7),
+    ] {
+        let module = module(UNARY, &[], |asm| {
+            let (first, last) = (asm.constant(low), asm.constant(high));
+            asm.emit(
+                Op::TrapOutside,
+                &[Reg(1), Arg::Const(first), Arg::Const(last)],
+            );
+            asm.emit(Op::MoveReg, &[Reg(0), Reg(1)]);
+            asm.emit(Op::BrRet, &[]);
+        });
+        let code = translated(&module);
+        for end in [low, high, 0, min] {
+            for value in [end.wrapping_sub(1), end, end.wrapping_add(1)] {
+                agree(&module, &code, &[value]);
+            }
+        }
+    }
+}
+
 /// The sum of the numbers below `r1`, by a loop.
 fn sum() -> Module {
     let shape = Shape {

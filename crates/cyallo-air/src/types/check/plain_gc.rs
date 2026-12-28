@@ -65,7 +65,7 @@ impl Checker<'_, '_, '_> {
                 | PointerKind::Rc
                 | PointerKind::WeakRc => false,
             },
-            TyKind::Prim(_) => false,
+            TyKind::Prim(_) | TyKind::Ranged(_) | TyKind::InRange { .. } => false,
             TyKind::Tuple(items) => items.iter().any(|&t| self.contains_plain_gc(t)),
             TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.contains_plain_gc(elem),
             // A reference holds no object: it borrows one, and can't be

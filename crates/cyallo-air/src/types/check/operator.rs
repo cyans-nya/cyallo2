@@ -8,6 +8,9 @@ use super::{
     compound_trait_name, is_arithmetic, op_text, operator_trait_name,
 };
 
+use crate::int_range::Ints;
+use crate::types::ranged::{Converts, base};
+
 /// A built-in operator, as the types it is built for.
 #[derive(Clone, Copy)]
 pub(super) enum Operator {
@@ -42,6 +45,20 @@ impl Operator {
                 | BinaryOp::Or => false,
             },
         }
+    }
+
+    /// True if the operator is built in on `ints`: a ranged integer has
+    /// its base's arithmetic, and no bitwise operators (Q61.5).
+    pub(super) fn takes_ints(self, ints: Ints) -> bool {
+        let arithmetic = match self {
+            Self::Neg => true,
+            Self::Not => false,
+            Self::Binary(op) => matches!(
+                op,
+                BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem | BinaryOp::Add | BinaryOp::Sub
+            ),
+        };
+        self.takes(base(ints)) && (arithmetic || matches!(ints, Ints::Whole(_)))
     }
 
     /// The operator as written.
@@ -138,7 +155,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             self.want_operator(expr, trait_name, t, None);
             return self.unary_trait(expr, trait_name, text, t);
         }
-        if self.builtin_prim(t).is_some_and(|p| operator.takes(p)) {
+        if self.takes(operator, t) {
             // A negated literal is checked as the value it is.
             if !(op == UnaryOp::Neg && self.negates_literal(expr)) {
                 self.judge_again(self.span(expr), t, operator);
@@ -167,7 +184,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
                 inner,
             } => inner,
-            TyKind::Prim(_) => self.bad_operand(expr, ".*", t),
+            TyKind::Prim(_) | TyKind::Ranged(_) => self.bad_operand(expr, ".*", t),
             _ => {
                 let target = match (
                     self.operator_trait("Deref"),
@@ -323,7 +340,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// a variable not yet known to be anything else.
     fn is_builtin(&mut self, ty: TyId) -> bool {
         let t = self.shallow(ty);
-        matches!(self.kind(t), TyKind::Prim(_) | TyKind::Var(_))
+        matches!(
+            self.kind(t),
+            TyKind::Prim(_) | TyKind::Ranged(_) | TyKind::Var(_)
+        )
     }
 
     /// Keeps `ty`, a number literal's variable `operator` was judged on as
@@ -332,6 +352,15 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn judge_again(&mut self, span: Span, ty: TyId, operator: Operator) {
         if matches!(self.kind(ty), TyKind::Var(_)) {
             self.literal_operands.push((span, ty, operator));
+        }
+    }
+
+    /// True if `operator` is built in on `ty`, a literal's variable taken
+    /// for its default.
+    fn takes(&mut self, operator: Operator, ty: TyId) -> bool {
+        match self.kind(ty) {
+            TyKind::Ranged(range) => operator.takes_ints(Ints::Part(range)),
+            _ => self.builtin_prim(ty).is_some_and(|p| operator.takes(p)),
         }
     }
 
@@ -369,7 +398,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             return;
         }
         let operator = Operator::Binary(op);
-        if builtin && self.builtin_prim(t).is_some_and(|p| operator.takes(p)) {
+        if builtin && self.takes(operator, t) {
             self.judge_again(span, t, operator);
         } else {
             let ty = self.resolve(t);
@@ -414,6 +443,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 true
             }
             (TyKind::Prim(a), TyKind::Prim(b)) => a.widens_to(b),
+            (TyKind::Ranged(_), TyKind::Prim(_) | TyKind::Ranged(_))
+            | (TyKind::Prim(_), TyKind::Ranged(_)) => match self.b.table.converts(f, t) {
+                Converts::Fits => true,
+                Converts::Narrows => {
+                    self.b.errors.push(AirError::NarrowingRange {
+                        file: self.file,
+                        span,
+                        from: f,
+                        to: t,
+                    });
+                    return;
+                }
+                Converts::Never => false,
+            },
             // A literal takes the target type when it can: an integer
             // literal casts to any number, where its value must fit, and a
             // float literal to a float; a string literal is text, which
@@ -421,6 +464,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             (TyKind::Var(id), target) => {
                 let kind = self.var(id).map(|i| self.vars[i].kind);
                 let fits = match target {
+                    TyKind::Ranged(_) => kind == Some(VarKind::Int),
                     TyKind::Prim(p) if p.is_number() => {
                         kind == Some(VarKind::Int) || (kind == Some(VarKind::Float) && p.is_float())
                     }
@@ -744,7 +788,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             Known::Pending | Known::Reported => return,
         };
-        if matches!(self.kind(t), TyKind::Prim(_) | TyKind::Var(_)) {
+        if self.is_builtin(t) {
             return;
         }
         let Some(trait_def) = self.operator_trait(trait_name) else {

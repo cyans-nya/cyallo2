@@ -68,6 +68,22 @@ impl<'a> Builder<'a> {
                 }
             }
             TypeKind::Slice(elem) => TyKind::Slice(self.ty(file, elem)),
+            TypeKind::Ranged { base, start, end } => {
+                let base = self.ty(file, base);
+                let mut end_of = |end: Option<ExprId>| {
+                    end.map(|end| {
+                        let end = Written::Expr(file, end);
+                        self.slots.insert(end, Slot::RangeEnd(base));
+                        self.note_reads(end);
+                        end
+                    })
+                };
+                TyKind::InRange {
+                    base,
+                    start: end_of(start),
+                    end: end_of(end),
+                }
+            }
             TypeKind::Ref {
                 lifetime,
                 mutable,

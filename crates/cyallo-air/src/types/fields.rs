@@ -76,6 +76,7 @@ fn in_field(program: &Program, file: FileId, ty: TypeId, out: &mut impl Extend<A
         }
         TypeKind::Slice(inner)
         | TypeKind::Array { elem: inner, .. }
+        | TypeKind::Ranged { base: inner, .. }
         | TypeKind::Pointer { inner, .. } => in_field(program, file, inner, out),
         TypeKind::Tuple(items) => {
             for &t in hir.list(items) {

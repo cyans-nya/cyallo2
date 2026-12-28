@@ -147,6 +147,7 @@ impl<E: Extend<AirError>> Walk<'_, E> {
                 }
             }
             TypeKind::Array { elem, .. } => self.ty(elem),
+            TypeKind::Ranged { base, .. } => self.ty(base),
             TypeKind::Shape { fields, .. } => {
                 for field in self.hir.list(fields) {
                     if field.visibility != Visibility::Priv {

@@ -113,6 +113,7 @@ impl Checker<'_, '_, '_> {
         match self.kind(ty) {
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error | TyKind::Param { .. } => return true,
             TyKind::Prim(p) if self.builtin(trait_def, p) => return true,
+            TyKind::Ranged(_) if self.b.table.ranged_impls.contains(&trait_def) => return true,
             TyKind::Dyn(bounds, _) if bounds.iter().any(|&b| self.trait_includes(b, trait_def)) => {
                 return true;
             }

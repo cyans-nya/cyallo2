@@ -96,7 +96,9 @@ fn holds_gc(types: Types<'_>, ty: &CTy, depth: u32) -> bool {
         CTy::Array { elem, .. } | CTy::Slice(elem) => inner(elem),
         // What a reference, a routine value or a trait object points to
         // was checked where it was put in memory of its own, if anywhere.
-        CTy::Prim(_) | CTy::Ref { .. } | CTy::Routine { .. } | CTy::Dyn(_) => false,
+        CTy::Prim(_) | CTy::Ranged(_) | CTy::Ref { .. } | CTy::Routine { .. } | CTy::Dyn(_) => {
+            false
+        }
         // Reported where the type is laid out.
         CTy::Unknown => false,
         CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => {

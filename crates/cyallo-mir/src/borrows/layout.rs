@@ -295,7 +295,11 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
         }
         let types = self.types;
         match types.kind(ty) {
-            TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Named(_) => RTy::None,
+            TyKind::Prim(_)
+            | TyKind::Ranged(_)
+            | TyKind::InRange { .. }
+            | TyKind::Literal(_)
+            | TyKind::Named(_) => RTy::None,
             TyKind::Ref {
                 region,
                 mutable,
@@ -606,7 +610,12 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
         };
         let types = self.types;
         match types.kind(ty) {
-            TyKind::Prim(_) | TyKind::Literal(_) | TyKind::Named(_) | TyKind::Param { .. } => {}
+            TyKind::Prim(_)
+            | TyKind::Ranged(_)
+            | TyKind::InRange { .. }
+            | TyKind::Literal(_)
+            | TyKind::Named(_)
+            | TyKind::Param { .. } => {}
             TyKind::ConstParam { def: d, index } if *d == def => mark(*index as usize, out),
             TyKind::ConstParam { .. } | TyKind::SelfTy(_) => {}
             TyKind::Ref {

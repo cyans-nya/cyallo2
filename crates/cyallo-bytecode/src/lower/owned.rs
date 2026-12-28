@@ -126,6 +126,7 @@ pub(super) fn lower_conversion<A: MirAlloc>(
     let mut native = Native::new(driver, instance).map_err(fail)?;
     let scalar = |ty: &CTy| match ty {
         CTy::Prim(p) => Scalar::of(*p),
+        CTy::Ranged(range) => Scalar::of(range.base()),
         _ => None,
     };
     let not_number = || fail(Unlowered::Callee(CallKind::NativeMethodShape));
@@ -133,6 +134,10 @@ pub(super) fn lower_conversion<A: MirAlloc>(
     let param = |index| instance.subst.params.get(&(instance.def, index));
     let (Some(from), Some(to)) = (param(0).and_then(scalar), param(1).and_then(scalar)) else {
         return Err(not_number());
+    };
+    let range = match param(1) {
+        Some(CTy::Ranged(range)) => Some(**range),
+        _ => None,
     };
     let value = native.param(0).map_err(fail)?;
     let exact = types.analysis.lang.decls.get("exact") == Some(&instance.def);
@@ -142,11 +147,21 @@ pub(super) fn lower_conversion<A: MirAlloc>(
         let mut asm = std::mem::replace(&mut native.asm, Assembler::new());
         let done = {
             let mut temp = || native.temp();
-            super::ops::emit_exact(&mut asm, (0, 1), value, (from, to), &mut temp)
+            super::ops::emit_exact(&mut asm, (0, 1), value, (from, to), &mut temp).and_then(|()| {
+                match range {
+                    Some(range) => super::ops::emit_outside(&mut asm, (0, 1), to, range, &mut temp),
+                    None => Some(()),
+                }
+            })
         };
         native.asm = asm;
         done.ok_or_else(not_number)?;
     } else {
+        // The low bits of a number may be outside a range, and `core`
+        // converts only to whole types so.
+        if range.is_some() {
+            return Err(not_number());
+        }
         super::ops::emit_convert(&mut native.asm, 0, value, from, to).ok_or_else(not_number)?;
     }
     native.finish(&instance.name).map_err(fail)

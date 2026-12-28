@@ -123,6 +123,12 @@ impl AirError {
             | Self::BadOperand { file, span, .. }
             | Self::BadCast { file, span, .. }
             | Self::NarrowingCast { file, span, .. }
+            | Self::NarrowingRange { file, span, .. }
+            | Self::RangeBase { file, span, .. }
+            | Self::RangeEndOutside { file, span, .. }
+            | Self::RangeEndNotInteger { file, span }
+            | Self::EmptyRange { file, span }
+            | Self::LiteralOutOfRange { file, span, .. }
             | Self::BadCheckedCast { file, span, .. }
             | Self::CheckedNumberCast { file, span, .. }
             | Self::TypeNeeded { file, span }
@@ -664,6 +670,39 @@ impl fmt::Display for Shown<'_, AirError> {
                     write!(f, ", and `{to}::truncate_from(v)` keeps the low bits")?;
                 }
                 Ok(())
+            }
+            AirError::NarrowingRange { from, to, .. } => {
+                let from = words.ty(*from);
+                let to = words.ty(*to);
+                write!(
+                    f,
+                    "`as` only widens, and not every `{from}` fits in `{to}`: `v.try_into()` \
+                     gives a `Result`"
+                )
+            }
+            AirError::RangeBase { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(f, "only an integer type takes a range, and `{ty}` isn't one")
+            }
+            AirError::RangeEndOutside { value, ty, .. } => {
+                write!(f, "a range of `{ty}` can't end at {value}")?;
+                match ty.bits_anywhere() {
+                    (least, most) if least != most => write!(
+                        f,
+                        ": `{ty}` is only {least} bits wide on some targets"
+                    ),
+                    _ => write!(f, ", which `{ty}` can't hold"),
+                }
+            }
+            AirError::RangeEndNotInteger { .. } => {
+                f.write_str("a range of integers ends at integers")
+            }
+            AirError::EmptyRange { .. } => {
+                f.write_str("this range holds nothing: its start is past its end")
+            }
+            AirError::LiteralOutOfRange { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(f, "this literal isn't in `{ty}`")
             }
             AirError::CheckedNumberCast { to, .. } => write!(
                 f,

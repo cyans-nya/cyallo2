@@ -178,7 +178,7 @@ pub(super) fn improves(new: &CTy, old: &CTy) -> bool {
 pub(in crate::lower) fn has_unknown(ty: &CTy) -> bool {
     match ty {
         CTy::Unknown => true,
-        CTy::Prim(_) | CTy::Named(_) | CTy::Dyn(_) => false,
+        CTy::Prim(_) | CTy::Ranged(_) | CTy::Named(_) | CTy::Dyn(_) => false,
         CTy::Tuple(items) => items.iter().any(has_unknown),
         CTy::Apply(_, args) => args.iter().any(|a| match a {
             crate::lower::cty::CArg::Ty(t) => has_unknown(t),

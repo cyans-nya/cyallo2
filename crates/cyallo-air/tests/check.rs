@@ -18,6 +18,8 @@ mod places;
 mod plain_gc;
 #[path = "check/projections.rs"]
 mod projections;
+#[path = "check/ranged.rs"]
+mod ranged;
 #[path = "check/reports.rs"]
 mod reports;
 #[path = "check/type_values.rs"]

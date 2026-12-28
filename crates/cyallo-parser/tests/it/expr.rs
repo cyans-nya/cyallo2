@@ -314,3 +314,16 @@ fn an_item_does_not_see_the_topic_around_it() {
     let own = "x |> { fn g(y: i64) -> i64 { y |> $ } g($) }";
     assert!(!expr(own).contains("error"), "{}", expr(own));
 }
+
+#[test]
+fn a_ranged_integer_is_a_type_where_a_value_goes() {
+    check_all(
+        expr,
+        &[
+            ("u8 in 0..=100", "(type (in u8 0 100))"),
+            ("Option(u64 in 1..)", "(call Option (type (in u64 1 ~)))"),
+            // The type ends where a comparison or a `|` starts.
+            ("n as u8 in 0..=9 < m", "(< (as n (in u8 0 9)) m)"),
+        ],
+    );
+}

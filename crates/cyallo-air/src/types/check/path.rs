@@ -539,7 +539,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// fresh variable for each argument, unless `expected` already is one.
     pub(super) fn enum_type(&mut self, def: DefId, expected: Option<TyId>) -> Option<TyId> {
         match self.b.program.file(def.file).hir.item(def.item).kind {
-            ItemKind::Const { .. } => Some(self.intern(TyKind::Named(def))),
+            ItemKind::Const { .. } => Some(self.const_base(def)),
             ItemKind::Routine(_) => {
                 if let Some(e) = expected {
                     let e = self.shallow(e);

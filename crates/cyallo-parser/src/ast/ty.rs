@@ -52,6 +52,16 @@ pub enum TypeKind {
     },
     /// `[T]`.
     Slice(TypeId),
+    /// `T in 0..=9` (S44): the integers of `T` from one end to the other,
+    /// both included.
+    Ranged {
+        /// The integer type.
+        base: TypeId,
+        /// The first value, if written.
+        start: Option<ExprId>,
+        /// The last value, if written.
+        end: Option<ExprId>,
+    },
     /// `&T` or `&mut T`.
     Ref {
         /// `'a` in `&'a T`, if written.

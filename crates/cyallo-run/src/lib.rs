@@ -280,9 +280,13 @@ fn run_in(
         vm = vm.with_baseline(Compile::Background);
     }
     let registers = vm.call(function, &[]).map_err(RunError::Trap)?;
-    let result = match analysis.types.kind(sig.ret) {
+    let result = match analysis.types.kind(analysis.types.named(sig.ret)) {
         TyKind::Tuple(items) if items.is_empty() => Returned::Unit,
         TyKind::Prim(prim) => match (Scalar::of(*prim), registers.first()) {
+            (Some(scalar), Some(&bits)) => Returned::Value(show(scalar, bits)),
+            _ => unshown(program, analysis, sig.ret),
+        },
+        TyKind::Ranged(range) => match (Scalar::of(range.base()), registers.first()) {
             (Some(scalar), Some(&bits)) => Returned::Value(show(scalar, bits)),
             _ => unshown(program, analysis, sig.ret),
         },

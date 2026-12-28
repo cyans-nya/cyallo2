@@ -688,6 +688,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         None => return ty,
                     }
                 }
+                TyKind::InRange { base, start, end } => {
+                    if let Some(Expansion::Alias(to)) = self.b.table.expansions.get(&ty) {
+                        ty = *to;
+                        continue;
+                    }
+                    let base = self.shallow(base);
+                    let Some(to) = self.b.in_range(base, start, end) else {
+                        return ty;
+                    };
+                    if !self.b.table.has_var(ty) {
+                        self.b.table.record_expansion(ty, Expansion::Alias(to));
+                    }
+                    ty = to;
+                }
                 // A `const` whose type was computed.
                 TyKind::Const(def) => {
                     if !self.b.table.computed.contains_key(&def) {

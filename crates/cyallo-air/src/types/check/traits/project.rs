@@ -234,8 +234,10 @@ impl Checker<'_, '_, '_> {
         trait_ty: Option<TyId>,
     ) -> Option<TyId> {
         let base = self.shallow(base);
-        let TyKind::Prim(prim) = self.kind(base) else {
-            return None;
+        let prim = match self.kind(base) {
+            TyKind::Prim(prim) => Some(prim),
+            TyKind::Ranged(_) => None,
+            _ => return None,
         };
         if self.intern_symbol(OUTPUT) != Some(name) {
             return None;
@@ -250,9 +252,13 @@ impl Checker<'_, '_, '_> {
                     },
                     _ => true,
                 };
-                takes && self.builtin(trait_def, prim)
+                takes
+                    && match prim {
+                        Some(prim) => self.builtin(trait_def, prim),
+                        None => self.b.table.ranged_impls.contains(&trait_def),
+                    }
             }
-            None => self.has_builtin_operator(prim),
+            None => prim.is_none_or(|prim| self.has_builtin_operator(prim)),
         };
         gives.then_some(base)
     }

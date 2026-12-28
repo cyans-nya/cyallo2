@@ -38,6 +38,9 @@ pub(super) enum Builtin {
     Assign(BinaryOp),
     /// `Neg::neg` and `Not::not`.
     Unary(UnaryOp),
+    /// `From::from` where one of the two is a ranged integer and every
+    /// value fits, as `as` converts it (Q61.4).
+    Widen,
     /// `Step::forward`: gives the value and moves it to the next.
     Forward,
 }
@@ -370,6 +373,15 @@ impl Index {
             }
             return self.finish(types, callee, found);
         }
+        if let Some(CArg::Ty(source)) = subst.consts.get(&(trait_def, 0))
+            && types.widens_from(&self_ty, trait_def, source)
+        {
+            return Ok(Resolved {
+                target: Target::Builtin(Builtin::Widen),
+                self_ty: Some(self_ty.clone()),
+                ret: self_ty,
+            });
+        }
         let builtin = self.lang_of.get(&trait_def).and_then(|t| {
             BUILTINS
                 .iter()
@@ -377,11 +389,13 @@ impl Index {
                 .map(|&(_, _, b)| b)
         });
         match (builtin, &self_ty) {
-            (Some(b), CTy::Prim(_)) => {
+            (Some(b), CTy::Prim(_) | CTy::Ranged(_)) => {
                 let ret = match b {
                     Builtin::Compare(_) => CTy::Prim(cyallo_air::prim::Prim::Bool),
                     Builtin::Cmp => types.concrete(signature_ret(types, def), &subst),
-                    Builtin::Arith(_) | Builtin::Unary(_) | Builtin::Forward => self_ty.clone(),
+                    Builtin::Arith(_) | Builtin::Unary(_) | Builtin::Forward | Builtin::Widen => {
+                        self_ty.clone()
+                    }
                     Builtin::Assign(_) => CTy::unit(),
                 };
                 Ok(Resolved {

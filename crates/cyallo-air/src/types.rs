@@ -25,6 +25,7 @@ use cyallo_hir::{ExprId, Hir, ItemId, TypeId};
 use cyallo_lexer::{Span, Symbol};
 
 use crate::error::{AirError, ArgKind};
+use crate::int_range::IntRange;
 use crate::prim::Prim;
 use crate::program::{FileId, Program, to_index};
 use crate::res::{DefId, Local, Res};
@@ -34,6 +35,7 @@ mod check;
 pub mod comptime;
 mod eval;
 mod fields;
+pub mod ranged;
 mod show;
 mod table;
 mod trait_positions;
@@ -244,6 +246,19 @@ pub enum TyKind {
     },
     /// `[]T`, unsized.
     Slice(TyId),
+    /// `T in 0..=9` as written (S44): a name for the [`TyKind::Ranged`]
+    /// its ends make, or for `T` where they are its own, which its
+    /// [`Expansion::Alias`] says once `T` and the ends are known.
+    InRange {
+        /// The integer type.
+        base: TyId,
+        /// The first value, if written.
+        start: Option<Written>,
+        /// The last value, if written.
+        end: Option<Written>,
+    },
+    /// A ranged integer (Q61): some of an integer type's values.
+    Ranged(IntRange),
     /// `&'a T` or `&'a mut T`.
     Ref {
         /// Its lifetime.
@@ -630,6 +645,8 @@ pub fn build<'a>(
 enum Slot {
     /// The length of an array type, `N` in `[N]u8`.
     Length,
+    /// An end of a ranged integer, with its base type.
+    RangeEnd(TyId),
     /// The `index`-th argument of the type-building `fn` `def`.
     Arg(DefId, u32),
 }

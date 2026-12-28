@@ -94,6 +94,7 @@ impl<A: MirAlloc> Inert<'_, A> {
         }
         let inner = |t: TyId| self.holds(t, depth + 1);
         match self.types.kind(ty) {
+            TyKind::Ranged(_) => true,
             TyKind::Prim(p) => !p.is_text() && self.types.is_copy(ty),
             TyKind::Ref { .. } => true,
             // A routine value owns what it captured, and frees it.

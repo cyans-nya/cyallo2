@@ -34,6 +34,11 @@ impl Lowerer<'_> {
                 len: self.type_expr(len),
             },
             A::Slice(elem) => TypeKind::Slice(self.ty(elem)),
+            A::Ranged { base, start, end } => TypeKind::Ranged {
+                base: self.ty(base),
+                start: start.map(|start| self.type_expr(start)),
+                end: end.map(|end| self.type_expr(end)),
+            },
             A::Ref {
                 lifetime,
                 mutable,

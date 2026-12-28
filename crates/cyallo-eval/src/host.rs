@@ -65,10 +65,12 @@ impl<'a> Host<'a> {
     fn unalias(&self, mut ty: TyId) -> TyId {
         for _ in 0..MAX_DEPTH {
             ty = match self.types.kind(ty) {
-                TyKind::Apply { .. } => match self.types.expansions.get(&ty) {
-                    Some(Expansion::Alias(to)) => *to,
-                    _ => return ty,
-                },
+                TyKind::Apply { .. } | TyKind::InRange { .. } => {
+                    match self.types.expansions.get(&ty) {
+                        Some(Expansion::Alias(to)) => *to,
+                        _ => return ty,
+                    }
+                }
                 TyKind::Const(def) => match self.types.computed.get(def) {
                     Some(&to) => to,
                     None => return ty,
@@ -96,6 +98,10 @@ impl<'a> Host<'a> {
             | TyKind::Unknown
             | TyKind::Error => true,
             TyKind::Array { len, .. } => self.names_param(*len),
+            TyKind::InRange { start, end, .. } => [start, end]
+                .into_iter()
+                .flatten()
+                .any(|&w| self.names_param(w)),
             TyKind::Apply { args, .. } => args.iter().any(|a| match a {
                 TyArg::Value(w) => self.names_param(*w),
                 _ => false,
@@ -128,8 +134,10 @@ impl<'a> Host<'a> {
             return true;
         }
         let kind = self.types.kind(ty);
-        matches!(kind, TyKind::Apply { .. } | TyKind::Const(_))
-            || children(kind).any(|t| self.has_call(t, depth + 1))
+        matches!(
+            kind,
+            TyKind::Apply { .. } | TyKind::Const(_) | TyKind::InRange { .. }
+        ) || children(kind).any(|t| self.has_call(t, depth + 1))
     }
 
     /// `without(ty, marker)`: the type value `ty` with the marker

@@ -59,7 +59,7 @@ impl Types<'_> {
             // is what a routine value captured.
             _ if self.owned(ty).is_some() => *at += self.width(ty)?,
             CTy::Routine { .. } => *at += self.width(ty)?,
-            CTy::Prim(_) => *at += self.width(ty)?,
+            CTy::Prim(_) | CTy::Ranged(_) => *at += self.width(ty)?,
             CTy::Pointer { kind, .. } => {
                 let width = self.width(ty)?;
                 out.extend(pointer_trace(*kind, *at));
@@ -123,7 +123,7 @@ impl Types<'_> {
             CTy::Ref { sized: true, .. } => out.extend([Trace::Addr(slot(at)?)]),
             // The address comes first, at the value's own offset.
             _ if is_fat_ref(ty) => out.extend([Trace::Addr(slot(at)?)]),
-            CTy::Prim(_) => {}
+            CTy::Prim(_) | CTy::Ranged(_) => {}
             CTy::Pointer { kind, .. } => {
                 // Laid out first, so a kind not lowered yet is reported.
                 self.mem(ty)?;

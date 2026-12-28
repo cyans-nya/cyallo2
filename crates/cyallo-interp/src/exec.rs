@@ -431,6 +431,15 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         Op::MathNegI16 => neg!(i16),
         Op::MathNegI32 => neg!(i32),
         Op::MathNegI64 => neg!(i64),
+        Op::TrapOutside => {
+            let low = cx.function.constants[operand!(1)];
+            let high = cx.function.constants[operand!(2)];
+            // From `low` up, below it wraps to past every span: right for
+            // a signed type and an unsigned one.
+            if get(cx, fp, operand!(0)).wrapping_sub(low) > high.wrapping_sub(low) {
+                trap!(Trap::Overflow);
+            }
+        }
         Op::BitsAnd => binary!(|x, y| x & y),
         Op::BitsOr => binary!(|x, y| x | y),
         Op::BitsXor => binary!(|x, y| x ^ y),

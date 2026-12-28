@@ -62,6 +62,16 @@ impl<'a> Printer<'a> {
                 self.close();
             }
             TypeKind::Slice(elem) => self.node_type("slice", &[elem]),
+            TypeKind::Ranged { base, start, end } => {
+                self.node_type_open("in", &[base]);
+                for end in [start, end] {
+                    match end {
+                        Some(end) => self.exprs(&[end]),
+                        None => self.out.push_str(" ~"),
+                    }
+                }
+                self.close();
+            }
             TypeKind::Ref {
                 lifetime,
                 mutable,

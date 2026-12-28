@@ -40,7 +40,15 @@ impl Parser<'_> {
         min: Prec,
         r: Restrictions,
     ) -> ExprId {
-        while let Some((op, prec)) = infix(self.kind()) {
+        loop {
+            // `u8 in 0..=9` where a value goes is a type (S44).
+            if self.at(TokenKind::KwIn) {
+                lhs = self.ranged_type_expr(lhs, start);
+                continue;
+            }
+            let Some((op, prec)) = infix(self.kind()) else {
+                break;
+            };
             if prec < min {
                 break;
             }

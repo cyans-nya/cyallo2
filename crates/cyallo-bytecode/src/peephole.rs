@@ -185,6 +185,10 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
             uses: reg_args(0..3),
             ..Effect::default()
         },
+        Op::TrapOutside => Effect {
+            uses: Operands::one(0),
+            ..Effect::default()
+        },
         Op::Br | Op::BrLoop | Op::Trap => Effect::default(),
         Op::BrRet => Effect {
             uses_below: Some(returns),
