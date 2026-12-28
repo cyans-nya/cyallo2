@@ -12,7 +12,7 @@ In code with no `unsafe`, once a body passes:
 
 - **G1.** No reference is used after what it points to is freed, moved out of, or overwritten.
 - **G2.** While a `&mut` may still be used, its place is reached through nothing else; while a `&` may still be used, its place isn't changed.
-- **G3.** No reference into a mutable `gc` or `rc` object is used after a gc effect (B5.1), except one a `proc` returns from a borrow of the pointer itself (see B5, *Not built*).
+- **G3.** No reference into a mutable `gc` or `rc` object is used after a gc effect (B5.1), and none leaves the routine that made it (B5.4).
 - **G4.** No local is changed that isn't declared `mut`, except by its first assignment.
 
 Moves and initialization, a use after a move and a read before a set, are already checked ([MIR, Checks](./design_note.md#checks)).
@@ -131,7 +131,7 @@ From the borrow to its first use, the **activation**, the loan is **reserved** a
 
 ## B3. Drops
 
-**B3.1.** A `drop(P)` frees what `P` owns, so it is a deep write to `P`, unless dropping its type does nothing: a `Copy` value, a reference, a `gc` pointer, a `fn` value, or a tuple or array of those. So a `Vec` can't be dropped while it is borrowed.
+**B3.1.** A `drop(P)` frees what `P` owns, so it is a deep write to `P`, unless dropping its type does nothing: a `Copy` value, a reference, a `gc` pointer, a `fn` value, or a tuple, array, record or enum of those with no `Drop` impl. So a `Vec` can't be dropped while it is borrowed.
 
 **B3.2.** If `P`'s type has a destructor anywhere inside it (a `Drop` impl on it, on a field, on an item it owns, or a type not known), the drop also **uses** every reference `P` holds: its regions contain the drop's point. A destructor (`Drop::drop`, a `proc`) may read anything reachable from the value. There is no `#[may_dangle]`: a destructor is assumed to use every reference it holds.
 
@@ -267,7 +267,7 @@ A trait member's signature is generic over its trait's parameters. A call gives 
 
 A `proc` closure's `&x` and `&mut x` captures are loans made where it is written. A `fn` closure copies plain data, so it holds references only if it copies one.
 
-*Built:* a closure's body is checked before the body it is written in. Each capture is laid out as its type, read where the closure is made (a `&` or `&mut` capture as a reference to the place's type), with every region a universal region of its own, knowing what that layout implies; a capture whose type isn't known is one region. That one region of a capture must outlive another is a requirement, named by each region's position in its capture's layout, and where the closure is made it is proven between the regions at those positions in the captures' layouts there, or between all of them if the layouts don't line up. So `proc [out, y] || { out.push(y) }` needs only `y` to outlive what `out`'s vector holds. Its parameters' lifetimes are its callers', so one that must outlive a capture is still rejected, as in Rust. Its result is an ordinary local, and what flows into it goes with the closure value (Q48): a parameter its body returns is one lifetime with the result, whatever the closure's type says, and each region of a capture it returns must outlive every region a declared type's result holds, or a generic result, such as `U` in `f: proc() -> U`. So a closure that returns what its type leaves out is rejected where it is given that type, as Rust checks a closure's body against its signature. Requirements are proven where the closure is made, before any coercion, which covers B0's case of a closure coerced to a routine type.
+*Built:* a closure's body is checked before the body it is written in. Each capture is laid out as its type, read where the closure is made (a `&` or `&mut` capture as a reference to the place's type), with every region a universal region of its own, knowing what that layout implies; a capture whose type isn't known is one region. That one region of a capture must outlive another is a requirement, named by each region's position in its capture's layout, and where the closure is made it is proven between the regions at those positions in the captures' layouts there, or between all of them if the layouts don't line up. So `proc [out, y] || { out.push(y) }` needs only `y` to outlive what `out`'s vector holds. Its parameters' lifetimes are its callers', so one that must outlive a capture is still rejected, as in Rust. Its result is an ordinary local, and what flows into it goes with the closure value (Q48): a parameter its body returns is one lifetime with the result, whatever the closure's type says, and each region of a capture it returns must outlive every region a declared type's result holds, or a generic result, such as `U` in `f: proc() -> U`. So a closure that returns what its type leaves out is rejected where it is given that type, as Rust checks a closure's body against its signature. A closure's result can't borrow from what the closure holds by value, its captures included, or from its own locals: its type doesn't tie the result to the closure's life, so those end where its body returns. Requirements are proven where the closure is made, before any coercion, which covers B0's case of a closure coerced to a routine type.
 
 ## B5. The gc-effect rule
 
@@ -289,6 +289,8 @@ Any other call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
 
 **B5.3.** References into a `frozen gc` object are not gc loans: its fields never change (Q34.2).
 
+**B5.4. A gc loan ends with its routine.** A gc loan still in scope where the body returns is an error: the reference has left through the result, a `&mut` parameter or a capture. The caller sees only a lifetime in a signature, not that the reference points into a `gc` object, so no gc effect there would end it. This is the design's rule that such a reference is frame-local ([References into `gc` objects](./design_note.md#references-into-gc-objects)). To hand out what is inside an object, return a copy, or the pointer. A reference into a `frozen gc` object may leave (B5.3).
+
 *Built* (`borrows/gc.rs`), with these choices:
 
 - **What is dereferenced.** A dereference of a type MIR doesn't know counts as one of a `gc` pointer, except the first of a temporary a borrow set, which is a reference. `weak`, `pinned` and `indirect` pointers count as `gc` and `rc` ones do.
@@ -300,7 +302,10 @@ Any other call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
 - **What is plain** is computed from structure as AIR computes `Plain`: no `gc` or `rc` pointer, object or `proc` value inside, and no header that gives `Plain` up. A type not known, or known only through its bounds, isn't plain. A drop is a gc effect only if it does something (B3.1): dropping a `gc` pointer doesn't, and dropping an `rc` pointer does.
 - **The error** is reported at the effect, named for what the effect is: `` reference into a `gc` object used after a `proc` call ``, `` … after a `fn` call that acts as a `proc` ``, `` … after a write through a `gc` or `rc` pointer ``, `` … after a `&mut` borrow through a `gc` or `rc` pointer ``, `… after a change to an object's properties` and `… after a drop of a value that isn't plain`.
 
-*Not built:* a reference into a `gc` object that a `proc` returns from a borrow of the `gc` pointer itself is not a gc loan in the caller. With `proc get(p: &gc P) -> &i64 { &p.x }`, `let r = get(&g); touch(); r.*` is accepted, though `touch()` may change `g.x`. The loan of `&g` doesn't go through `g`'s dereference, and making every loan of a place that holds a `gc` pointer a gc loan would forbid passing `&g` to any `proc`. It needs its own decision.
+- **An undeclared property** (`o.foo` in an open object or view) is read as a `&dynamic` into the object, so the read is a gc loan too. The borrow checker names every rvalue when it looks for loans, so a new one that makes a reference can't be left out.
+- **A reference kept in a `gc` object** and reborrowed there (`&g.r.*`, with `r: &'a T`) is a gc loan, though what it refers to is outside the object, so it can't leave its routine. Copying it out first (`g.r`) is accepted. That only rejects more.
+
+*Tested* by every combination of where the pointer is held, how it is borrowed from and how the reference leaves (`tests/soundness/escape.rs` in `cyallo-run`): the checker must reject each one, and shadow mode must find each one that can be built unsound when run anyway. The fuzzer puts the same ones in its programs.
 
 ## Diagnostics
 
@@ -311,6 +316,7 @@ Rust's wording and labels, as moves already use (`` `v` is used after it was mov
 - `` `x` does not live long enough ``
 - `lifetime may not live long enough`
 - `` reference into a `gc` object used after a `proc` call ``, and the other gc effects (B5)
+- `` reference into a `gc` or `rc` object can't leave the routine that made it ``, at the borrow (B5.4)
 
 A lifetime error names the regions as Rust does: a written lifetime by its name, an elided one by its position among the parameters (`'1`, `'2`). Its variants: `` a text literal lives only as long as this body, so it can't outlive `'a` `` (B1.4), `` `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing `` (Q45.5), `this routine isn't general enough for its type` (B4.5), and `missing lifetime` (B4.2). It is shown at the code that made the one region outlive the other.
 

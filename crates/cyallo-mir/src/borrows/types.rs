@@ -351,7 +351,8 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
     }
 
     /// True if dropping a value of type `ty` does nothing (B3.1): it is
-    /// `Copy`, a reference, a `gc` pointer, or made only of those.
+    /// `Copy`, a reference, a `gc` pointer, or made only of those with no
+    /// `Drop` impl.
     pub fn trivial_drop(&self, ty: TyId) -> bool {
         if ty == TyId::NONE {
             return false;
@@ -365,8 +366,35 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             } => true,
             TyKind::Tuple(items) => items.iter().all(|&t| self.trivial_drop(t)),
             TyKind::Array { elem, .. } => self.trivial_drop(*elem),
-            _ => self.types.is_copy(ty),
+            TyKind::Named(def) | TyKind::Apply { def, .. } if self.destructors.may_have(*def) => {
+                false
+            }
+            _ => self.types.is_copy(ty) || self.trivial_parts(ty),
         }
+    }
+
+    /// True if `ty` is a record or enum without a `Drop` impl, as the
+    /// caller checked, whose fields or payloads all drop trivially. One
+    /// that holds itself does so behind a pointer, where this ends.
+    fn trivial_parts(&self, ty: TyId) -> bool {
+        let types = self.types;
+        // An object may gain properties, so what it holds isn't known.
+        if let TyKind::Shape {
+            kind: ShapeKind::Object | ShapeKind::Dynamic,
+            ..
+        } = types.kind(ty)
+        {
+            return false;
+        }
+        if let Some(fields) = types.fields(ty) {
+            return fields.iter().all(|f| self.trivial_drop(f.ty));
+        }
+        types.variants(ty).is_some_and(|variants| {
+            variants
+                .iter()
+                .filter_map(|(_, payload)| *payload)
+                .all(|t| self.trivial_drop(t))
+        })
     }
 
     /// True if a field or variant payload of `ty` reaches a destructor;

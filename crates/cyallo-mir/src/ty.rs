@@ -40,6 +40,10 @@ impl<'a> Types<'a> {
 
     /// The structure of a named type or of a call that builds one.
     fn body(&self, ty: TyId) -> Option<TyId> {
+        // As in `kind`: a type not known has no structure.
+        if ty == TyId::NONE {
+            return None;
+        }
         let ty = self.table.named(ty);
         match self.kind(ty) {
             TyKind::Shape { .. } | TyKind::Enum(..) => Some(ty),

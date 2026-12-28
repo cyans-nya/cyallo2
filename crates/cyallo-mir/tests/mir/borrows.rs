@@ -450,3 +450,88 @@ fn what_isnt_a_gc_effect_keeps_references_into_gc_objects() {
         "{GC}proc f(g: frozen gc P) {{ let r = &g.x; touch(); let v = r.*; }}"
     ));
 }
+
+/// What a reference that leaves its routine is reported as (B5.4).
+const LEAVES: &str = "reference into a `gc` or `rc` object can't leave the routine that made it: return a copy, or the pointer";
+
+/// Every other way out is tried by `cyallo-run`'s soundness tests.
+#[test]
+fn a_reference_into_a_gc_object_stays_in_its_routine() {
+    let leaves = |source: &str, at: &str| {
+        rejects(&format!("{GC}{source}"), &[&format!("`{at}`: {LEAVES}")]);
+    };
+    leaves("proc f(p: &gc P) -> &i64 { &p.x }", "&p.x");
+    // B5.1: `rc` as `gc`.
+    leaves("proc f(p: &rc P) -> &i64 { &p.x }", "&p.x");
+    leaves(
+        "proc f['a](p: gc P) -> &'a mut i64 { &mut p.x }",
+        "&mut p.x",
+    );
+    // An `impl`'s method, through a field.
+    leaves(
+        "const H = record { p: gc P };\nimpl H { proc x(&self) -> &i64 { &self.p.x } }",
+        "&self.p.x",
+    );
+    // On one path only.
+    leaves(
+        "proc f['a](p: gc P, q: &'a i64, c: bool) -> &'a i64 { if c { q } else { &p.x } }",
+        "&p.x",
+    );
+    // B5.1: an undeclared property's value is in the object.
+    leaves(
+        "proc f(o: &gc object { n: i64, .. }) -> Option(&dynamic { .. }) { o.foo }",
+        "o.foo",
+    );
+}
+
+#[test]
+fn what_isnt_in_a_gc_object_may_leave() {
+    // B5.3: a `frozen gc` object never changes.
+    accepts(&format!("{GC}proc f(p: &frozen gc P) -> &i64 {{ &p.x }}"));
+    // The pointer itself, and a copy.
+    accepts(&format!("{GC}proc f(p: &gc P) -> &gc P {{ &p.* }}"));
+    accepts(&format!(
+        "{GC}proc f(p: &gc P) -> i64 {{ let r = &p.x; r.* }}"
+    ));
+    // A reference the object holds, copied out.
+    accepts(
+        "fn R('a) -> type { record { r: &'a i64 } }\n\
+         proc f['a](p: gc R('a)) -> &'a i64 { p.r }",
+    );
+}
+
+#[test]
+fn an_undeclared_property_is_borrowed_from_its_object() {
+    let read = "proc f(o: gc object { n: i64, .. }) { let p = o.foo; ";
+    rejects(
+        &format!("{read}o.foo = 1i64; let q = p; }}"),
+        &[
+            "`o.foo = 1i64`: reference into a `gc` object used after a change to an object's properties",
+        ],
+    );
+    // B3.1: dropping an enum of references does nothing.
+    accepts(&format!("{read}let q = p; o.foo = 1i64; }}"));
+}
+
+#[test]
+fn a_closure_doesnt_lend_what_it_holds() {
+    // B4.8: a capture by value, and a local.
+    rejects(
+        "proc f() { let n = 1i64; let k = proc [n] || { &n }; let r = k(); let v = r.*; }",
+        &["`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+    rejects(
+        "proc f() { let k = proc [] || { let x = 1i64; &x }; let r = k(); let v = r.*; }",
+        &["`&x`: `x` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+    // What it captured by reference is outside it.
+    accepts("proc f() { let n = 1i64; let k = proc [&n] || { &n }; let r = k(); let v = r.*; }");
+}
+
+#[test]
+fn a_field_of_a_captured_gc_pointer_is_typed() {
+    // Used to index the type table by no type.
+    accepts(&format!(
+        "{GC}proc f(g: gc P) {{ let k = proc [&g] || {{ let r = &g.x; r.* }}; let v = k(); }}"
+    ));
+}

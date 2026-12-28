@@ -213,6 +213,14 @@ pub enum MirError {
         /// A later use that keeps the loan in scope, if one was found.
         later: Option<Span>,
     },
+    /// A reference into a `gc` or `rc` object still held where its routine
+    /// returns (B5.4).
+    GcEscapes {
+        /// The file.
+        file: FileId,
+        /// Where the reference was made.
+        span: Span,
+    },
     /// A change to a place that isn't declared `mut`, or that is behind a
     /// `&` (B2.5).
     NotMutable {
@@ -311,6 +319,7 @@ impl MirError {
             | Self::ImplAssumesMore { file, span, .. }
             | Self::DropAssumesMore { file, span, .. }
             | Self::ElisionNeedsName { file, span }
+            | Self::GcEscapes { file, span }
             | Self::NonExhaustive { file, span, .. }
             | Self::RefutableLet { file, span, .. } => Some((file, span)),
         }
@@ -388,6 +397,9 @@ impl fmt::Display for MirError {
                     ),
                 }
             }
+            Self::GcEscapes { .. } => f.write_str(
+                "reference into a `gc` or `rc` object can't leave the routine that made it: return a copy, or the pointer",
+            ),
             Self::NotMutable {
                 name, change, why, ..
             } => {

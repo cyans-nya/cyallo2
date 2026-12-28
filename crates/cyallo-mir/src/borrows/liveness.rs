@@ -123,7 +123,14 @@ fn point_uses<A: MirAlloc>(
                 }
                 None
             }
-            TerminatorKind::Goto(_) | TerminatorKind::Return | TerminatorKind::Unreachable => None,
+            // The caller reads the result. A routine's holds its signature's
+            // regions, which last past the end; a closure's is an ordinary
+            // local, whose borrows must last to here (B4.8).
+            TerminatorKind::Return => {
+                uses.extend([LocalId::RETURN]);
+                None
+            }
+            TerminatorKind::Goto(_) | TerminatorKind::Unreachable => None,
         },
     };
     (uses, def)

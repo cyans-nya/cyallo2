@@ -15,7 +15,6 @@
 
 use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
-use crate::mir::collect_in;
 
 use cyallo_air::program::Program;
 use cyallo_air::types::{Chosen, ChosenFor, Region, TyId};
@@ -28,14 +27,13 @@ use super::rty::{Graph, Head, Key, Lt, RTy, RoutineRTy, Unify, Universal, Varian
 use super::sig::{self, Mode};
 use super::types::TypeFacts;
 use super::universals::{Universals, known_facts, region_name};
-use super::{At, Points, rvalue_operands};
+use super::{At, Points, operand_place, rvalue_operands};
 use crate::bits::BitSet;
 use crate::error::{MirError, RegionName};
 use crate::mir::{
     Aggregate, Body, BodyId, BodyOwner, Callee, Capture, Constant, LocalId, LocalKind, LocalName,
     Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
 };
-use crate::ty::place_ty;
 
 mod calls;
 mod chosen;
@@ -752,12 +750,19 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
         }
     }
 
+    /// The type `place`'s first `i` steps reach. A closure's captures are
+    /// typed where it is made, since its body doesn't know them.
     fn prefix_ty(&self, place: &Place<A>, i: usize) -> TyId {
-        let prefix = Place {
-            local: place.local,
-            projection: collect_in(place.projection[..i].iter().cloned(), self.body.alloc()),
-        };
-        place_ty(self.facts.types, self.body, &prefix)
+        self.closures
+            .place(
+                self.facts.types,
+                self.id,
+                self.body,
+                place.local,
+                &place.projection[..i],
+            )
+            .filter(|c| c.by_ref.is_none())
+            .map_or(TyId::NONE, |c| c.ty)
     }
 
     fn owned_layout(&mut self, ty: TyId) -> RTy {
@@ -880,6 +885,20 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
             Rvalue::ToDyn {
                 operand, chosen, ..
             } => self.coerce_dyn(&d, operand, chosen),
+            // An undeclared property is read as a `&dynamic` into the
+            // object, a loan of it (B5.1). What it refers to is `Owned`
+            // (Q45.6), so no other region of the object's is in it.
+            Rvalue::GetProp { object, name, .. }
+                if let Some(place) = operand_place(object)
+                    && !self.declares(place, *name) =>
+            {
+                let region = self.g.fresh();
+                self.borrows.insert(point, region);
+                self.reborrow(&place.project(Projection::Deref), region);
+                for v in d.vars() {
+                    self.g.outlives(region, v);
+                }
+            }
             Rvalue::GetProp { object, .. } | Rvalue::DeleteProp { object, .. } => {
                 let src = self.operand(object).vars();
                 self.g.equate_all(&src, &d.vars());
@@ -892,6 +911,20 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
                 }
             }
         }
+    }
+
+    /// True if the type of the object at `place`, behind references and
+    /// pointers, declares the property `name`, whose value is then read by
+    /// itself. One not known declares nothing, which only rejects more.
+    fn declares(&self, place: &Place<A>, name: Symbol) -> bool {
+        let types = self.facts.types;
+        let mut ty = self.prefix_ty(place, place.projection.len());
+        while let Some(inner) = types.deref(ty) {
+            ty = inner;
+        }
+        types
+            .fields(ty)
+            .is_some_and(|fields| fields.iter().any(|f| f.name == name))
     }
 
     /// B4.6: a reference seen as a reference to a trait object, `d`. The

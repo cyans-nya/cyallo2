@@ -19,8 +19,8 @@ use crate::bits::BitSet;
 use crate::dataflow::{self, Flow, State};
 use crate::error::{Access, Change, GcEffect, Immutable, LoanKind, MirError};
 use crate::mir::{
-    BlockId, Body, BodyId, Callee, LocalKind, LocalName, Operand, Place, Projection, Rvalue,
-    StatementKind, TerminatorKind,
+    BlockId, Body, BodyId, BodyOwner, Callee, LocalId, LocalKind, LocalName, Operand, Place,
+    Projection, Rvalue, StatementKind, TerminatorKind,
 };
 use crate::ty::steps_ty;
 
@@ -115,11 +115,69 @@ pub(super) fn run<A: MirAlloc>(
             {
                 checker.check_gc(&state, effect, point, block, at.span());
             }
+            if let At::Terminator(term) = &at
+                && matches!(term.kind, TerminatorKind::Return)
+            {
+                checker.check_escapes(&state);
+            }
             checker.transfer(&mut state, &at, point);
             advance(&mut init, &flow, &at);
         }
     }
     errors.extend(checker.found);
+}
+
+/// What an rvalue lends.
+struct Lent<'a, A: MirAlloc> {
+    mutable: bool,
+    two_phase: bool,
+    /// What is lent, or for a property the pointer or view it is read
+    /// through.
+    place: &'a Place<A>,
+    /// A property's value, which lies in the object (B5.1).
+    property: bool,
+}
+
+/// What `value` makes a new reference to, if it makes one. Every rvalue is
+/// named: one that made a reference with no loan would be checked by
+/// nothing.
+fn lent<A: MirAlloc>(value: &Rvalue<A>) -> Option<Lent<'_, A>> {
+    match value {
+        Rvalue::Ref {
+            mutable,
+            place,
+            two_phase,
+        } => Some(Lent {
+            mutable: *mutable,
+            two_phase: *two_phase,
+            place,
+            property: false,
+        }),
+        // A property the object's type doesn't declare is read as a
+        // `&dynamic` into it; one it does has no region here, and is no
+        // loan. A constant is no object.
+        Rvalue::GetProp { object, .. } => operand_place(object).map(|place| Lent {
+            mutable: false,
+            two_phase: false,
+            place,
+            property: true,
+        }),
+        // These pass on references they are given, whose loans are known,
+        // or hold none.
+        Rvalue::Use(_)
+        | Rvalue::Cast { .. }
+        | Rvalue::ToDyn { .. }
+        | Rvalue::Aggregate(..)
+        | Rvalue::Repeat(..)
+        | Rvalue::Alloc(..)
+        | Rvalue::DeleteProp { .. }
+        | Rvalue::Closure { .. }
+        | Rvalue::Specialize(_)
+        | Rvalue::Binary(..)
+        | Rvalue::Unary(..)
+        | Rvalue::Discriminant(_)
+        | Rvalue::Len(_) => None,
+    }
 }
 
 /// Every loan of the body, with where each two-phase one is used.
@@ -134,30 +192,37 @@ fn loans<A: MirAlloc>(
     for block in body.block_ids() {
         for (point, at) in points.of_block(body, block) {
             let At::Statement(stmt) = at else { continue };
-            let StatementKind::Assign(
-                dest,
-                Rvalue::Ref {
-                    mutable,
-                    place,
-                    two_phase,
-                },
-            ) = &stmt.kind
+            let StatementKind::Assign(dest, value) = &stmt.kind else {
+                continue;
+            };
+            let Some(Lent {
+                mutable,
+                two_phase,
+                place,
+                property,
+            }) = lent(value)
             else {
                 continue;
             };
             let Some(&region) = regions.borrows.get(&point) else {
                 continue;
             };
-            let two_phase = (*two_phase && dest.projection.is_empty())
+            let two_phase = (two_phase && dest.projection.is_empty())
                 .then(|| (use_of(body, points, dest), dest.local));
+            let gc = property || gc::through_gc(facts.types, closure, body, &regions.locals, place);
+            let place = if property {
+                place.project(Projection::Deref)
+            } else {
+                place.clone()
+            };
             out.push(Loan {
                 point,
-                place: place.clone(),
-                mutable: *mutable,
+                place,
+                mutable,
                 region,
                 span: stmt.span,
                 two_phase,
-                gc: gc::through_gc(facts.types, closure, body, &regions.locals, place),
+                gc,
             });
         }
     }
@@ -492,6 +557,18 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                         activates: None,
                     }]);
                 }
+                // A closure's captures have no `StorageDead`, and its type
+                // doesn't tie its result to the closure's own life, so what
+                // it holds by value ends for its body here (B4.8).
+                TerminatorKind::Return if matches!(self.body.owner, BodyOwner::Closure { .. }) => {
+                    out.extend([Touch {
+                        place: Cow::Owned(self.body.place(LocalId(1))),
+                        kind: Kind::Write,
+                        depth: Depth::Shallow,
+                        access: Access::StorageEnd,
+                        activates: None,
+                    }]);
+                }
                 TerminatorKind::Drop { .. }
                 | TerminatorKind::Goto(_)
                 | TerminatorKind::Switch { .. }
@@ -612,6 +689,21 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
             borrowed,
             later,
         });
+    }
+
+    /// B5.4: a gc loan still in scope where the body returns has left it,
+    /// in the result, through a `&mut` parameter or in a capture. The
+    /// caller doesn't know it as a gc loan, so nothing there would end it.
+    fn check_escapes(&mut self, state: &BitSet) {
+        for i in state.iter() {
+            let loan = &self.loans[i];
+            if loan.gc && self.reported.insert((loan.span.start, loan.span.end)) {
+                self.found.push(MirError::GcEscapes {
+                    file: self.body.file,
+                    span: loan.span,
+                });
+            }
+        }
     }
 
     /// True if a two-phase loan is only reserved at `point` (B2.6): its
