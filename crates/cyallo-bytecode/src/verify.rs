@@ -145,7 +145,10 @@ pub fn verify(module: &Module) -> Result<(), VerifyError> {
         let within = |traces: &[Trace]| {
             Trace::span(traces, SLOT_BYTES).is_some_and(|end| end <= u64::from(ty.size))
         };
-        if !within(&ty.traces) || !list(ty.owned).is_some_and(|owned| within(owned)) {
+        // A payload of no bytes would start where the next block does, and
+        // be taken for it.
+        if ty.size == 0 || !within(&ty.traces) || !list(ty.owned).is_some_and(|owned| within(owned))
+        {
             return Err(VerifyError {
                 function: cyallo_lexer::error::to_offset(index),
                 offset: 0,

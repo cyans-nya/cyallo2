@@ -73,7 +73,7 @@ pub(crate) fn make(cx: &mut Cx<'_>, n: &IBig) -> Result<u64, Trap> {
     let bytes = n.to_le_bytes();
     let len = bytes.len() as u64;
     let size = usize::try_from(RC_HEADER + LENGTH + len).map_err(|_| Trap::OutOfMemory)?;
-    let block = cx.heap.alloc(size)?;
+    let block = cx.heap_resize(0, size)?;
     let value = block + RC_HEADER;
     cx.bytes_mut(block, size_of::<u64>())?
         .copy_from_slice(&1u64.to_le_bytes());
@@ -103,7 +103,7 @@ pub(crate) fn retain(cx: &mut Cx<'_>, value: u64) -> Result<(), Trap> {
 /// freeing its block once none is left.
 pub(crate) fn release(cx: &mut Cx<'_>, value: u64) -> Result<(), Trap> {
     if counted(cx, value) && cx.release(value)? {
-        cx.heap.free(value - RC_HEADER)?;
+        cx.heap_free(value - RC_HEADER)?;
     }
     Ok(())
 }

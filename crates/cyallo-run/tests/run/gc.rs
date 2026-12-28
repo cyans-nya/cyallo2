@@ -562,3 +562,38 @@ fn an_object_in_a_frame_keeps_what_it_points_to() {
     // i + 5 for each i below 20, 21, and 1005.
     both_ways(&source, "1316");
 }
+
+/// Blocks outside the `gc` heap made and freed again take nothing off what
+/// is counted towards the next cycle, whatever a block's size is rounded up
+/// to: garbage doesn't fill the heap while it looks as if none was made.
+#[test]
+fn freed_blocks_do_not_put_off_a_collection() {
+    let source = "
+        use core::boxed::Box;
+        const N = record { a: i64, b: i64, c: i64, d: i64 };
+        proc node(i: i64) -> gc N {
+            if i > 5 { return node(i - 1); }
+            gc N { a: i, b: i, c: i, d: i }
+        }
+        proc one(i: i64) -> i64 {
+            let t = Box::new([i; 129]);
+            node(i).a
+        }
+        proc main() -> i64 {
+            let mut i: i64 = 0;
+            let mut sum: i64 = 0;
+            while i < 80000 { sum = sum + one(i % 2); i = i + 1; }
+            let last = Box::new([1i64; 60000]);
+            sum
+        }";
+    for jit in [false, true] {
+        let limits = Limits {
+            jit,
+            heap: Some(4 << 20),
+            ..Limits::default()
+        };
+        let ran = run_with(source, limits).expect("it runs");
+        assert_eq!(ran.result, value("40000"));
+        assert!(ran.gc_cycles > 1, "{ran:?}");
+    }
+}

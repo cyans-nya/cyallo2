@@ -297,8 +297,11 @@ impl Cx<'_> {
     pub(crate) fn heap_resize(&mut self, ptr: u64, size: usize) -> Result<u64, Trap> {
         let old = self.heap.block_len(ptr).unwrap_or(0);
         let new = self.heap.resize(ptr, size)?;
+        // What the block takes, not what was asked for: freeing it takes
+        // that off again.
+        let made = self.heap.block_len(new).unwrap_or(size);
         let pace = &mut self.collector.pace;
-        pace.since = pace.since.saturating_sub(old).saturating_add(size);
+        pace.since = pace.since.saturating_sub(old).saturating_add(made);
         Ok(new)
     }
 
