@@ -958,3 +958,27 @@ fn a_stack_too_small_for_the_first_frame_traps() {
         .with_stack_limit(0);
     assert_eq!(vm.call(id, &[1]), Err(Trap::StackOverflow));
 }
+
+#[test]
+fn an_enum_s_tag_is_in_its_payload_where_that_has_unused_values() {
+    // Each `gc` type is as big as what it holds.
+    for (ty, value, size) in [
+        ("Option(u64)", "None", 16),
+        ("Option(u64 in 1..)", "None", 8),
+        ("Option(u8 in 0..=100)", "None", 1),
+        ("Option(Option(u8 in 0..=100))", "None", 1),
+        ("Option(Option(u64 in 1..))", "None", 16),
+        ("Option(bool)", "None", 1),
+        ("Option(char)", "None", 4),
+        ("Option((u32, bool, u16))", "None", 8),
+        ("enum { A: i16 in 0.., B, C: () }", "Self::B", 2),
+        ("enum { A: bool, B: bool }", "Self::B(true)", 16),
+    ] {
+        let value = value.replace("Self", "T");
+        let source = format!("const T = {ty}; proc f() -> gc T {{ let x: T = {value}; gc x }}");
+        let (_, lowered) = lowered(&source);
+        assert_eq!(lowered.errors, Vec::new(), "{source}");
+        let sizes: Vec<_> = lowered.module.gc_types.iter().map(|t| t.size).collect();
+        assert_eq!(sizes, [size], "{ty}");
+    }
+}

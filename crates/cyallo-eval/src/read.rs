@@ -68,14 +68,15 @@ impl Reader<'_> {
                     .collect::<Option<Vec<_>>>()
                     .map(Value::Record),
                 CTy::Enum(variants) => {
-                    // The tag, then as many words as the widest payload
-                    // takes, of which a variant's payload uses the first.
+                    // As many words as its widest variant takes.
                     let width = self.types.layout(ty).ok()?.len();
-                    let index = u32::try_from(next.next()?).ok()?;
-                    let words: Vec<u64> = next.take(width.checked_sub(1)?).collect();
+                    let words: Vec<u64> = next.take(width).collect();
+                    let tag = self.types.tag(ty).ok()?;
+                    let index = tag.variant(*words.get(tag.in_register().ok()? as usize)?)?;
                     let payload = match variants.get(index as usize)? {
-                        (_, Some(payload)) => {
-                            self.in_registers(payload, &mut words.iter().copied())?
+                        (_, Some(_)) => {
+                            let (at, payload) = self.types.payload(ty, index).ok()?;
+                            self.in_registers(&payload, &mut words.get(at..)?.iter().copied())?
                         }
                         (_, None) => Value::Unit,
                     };
@@ -127,9 +128,9 @@ impl Reader<'_> {
                     .collect::<Option<Vec<_>>>()
                     .map(Value::Record),
                 CTy::Enum(variants) => {
-                    let tag = types.tag(ty);
+                    let tag = types.tag(ty).ok()?;
                     let at = address.checked_add(tag.offset)?;
-                    let index = u32::try_from(self.word(at, tag.scalar)?).ok()?;
+                    let index = tag.variant(self.word(at, tag.scalar)?)?;
                     let payload = match variants.get(index as usize)? {
                         (_, Some(_)) => {
                             let (at, payload) = types.mem_payload(ty, index).ok()?;

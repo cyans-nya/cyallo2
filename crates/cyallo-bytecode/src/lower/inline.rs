@@ -301,6 +301,19 @@ fn shifted(trace: &Trace, by: u32) -> Trace {
             value: *value,
             items: items.iter().map(|t| shifted(t, by)).collect(),
         },
+        Trace::Within {
+            tag,
+            bytes,
+            low,
+            span,
+            items,
+        } => Trace::Within {
+            tag: tag + by,
+            bytes: *bytes,
+            low: *low,
+            span: *span,
+            items: items.iter().map(|t| shifted(t, by)).collect(),
+        },
         Trace::Repeat {
             count,
             stride,

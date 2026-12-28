@@ -178,11 +178,11 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
                     .try_for_each(|(item, (_, t))| self.const_registers(item, t, dest, next))
             }
             Value::Variant { index, payload } => {
-                // The tag, then the payload in the words after it, as wide
-                // as the widest variant's.
+                // As wide as the widest variant, whichever this is.
                 let width = types.layout(ty).map_err(Unlowered::Type)?.len();
                 let first = dest.first + to_u32(*next);
-                types.tag(ty).set_registers(&mut self.asm, first, *index);
+                let tag = types.tag(ty).map_err(Unlowered::Type)?;
+                tag.set_registers(&mut self.asm, first, *index)?;
                 let (at, payload_ty) = types.payload(ty, *index).map_err(Unlowered::Type)?;
                 let mut inner = *next + at;
                 self.const_registers(payload, &payload_ty, dest, &mut inner)?;
@@ -240,9 +240,13 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             }
             Value::Variant { index, payload } => {
                 let tag = self.scratch(1);
-                types
-                    .tag(ty)
-                    .set_memory(&mut self.asm, ptr, offset, *index, tag);
+                types.tag(ty).map_err(Unlowered::Type)?.set_memory(
+                    &mut self.asm,
+                    ptr,
+                    offset,
+                    *index,
+                    tag,
+                );
                 let (at, t) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
                 self.const_in_memory(ptr, offset + imm(at), &t, payload)?;
             }

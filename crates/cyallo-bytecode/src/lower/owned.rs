@@ -145,20 +145,39 @@ pub(super) fn lower_conversion<A: MirAlloc>(
     let value = native.param(0).map_err(fail)?;
     let exact = types.analysis.lang.decl(LangDecl::Exact) == Some(instance.def);
     if exact {
-        // An `Option`: its tag, then its payload's word. The code is
-        // written apart while `temp` takes registers from `native`.
+        // Whether it is `None`, in the `Option`'s tag if it has one of its
+        // own, and what `Some` holds. The code is written apart while
+        // `temp` takes registers from `native`.
+        let (option, _) = native.sig[0].clone();
+        let tag = types.tag(&option).map_err(|e| fail(Unlowered::Type(e)))?;
+        let held = types.payload(&option, SOME);
+        let held = to_u32(held.map_err(|e| fail(Unlowered::Type(e)))?.0);
+        let none = match tag.full() {
+            Some(_) => native.temp(),
+            None => tag.own_register().map_err(fail)?,
+        };
         let mut asm = std::mem::replace(&mut native.asm, Assembler::new());
         let done = {
             let mut temp = || native.temp();
-            super::ops::emit_exact(&mut asm, (0, 1), value, (from, to), &mut temp).and_then(|()| {
-                match range {
-                    Some(range) => super::ops::emit_outside(&mut asm, (0, 1), to, range, &mut temp),
+            super::ops::emit_exact(&mut asm, (none, held), value, (from, to), &mut temp).and_then(
+                |()| match range {
+                    Some(range) => {
+                        super::ops::emit_outside(&mut asm, (none, held), to, range, &mut temp)
+                    }
                     None => Some(()),
-                }
-            })
+                },
+            )
         };
         native.asm = asm;
         done.ok_or_else(not_number)?;
+        if tag.full().is_some() {
+            let (missing, end) = (native.asm.label(), native.asm.label());
+            native.branch_if(none, missing);
+            native.asm.emit(Op::Br, &[Arg::Target(end)]);
+            native.asm.bind(missing);
+            tag.set_registers(&mut native.asm, 0, NONE).map_err(fail)?;
+            native.asm.bind(end);
+        }
     } else {
         // The low bits of a number may be outside a range, and `core`
         // converts only to whole types so.
@@ -491,7 +510,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         self.branch_if_zero(len, empty);
         self.asm.emit(Op::Br, &[Arg::Target(some)]);
         self.asm.bind(empty);
-        self.set_variant(NONE, tag);
+        self.set_variant(NONE, tag)?;
         self.asm.emit(Op::Br, &[Arg::Target(end)]);
         self.asm.bind(some);
         self.asm.load(one, 1);
@@ -505,7 +524,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
             Op::AddrStep,
             &[Arg::Reg(at), Arg::Reg(at), Arg::Reg(len), Arg::Imm(stride)],
         );
-        self.set_variant(SOME, tag);
+        self.set_variant(SOME, tag)?;
         let types = self.types();
         match result {
             Pass::Regs(first) => {
@@ -541,9 +560,9 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         let end = self.asm.label();
         let (pointer, temp) = (self.some_register()?, self.temp());
         self.load_word(pointer, weak, 0);
-        self.set_variant(NONE, temp);
+        self.set_variant(NONE, temp)?;
         self.branch_if_zero(pointer, end);
-        self.set_variant(SOME, temp);
+        self.set_variant(SOME, temp)?;
         self.asm.bind(end);
         Ok(())
     }
@@ -582,14 +601,15 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
 
     /// Makes the result, an `Option`, its variant `index`, with `temp` a
     /// free register.
-    fn set_variant(&mut self, index: u32, temp: u32) {
+    fn set_variant(&mut self, index: u32, temp: u32) -> Result<(), Unlowered> {
         let types = self.types();
         let (option, result) = &self.sig[0];
-        let tag = types.tag(option);
+        let tag = types.tag(option).map_err(Unlowered::Type)?;
         match *result {
-            Pass::Regs(first) => tag.set_registers(&mut self.asm, first, index),
+            Pass::Regs(first) => tag.set_registers(&mut self.asm, first, index)?,
             Pass::Addr(dst) => tag.set_memory(&mut self.asm, dst, 0, index, temp),
         }
+        Ok(())
     }
 
     /// The first register of what `Some` holds, in a result that is an
@@ -620,7 +640,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
             &[Arg::Reg(cond), Arg::Reg(index), Arg::Reg(len)],
         );
         self.branch_if(cond, inside);
-        self.set_variant(NONE, cond);
+        self.set_variant(NONE, cond)?;
         self.asm.emit(Op::Br, &[Arg::Target(end)]);
         self.asm.bind(inside);
         self.load_word(item, vec, VEC_PTR);
@@ -633,7 +653,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
                 Arg::Imm(stride),
             ],
         );
-        self.set_variant(SOME, cond);
+        self.set_variant(SOME, cond)?;
         self.asm.bind(end);
         Ok(())
     }

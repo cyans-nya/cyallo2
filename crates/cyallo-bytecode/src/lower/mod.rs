@@ -76,6 +76,7 @@ mod tag;
 mod trace;
 pub mod type_value;
 mod unlowered;
+mod unused;
 mod vref;
 mod vtable;
 
@@ -98,6 +99,7 @@ pub use gate::{Rejected, gate, gate_earlier};
 pub use layout::{Layouts, Scalar, Scalars, Unlaid};
 pub use owned::Owned;
 pub use tag::Tag;
+pub use unused::{Unused, Used};
 
 use crate::encode::EncodeError;
 use crate::module::{Function, Module};

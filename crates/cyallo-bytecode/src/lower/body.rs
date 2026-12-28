@@ -499,8 +499,10 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             Rvalue::Discriminant(place) => {
                 let ty = place_ty(self.types, &self.tys, place).0;
                 let at = self.place(place)?.loc;
-                self.types.tag(&ty).load(&mut self.asm, dest.first, &at);
-                Ok(())
+                let temp = self.scratch(1);
+                let tag = self.types.tag(&ty).map_err(Unlowered::Type)?;
+                let shadow = self.shadow();
+                tag.load(&mut self.asm, dest.first, &at, temp, shadow)
             }
             Rvalue::Repeat(..) => Err(Unlowered::Rvalue(Built::Array)),
             Rvalue::Len(place) => {
@@ -552,9 +554,8 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 }
             }
             Aggregate::Variant { index, .. } => {
-                types
-                    .tag(ty)
-                    .set_registers(&mut self.asm, dest.first, *index);
+                let tag = types.tag(ty).map_err(Unlowered::Type)?;
+                tag.set_registers(&mut self.asm, dest.first, *index)?;
                 if let Some(operand) = operands.first() {
                     let (offset, t) = types.payload(ty, *index).map_err(Unlowered::Type)?;
                     parts.push((offset, t, operand));

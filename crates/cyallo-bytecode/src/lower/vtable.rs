@@ -169,7 +169,8 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         self.asm.load(want, u64::from(vtable));
         // `Some` is `Option`'s first variant, so the tag is whether the
         // vtables differ.
-        let tag = dest.first + self.types.tag(ty).register;
+        let tag = self.types.tag(ty).map_err(Unlowered::Type)?;
+        let tag = dest.first + tag.own_register()?;
         self.emit_binary(tag, BinaryOp::Ne, Scalar::U64, fat.first + 1, want)?;
         let (at, _) = self.types.payload(ty, SOME).map_err(Unlowered::Type)?;
         self.copy(dest.first + to_u32(at), fat.first, 1);

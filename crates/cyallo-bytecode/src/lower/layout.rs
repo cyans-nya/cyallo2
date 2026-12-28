@@ -5,13 +5,14 @@
 //! An enum takes a tag, its variant's position, then as many registers as
 //! its largest payload needs; each variant lays its payload out from the
 //! first of them, as WebAssembly's multi-value results would (*Assumed*, a
-//! reading of Q39.7).
+//! reading of Q39.7). One whose tag can be in its payload is laid out as
+//! that payload alone ([`super::tag`]).
 //!
 //! A value in the frame area has a layout in bytes too, as C lays a
 //! struct out: each scalar at its own width and alignment, the fields of a
 //! tuple or record in order with padding between, an array's elements one
-//! after another, and an enum's tag in 8 bytes followed by the payload of
-//! whichever variant it is. An array has no register layout, only this.
+//! after another, and an enum's tag, if it has one of its own, in 8 bytes
+//! followed by the payload of whichever variant it is. An array has no register layout, only this.
 //! What doesn't lay out yet (slices, pointers, routine values) is reported
 //! as not lowered. Where a layout holds references is in [`super::trace`].
 
@@ -26,6 +27,7 @@ use cyallo_lexer::Symbol;
 use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
+use super::tag::Tags;
 
 /// A value's registers, shared: each distinct list is made once per
 /// lowering, by [`Layouts`].
@@ -38,6 +40,8 @@ pub type Scalars = Arc<[Scalar]>;
 pub struct Layouts {
     by_type: RefCell<HashMap<CTy, Scalars>>,
     lists: RefCell<HashSet<Scalars>>,
+    /// Where each enum says which variant it is.
+    pub(super) tags: Tags,
     /// The associated `const`s being worked out, each by the `impl` it is
     /// read from, so one whose value asks for itself is passed over.
     pub projecting: RefCell<Vec<(cyallo_air::DefId, CTy, Symbol)>>,
@@ -193,7 +197,7 @@ pub struct Mem {
 
 impl Mem {
     /// Nothing: `()` and `never`.
-    const EMPTY: Mem = Mem { size: 0, align: 1 };
+    pub(super) const EMPTY: Mem = Mem { size: 0, align: 1 };
 
     fn scalar(scalar: Scalar) -> Mem {
         Mem {
@@ -253,7 +257,12 @@ impl Types<'_> {
         Ok(list)
     }
 
-    fn lay(&self, ty: &CTy, out: &mut impl Extend<Scalar>, depth: u32) -> Result<(), Unlaid> {
+    pub(super) fn lay(
+        &self,
+        ty: &CTy,
+        out: &mut impl Extend<Scalar>,
+        depth: u32,
+    ) -> Result<(), Unlaid> {
         if depth > MAX_DEPTH {
             return Err(self.unlaid(ty));
         }
@@ -287,16 +296,27 @@ impl Types<'_> {
                     }
                 }
                 Some(CTy::Enum(variants)) => {
-                    let mut widest = 0;
+                    let mut widest = Vec::new();
                     for (_, payload) in variants.iter() {
                         if let Some(p) = payload {
                             let mut inner = Vec::new();
                             self.lay(p, &mut inner, depth + 1)?;
-                            widest = widest.max(inner.len());
+                            if inner.len() > widest.len() {
+                                widest = inner;
+                            }
                         }
                     }
-                    out.extend([TAG]);
-                    out.extend(std::iter::repeat_n(Scalar::Word, widest));
+                    let tag = self.tag_at(ty, depth)?;
+                    if tag.full().is_some() {
+                        // The payload's registers, but the one that may
+                        // hold a value the payload can't be.
+                        let raw = tag.register.and_then(|r| widest.get_mut(r as usize));
+                        *raw.ok_or_else(|| self.unlaid(ty))? = tag.scalar;
+                        out.extend(widest);
+                    } else {
+                        out.extend([TAG]);
+                        out.extend(std::iter::repeat_n(Scalar::Word, widest.len()));
+                    }
                 }
                 _ => return Err(self.unlaid(ty)),
             },
@@ -337,14 +357,16 @@ impl Types<'_> {
     }
 
     /// Where, from the start of an enum of type `ty`, the payload of
-    /// variant `index` starts, and its type: just after the tag.
+    /// variant `index` starts, and its type: just after the tag, or first
+    /// if the tag isn't one of its own.
     pub fn payload(&self, ty: &CTy, index: u32) -> Result<(usize, CTy), Unlaid> {
         let Some(CTy::Enum(variants)) = self.expand(ty) else {
             return Err(self.unlaid(ty));
         };
+        let at = usize::from(self.tag(ty)?.full().is_none());
         match variants.get(index as usize) {
-            Some((_, Some(payload))) => Ok((1, payload.clone())),
-            Some((_, None)) => Ok((1, CTy::unit())),
+            Some((_, Some(payload))) => Ok((at, payload.clone())),
+            Some((_, None)) => Ok((at, CTy::unit())),
             None => Err(self.unlaid(ty)),
         }
     }
@@ -354,7 +376,7 @@ impl Types<'_> {
         self.mem_at(ty, 0)
     }
 
-    fn mem_at(&self, ty: &CTy, depth: u32) -> Result<Mem, Unlaid> {
+    pub(super) fn mem_at(&self, ty: &CTy, depth: u32) -> Result<Mem, Unlaid> {
         if depth > MAX_DEPTH {
             return Err(self.unlaid(ty));
         }
@@ -409,7 +431,10 @@ impl Types<'_> {
                             payload.align = payload.align.max(m.align);
                         }
                     }
-                    let tag = Mem::scalar(TAG);
+                    let tag = match self.tag_at(ty, depth)?.full() {
+                        Some(_) => Mem::EMPTY,
+                        None => Mem::scalar(TAG),
+                    };
                     sequence([tag, payload], &mut Vec::new()).ok_or_else(unlaid)?
                 }
                 _ => return Err(unlaid()),
@@ -444,9 +469,12 @@ impl Types<'_> {
 
     /// Where, from the start of an enum of type `ty` in memory, the payload
     /// of variant `index` starts, and its type: after the tag, aligned for
-    /// every payload.
+    /// every payload, or first if the tag isn't one of its own.
     pub fn mem_payload(&self, ty: &CTy, index: u32) -> Result<(u64, CTy), Unlaid> {
         let (_, payload) = self.payload(ty, index)?;
+        if self.tag(ty)?.full().is_some() {
+            return Ok((0, payload));
+        }
         let Some(CTy::Enum(variants)) = self.expand(ty) else {
             return Err(self.unlaid(ty));
         };

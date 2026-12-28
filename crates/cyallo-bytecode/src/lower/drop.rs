@@ -488,7 +488,9 @@ impl<'a, A: MirAlloc> Glue<'_, 'a, A> {
             ptr: VALUE,
             offset: 0,
         };
-        types.tag(ty).load(&mut self.asm, T1, &value);
+        let tag = types.tag(ty).map_err(Unlowered::Type)?;
+        // A value that was moved out of is never dropped whole.
+        tag.load(&mut self.asm, T1, &value, T2, false)?;
         let table = self.asm.table(cases, end);
         self.asm
             .emit(Op::BrCase, &[Arg::Reg(T1), Arg::Table(table)]);

@@ -519,6 +519,10 @@ impl Shadow {
                 self.mark_regs(first, count, Liveness::Moved);
             }
             Op::ShadowDeadReg => self.mark_regs(at(0), imm(1) as usize, Liveness::Dead),
+            Op::ShadowTag => match self.reg(at(0)).state {
+                Liveness::Moved => self.mark_regs(at(0), 1, Liveness::Live),
+                Liveness::Live | Liveness::Dead => self.used(at(0))?,
+            },
         }
         Ok(())
     }

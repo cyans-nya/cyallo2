@@ -127,6 +127,18 @@ impl Slots for Payload {
         Some(unsafe { at.read_unaligned() })
     }
 
+    fn get_narrow(&self, slot: usize, bytes: usize) -> Option<u64> {
+        let mut word = [0; size_of::<u64>()];
+        let into = word.get_mut(..bytes)?;
+        if slot.checked_add(bytes)? > self.len {
+            return None;
+        }
+        let at: *const u8 = std::ptr::with_exposed_provenance(self.start + slot);
+        // SAFETY: as in `get`, for `bytes` bytes, which `word` has.
+        unsafe { at.copy_to_nonoverlapping(into.as_mut_ptr(), bytes) };
+        Some(u64::from_le_bytes(word))
+    }
+
     fn set(&mut self, slot: usize, value: u64) {
         if slot.saturating_add(size_of::<u64>()) > self.len {
             return;

@@ -676,7 +676,8 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         | Op::ShadowMove
         | Op::ShadowMoveReg
         | Op::ShadowDead
-        | Op::ShadowDeadReg => {}
+        | Op::ShadowDeadReg
+        | Op::ShadowTag => {}
         Op::Trap => trap!(match TrapCode::from_value(operand!(0) as u32) {
             Some(TrapCode::NoReturn) => Trap::NoReturn,
             _ => Trap::Unreachable,

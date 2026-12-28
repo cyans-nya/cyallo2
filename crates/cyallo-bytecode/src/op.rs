@@ -380,6 +380,10 @@ opcodes! { $
     ShadowDead = "shadow.dead" (Reg, Imm, Imm);
     /// The storage of the `count` registers from `first` ended.
     ShadowDeadReg = "shadow.dead.reg" (Reg, Imm);
+    /// The register holds a copy of part of an enum's payload, read only
+    /// to tell which variant the value is (Q61.7): no use of a payload
+    /// that was moved out of.
+    ShadowTag = "shadow.tag" (Reg);
 }
 
 /// How a `shadow.borrow` borrows. The immediate operand says which.

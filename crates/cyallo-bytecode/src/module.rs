@@ -213,6 +213,18 @@ pub enum Trace {
         value: u64,
         items: Box<[Trace]>,
     },
+    /// What `items` trace, where slot `tag` holds one of the values an
+    /// enum's payload may have there: `low`, or up to `span` past it. An
+    /// enum without a tag of its own is another variant at any other
+    /// value (Q61.7). In memory it takes `bytes` bytes, and in a register
+    /// that many of the low ones.
+    Within {
+        tag: u32,
+        bytes: u32,
+        low: u64,
+        span: u64,
+        items: Box<[Trace]>,
+    },
     /// What `items` trace, `count` times, each `stride` bytes on from the
     /// last: an array's elements, in memory only.
     Repeat {
@@ -233,6 +245,12 @@ impl Trace {
             Self::Addr(at) | Self::Weak(at) => u64::from(*at).checked_add(u64::from(slot)),
             Self::Case { tag, items, .. } => {
                 let tag_end = u64::from(*tag).checked_add(u64::from(slot))?;
+                Some(tag_end.max(Self::span(items, slot)?))
+            }
+            Self::Within {
+                tag, bytes, items, ..
+            } => {
+                let tag_end = u64::from(*tag).checked_add(u64::from(slot.min(*bytes)))?;
                 Some(tag_end.max(Self::span(items, slot)?))
             }
             Self::Repeat {

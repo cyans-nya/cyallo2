@@ -21,6 +21,7 @@ use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
 use super::layout::{FAT_REF, Mem, Scalar, Scalars, is_fat_ref, is_word_pointer};
 use super::ops::{const_bits, literal, to_u32};
+use super::tag::Tag;
 use super::unlowered::Built;
 use crate::encode::{Arg, Assembler, Label};
 use crate::op::Op;
@@ -659,9 +660,13 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             }
             Aggregate::Variant { index, .. } => {
                 let tag = self.scratch(1);
-                types
-                    .tag(ty)
-                    .set_memory(&mut self.asm, ptr, offset, *index, tag);
+                types.tag(ty).map_err(Unlowered::Type)?.set_memory(
+                    &mut self.asm,
+                    ptr,
+                    offset,
+                    *index,
+                    tag,
+                );
                 if let Some(operand) = operands.first() {
                     let (at, t) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
                     parts.push((at, t, operand));
@@ -763,14 +768,18 @@ pub(super) fn transfer(
                 }
             }
             Some(CTy::Enum(variants)) => {
-                let tag = types.tag(ty);
+                let tag = types.tag(ty).map_err(Unlowered::Type)?;
                 scalar(
                     asm,
-                    reg + tag.register,
+                    reg + tag.in_register()?,
                     offset + imm(tag.offset),
                     tag.scalar,
                 );
-                transfer_payload(asm, types, at, dir, ty, &variants)?;
+                // All there is of a one-register enum without a tag of its
+                // own.
+                if tag.full().is_none() || scalars.len() > 1 {
+                    transfer_payload(asm, types, at, dir, (ty, tag), &variants)?;
+                }
             }
             _ => return Err(Unlowered::Place),
         },
@@ -801,7 +810,7 @@ fn transfer_payload(
     types: Types<'_>,
     at: Slot,
     dir: Dir,
-    ty: &CTy,
+    (ty, tag): (&CTy, Tag),
     variants: &[(cyallo_lexer::Symbol, Option<CTy>)],
 ) -> Result<(), Unlowered> {
     let Slot { reg, ptr, offset } = at;
@@ -817,13 +826,21 @@ fn transfer_payload(
     }
     let end = asm.label();
     let labels: Vec<Label> = arms.iter().map(|_| asm.label()).collect();
-    let cases = arms
-        .iter()
-        .zip(&labels)
-        .map(|(&(index, _), &label)| (u64::from(index), label))
-        .collect();
-    let table = asm.table(cases, end);
-    let tag = reg + types.tag(ty).register;
+    let table = if tag.full().is_some() {
+        // Any value but the other variants' is its one payload.
+        asm.table(
+            tag.others().map(|(_, value)| (value, end)).collect(),
+            labels[0],
+        )
+    } else {
+        let cases = arms
+            .iter()
+            .zip(&labels)
+            .map(|(&(index, _), &label)| (u64::from(index), label))
+            .collect();
+        asm.table(cases, end)
+    };
+    let tag = reg + tag.in_register()?;
     asm.emit(Op::BrCase, &[Arg::Reg(tag), Arg::Table(table)]);
     for ((index, payload), label) in arms.iter().zip(labels) {
         asm.bind(label);

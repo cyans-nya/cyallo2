@@ -354,7 +354,8 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             | Op::ShadowMove
             | Op::ShadowMoveReg
             | Op::ShadowDead
-            | Op::ShadowDeadReg => Ok(()),
+            | Op::ShadowDeadReg
+            | Op::ShadowTag => Ok(()),
             Op::MemCopy => self.copy(r(0), r(1), imm(2)),
             Op::MemFill => self.fill(r(0), imm(1), imm(2)),
             Op::TrapChar => self.trap_char(r(0), r(1), r(2)),

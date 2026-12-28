@@ -23,7 +23,7 @@ Shadow mode is slow, a few times the plain interpreter at least, and meant for t
 
 ## The instructions
 
-Six instructions, emitted only by shadow lowering. Each says what the instructions around it don't:
+Seven instructions, emitted only by shadow lowering. Each says what the instructions around it don't:
 
 | Instruction | Meaning |
 | --- | --- |
@@ -33,12 +33,14 @@ Six instructions, emitted only by shadow lowering. Each says what the instructio
 | `shadow.move.reg first, count` | The `count` registers from `first` were moved out of. |
 | `shadow.dead ptr, offset, size` | The storage of the bytes ended. |
 | `shadow.dead.reg first, count` | The storage of the registers ended. |
+| `shadow.tag reg` | The register holds a copy of part of an enum's payload, read only to tell which variant the value is. |
 
 Lowering emits them from MIR, where the facts are:
 
 - `shadow.borrow` after each `Rvalue::Ref`, in the mode it has (`two_phase` is B2.6's);
 - a move after each `Operand::Move` that was read, and after a `Drop` terminator that ran glue; for a call's arguments before `br.call`, which is when the callee takes them; and not for a place the statement's destination overlaps, which holds a new value after it;
-- `shadow.dead` at each `StorageDead`.
+- `shadow.dead` at each `StorageDead`;
+- `shadow.tag` where a `Rvalue::Discriminant` reads an enum without a tag of its own ([Q61](./open_questions.md#q61-ranged-integers)). MIR asks which variant a value is after its payload was moved out of, to know what is left to drop, and that is no use of the payload: the copy is live again, while the payload stays moved.
 
 Shadow lowering also turns off what would hide a value from them: inlining (`try_inline`), virtual references (`promotable`) and the peephole (`asm.optimize`), and a block of nothing but storage markers is no longer skipped, since `StorageDead` is an instruction now.
 

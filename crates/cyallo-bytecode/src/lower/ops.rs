@@ -128,7 +128,7 @@ pub(super) fn emit_convert(
 
 /// The first and last value of `range` as a register of its base's type
 /// `scalar` holds them.
-fn range_ends(range: IntRange, scalar: Scalar) -> (u64, u64) {
+pub(super) fn range_ends(range: IntRange, scalar: Scalar) -> (u64, u64) {
     let bits = scalar.bits();
     let (first, last) = if scalar.signed() {
         let half = 1u64 << (bits - 1);

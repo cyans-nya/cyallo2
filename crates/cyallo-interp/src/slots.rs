@@ -8,6 +8,8 @@ use cyallo_bytecode::{SLOT_BYTES, Trace};
 /// Slots a trace names: registers, or bytes of memory.
 pub(crate) trait Slots {
     fn get(&self, slot: usize) -> Option<u64>;
+    /// A slot that takes only `bytes` bytes in memory, at most 8.
+    fn get_narrow(&self, slot: usize, bytes: usize) -> Option<u64>;
     fn set(&mut self, slot: usize, value: u64);
 }
 
@@ -15,6 +17,10 @@ pub(crate) trait Slots {
 impl Slots for [u64] {
     fn get(&self, slot: usize) -> Option<u64> {
         <[u64]>::get(self, slot).copied()
+    }
+
+    fn get_narrow(&self, slot: usize, _bytes: usize) -> Option<u64> {
+        Slots::get(self, slot)
     }
 
     fn set(&mut self, slot: usize, value: u64) {
@@ -30,6 +36,13 @@ impl Slots for [u8] {
     fn get(&self, slot: usize) -> Option<u64> {
         let bytes = self.get(slot..slot.checked_add(SLOT_BYTES as usize)?)?;
         Some(u64::from_le_bytes(bytes.try_into().ok()?))
+    }
+
+    fn get_narrow(&self, slot: usize, bytes: usize) -> Option<u64> {
+        let from = self.get(slot..slot.checked_add(bytes)?)?;
+        let mut word = [0; size_of::<u64>()];
+        word.get_mut(..bytes)?.copy_from_slice(from);
+        Some(u64::from_le_bytes(word))
     }
 
     fn set(&mut self, slot: usize, value: u64) {
@@ -63,6 +76,21 @@ pub(crate) fn walk<S: Slots + ?Sized>(
             Trace::Weak(slot) => f(slots, at + *slot as usize, Strength::Weak),
             Trace::Case { tag, value, items } => {
                 if slots.get(at + *tag as usize) == Some(*value) {
+                    walk(items, at, slots, f);
+                }
+            }
+            Trace::Within {
+                tag,
+                bytes,
+                low,
+                span,
+                items,
+            } => {
+                let held = slots.get_narrow(at + *tag as usize, *bytes as usize);
+                // Compared in the tag's own width, so a signed `low`
+                // counts up through zero.
+                let past = |value: u64| value.wrapping_sub(*low) & (u64::MAX >> (64 - 8 * bytes));
+                if held.is_some_and(|value| past(value) <= *span) {
                     walk(items, at, slots, f);
                 }
             }

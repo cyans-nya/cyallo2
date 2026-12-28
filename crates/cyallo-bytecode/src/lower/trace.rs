@@ -12,6 +12,7 @@ use cyallo_hir::hir::{PointerKind, ShapeKind};
 use super::cty::{CTy, Types};
 use super::layout::{FAT_REF, MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
 use super::ops::to_u32;
+use super::tag::Tag;
 use crate::module::Trace;
 
 /// The registers a reference to an unsized value takes: its address and
@@ -73,7 +74,8 @@ impl Types<'_> {
                 }
                 Some(CTy::Enum(variants)) => {
                     let first = *at;
-                    let tag = first + self.tag(ty).register;
+                    let tag = self.tag(ty)?;
+                    let slot = first + tag.register.ok_or_else(|| self.unlaid(ty))?;
                     for (value, (_, payload)) in variants.iter().enumerate() {
                         let Some(payload) = payload else { continue };
                         let index = u32::try_from(value).map_err(|_| self.unlaid(ty))?;
@@ -81,7 +83,7 @@ impl Types<'_> {
                         let mut items = Vec::new();
                         let mut inner = first + to_u32(offset);
                         self.regs_at(payload, &mut inner, &mut items, depth + 1)?;
-                        push_case(out, tag, value, items);
+                        push_case(out, tag, (slot, index), items);
                     }
                     *at += self.width(ty)?;
                 }
@@ -151,14 +153,15 @@ impl Types<'_> {
                     self.fields_at(ty, fields.iter().map(|(_, f)| f), at, out, depth)?;
                 }
                 Some(CTy::Enum(variants)) => {
-                    let tag = slot(at + self.tag(ty).offset)?;
+                    let tag = self.tag(ty)?;
+                    let from = slot(at + tag.offset)?;
                     for (value, (_, payload)) in variants.iter().enumerate() {
                         let Some(payload) = payload else { continue };
                         let index = u32::try_from(value).map_err(|_| self.unlaid(ty))?;
                         let (offset, _) = self.mem_payload(ty, index)?;
                         let mut items = Vec::new();
                         self.mem_trace_at(payload, at + offset, &mut items, depth + 1)?;
-                        push_case(out, tag, value, items);
+                        push_case(out, tag, (from, index), items);
                     }
                 }
                 _ => return Err(self.unlaid(ty)),
@@ -203,17 +206,14 @@ fn pointer_trace(kind: PointerKind, at: u32) -> Option<Trace> {
     }
 }
 
-/// Adds the case of variant `value` if its payload holds a reference.
-fn push_case(out: &mut impl Extend<Trace>, tag: u32, value: usize, items: Vec<Trace>) {
+/// Adds the case of variant `index` of an enum whose tag is in slot
+/// `slot`, if its payload holds a reference.
+fn push_case(out: &mut impl Extend<Trace>, tag: Tag, (slot, index): (u32, u32), items: Vec<Trace>) {
     if !items.is_empty() {
-        out.extend([Trace::Case {
-            tag,
-            value: value as u64,
-            items: items.into_boxed_slice(),
-        }]);
+        out.extend([tag.trace(slot, index, items.into_boxed_slice())]);
     }
 }
 
-/// The tag an enum's trace reads is laid out as this, in registers and,
+/// A tag of its own, as an enum's trace reads it, is laid out as this, in registers and,
 /// in 8 bytes, in memory.
 const _: () = assert!(TAG.bytes() == crate::module::SLOT_BYTES as u64);

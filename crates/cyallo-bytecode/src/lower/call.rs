@@ -538,9 +538,9 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 let gt = self.scratch(1);
                 self.emit_binary(lt, BinaryOp::Lt, scalar, a, b)?;
                 self.emit_binary(gt, BinaryOp::Lt, scalar, b, a)?;
-                let tag = self.types.tag(ret);
-                tag.set_registers(&mut self.asm, out.first, equal);
-                let at = out.first + tag.register;
+                let tag = self.types.tag(ret).map_err(Unlowered::Type)?;
+                tag.set_registers(&mut self.asm, out.first, equal)?;
+                let at = out.first + tag.own_register()?;
                 self.emit_binary(at, BinaryOp::Add, tag.scalar, at, gt)?;
                 self.emit_binary(at, BinaryOp::Sub, tag.scalar, at, lt)?;
             }

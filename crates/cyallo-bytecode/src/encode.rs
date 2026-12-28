@@ -313,6 +313,16 @@ impl Assembler {
         cyallo_lexer::error::to_offset(self.tables.len() - 1)
     }
 
+    /// A new label, where the switch table `table` jumps for `value`, which
+    /// it has no case for yet.
+    pub fn case(&mut self, table: u32, value: u64) -> Label {
+        let label = self.label();
+        let (cases, _) = &mut self.tables[table as usize];
+        let at = cases.partition_point(|&(v, _)| v < value);
+        cases.insert(at, (value, label));
+        label
+    }
+
     /// Emits `dst = value`, as an immediate if it fits in 32 bits and from
     /// the constant pool otherwise.
     pub fn load(&mut self, dst: u32, bits: u64) {
