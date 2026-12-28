@@ -368,17 +368,47 @@ impl TypeTable {
         id
     }
 
-    /// `ty`, or the type it names if it is a call that makes no new type:
-    /// `MyVec(10)` is `[10]u8` when `MyVec`'s body is `{ [N]u8 }`. Only a
-    /// record or enum a call builds is a type of its own, so a call is
-    /// never an alias.
+    /// The type the `const` item `def` names: a type of its own for a
+    /// record, enum, trait or world it writes, what it is another name for,
+    /// or what it computes. `None` if it is a value, or not classified yet.
+    ///
+    /// The one place that turns a `const` into a type. While checking, ask
+    /// `Builder::const_type`, which classifies it first.
+    pub fn const_type(&self, def: DefId) -> Option<TyId> {
+        match self.consts.get(&def)? {
+            ConstClass::Nominal(_) => self.ids.get(&TyKind::Named(def)).copied(),
+            ConstClass::Alias(ty) => Some(*ty),
+            ConstClass::Computed => self.ids.get(&TyKind::Const(def)).copied(),
+            ConstClass::Value => None,
+        }
+    }
+
+    /// Records what the `const` item `def` is, unless it is known, with the
+    /// type [`TypeTable::const_type`] gives for it.
+    pub(super) fn classify(&mut self, def: DefId, class: ConstClass) {
+        match class {
+            ConstClass::Nominal(_) => _ = self.intern(TyKind::Named(def)),
+            ConstClass::Computed => _ = self.intern(TyKind::Const(def)),
+            ConstClass::Alias(_) | ConstClass::Value => {}
+        }
+        self.consts.entry(def).or_insert(class);
+    }
+
+    /// `ty`, or the type it names if it is a call that makes no new type or
+    /// a `const` whose type was computed: `MyVec(10)` is `[10]u8` when
+    /// `MyVec`'s body is `{ [N]u8 }`. Only a record or enum a call builds is
+    /// a type of its own, so a call is never an alias.
     pub fn named(&self, ty: TyId) -> TyId {
         let mut ty = ty;
         for _ in 0..MAX_NESTING {
-            match self.expansions.get(&ty) {
-                Some(Expansion::Alias(to)) => ty = *to,
+            ty = match (self.kind(ty), self.expansions.get(&ty)) {
+                (_, Some(&Expansion::Alias(to))) => to,
+                (TyKind::Const(def), _) => match self.computed.get(def) {
+                    Some(&to) => to,
+                    None => return ty,
+                },
                 _ => return ty,
-            }
+            };
         }
         ty
     }

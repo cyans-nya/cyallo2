@@ -3,8 +3,8 @@
 use super::known::{Known, Lookup};
 use super::obligation::Wait;
 use super::{
-    AirError, Arc, Checker, ConstClass, DefId, ExprId, ExprKind, FieldName, FieldTy, HashSet,
-    ItemKind, LangTarget, PathRef, PointerKind, Res, Symbol, TyId, TyKind,
+    AirError, Arc, Checker, DefId, ExprId, ExprKind, FieldName, FieldTy, HashSet, ItemKind,
+    LangTarget, PathRef, PointerKind, Res, Symbol, TyId, TyKind,
 };
 use crate::error::FieldKey;
 use crate::reasons::NoLiteral;
@@ -176,11 +176,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             },
         };
         match self.b.program.file(def.file).hir.item(def.item).kind {
-            ItemKind::Const { .. } => match self.b.const_class(def) {
-                ConstClass::Nominal(_) => Some(self.intern(TyKind::Named(def))),
-                ConstClass::Alias(ty) => Some(ty),
-                ConstClass::Computed => Some(self.intern(TyKind::Const(def))),
-                ConstClass::Value => self.not_a_type(expr),
+            ItemKind::Const { .. } => match self.b.const_type(def) {
+                Some(ty) => Some(ty),
+                None => self.not_a_type(expr),
             },
             ItemKind::Routine(_)
                 if self

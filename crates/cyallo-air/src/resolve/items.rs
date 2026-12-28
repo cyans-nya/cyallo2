@@ -4,6 +4,7 @@ use super::{
     AirError, DefId, Entry, GenericParam, GenericParamKind, HashSet, ImplInfo, ItemId, ItemKind,
     Local, ParamKind, Res, Routine, Symbol, TypeId, Walker, to_index,
 };
+use crate::scope::{defined_type, followed};
 
 impl<'a, E: Extend<AirError>> Walker<'a, E> {
     pub(super) fn item(&mut self, id: ItemId) {
@@ -63,14 +64,36 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
         });
     }
 
-    /// Resolves a type and returns the item it names, if it is a path to
-    /// one: `List` in `List(T)`.
+    /// Resolves a type and returns the item that declares what it names, if
+    /// it is a path to one: `List` in `List(T)`, or `T` for `U` after
+    /// `const U = T;`. `None` for a `const` whose type only checking knows,
+    /// as `const C = List(i32);`: it may be any type.
     pub(super) fn ty_def(&mut self, ty: TypeId) -> Option<DefId> {
         self.ty(ty);
         match self.out.types.get(&(self.file, ty)) {
-            Some(Res::Def(def)) => Some(*def),
+            Some(&res @ Res::Def(_)) => match self.followed(res) {
+                Res::Def(def) if self.shows_type(def) => Some(def),
+                _ => None,
+            },
             _ => None,
         }
+    }
+
+    /// True if `def` declares a type where it is written, rather than
+    /// computing one.
+    fn shows_type(&self, def: DefId) -> bool {
+        matches!(
+            self.program.file(def.file).hir.item(def.item).kind,
+            ItemKind::Routine(_)
+        ) || defined_type(self.program, def).is_some()
+    }
+
+    /// What `res` names, through every `const` that only names it.
+    pub(super) fn followed(&self, res: Res) -> Res {
+        followed(self.program, res, |file, value| {
+            let walked = self.out.exprs.get(&(file, value)).copied();
+            walked.or_else(|| self.scopes.alias(file, value))
+        })
     }
 
     pub(super) fn generics(

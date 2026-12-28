@@ -6,7 +6,7 @@ use cyallo_air::AnalysisRef;
 use cyallo_air::lang::LangItems;
 use cyallo_air::res::{Local, Res};
 use cyallo_air::resolve::Resolution;
-use cyallo_air::types::{Expansion, GivenUp, TyArg, TyId, TyKind, TypeTable, Written, children};
+use cyallo_air::types::{GivenUp, TyArg, TyId, TyKind, TypeTable, Written, children};
 use cyallo_bytecode::lower::type_value::{
     DESCRIPTION_HEADER, TYPE_EQ, TypeWord, decode, given_up, with_given_up,
 };
@@ -46,7 +46,7 @@ impl<'a> Host<'a> {
     /// True if `a` and `b` are the same type; [`Trap::Undecided`] if that
     /// isn't known yet.
     fn same(&self, a: TyId, b: TyId) -> Result<bool, Trap> {
-        let (a, b) = (self.unalias(a), self.unalias(b));
+        let (a, b) = (self.types.named(a), self.types.named(b));
         if self.open(a, 0) || self.open(b, 0) {
             return Err(Trap::Undecided);
         }
@@ -59,26 +59,6 @@ impl<'a> Host<'a> {
             return Err(Trap::Undecided);
         }
         Ok(false)
-    }
-
-    /// `ty` with the aliases it is followed.
-    fn unalias(&self, mut ty: TyId) -> TyId {
-        for _ in 0..MAX_DEPTH {
-            ty = match self.types.kind(ty) {
-                TyKind::Apply { .. } | TyKind::InRange { .. } => {
-                    match self.types.expansions.get(&ty) {
-                        Some(Expansion::Alias(to)) => *to,
-                        _ => return ty,
-                    }
-                }
-                TyKind::Const(def) => match self.types.computed.get(def) {
-                    Some(&to) => to,
-                    None => return ty,
-                },
-                _ => return ty,
-            };
-        }
-        ty
     }
 
     /// True if `ty` has something in it whose type isn't known while
@@ -151,7 +131,7 @@ impl<'a> Host<'a> {
         let TypeWord::Handle(marker) = decode(marker) else {
             return Err(not_marker);
         };
-        let marker = self.unalias(marker);
+        let marker = self.types.named(marker);
         let name = match self.types.kind(marker) {
             TyKind::Named(def) | TyKind::Const(def) => GivenUp::MARKERS
                 .into_iter()

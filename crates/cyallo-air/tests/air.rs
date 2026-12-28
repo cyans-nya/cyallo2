@@ -122,6 +122,20 @@ fn core_parses_resolves_and_binds_every_lang_item() {
     }
 }
 
+/// An `impl` written with other names for its trait and type is reached with
+/// them, as is one for a type only checking knows.
+#[test]
+fn an_impl_is_reached_through_what_its_header_names() {
+    let decls = "const S = record {}; const V = S; const C: type = if true { S } else { u8 }; \
+         const T = trait { fn go(&self); }; const U = T; \
+         fn call[Y: T](y: Y) {} proc main() { call(S {}); }";
+    for header in ["T for S", "U for S", "T for V", "U for V", "T for C"] {
+        let source = format!("{decls} impl {header} {{ fn go(&self) {{}} }}");
+        let found = reached(&[("main.ya", &source)]);
+        assert!(found.contains(&"impl".to_owned()), "{header}: {found:?}");
+    }
+}
+
 #[test]
 fn module_files_are_found_through_mod_items() {
     let files = [

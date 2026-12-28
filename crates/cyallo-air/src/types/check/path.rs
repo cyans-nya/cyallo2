@@ -158,8 +158,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     ret,
                 })
             }
-            ItemKind::Const { ty, .. } => match self.b.const_class(def) {
-                ConstClass::Value => match ty {
+            ItemKind::Const { ty, .. } => match self.b.const_type(def) {
+                None => match ty {
                     Some(t) => self.b.ty(def.file, t),
                     None => match self.const_type(def) {
                         // A literal nothing fixed stays a literal at each
@@ -181,16 +181,10 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         None => self.reported(),
                     },
                 },
-                ConstClass::Nominal(_) => {
-                    let named = self.intern(TyKind::Named(def));
+                Some(named) => {
                     let prim = self.type_or_constraint(named);
                     self.prim(prim)
                 }
-                ConstClass::Alias(ty) => {
-                    let prim = self.type_or_constraint(ty);
-                    self.prim(prim)
-                }
-                ConstClass::Computed => self.prim(Prim::Type),
             },
             // Resolution gives `Res::Def` in value position only for a
             // routine or a `const`; anything else names no value.

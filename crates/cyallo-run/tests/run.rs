@@ -6,6 +6,8 @@ use cyallo_eval::analyze;
 use cyallo_interp::Trap;
 use cyallo_run::{Limits, Ran, Returned, RunError, run};
 
+#[path = "run/aliases.rs"]
+mod aliases;
 #[path = "run/gc.rs"]
 mod gc;
 #[path = "run/overload.rs"]

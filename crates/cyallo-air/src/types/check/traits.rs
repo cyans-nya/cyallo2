@@ -670,13 +670,10 @@ impl Checker<'_, '_, '_> {
     /// alias names, so `Digit::from(..)` for `const Digit = u8 in 0..=9;`
     /// asks the range's `impl`s.
     pub(super) fn const_base(&mut self, def: DefId) -> TyId {
-        match self.b.const_class(def) {
-            crate::types::ConstClass::Alias(ty) => ty,
-            crate::types::ConstClass::Computed => self.intern(TyKind::Const(def)),
+        match self.b.const_type(def) {
+            Some(ty) => ty,
             // A value has no members, which looking one up reports.
-            crate::types::ConstClass::Nominal(_) | crate::types::ConstClass::Value => {
-                self.intern(TyKind::Named(def))
-            }
+            None => self.intern(TyKind::Named(def)),
         }
     }
 
@@ -720,14 +717,14 @@ impl Checker<'_, '_, '_> {
                 else {
                     return None;
                 };
-                let is_trait = match self.b.program.file(def.file).hir.item(def.item).kind {
-                    ItemKind::Const { .. } => {
-                        self.b.const_class(def)
-                            == crate::types::ConstClass::Nominal(crate::types::NominalKind::Trait)
-                    }
-                    _ => false,
+                // The trait itself, for a `const` that is another name.
+                let named = self.b.const_type(def)?;
+                let TyKind::Named(def) = self.kind(named) else {
+                    return None;
                 };
-                if !is_trait {
+                if self.b.const_class(def)
+                    != crate::types::ConstClass::Nominal(crate::types::NominalKind::Trait)
+                {
                     return None;
                 }
                 let member = self.trait_member(def, name)?;

@@ -529,6 +529,15 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// The trait `trait_ty` names.
+    pub fn trait_named(&self, trait_ty: TyId) -> Option<DefId> {
+        match self.kind(trait_ty) {
+            TyKind::Named(def) | TyKind::Apply { def, .. } => Some(*def),
+            TyKind::Constrained { base, .. } => self.trait_named(*base),
+            _ => None,
+        }
+    }
+
     /// The trait `trait_ty` names and its arguments, as `subst` has them.
     fn asked_trait(&self, trait_ty: TyId, subst: &Subst) -> Option<(DefId, Vec<Option<CArg>>)> {
         match self.kind(trait_ty) {
@@ -706,7 +715,10 @@ impl<'a> Types<'a> {
                 Some(&Res::Primitive(name)) => {
                     Prim::from_name(&self.program.name(name)).map_or(CTy::Unknown, CTy::Prim)
                 }
-                Some(&Res::Def(def)) => CTy::Named(def),
+                Some(&Res::Def(def)) => match self.analysis.types.const_type(def) {
+                    Some(ty) => self.concrete_at(ty, subst, depth + 1),
+                    None => CTy::Unknown,
+                },
                 Some(&Res::Local(Local::GenericParam { def, index })) => subst
                     .params
                     .get(&(def, index))
@@ -769,11 +781,12 @@ impl<'a> Types<'a> {
             let Some(self_ty) = self.analysis.types.of(info.def.file, self_ty) else {
                 continue;
             };
+            let trait_ty = trait_ref.and_then(|t| self.analysis.types.of(info.def.file, t));
             out.push(ImplEntry {
                 def: info.def,
                 self_ty,
-                trait_def: info.trait_def,
-                trait_ty: trait_ref.and_then(|t| self.analysis.types.of(info.def.file, t)),
+                trait_def: trait_ty.and_then(|t| self.trait_named(t)),
+                trait_ty,
             });
         }
         out

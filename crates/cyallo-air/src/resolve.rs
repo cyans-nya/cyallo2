@@ -35,7 +35,7 @@ use cyallo_lexer::{Span, Symbol};
 use crate::error::AirError;
 use crate::program::{FileId, ModuleId, Program, to_index};
 use crate::res::{DefId, Local, Res};
-use crate::scope::{Import, PathError, Scopes, flatten, glob_source, trait_members};
+use crate::scope::{Import, PathError, Scopes, flatten, followed, glob_source, trait_members};
 
 /// Something an item refers to, for reachability.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -231,9 +231,14 @@ fn traits_in_scope(program: &Program, scopes: &Scopes, module: ModuleId) -> Trai
     names.sort_by_cached_key(|&(name, _)| program.name_str(name));
     let mut traits = TraitsByMember::new();
     for (_, res) in names {
+        // A trait's other name brings it into scope too.
+        let res = followed(program, res, |file, value| scopes.alias(file, value));
         if let Res::Def(def) = res {
             for member in trait_members(program, def) {
-                traits.entry(member).or_default().push(def);
+                let named: &mut Vec<DefId> = traits.entry(member).or_default();
+                if !named.contains(&def) {
+                    named.push(def);
+                }
             }
         }
     }
@@ -475,7 +480,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             .iter()
             .flatten()
             .filter_map(|&(_, entry)| match entry {
-                Entry::Def(def) | Entry::Import(Res::Def(def)) => Some(def),
+                Entry::Def(def) | Entry::Import(Res::Def(def)) => {
+                    match self.followed(Res::Def(def)) {
+                        Res::Def(def) => Some(def),
+                        _ => None,
+                    }
+                }
                 _ => None,
             })
             .filter(|&def| trait_members(program, def).any(|m| m == member))

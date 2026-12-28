@@ -2,6 +2,7 @@
 //! there is one. A `dyn`, each of several bounds, a supertrait and an
 //! `impl`'s trait.
 
+use crate::res::Res;
 use cyallo_hir::hir::{ItemKind, TypeId, TypeKind};
 
 use super::{Builder, ConstClass, NominalKind, Prim, TyId, TyKind};
@@ -78,8 +79,11 @@ impl Builder<'_> {
     }
 
     /// True if `def` declares a trait, a `constraint` naming bounds
-    /// (Q42.2), or a routine that gives one.
+    /// (Q42.2), or a routine that gives one, or is another name for one.
     pub(super) fn declares_trait(&mut self, def: DefId) -> bool {
+        let Res::Def(def) = self.followed(Res::Def(def)) else {
+            return false;
+        };
         let file = def.file;
         match self.hir(file).item(def.item).kind {
             ItemKind::Const { ty, .. } => {

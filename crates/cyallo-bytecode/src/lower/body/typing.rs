@@ -507,6 +507,8 @@ pub(in crate::lower) fn trait_path_member(
     else {
         return None;
     };
+    // The `const` before the name may be another name for the trait.
+    let def = types.trait_named(types.analysis.types.const_type(def)?)?;
     let item = cyallo_air::scope::trait_member(types.program, def, name)?;
     Some(DefId {
         file: def.file,

@@ -58,12 +58,13 @@ impl<A: MirAlloc> Destructors<A> {
                 if !is_drop {
                     continue;
                 }
-                let head = table
-                    .of(file_id, self_ty)
-                    .and_then(|t| match table.kind(t) {
-                        TyKind::Named(def) | TyKind::Apply { def, .. } => Some(*def),
-                        _ => None,
-                    });
+                let head =
+                    table
+                        .of(file_id, self_ty)
+                        .and_then(|t| match table.kind(table.named(t)) {
+                            TyKind::Named(def) | TyKind::Apply { def, .. } => Some(*def),
+                            _ => None,
+                        });
                 found.open |= head.is_none();
                 found.heads.extend(head);
                 found.impls.insert(DefId {

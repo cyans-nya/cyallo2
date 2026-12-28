@@ -62,6 +62,7 @@ impl Checker<'_, '_, '_> {
                 name,
             } => {
                 let base = self.b.ty(self.file, self_ty);
+                let base = self.shallow(base);
                 let trait_ty = self.b.ty(self.file, trait_ref);
                 if self.names_parameters(base) || self.names_parameters(trait_ty) {
                     return None;
@@ -93,10 +94,10 @@ impl Checker<'_, '_, '_> {
         match res {
             Res::Deferred { base: Some(def) } => {
                 match self.b.program.file(def.file).hir.item(def.item).kind {
-                    ItemKind::Const { .. } => match self.b.const_class(def) {
-                        crate::types::ConstClass::Alias(ty) => Some(ty),
-                        _ => Some(self.intern(TyKind::Named(def))),
-                    },
+                    ItemKind::Const { .. } => {
+                        let base = self.const_base(def);
+                        Some(self.shallow(base))
+                    }
                     _ => Some(self.intern(TyKind::Named(def))),
                 }
             }

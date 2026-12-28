@@ -194,11 +194,9 @@ impl<'a> Builder<'a> {
             Res::Primitive(_) if self.goes_on(file, id) => TyKind::Deferred(file, id),
             Res::Primitive(name) => TyKind::Prim(self.primitives.get(&name).copied()?),
             Res::Def(def) => match self.hir(def.file).item(def.item).kind {
-                ItemKind::Const { .. } => match self.const_class(def) {
-                    ConstClass::Nominal(_) => TyKind::Named(def),
-                    ConstClass::Alias(ty) => self.table.kind(ty).clone(),
-                    ConstClass::Computed => TyKind::Const(def),
-                    ConstClass::Value => return self.not_a_type(file, span, Hider::Value),
+                ItemKind::Const { .. } => match self.const_type(def) {
+                    Some(ty) => self.table.kind(ty).clone(),
+                    None => return self.not_a_type(file, span, Hider::Value),
                 },
                 // `impl Copy for Pair {}`: the `fn` alone, every instance.
                 // Any other `impl` naming it so is reported with markers.
@@ -465,20 +463,19 @@ impl<'a> Builder<'a> {
             })
     }
 
-    /// True if `ty` is the path naming the primitive `prim`.
+    /// True if `ty` is a path that names the primitive `prim`, by its own
+    /// name or a `const`'s.
     pub(super) fn is_prim(&self, file: FileId, ty: TypeId, prim: Prim) -> bool {
+        let res = self.resolution.types.get(&(file, ty)).copied();
         matches!(
-            self.resolution.types.get(&(file, ty)),
-            Some(&Res::Primitive(name)) if self.primitives.get(&name) == Some(&prim)
+            res.map(|res| self.followed(res)),
+            Some(Res::Primitive(name)) if self.primitives.get(&name) == Some(&prim)
         )
     }
 
-    /// True if `ty` is the path `type`.
+    /// True if `ty` is a path that names `type`.
     pub(super) fn is_type_type(&self, file: FileId, ty: TypeId) -> bool {
-        matches!(
-            self.resolution.types.get(&(file, ty)),
-            Some(&Res::Primitive(name)) if self.primitives.get(&name) == Some(&Prim::Type)
-        )
+        self.is_prim(file, ty, Prim::Type)
     }
 
     /// True if a parameter whose type or bound is `ty` stands for a type:
@@ -487,7 +484,12 @@ impl<'a> Builder<'a> {
     pub(super) fn ranges_over_types(&mut self, file: FileId, ty: TypeId) -> bool {
         match self.hir(file).ty(ty).kind {
             TypeKind::Bounds(_) | TypeKind::Maybe(_) => true,
-            TypeKind::Path { .. } => match self.resolution.types.get(&(file, ty)).copied() {
+            TypeKind::Path { .. } => match self
+                .resolution
+                .types
+                .get(&(file, ty))
+                .map(|&res| self.followed(res))
+            {
                 Some(Res::Primitive(name)) => self.primitives.get(&name) == Some(&Prim::Type),
                 Some(Res::Def(def)) => self.declares_trait(def),
                 _ => false,
@@ -570,7 +572,7 @@ impl<'a> Builder<'a> {
                 span: name.span,
             }]);
             let error = self.error();
-            self.table.consts.insert(def, ConstClass::Alias(error));
+            self.table.classify(def, ConstClass::Alias(error));
             return ConstClass::Alias(error);
         }
         let declared_type = ty.is_some_and(|t| self.is_type_type(def.file, t));
@@ -581,11 +583,22 @@ impl<'a> Builder<'a> {
         };
         self.classifying.remove(&def);
         // An alias of itself already stored its error.
-        self.table
-            .consts
-            .entry(def)
-            .or_insert_with(|| class.clone());
+        self.table.classify(def, class);
         self.table.consts[&def].clone()
+    }
+
+    /// The type the `const` item `def` names, `None` if it is a value: see
+    /// [`TypeTable::const_type`](super::TypeTable::const_type).
+    pub(super) fn const_type(&mut self, def: DefId) -> Option<TyId> {
+        self.const_class(def);
+        self.table.const_type(def)
+    }
+
+    /// What `res` names, through every `const` that only names it.
+    pub(super) fn followed(&self, res: Res) -> Res {
+        crate::scope::followed(self.program, res, |file, value| {
+            self.resolution.exprs.get(&(file, value)).copied()
+        })
     }
 
     /// What a `const`'s value is as a type, if it is one stage 1 can see.
@@ -633,12 +646,7 @@ impl<'a> Builder<'a> {
                 let kind = match res {
                     Res::Primitive(name) => TyKind::Prim(self.primitives.get(&name).copied()?),
                     Res::Def(def) => match self.hir(def.file).item(def.item).kind {
-                        ItemKind::Const { .. } => match self.const_class(def) {
-                            ConstClass::Nominal(_) => TyKind::Named(def),
-                            ConstClass::Alias(ty) => return Some(ty),
-                            ConstClass::Computed => TyKind::Const(def),
-                            ConstClass::Value => return None,
-                        },
+                        ItemKind::Const { .. } => return self.const_type(def),
                         _ => return None,
                     },
                     // A parameter that stands for a type, as `T` in a

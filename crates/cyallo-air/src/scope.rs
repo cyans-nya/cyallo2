@@ -21,8 +21,8 @@
 use hashbrown::{HashMap, HashSet};
 
 use cyallo_hir::hir::{ExprKind, TypeKind};
-use cyallo_hir::hir::{ItemKind, PathSegment, SegmentName, UseTree, UseTreeKind};
-use cyallo_hir::{Hir, ItemId, TypeId};
+use cyallo_hir::hir::{ItemKind, PathRef, PathSegment, SegmentName, UseTree, UseTreeKind};
+use cyallo_hir::{ExprId, Hir, ItemId, TypeId};
 use cyallo_lexer::{Span, Symbol};
 
 use crate::error::AirError;
@@ -35,6 +35,9 @@ const CORE: &str = "core";
 
 /// The module of `core` that every module imports.
 const PRELUDE: &str = "prelude";
+
+/// How many `const`s that only name another [`followed`] goes through.
+const MAX_ALIASES: usize = 64;
 
 /// The names of one module.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -180,6 +183,9 @@ pub(crate) struct Import {
 pub struct Scopes {
     modules: Vec<ModuleScope>,
     primitives: Vec<Symbol>,
+    /// What the value of each module's `const X = path;` names, by the
+    /// value: known before anything is walked, for [`followed`].
+    aliases: HashMap<(FileId, ExprId), Res>,
 }
 
 impl Scopes {
@@ -202,6 +208,7 @@ impl Scopes {
         let mut scopes = Self {
             modules: vec![ModuleScope::default(); program.modules.len()],
             primitives,
+            aliases: HashMap::default(),
         };
         let mut imports = Vec::new();
         for (index, module) in program.modules.iter().enumerate() {
@@ -242,7 +249,37 @@ impl Scopes {
         }
         scopes.resolve_imports(program, imports, errors);
         scopes.add_prelude(program);
+        scopes.resolve_aliases(program);
         scopes
+    }
+
+    /// What the path `value`, a module's `const`'s whole value, names.
+    pub(crate) fn alias(&self, file: FileId, value: ExprId) -> Option<Res> {
+        self.aliases.get(&(file, value)).copied()
+    }
+
+    /// Fills `aliases`. A path that names nothing is reported when its
+    /// `const` is walked.
+    fn resolve_aliases(&mut self, program: &Program) {
+        for (index, module) in program.modules.iter().enumerate() {
+            let id = ModuleId(crate::program::to_index(index));
+            let hir = &program.file(module.file).hir;
+            for &item in hir.list(module.items) {
+                let ItemKind::Const {
+                    value: Some(value), ..
+                } = hir.item(item).kind
+                else {
+                    continue;
+                };
+                let ExprKind::Path(PathRef::Written(path)) = hir.expr(value).kind else {
+                    continue;
+                };
+                if let Ok(res) = self.resolve_path(program, id, hir.list(path.segments), &|_| None)
+                {
+                    self.aliases.insert((module.file, value), res);
+                }
+            }
+        }
     }
 
     /// Gives every module of a component that has `core` the names of
@@ -673,6 +710,34 @@ pub(crate) fn flatten(
             }
         }
     }
+}
+
+/// What `res` names once each `const` whose whole value is a path is
+/// followed to what that names: `T` for `U` after `const U = T;`. Ask this,
+/// not `res` itself, what kind of thing a name stands for where types aren't
+/// known; where they are, `Builder::const_type` says which type a `const`
+/// names. `value_of` gives what resolution made of a `const`'s value.
+pub(crate) fn followed(
+    program: &Program,
+    res: Res,
+    value_of: impl Fn(FileId, ExprId) -> Option<Res>,
+) -> Res {
+    let mut res = res;
+    // An alias of itself is reported when it is classified.
+    for _ in 0..MAX_ALIASES {
+        let Res::Def(def) = res else { return res };
+        let ItemKind::Const {
+            value: Some(value), ..
+        } = program.file(def.file).hir.item(def.item).kind
+        else {
+            return res;
+        };
+        match value_of(def.file, value) {
+            Some(to) => res = to,
+            None => return res,
+        }
+    }
+    res
 }
 
 /// The type an item defines, if its source shows one: the value of

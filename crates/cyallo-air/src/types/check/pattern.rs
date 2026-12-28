@@ -3,8 +3,8 @@
 use super::known::{Known, Lookup};
 use super::obligation::Wait;
 use super::{
-    AirError, Arc, BindingName, Checker, ConstClass, ItemKind, LangTarget, LitKind, PatId, PatKind,
-    PathRef, Prim, Region, Res, RoutineKind, Span, Symbol, TyId, TyKind, VarKind, is_rest,
+    AirError, Arc, BindingName, Checker, ItemKind, LangTarget, LitKind, PatId, PatKind, PathRef,
+    Prim, Region, Res, RoutineKind, Span, Symbol, TyId, TyKind, VarKind, is_rest,
 };
 use crate::error::FieldKey;
 use crate::reasons::PatternKind;
@@ -520,11 +520,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     fn pattern_type(&mut self, res: Res, span: Span) -> PatPath {
         match res {
             Res::Def(def) => match self.b.program.file(def.file).hir.item(def.item).kind {
-                ItemKind::Const { .. } => match self.b.const_class(def) {
-                    ConstClass::Nominal(_) => PatPath::Type(self.intern(TyKind::Named(def))),
-                    ConstClass::Alias(ty) => PatPath::Type(ty),
-                    ConstClass::Computed => PatPath::Type(self.intern(TyKind::Const(def))),
-                    ConstClass::Value => self.not_a_type_pattern(span),
+                ItemKind::Const { .. } => match self.b.const_type(def) {
+                    Some(ty) => PatPath::Type(ty),
+                    None => self.not_a_type_pattern(span),
                 },
                 ItemKind::Routine(_) => match self.enum_type(def, None) {
                     Some(ty)
