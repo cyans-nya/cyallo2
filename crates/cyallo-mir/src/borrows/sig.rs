@@ -575,7 +575,6 @@ pub(super) fn impl_header<A: MirAlloc>(
     })
 }
 
-/// The `impl` that `def` is an item of, with its self type.
 /// The `impl` item `def` is a member of.
 pub(super) fn impl_item<A: MirAlloc>(layouts: &Layouts<'_, A>, def: DefId) -> Option<DefId> {
     impl_of(layouts.types, def).map(|(item, _)| DefId {
@@ -589,14 +588,14 @@ pub(super) fn is_impl_member(types: Types<'_>, def: DefId) -> bool {
     impl_of(types, def).is_some()
 }
 
+/// The `impl` that `def` is an item of, with its self type.
 fn impl_of(types: Types<'_>, def: DefId) -> Option<(ItemId, Option<TyId>)> {
-    let hir = &types.program.file(def.file).hir;
-    hir.item_ids().find_map(|item| match hir.item(item).kind {
-        ItemKind::Impl { items, self_ty, .. } if hir.list(items).contains(&def.item) => {
-            Some((item, types.table.of(def.file, self_ty)))
-        }
-        _ => None,
-    })
+    let imp = *types.table.member_impls.get(&def)?;
+    let ItemKind::Impl { self_ty, .. } = types.program.file(imp.file).hir.item(imp.item).kind
+    else {
+        return None;
+    };
+    Some((imp.item, types.table.of(imp.file, self_ty)))
 }
 
 /// A body's parameters from their types alone, as universal regions

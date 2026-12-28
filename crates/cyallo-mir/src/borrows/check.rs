@@ -244,7 +244,7 @@ fn loans<A: MirAlloc>(
     body: &Body<A>,
     points: &Points,
     regions: &Regions<A>,
-    facts: &TypeFacts<'_, A>,
+    facts: &mut TypeFacts<'_, A>,
     holds: &Holds<'_, A>,
 ) -> Vec<Loan<A>> {
     let mut out = Vec::new();

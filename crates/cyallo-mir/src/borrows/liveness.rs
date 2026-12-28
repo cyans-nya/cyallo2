@@ -158,7 +158,7 @@ fn write<A: MirAlloc>(place: &Place<A>, uses: &mut impl Extend<LocalId>) -> Opti
 pub(super) fn drop_acts<A: MirAlloc>(
     body: &Body<A>,
     place: &Place<A>,
-    facts: &TypeFacts<'_, A>,
+    facts: &mut TypeFacts<'_, A>,
     shapes: &[LocalRegions],
 ) -> bool {
     let whole_reference =

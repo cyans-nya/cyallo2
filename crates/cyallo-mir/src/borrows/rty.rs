@@ -28,7 +28,7 @@ use cyallo_lexer::{Span, Symbol};
 pub(super) type Var = usize;
 
 /// How a position relates to the whole type (B4.7).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Variance {
     Co,
     Contra,
@@ -53,7 +53,7 @@ impl Variance {
 }
 
 /// A lifetime in a layout.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Lt {
     Var(Var),
     /// A routine type's own lifetime, bound in it (B4.5).
@@ -72,7 +72,7 @@ pub(super) enum Key {
 }
 
 /// What a [`RTy::Node`] is made by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Head {
     Tuple,
     Array,
@@ -90,7 +90,7 @@ pub(super) enum Head {
 }
 
 /// A value's regions, laid out as its type is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum RTy {
     /// Holds no region.
     None,
@@ -117,7 +117,7 @@ pub(super) enum RTy {
 }
 
 /// A routine type's regions.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) struct RoutineRTy {
     /// The region its captures live for (Q45.5).
     pub capture: Lt,
@@ -141,6 +141,24 @@ impl RTy {
         let mut out = Vec::new();
         self.collect(&mut out);
         out
+    }
+
+    /// True if it holds a region variable.
+    pub fn has_vars(&self) -> bool {
+        let is_var = |lt: &Lt| matches!(lt, Lt::Var(_));
+        match self {
+            Self::None | Self::Hole(_) => false,
+            Self::Ref { region, inner, .. } => is_var(region) || inner.has_vars(),
+            Self::Lifetime(l) => is_var(l),
+            Self::Node { parts, .. } => parts.iter().any(|(_, p)| p.has_vars()),
+            Self::Routine(r) => {
+                is_var(&r.capture)
+                    || is_var(&r.leak)
+                    || r.params.iter().any(Self::has_vars)
+                    || r.ret.has_vars()
+            }
+            Self::Opaque(_) => true,
+        }
     }
 
     /// The variables that outlive `'a` where the type does: all but those

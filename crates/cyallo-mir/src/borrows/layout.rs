@@ -2,7 +2,7 @@
 //! a type stands for ([`Cx`]), and what layouts need of built types:
 //! their variance (B4.7), their fields, and the facts they imply (B4.3).
 
-use crate::map::{Map, map_in};
+use crate::map::{Map, Set, map_in, set_in};
 use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::types::{Expansion, ParamSig, Region, TyArg, TyId, TyKind};
@@ -78,6 +78,8 @@ pub(super) struct Layouts<'a, A: MirAlloc> {
     /// The types whose variance is being solved together: those one of
     /// them reaches that aren't solved yet.
     solving: Vec<Solving>,
+    /// The built types whose fields [`Self::implied`] has looked into.
+    implied_seen: Set<RTy, A>,
     /// What the body's maps are allocated with.
     pub alloc: A,
 }
@@ -89,6 +91,7 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
             owned,
             variance: map_in(alloc.clone()),
             solving: Vec::new(),
+            implied_seen: set_in(alloc.clone()),
             alloc,
         }
     }
@@ -707,6 +710,7 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
     /// as `(sup, sub)`: `&'a T` needs `T: 'a`, and a built type what its
     /// fields need.
     pub fn implied(&mut self, g: &mut Graph<A>, rty: &RTy, out: &mut impl Extend<(Var, Var)>) {
+        self.implied_seen.clear();
         self.implied_at(g, rty, out, 0);
     }
 
@@ -717,6 +721,10 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
         out: &mut impl Extend<(Var, Var)>,
         depth: u32,
     ) {
+        // What names no region needs none to outlive another.
+        if !rty.has_vars() {
+            return;
+        }
         match rty {
             RTy::Ref {
                 region: Lt::Var(r),
@@ -737,6 +745,9 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
                 if let Head::Apply(def) = head
                     && depth < MAX_FIELD_DEPTH
                     && let Some(body) = self.symbolic(*def)
+                    // A field is often a part again, as in `Option(T)`:
+                    // once is enough, or each level would double the work.
+                    && self.implied_seen.insert(rty.clone())
                 {
                     let types = self.types;
                     let inner: Vec<TyId> = match types.kind(body) {

@@ -90,6 +90,8 @@ pub(super) struct TypeFacts<'a, A: MirAlloc> {
     destructor: Map<TyId, bool, A>,
     /// Whether each type is not plain (B5.1), as `destructor`.
     impure: Map<TyId, bool, A>,
+    /// Whether dropping each built or named type does nothing.
+    trivial: Map<TyId, bool, A>,
     /// The types one search for what isn't plain has entered, kept for
     /// the next.
     impure_seen: Set<TyId, A>,
@@ -103,6 +105,7 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             destructors,
             destructor: map_in(alloc.clone()),
             impure: map_in(alloc.clone()),
+            trivial: map_in(alloc.clone()),
             impure_seen: set_in(alloc.clone()),
             alloc,
         }
@@ -353,11 +356,12 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
     /// True if dropping a value of type `ty` does nothing (B3.1): it is
     /// `Copy`, a reference, a `gc` pointer, or made only of those with no
     /// `Drop` impl.
-    pub fn trivial_drop(&self, ty: TyId) -> bool {
+    pub fn trivial_drop(&mut self, ty: TyId) -> bool {
         if ty == TyId::NONE {
             return false;
         }
-        match self.types.kind(ty) {
+        let types = self.types;
+        match types.kind(ty) {
             TyKind::Ref { .. } => true,
             TyKind::Routine { .. } => false,
             TyKind::Pointer {
@@ -369,14 +373,22 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             TyKind::Named(def) | TyKind::Apply { def, .. } if self.destructors.may_have(*def) => {
                 false
             }
-            _ => self.types.is_copy(ty) || self.trivial_parts(ty),
+            // Kept, as a type may be a part many times over.
+            _ => match self.trivial.get(&ty) {
+                Some(&known) => known,
+                None => {
+                    let trivial = types.is_copy(ty) || self.trivial_parts(ty);
+                    self.trivial.insert(ty, trivial);
+                    trivial
+                }
+            },
         }
     }
 
     /// True if `ty` is a record or enum without a `Drop` impl, as the
     /// caller checked, whose fields or payloads all drop trivially. One
     /// that holds itself does so behind a pointer, where this ends.
-    fn trivial_parts(&self, ty: TyId) -> bool {
+    fn trivial_parts(&mut self, ty: TyId) -> bool {
         let types = self.types;
         // An object may gain properties, so what it holds isn't known.
         if let TyKind::Shape {
