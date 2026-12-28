@@ -10,6 +10,8 @@ use cyallo_bytecode::encode::Arg;
 use cyallo_bytecode::lower::{Lowered, lower};
 use cyallo_bytecode::{AREA_ALIGN, Function, Module, Op, StackMaps, Trace};
 use cyallo_interp::{BUDGET_FACTOR, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm};
+#[path = "run/checks.rs"]
+mod checks;
 #[path = "run/data.rs"]
 mod data;
 #[path = "run/inlining.rs"]
