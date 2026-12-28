@@ -568,7 +568,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         },
         Op::GcAlloc => {
             let base = cx.index_of(fp);
-            match cx.gc_alloc(operand!(1), base) {
+            match cx.gc_alloc(operand!(1), base, cx.offset_of(next)) {
                 Ok(at) => set(cx, fp, operand!(0), at),
                 Err(trap) => trap!(trap),
             }
@@ -576,7 +576,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         Op::GcResize => {
             let base = cx.index_of(fp);
             let (pointer, count) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(3)));
-            match cx.gc_resize(pointer, operand!(2), count, base) {
+            match cx.gc_resize(pointer, operand!(2), count, base, cx.offset_of(next)) {
                 Ok(at) => set(cx, fp, operand!(0), at),
                 Err(trap) => trap!(trap),
             }

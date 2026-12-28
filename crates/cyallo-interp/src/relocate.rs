@@ -3,10 +3,10 @@
 //!
 //! The block grows only when a call enters a function, so every frame is
 //! then waiting at a call except the callee, which is at its entry. Each
-//! frame's stack maps say where it holds references: in its registers
-//! below the call window and in its locals in the area, at every call;
-//! in the arguments a call copied into the area for its callee, at that
-//! call; and, for the outermost frame, in a result the host passes by
+//! frame's stack maps say where it holds references that may be read
+//! again after that call: in its registers below the call window, in its
+//! locals in the area, and in the arguments the call copied into the area
+//! for its callee; and, for the outermost frame, in a result the host passes by
 //! address. Each slot traced that points into where the block was is
 //! shifted by the distance it moved; one that points elsewhere, as into
 //! the module's data, is left as it is.
@@ -17,10 +17,14 @@ use crate::area::Moved;
 use crate::cx::Cx;
 use crate::slots::{Slots, Strength, walk};
 
-/// Shifts each address `traces` name, from slot `at`. A weak `gc` pointer
+/// Shifts each address `traces` name. A weak `gc` pointer
 /// never points into the frame block.
-fn shift<S: Slots + ?Sized>(traces: &[Trace], at: usize, slots: &mut S, moved: Moved) {
-    walk(traces, at, slots, &mut |slots, slot, strength| {
+fn shift<'t, S: Slots + ?Sized>(
+    traces: impl IntoIterator<Item = &'t Trace>,
+    slots: &mut S,
+    moved: Moved,
+) {
+    walk(traces, 0, slots, &mut |slots, slot, strength| {
         if strength == Strength::Strong
             && let Some(address) = slots.get(slot)
         {
@@ -48,25 +52,22 @@ impl Cx<'_> {
         let current = std::iter::once((self.current, entered, None));
         for (function, base, waits) in waiting.chain(current) {
             let f = &module.functions[function as usize];
-            let maps = &f.stack_maps;
+            let site = f.stack_maps.at(waits.map(|(_, ret)| ret));
             if let Some(registers) = stack.get_mut(base..) {
-                shift(&maps.registers, 0, registers, moved);
+                shift(site.registers(), registers, moved);
             }
             // The function entered has nothing in its area yet.
-            let Some((area, ret)) = waits else { continue };
+            let Some((area, _)) = waits else { continue };
             let Some(area) = bytes.get_mut(area..area + f.area as usize) else {
                 continue;
             };
-            shift(&maps.area, 0, area, moved);
-            let call = u32::try_from(ret).ok().and_then(|ret| maps.at_call(ret));
-            if let Some(call) = call {
-                shift(&call.area, 0, area, moved);
-            }
+            shift(site.area(), area, moved);
+            shift(site.arguments, area, moved);
         }
         let outermost = self.frames.first().map_or(self.current, |f| f.function);
         let f = &module.functions[outermost as usize];
         if let Some(result) = bytes.get_mut(..f.indirect_result as usize) {
-            shift(&f.stack_maps.result, 0, result, moved);
+            shift(&f.stack_maps.result, result, moved);
         }
     }
 }

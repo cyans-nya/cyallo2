@@ -18,6 +18,7 @@ pub mod decode;
 pub mod disasm;
 pub mod encode;
 mod interval;
+mod liveness;
 pub mod lower;
 pub mod module;
 pub mod op;
@@ -26,7 +27,7 @@ pub mod verify;
 
 pub use module::{
     AREA_ALIGN, Function, GC_COUNT, GC_HEADER, GcType, LocalArea, LocalRegs, MirLocation, Module,
-    Owned, SLOT_BYTES, StackMap, StackMaps, SwitchTable, Trace, TrapCode,
+    Owned, SLOT_BYTES, Site, StackMap, StackMaps, SwitchTable, Trace, TrapCode,
 };
 pub use op::{BorrowMode, Op};
 pub use verify::{VerifyError, verify};

@@ -10,8 +10,8 @@ use cyallo_air::types::ConstValue;
 use cyallo_hir::hir::{AllocKind, BinaryOp, CastKind, UnaryOp};
 use cyallo_lexer::Span;
 use cyallo_mir::mir::{
-    Aggregate, BlockId, Body, Callee, Constant, LocalKind, Operand, Place, Projection, Rvalue,
-    StatementKind, TerminatorKind,
+    Aggregate, BlockId, Body, Callee, Constant, LocalId, LocalKind, Operand, Place, Projection,
+    Rvalue, StatementKind, TerminatorKind,
 };
 
 use super::cty::{CArg, CTy, Subst, Types};
@@ -181,29 +181,77 @@ pub(super) fn lower_instance<A: MirAlloc>(
         .filter(|l| matches!(lowerer.homes[l.local as usize], Home::Regs(_)))
         .flat_map(|l| l.first..l.first + l.count)
         .collect();
-    let known = !live_in.is_empty() && std::env::var_os("CYALLO_KEEP_LOCALS").is_none();
+    let analyzed = !live_in.is_empty();
+    let known = analyzed && std::env::var_os("CYALLO_KEEP_LOCALS").is_none();
     let poison = known && std::env::var_os("CYALLO_POISON_LOCALS").is_some();
+    let limits = crate::peephole::Limits {
+        registers: lowerer.region + lowerer.region_size,
+        returns: frame.returns,
+        temps_from: frame.registers,
+        needs: known.then_some(&needs),
+        locals: &all,
+        traces: &frame.traces.registers,
+        poison,
+    };
     // Shadow mode keeps every instruction: the checks follow the values
     // the peephole would fold away.
     if !lowerer.driver.shadow {
-        lowerer.asm.optimize(crate::peephole::Limits {
-            registers: lowerer.region + lowerer.region_size,
-            returns: frame.returns,
-            temps_from: frame.registers,
-            needs: known.then_some(&needs),
-            locals: &all,
-            poison,
-        });
+        lowerer.asm.optimize(limits);
     }
+    // Whether the local an area trace is of may be read from a safepoint
+    // on, by MIR: the code reaches it by address. A call has copied its
+    // arguments when it is made, so there it is what is live after, and
+    // its destination, which may be written and read during it. A local
+    // the callee may reach has its address taken, and is live everywhere.
+    let owners = &frame.traces.area_owners;
+    let area_live = |at: Option<MirLocation>, trace: usize| {
+        let (Some(at), Some(&local), true) = (at, owners.get(trace), analyzed) else {
+            return true;
+        };
+        let (index, statement) = (at.block as usize, at.statement as usize);
+        let block = body.block(BlockId(at.block));
+        match &block.terminator.kind {
+            TerminatorKind::Call {
+                dest,
+                target: Some(target),
+                ..
+            } if statement == block.statements.len() => {
+                dest.local == local || live_in[target.index()][0].contains(&local)
+            }
+            _ => live_in[index][statement].contains(&local),
+        }
+    };
+    // MIR's liveness also has the local a point sets, so that what is
+    // written early in it is kept. What that local held before isn't read
+    // again, unless an instruction does.
+    let kept = |at: MirLocation, each: &mut dyn FnMut(u32)| {
+        let set = set_whole(body, at).and_then(|l| regs_of(l.index()));
+        needs(at, &mut |r| {
+            if set.is_none_or(|(first, count)| !(first..first + count).contains(&r)) {
+                each(r);
+            }
+        });
+    };
+    let limits = crate::peephole::Limits {
+        needs: analyzed.then_some(&kept),
+        ..limits
+    };
+    let points = lowerer
+        .asm
+        .safepoints(limits, frame.traces.area.len(), &area_live);
     let code = lowerer
         .asm
         .finish()
         .map_err(|e| (body.span, Unlowered::Encode(e)))?;
-    let calls = code
+    let mut arguments = lowerer.call_maps;
+    let sites = code
         .marks
         .iter()
-        .zip(lowerer.call_maps)
-        .map(|(&offset, area)| StackMap { offset, area })
+        .zip(&points.marks)
+        .map(|(&offset, mark)| StackMap {
+            offset,
+            area: mark.map_or_else(Box::default, |m| std::mem::take(&mut arguments[m])),
+        })
         .collect();
     Ok(Function {
         name: instance.name.clone(),
@@ -222,10 +270,25 @@ pub(super) fn lower_instance<A: MirAlloc>(
         stack_maps: StackMaps {
             registers: frame.traces.registers.into_boxed_slice(),
             area: frame.traces.area.into_boxed_slice(),
-            calls,
+            sites,
+            live: points.live.into_boxed_slice(),
             result: frame.traces.result.into_boxed_slice(),
         },
     })
+}
+
+/// The local the statement or call at `at` sets, if it sets a whole one.
+fn set_whole<A: MirAlloc>(body: &Body<A>, at: MirLocation) -> Option<LocalId> {
+    let block = body.block(BlockId(at.block));
+    let place = match (
+        block.statements.get(at.statement as usize).map(|s| &s.kind),
+        &block.terminator.kind,
+    ) {
+        (Some(StatementKind::Assign(place, _)), _) => place,
+        (None, TerminatorKind::Call { dest, .. }) => dest,
+        _ => return None,
+    };
+    place.projection.is_empty().then_some(place.local)
 }
 
 pub(super) struct BodyLowerer<'d, 'a, A: MirAlloc> {
@@ -366,6 +429,18 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         if place.projection.is_empty() && self.vrefs[place.local.index()].is_some() {
             return Ok(());
         }
+        let gc = match rvalue {
+            Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, operand) => Some(operand),
+            _ => None,
+        };
+        let stays = place.projection.is_empty()
+            && self.stays.get(place.local.index()) == Some(&true)
+            && !self.owns_memory(&place_ty(self.types, &self.tys, place).0);
+        if let Some(operand) = gc
+            && !stays
+        {
+            return self.assign_gc(place, operand);
+        }
         let at = self.place(place)?;
         let apart = may_overlap(place, rvalue);
         if self.types.layout(&at.ty).is_ok() {
@@ -378,15 +453,9 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             } else {
                 self.target(&at)?
             };
-            match rvalue {
-                Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, operand)
-                    if place.projection.is_empty()
-                        && self.stays.get(place.local.index()) == Some(&true)
-                        && !self.owns_memory(&at.ty) =>
-                {
-                    self.gc_in_frame(&dest, &at.ty, operand)?;
-                }
-                _ => self.rvalue(&dest, &at.ty, rvalue)?,
+            match gc {
+                Some(operand) => self.gc_in_frame(&dest, &at.ty, operand)?,
+                None => self.rvalue(&dest, &at.ty, rvalue)?,
             }
             match at.loc {
                 Loc::Regs(first) if apart => self.copy(first, dest.first, dest.scalars.len()),
@@ -425,7 +494,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
 
     /// Follows a write to `at` with `gc.barrier` if it lies in a `gc`
     /// object (Q60.7).
-    fn barrier(&mut self, at: &At) {
+    pub(super) fn barrier(&mut self, at: &At) {
         if let Some(object) = at.barrier {
             self.asm.emit(Op::GcBarrier, &[Arg::Reg(object)]);
         }
@@ -525,8 +594,8 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 Ok(())
             }
             Rvalue::Alloc(AllocKind::Rc, operand) => self.alloc_rc(dest, ty, operand),
-            Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, operand) => {
-                self.alloc_gc(dest, ty, operand)
+            Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, _) => {
+                unreachable!("`assign_place` makes `gc` objects itself")
             }
             Rvalue::GetProp { .. } | Rvalue::DeleteProp { .. } => {
                 Err(Unlowered::Rvalue(Built::Property))

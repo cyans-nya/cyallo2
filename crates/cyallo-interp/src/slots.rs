@@ -67,8 +67,8 @@ pub(crate) enum Strength {
 
 /// Calls `f` with each slot `traces` names from slot `at`, and how
 /// strongly it holds, reading an enum's tag to pick its variant's case.
-pub(crate) fn walk<S: Slots + ?Sized>(
-    traces: &[Trace],
+pub(crate) fn walk<'t, S: Slots + ?Sized>(
+    traces: impl IntoIterator<Item = &'t Trace>,
     at: usize,
     slots: &mut S,
     f: &mut impl FnMut(&mut S, usize, Strength),
@@ -80,7 +80,7 @@ pub(crate) fn walk<S: Slots + ?Sized>(
             Trace::Owned(slot, owned) => f(slots, at + *slot as usize, Strength::Owned(*owned)),
             Trace::Case { tag, value, items } => {
                 if slots.get(at + *tag as usize) == Some(*value) {
-                    walk(items, at, slots, f);
+                    walk(&**items, at, slots, f);
                 }
             }
             Trace::Within {
@@ -104,7 +104,7 @@ pub(crate) fn walk<S: Slots + ?Sized>(
                 items,
             } => {
                 for i in 0..*count as usize {
-                    walk(items, at + i * *stride as usize, slots, f);
+                    walk(&**items, at + i * *stride as usize, slots, f);
                 }
             }
         }

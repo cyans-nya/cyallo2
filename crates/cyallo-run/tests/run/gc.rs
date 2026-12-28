@@ -273,12 +273,7 @@ fn dropping_a_pin_lets_its_object_go() {
             let w: weak gc Node = a;
             (w, a.pin())
         }}
-        // The loop keeps it from being inlined into `main`, where its dead
-        // locals would hold the object for as long as `main` runs: a
-        // frame's stack maps trace every local at every call, live or not.
         proc pinned_while() -> (i64, weak gc Node) {{
-            let mut once: i64 = 0;
-            while once < 1 {{ once = once + 1; }}
             let pair = make();
             churn();
             let w = pair.0;
@@ -399,4 +394,171 @@ fn an_object_in_a_frame_is_traced_and_moves_with_it() {
     both_ways(&source, &(3 * 300 * 301 / 2 + 301).to_string());
     // One of the two objects of each call.
     assert_eq!(allocations(&source), 301);
+}
+
+/// What is never read again keeps no object alive, though its frame is
+/// still running: a local, one of a callee inlined into it, an enum's
+/// payload, and one that lives in the frame area, as an array does.
+#[test]
+fn a_dead_local_lets_its_object_go() {
+    let source = format!(
+        "const Node = record {{ val: i64 }};
+        const Maybe = enum {{ None, Some: gc Node }};
+        {CHURN}
+        proc watch(n: gc Node) -> (i64, weak gc Node) {{
+            let w: weak gc Node = n;
+            (n.val, w)
+        }}
+        proc peek() -> (i64, weak gc Node) {{
+            let b = gc Node {{ val: 2 }};
+            watch(b)
+        }}
+        proc gone(w: weak gc Node) -> i64 {{
+            match w.upgrade() {{ Some(n) => 0, None => 1 }}
+        }}
+        proc main() -> i64 {{
+            let a = gc Node {{ val: 1 }};
+            let w1: weak gc Node = a;
+            let r1 = a.val;
+            let (r2, w2) = peek();
+            let o = Maybe::Some(gc Node {{ val: 3 }});
+            let (r3, w3) = match o {{
+                Maybe::Some(n) => watch(n),
+                Maybe::None => watch(gc Node {{ val: 0 }}),
+            }};
+            let xs: [2]gc Node = [gc Node {{ val: 4 }}, gc Node {{ val: 5 }}];
+            let (r4, w4) = watch(xs[0]);
+            churn();
+            let read = r1 * 1000 + r2 * 100 + r3 * 10 + r4;
+            read * 10000 + gone(w1) * 1000 + gone(w2) * 100 + gone(w3) * 10 + gone(w4)
+        }}"
+    );
+    both_ways(&source, "12341111");
+}
+
+/// A frame that called natively waits as an interpreted one does, at the
+/// same offset, so what it may still read is traced and the rest is not.
+#[test]
+fn a_native_frame_waiting_at_a_call_is_traced_by_what_it_reads() {
+    let source = "
+        const Node = record { val: i64 };
+        // An object passed on is allocated; one only read stays in its frame.
+        proc val(n: gc Node) -> i64 { n.val }
+        // The loops keep both from being inlined.
+        proc fill(n: i64) -> i64 {
+            let mut i: i64 = 0;
+            let mut sum: i64 = 0;
+            while i < n { sum = sum + val(gc Node { val: i }); i = i + 1; }
+            sum
+        }
+        proc step(i: i64) -> i64 {
+            let mut left: i64 = 1;
+            let mut out: i64 = 0;
+            while left > 0 {
+                let kept = gc Node { val: i };
+                let dead = gc Node { val: i };
+                let w: weak gc Node = dead;
+                let filled = fill(3);
+                let gone = match w.upgrade() { Some(n) => 0, None => 1 };
+                out = out + val(kept) * gone + filled;
+                left = left - 1;
+            }
+            out
+        }
+        proc main() -> i64 {
+            let mut i: i64 = 0;
+            let mut sum: i64 = 0;
+            while i < 5000 { sum = sum + step(i); i = i + 1; }
+            sum
+        }";
+    let limits = Limits {
+        jit: true,
+        gc_stress: true,
+        ..Limits::default()
+    };
+    let ran = run_with(source, limits).expect("it runs");
+    // 0 + 1 + .. + 4999, and 3 from each `fill`.
+    assert_eq!(ran.result, value("12512500"));
+    if cfg!(all(
+        unix,
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    )) {
+        let stats = ran.jit.expect("this machine has a back end");
+        assert!(stats.failed == 0, "{stats}");
+        assert!(stats.calls > 1000, "`step` called `fill` natively: {stats}");
+    }
+}
+
+/// What is read again stays alive, however it is reached: an enum's
+/// payload whose tag isn't read again, a pointer copied out of it, a
+/// reference into an object, an array's element, and the object a write
+/// goes through while what is written is allocated.
+#[test]
+fn a_live_local_keeps_its_object() {
+    let source = format!(
+        "const Node = record {{ val: i64 }};
+        const Maybe = enum {{ None, Some: gc Node }};
+        const Outer = record {{ inner: gc Inner }};
+        const Inner = record {{ node: gc Node }};
+        {CHURN}
+        // An object passed on is allocated; one only read stays in its frame.
+        proc val(n: gc Node) -> i64 {{ n.val }}
+        proc payload(o: Maybe) -> i64 {{
+            match o {{ Maybe::Some(n) => {{ churn(); n.val }}, Maybe::None => 0 }}
+        }}
+        proc known() -> i64 {{
+            let o = Maybe::Some(gc Node {{ val: 2 }});
+            match o {{
+                Maybe::Some(n) => {{ let other = gc Node {{ val: 40 }}; n.val + val(other) }},
+                Maybe::None => 0,
+            }}
+        }}
+        fn read(r: &i64, other: Maybe) -> i64 {{ r.* }}
+        proc replace(o: gc Outer) {{ o.inner.node = gc Node {{ val: 9 }}; }}
+        proc main() -> i64 {{
+            let a = gc Node {{ val: 1 }};
+            // Kept in an enum, so allocated while the reference lives.
+            let one = read(&a.val, Maybe::Some(gc Node {{ val: 0 }}));
+            let xs: [2]gc Node = [gc Node {{ val: 3 }}, gc Node {{ val: 4 }}];
+            churn();
+            replace(gc Outer {{ inner: gc Inner {{ node: xs[0] }} }});
+            one * 1000 + payload(Maybe::Some(gc Node {{ val: 7 }})) * 100 + known() + xs[1].val
+        }}"
+    );
+    both_ways(&source, "1746");
+}
+
+/// An object in a frame may hold the only pointer to one that is
+/// allocated. That one lives through collections in the frame itself and
+/// in what it calls, also where the frame's object is made again in a loop
+/// or in an inlined callee.
+#[test]
+fn an_object_in_a_frame_keeps_what_it_points_to() {
+    let source = format!(
+        "const Node = record {{ val: i64 }};
+        const Holder = record {{ node: gc Node, add: i64 }};
+        {CHURN}
+        proc val(n: gc Node) -> i64 {{ n.val }}
+        proc inlined(i: i64) -> i64 {{
+            let h = gc Holder {{ node: gc Node {{ val: i }}, add: 1 }};
+            churn();
+            h.node.val + h.add
+        }}
+        proc main() -> i64 {{
+            let first = gc Holder {{ node: gc Node {{ val: 1000 }}, add: 5 }};
+            let mut sum: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 20 {{
+                let h = gc Holder {{ node: gc Node {{ val: i }}, add: 2 }};
+                let here = val(gc Node {{ val: 3 }});
+                sum = sum + h.node.val + h.add + here;
+                i = i + 1;
+            }}
+            sum = sum + inlined(20);
+            churn();
+            sum + first.node.val + first.add
+        }}"
+    );
+    // i + 5 for each i below 20, 21, and 1005.
+    both_ways(&source, "1316");
 }

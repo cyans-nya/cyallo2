@@ -13,9 +13,9 @@
 //! it: that one could still hold the last.
 //!
 //! The pointer is the slot's address, which the stack maps shift with the
-//! frame block as they do a reference, and the slot is traced as a local in
-//! the area is, so what the object points to stays alive. A `gc` object has
-//! no destructor, so a program can't tell.
+//! frame block as they do a reference, and the slot is traced at every call
+//! and `gc.alloc`, so what the object points to stays alive. A `gc` object
+//! has no destructor, so a program can't tell.
 
 use cyallo_hir::hir::{AllocKind, PointerKind};
 use cyallo_mir::MirAlloc;

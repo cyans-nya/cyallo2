@@ -939,7 +939,14 @@ fn lowering_maps_where_references_are() {
         ] => assert_eq!(**items, [Trace::Addr(8)]),
         other => panic!("not the array's references: {other:?}"),
     }
-    assert!(maps.calls.is_empty());
+    // `f` calls itself once, with nothing left to read after it.
+    let [call] = &*maps.sites else {
+        panic!("not one call: {:?}", maps.sites);
+    };
+    let site = maps.at(Some(call.offset as usize));
+    assert_eq!(site.registers().count(), 0);
+    assert_eq!(site.area().count(), 0);
+    assert!(site.arguments.is_empty());
 }
 
 /// A host with one runtime routine, `host::add(a, b) -> a + b`, that counts

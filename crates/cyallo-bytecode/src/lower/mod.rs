@@ -45,7 +45,11 @@
 //! pointers, is recorded from its locals' types ([`trace`]): in registers
 //! below the call window, in the area's locals, and in the arguments each
 //! call copies into the area for its callee, so a task's frame block can
-//! move when it grows, and what points into it be shifted.
+//! move when it grows, and what points into it be shifted. Each call and
+//! `gc.alloc` lists which of them may be read after it, and only those are
+//! traced there: registers by what the finished code reads
+//! (`liveness.rs`), locals in the area by MIR's
+//! liveness.
 //!
 //! **Text.** `&utf8` and `&utf16` are laid out as a slice's reference: the
 //! address of the first unit, and how many units. A text literal's units

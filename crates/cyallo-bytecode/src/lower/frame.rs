@@ -3,7 +3,7 @@
 //! stack maps (Q43.14).
 
 use cyallo_mir::MirAlloc;
-use cyallo_mir::mir::{Body, Projection, Rvalue, StatementKind};
+use cyallo_mir::mir::{Body, LocalId, Projection, Rvalue, StatementKind};
 
 use super::Unlowered;
 use super::body::Failure;
@@ -18,6 +18,9 @@ use crate::module::{LocalArea, LocalRegs, Trace};
 pub(super) struct Traces {
     pub(super) registers: Vec<Trace>,
     pub(super) area: Vec<Trace>,
+    /// The local each of `area` is of, in order. One past these is of
+    /// none, and traced everywhere.
+    pub(super) area_owners: Vec<LocalId>,
     pub(super) result: Vec<Trace>,
 }
 
@@ -146,6 +149,8 @@ pub(super) fn plan_frame<A: MirAlloc>(
                 }
             }
         };
+        let traced = frame.traces.area.len();
+        frame.traces.area_owners.resize(traced, LocalId(local));
         frame.homes.push(home);
     }
     frame.returns = frame.incoming.first().map_or(0, |&(_, n)| n);

@@ -168,48 +168,116 @@ pub struct LocalArea {
 /// Where a function's frame holds references, every one and not only
 /// `gc` pointers, so that when a task's frame block moves each address
 /// into it can be shifted by the distance it moved (Q43.14, "Task stacks
-/// move"). The block moves only when a call enters a function: every
-/// other frame is then waiting at a call, and the callee has only its
-/// registers. Each slot is traced by one frame: a call window's registers
-/// are the callee's, not the caller's.
+/// move"), and so that the collector finds each object still in use (Q60).
 ///
-/// A slot holding a dead value may be shifted too. That is harmless, as
-/// lowering gives each traced slot one type for the whole function.
+/// The block moves only when a call enters a function: every other frame
+/// is then waiting at a call, and the callee has only its registers. The
+/// collector runs only in `gc.alloc`, where the running frame is. So what
+/// may be read again is known for each call and `gc.alloc`, and only that
+/// is traced there ([`Self::at`]). Each slot is traced by one frame: a call
+/// window's registers are the callee's, not the caller's.
+///
+/// A slot not traced is left as it is, and may point to where the block
+/// was or to an object since freed. Nothing reads it before it is written
+/// again. One traced may still hold such a value, where only some paths
+/// wrote it: shifting it, or marking through it, is harmless, as lowering
+/// gives each slot one type for the whole function.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StackMaps {
     /// The references in the registers below the call window: its locals,
     /// the frame area's address, and the address of each result or
-    /// parameter passed by address. They hold at every call and at entry.
+    /// parameter passed by address. They all hold at entry.
     pub registers: Box<[Trace]>,
     /// The references in its locals in the frame area, by offset from the
-    /// area's start. They hold at every call.
+    /// area's start.
     pub area: Box<[Trace]>,
-    /// More references at particular calls, sorted by offset.
-    pub calls: Box<[StackMap]>,
+    /// The calls and `gc.alloc`s, sorted by offset. At one not listed, all
+    /// of `registers` and `area` is traced.
+    pub sites: Box<[StackMap]>,
+    /// Which traces are live at each of `sites`, in turn: a run of words,
+    /// one bit for each of `registers` and then of `area`.
+    pub live: Box<[u64]>,
     /// The references in its result when it is passed by address, by
     /// offset from the result's start: for a host's call, which has no
     /// frame to trace it.
     pub result: Box<[Trace]>,
 }
 
+/// How many words hold a bit for each of `traces` traces.
+pub(crate) fn live_words(traces: usize) -> usize {
+    traces.div_ceil(u64::BITS as usize)
+}
+
+/// Sets the bit of trace `index`.
+pub(crate) fn set_live(words: &mut [u64], index: usize) {
+    words[index / u64::BITS as usize] |= 1 << (index % u64::BITS as usize);
+}
+
+fn is_live(words: &[u64], index: usize) -> bool {
+    words[index / u64::BITS as usize] & (1 << (index % u64::BITS as usize)) != 0
+}
+
 impl StackMaps {
-    /// The map of the call that returns to `offset`, if it has one.
-    pub fn at_call(&self, offset: u32) -> Option<&StackMap> {
-        let i = self
-            .calls
-            .binary_search_by_key(&offset, |m| m.offset)
-            .ok()?;
-        self.calls.get(i)
+    /// What to trace where the frame goes on at `offset`: after the call it
+    /// waits at, or after the `gc.alloc` it runs. With no offset, as at
+    /// entry, or one that isn't listed, everything.
+    pub fn at(&self, offset: Option<usize>) -> Site<'_> {
+        let site = offset
+            .and_then(|offset| u32::try_from(offset).ok())
+            .and_then(|offset| self.sites.binary_search_by_key(&offset, |m| m.offset).ok());
+        let words = self.words();
+        Site {
+            maps: self,
+            live: site.map(|i| &self.live[i * words..(i + 1) * words]),
+            arguments: site.map_or(&[], |i| &self.sites[i].area),
+        }
+    }
+
+    /// How many words of `live` each site has.
+    pub(crate) fn words(&self) -> usize {
+        live_words(self.registers.len() + self.area.len())
     }
 }
 
-/// The references in a frame area at one call, beside its locals'.
+/// What a frame's stack maps trace at one place in its code.
+#[derive(Clone, Copy, Debug)]
+pub struct Site<'m> {
+    maps: &'m StackMaps,
+    /// A bit for each trace, or `None` for all of them.
+    live: Option<&'m [u64]>,
+    /// The references in the arguments the call copied into the area.
+    pub arguments: &'m [Trace],
+}
+
+impl<'m> Site<'m> {
+    /// The references in the frame's registers.
+    pub fn registers(self) -> impl Iterator<Item = &'m Trace> {
+        self.live_of(&self.maps.registers, 0)
+    }
+
+    /// The references in the frame's area, its arguments aside.
+    pub fn area(self) -> impl Iterator<Item = &'m Trace> {
+        self.live_of(&self.maps.area, self.maps.registers.len())
+    }
+
+    /// Those of `traces` that are live, the first having bit `from`.
+    fn live_of(self, traces: &'m [Trace], from: usize) -> impl Iterator<Item = &'m Trace> {
+        traces
+            .iter()
+            .enumerate()
+            .filter(move |&(i, _)| self.live.is_none_or(|live| is_live(live, from + i)))
+            .map(|(_, trace)| trace)
+    }
+}
+
+/// A call or `gc.alloc`, and the references its arguments hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StackMap {
-    /// The offset the call returns to: the instruction after it.
+    /// The offset of the instruction after it, where a call returns to.
     pub offset: u32,
     /// The references in the arguments the call copied into the frame
-    /// area's scratch for the callee, by offset from the area's start.
+    /// area's scratch for the callee, by offset from the area's start. They
+    /// are the callee's, so they hold for the whole call.
     pub area: Box<[Trace]>,
 }
 

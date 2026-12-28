@@ -569,7 +569,7 @@ impl<'m> Cx<'m> {
 
     /// Where in the running function's code `ip` is, at or after its start.
     #[inline(always)]
-    fn offset_of(&self, ip: Ip) -> usize {
+    pub(crate) fn offset_of(&self, ip: Ip) -> usize {
         ip.addr() - self.function.code.as_ptr().addr()
     }
 

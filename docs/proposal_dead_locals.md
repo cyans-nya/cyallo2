@@ -71,8 +71,12 @@ HotSpot's `JVMState` does), and this proposal does not do it.
    this, later code reads a dead local, or a temporary for a local, which a
    tier could not rebuild.
 
-Stack maps are unchanged: a traced register never written is the zero it
-started as.
+Stack maps trace, at each call and `gc.alloc`, the registers live after it,
+by the bytecode's own reads and by these needs, less the local a point sets:
+what it held before is not needed. A tier may therefore count on a reference
+in a local live at a resume point, and on no other. For the maps' sake the
+peephole keeps an enum's tag while its payload is live, and reads no
+reference from another register past a call or `gc.alloc`.
 
 ## Debuggability and tests
 

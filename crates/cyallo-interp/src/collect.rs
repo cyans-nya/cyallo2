@@ -3,13 +3,13 @@
 //!
 //! It runs only inside `gc.alloc`, the one place a `gc` object is made.
 //! There the running frame is at that instruction and every other frame
-//! waits at a call, which is what the stack maps describe: the frames'
-//! registers and areas, each waiting call's arguments, and a result the
-//! host passes by address. Every traced slot that points into a live `gc`
+//! waits at a call, which is what the stack maps describe: what may still
+//! be read of the frames' registers and areas, each waiting call's
+//! arguments, and a result the host passes by address. Every traced slot that points into a live `gc`
 //! block marks it, and marking follows each object's type through its
 //! header. A slot that points anywhere else (the frame block, the data,
-//! an `rc` block) or into nothing is skipped, so a register holding a
-//! dead value can only keep an object alive a cycle longer: nothing
+//! an `rc` block) or into nothing is skipped, so a slot holding a
+//! stale value can only keep an object alive a cycle longer: nothing
 //! moves, so that is safe.
 //!
 //! The registered roots are marked too: each object a `pinned gc` holds,
@@ -207,11 +207,12 @@ pub(crate) fn count(start: usize, ty: &GcType) -> usize {
 impl Cx<'_> {
     /// `gc.alloc`: a new object of the module's `gc` type `ty`, its
     /// payload zero, from the running frame, whose registers start at
-    /// stack index `base`. Gives the payload's address.
-    pub(crate) fn gc_alloc(&mut self, ty: usize, base: usize) -> Result<u64, Trap> {
+    /// stack index `base` and which goes on at `offset`. Gives the
+    /// payload's address.
+    pub(crate) fn gc_alloc(&mut self, ty: usize, base: usize, offset: usize) -> Result<u64, Trap> {
         // The verifier checked the index.
         let size = self.module.gc_types[ty].size as usize;
-        self.gc_block(ty, size, 0, base)
+        self.gc_block(ty, size, 0, base, offset)
     }
 
     /// `gc.resize`: a new run of `count` items of the module's `gc` type
@@ -223,13 +224,14 @@ impl Cx<'_> {
         ty: usize,
         count: u64,
         base: usize,
+        offset: usize,
     ) -> Result<u64, Trap> {
         let stride = self.module.gc_types[ty].size as usize;
         let bytes = |count: u64| usize::try_from(count).ok()?.checked_mul(stride);
         let size = bytes(count).ok_or(Trap::OutOfMemory)?;
         // The old run is reached through the `Vec` that has it, so a
         // collection here keeps it.
-        let new = self.gc_block(ty, size, count, base)?;
+        let new = self.gc_block(ty, size, count, base, offset)?;
         if ptr == 0 {
             return Ok(new);
         }
@@ -253,7 +255,14 @@ impl Cx<'_> {
     /// A new `gc` block of type `ty` with a payload of `size` zero bytes,
     /// a run of `count` items if the type is one; gives the payload's
     /// address.
-    fn gc_block(&mut self, ty: usize, size: usize, count: u64, base: usize) -> Result<u64, Trap> {
+    fn gc_block(
+        &mut self,
+        ty: usize,
+        size: usize,
+        count: u64,
+        base: usize,
+        offset: usize,
+    ) -> Result<u64, Trap> {
         // A payload of no bytes would start where the next block does, and
         // be taken for it.
         let size = size
@@ -263,11 +272,11 @@ impl Cx<'_> {
         self.collector.swept.clear();
         let pace = self.collector.pace;
         if pace.since.saturating_add(size) > pace.threshold {
-            self.collect(Some(base));
+            self.collect(Some((base, offset)));
         }
         let (start, bytes) = match self.heap.alloc_gc(size) {
             Err(Trap::OutOfMemory) => {
-                self.collect(Some(base));
+                self.collect(Some((base, offset)));
                 self.heap.alloc_gc(size)?
             }
             other => other?,
@@ -359,10 +368,11 @@ impl Cx<'_> {
     }
 
     /// Runs a cycle, the running frame's registers starting at stack index
-    /// `base`; with none, no frame holds anything.
+    /// `base`, at the instruction before `offset`; with neither, no frame
+    /// holds anything.
     #[cold]
     #[inline(never)]
-    pub(crate) fn collect(&mut self, base: Option<usize>) {
+    pub(crate) fn collect(&mut self, running: Option<(usize, usize)>) {
         let module = self.module;
         let Self {
             stack,
@@ -388,17 +398,15 @@ impl Cx<'_> {
             mark(heap, gray, ptr);
         }
         let bytes = area.bytes_mut();
-        let waiting = frames
-            .iter()
-            .map(|f| (f.function, f.base, f.area, Some(f.ret)));
-        let running = base.map(|base| (self.current, base, self.area_base, None));
-        for (function, base, area_at, ret) in waiting.chain(running) {
+        let waiting = frames.iter().map(|f| (f.function, f.base, f.area, f.ret));
+        let now = running.map(|(base, offset)| (self.current, base, self.area_base, offset));
+        for (function, base, area_at, offset) in waiting.chain(now) {
             let f = &module.functions[function as usize];
-            let maps = &f.stack_maps;
+            let site = f.stack_maps.at(Some(offset));
             let Some(registers) = stack.get_mut(base..) else {
                 unreachable!("a frame's registers are on the stack");
             };
-            walk(&maps.registers, 0, registers, &mut |slots, slot, held| {
+            walk(site.registers(), 0, registers, &mut |slots, slot, held| {
                 root(heap, gray, weak, slots, slot, held, || {
                     WeakSlot::Register(base + slot)
                 });
@@ -406,21 +414,16 @@ impl Cx<'_> {
             let Some(frame_area) = bytes.get_mut(area_at..area_at + f.area as usize) else {
                 unreachable!("a frame's area was made when it was entered");
             };
-            let call = ret
-                .and_then(|ret| u32::try_from(ret).ok())
-                .and_then(|ret| maps.at_call(ret));
-            let traces = std::iter::once(&maps.area).chain(call.map(|c| &c.area));
-            for traces in traces {
-                walk(traces, 0, frame_area, &mut |slots, slot, held| {
-                    root(heap, gray, weak, slots, slot, held, || {
-                        WeakSlot::Area(area_at + slot)
-                    });
+            let traces = site.area().chain(site.arguments);
+            walk(traces, 0, frame_area, &mut |slots, slot, held| {
+                root(heap, gray, weak, slots, slot, held, || {
+                    WeakSlot::Area(area_at + slot)
                 });
-            }
+            });
         }
         let outermost = frames.first().map_or(self.current, |f| f.function);
         let f = &module.functions[outermost as usize];
-        if base.is_some()
+        if running.is_some()
             && let Some(result) = bytes.get_mut(..f.indirect_result as usize)
         {
             walk(&f.stack_maps.result, 0, result, &mut |slots, slot, held| {

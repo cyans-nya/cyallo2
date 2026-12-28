@@ -28,7 +28,8 @@
 
 use crate::decode::MAX_OPERANDS;
 use crate::encode::{Arg, Args, Assembler, Label};
-use crate::module::MirLocation;
+use crate::liveness::{is_safepoint, traced};
+use crate::module::{MirLocation, Trace};
 use crate::op::Op;
 use cyallo_mir::bits::BitSet;
 
@@ -49,6 +50,8 @@ pub struct Limits<'a> {
     pub needs: Option<&'a Needs<'a>>,
     /// The registers that hold locals.
     pub locals: &'a [u32],
+    /// Where the registers hold references, as the stack maps trace them.
+    pub traces: &'a [Trace],
     /// Test mode: before each resume point, the registers of the locals
     /// not live there are filled with a pattern, to show a read of one.
     pub poison: bool,
@@ -60,14 +63,14 @@ pub type Needs<'a> = dyn Fn(MirLocation, &mut dyn FnMut(u32)) + 'a;
 
 /// The registers each instruction needs intact as a resume point, one run
 /// of `regs` per instruction.
-struct Needed {
+pub(crate) struct Needed {
     regs: Vec<u32>,
     starts: Vec<usize>,
 }
 
 impl Needed {
     /// The registers instruction `i` needs.
-    fn of(&self, i: usize) -> &[u32] {
+    pub(crate) fn of(&self, i: usize) -> &[u32] {
         &self.regs[self.starts[i]..self.starts[i + 1]]
     }
 }
@@ -94,17 +97,17 @@ pub const POISON: i64 = 0x5EAD_BEEF;
 
 /// What an instruction does to registers.
 #[derive(Default)]
-struct Effect {
+pub(crate) struct Effect {
     /// The operand written, if one register is.
-    def: Option<usize>,
+    pub(crate) def: Option<usize>,
     /// The operands read, each one register.
-    uses: Operands,
+    pub(crate) uses: Operands,
     /// Reads every register from this one on.
-    uses_from: Option<u32>,
+    pub(crate) uses_from: Option<u32>,
     /// Reads every register below this one.
-    uses_below: Option<u32>,
+    pub(crate) uses_below: Option<u32>,
     /// Reads every register.
-    uses_all: bool,
+    pub(crate) uses_all: bool,
     /// May write every register from this one on.
     kills_from: Option<u32>,
     /// May write any register.
@@ -116,7 +119,7 @@ struct Effect {
 /// A set of an instruction's operands, by index: one bit each, as no
 /// instruction has more than [`MAX_OPERANDS`].
 #[derive(Clone, Copy, Default)]
-struct Operands(u8);
+pub(crate) struct Operands(u8);
 
 const _: () = assert!(MAX_OPERANDS <= u8::BITS as usize);
 
@@ -138,12 +141,12 @@ impl Operands {
     }
 
     /// The operands' indices, in order.
-    fn iter(self) -> impl Iterator<Item = usize> {
+    pub(crate) fn iter(self) -> impl Iterator<Item = usize> {
         (0..MAX_OPERANDS).filter(move |&i| self.0 & (1 << i) != 0)
     }
 }
 
-fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
+pub(crate) fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
     let name = op.mnemonic();
     let reg_args = |range: std::ops::Range<usize>| Operands::registers(args, range);
     let def_uses = |pure: bool| Effect {
@@ -166,6 +169,8 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
         | Op::AddrElem
         | Op::AddrStep
         | Op::HeapAlloc
+        | Op::HeapResize
+        | Op::RcRelease
         | Op::GcAlloc
         | Op::GcResize
         | Op::MemEq
@@ -182,6 +187,13 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
         | Op::GcPin
         | Op::GcUnpin
         | Op::GcRootFree
+        | Op::RcRetain
+        | Op::IntRetain
+        | Op::IntRelease
+        | Op::ShadowBorrow
+        | Op::ShadowMove
+        | Op::ShadowDead
+        | Op::ShadowTag
         | Op::BrIf
         | Op::BrCase => Effect {
             uses: Operands::one(0),
@@ -195,6 +207,13 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
             uses: Operands::one(0),
             ..Effect::default()
         },
+        Op::ShadowBorrowN => Effect {
+            uses: reg_args(0..2),
+            ..Effect::default()
+        },
+        // These two change what shadow mode knows of the registers, and
+        // read none of them.
+        Op::ShadowMoveReg | Op::ShadowDeadReg => Effect::default(),
         Op::Br | Op::BrLoop | Op::Trap => Effect::default(),
         Op::BrRet => Effect {
             uses_below: Some(returns),
@@ -298,7 +317,7 @@ impl Assembler {
     }
 
     /// Where instruction `i` may go next, as instruction indices.
-    fn successors(&self, i: usize, out: &mut impl Extend<usize>) {
+    pub(crate) fn successors(&self, i: usize, out: &mut impl Extend<usize>) {
         let insn = &self.insns[i];
         if !ends_flow(insn.op) && i + 1 < self.insns.len() {
             out.extend([i + 1]);
@@ -349,6 +368,9 @@ impl Assembler {
         let mut facts: Vec<(u32, u32)> = Vec::new();
         // The registers live at one resume point, refilled at each.
         let mut live = Vec::new();
+        // Which registers hold references the stack maps trace.
+        let mut references = Vec::new();
+        traced(limits.traces, &mut references);
         let mut changed = false;
         for i in 0..self.insns.len() {
             if targets[i] {
@@ -366,6 +388,11 @@ impl Assembler {
                 needs(at, &mut |r| live.push(r));
                 let local = |r: &u32| limits.locals.contains(r);
                 facts.retain(|(d, s)| live.contains(s) || (!local(d) && !local(s)));
+            }
+            // Past a safepoint, a reference is read from its own register,
+            // which is then live and traced: see `liveness`.
+            if is_safepoint(op) {
+                facts.retain(|(d, _)| !references.contains(d));
             }
             for u in fx.uses.iter() {
                 if let Arg::Reg(r) = self.insns[i].args[u]
@@ -647,76 +674,13 @@ impl Assembler {
             }
             self.successors(i, &mut stack);
         }
-        // Liveness.
-        let regs = limits.registers;
         let fxs: Vec<Effect> = self
             .insns
             .iter()
             .map(|p| effect(p.op, &p.args, limits.returns))
             .collect();
-        let set = |bits: &mut BitSet, r: u32| {
-            if r < regs {
-                bits.insert(r as usize);
-            }
-        };
-        let get = |bits: &BitSet, r: u32| r < regs && bits.contains(r as usize);
-        let empty = BitSet::new(regs as usize);
-        let mut live_in: Vec<BitSet> = vec![empty.clone(); n];
-        let mut live_out: Vec<BitSet> = vec![empty.clone(); n];
-        // Each instruction's successors, `succs[starts[i]..starts[i + 1]]`.
-        let mut succs = Vec::new();
-        let mut starts = Vec::with_capacity(n + 1);
-        for i in 0..n {
-            starts.push(succs.len());
-            self.successors(i, &mut succs);
-        }
-        starts.push(succs.len());
-        let needed = self.needed(limits);
-        // Buffers for one instruction's sets, kept across passes.
-        let mut out = empty.clone();
-        let mut inn = empty;
-        loop {
-            let mut changed = false;
-            for i in (0..n).rev() {
-                out.clear();
-                for &s in &succs[starts[i]..starts[i + 1]] {
-                    out.union(&live_in[s]);
-                }
-                inn.clone_from(&out);
-                let fx = &fxs[i];
-                if let Some(d) = fx.def
-                    && let Arg::Reg(d) = self.insns[i].args[d]
-                    && d < regs
-                {
-                    inn.remove(d as usize);
-                }
-                for u in fx.uses.iter() {
-                    if let Arg::Reg(r) = self.insns[i].args[u] {
-                        set(&mut inn, r);
-                    }
-                }
-                if let Some(from) = fx.uses_from {
-                    (from..regs).for_each(|r| set(&mut inn, r));
-                }
-                if let Some(below) = fx.uses_below {
-                    (0..below.min(regs)).for_each(|r| set(&mut inn, r));
-                }
-                if fx.uses_all {
-                    (0..regs).for_each(|r| set(&mut inn, r));
-                }
-                for &r in needed.of(i) {
-                    set(&mut inn, r);
-                }
-                if out != live_out[i] || inn != live_in[i] {
-                    std::mem::swap(&mut live_out[i], &mut out);
-                    std::mem::swap(&mut live_in[i], &mut inn);
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
+        let live_out = self.live_after(limits, &fxs);
+        let get = |bits: &BitSet, r: u32| r < limits.registers && bits.contains(r as usize);
         let mut keep = vec![true; n];
         for i in 0..n {
             if pinned[i] {
@@ -743,7 +707,7 @@ impl Assembler {
     }
 
     /// The registers each instruction needs intact as a resume point.
-    fn needed(&self, limits: Limits<'_>) -> Needed {
+    pub(crate) fn needed(&self, limits: Limits<'_>) -> Needed {
         let mut regs = Vec::new();
         let mut starts = Vec::with_capacity(self.insns.len() + 1);
         for p in &self.insns {
@@ -830,6 +794,7 @@ mod tests {
         temps_from: 15,
         needs: None,
         locals: &[],
+        traces: &[],
         poison: false,
     };
 

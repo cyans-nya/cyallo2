@@ -249,14 +249,28 @@ fn stack_maps_trace_only_their_frame() {
             value: 1,
             items: Box::new([Trace::Addr(8)]),
         }]),
-        calls: Box::new([at_call(vec![Trace::Repeat {
+        sites: Box::new([at_call(vec![Trace::Repeat {
             count: 2,
             stride: 8,
             items: Box::new([Trace::Addr(0)]),
         }])]),
+        live: Box::new([0b10]),
         result: Box::new([]),
     };
+    // At the call, the area's reference is live and the register's isn't.
+    let site = fine.at(Some(after_call as usize));
+    assert_eq!(site.registers().count(), 0);
+    assert!(site.area().eq(&fine.area));
+    assert_eq!(site.arguments.len(), 1);
+    // At entry, everything is traced.
+    assert!(fine.at(None).registers().eq(&fine.registers));
+    // Every site says what is live there.
+    let unsaid = StackMaps {
+        live: Box::new([]),
+        ..fine.clone()
+    };
     assert_eq!(check(fine), Ok(()));
+    assert_eq!(check(unsaid), Err(VerifyErrorKind::StackMap));
     // A register in the callee's window, which its own maps trace.
     let window = StackMaps {
         registers: Box::new([Trace::Addr(2)]),
@@ -271,7 +285,7 @@ fn stack_maps_trace_only_their_frame() {
     assert_eq!(check(past), Err(VerifyErrorKind::StackMap));
     // An array whose last element runs past it.
     let repeat = StackMaps {
-        calls: Box::new([at_call(vec![Trace::Repeat {
+        sites: Box::new([at_call(vec![Trace::Repeat {
             count: 3,
             stride: 8,
             items: Box::new([Trace::Addr(0)]),
@@ -281,7 +295,7 @@ fn stack_maps_trace_only_their_frame() {
     assert_eq!(check(repeat), Err(VerifyErrorKind::StackMap));
     // A call's map that doesn't follow a call.
     let nowhere = StackMaps {
-        calls: Box::new([StackMap {
+        sites: Box::new([StackMap {
             offset: 0,
             area: Box::new([]),
         }]),

@@ -18,18 +18,18 @@
 use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 
-use cyallo_mir::mir::Operand;
+use cyallo_mir::mir::{Operand, Place};
 
 use cyallo_hir::hir::PointerKind;
 
 use super::Unlowered;
-use super::body::BodyLowerer;
+use super::body::{BodyLowerer, place_ty};
 use super::cty::{CTy, Types};
 use super::drop::RC_HEADER;
 use super::layout::{Unlaid, is_run};
 use super::ops::to_u32;
 use super::owned::Owned as Memory;
-use super::place::{Dir, Regs, imm};
+use super::place::{Dir, Loc, Regs, imm};
 use super::trace::Leaf;
 use super::unlowered::Built;
 use crate::encode::Arg;
@@ -186,22 +186,22 @@ impl GcTypes {
 }
 
 impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
-    /// `dest = gc operand` or `frozen gc operand`, `ty` being the pointer.
+    /// `place = gc operand` or `frozen gc operand`.
     ///
-    /// The object is allocated before `operand` is read into registers:
-    /// `gc.alloc` may collect, and the stack maps describe the locals,
-    /// not the scratch registers a value passes through. Reading an
-    /// operand makes no call, so nothing collects in between.
-    pub(super) fn alloc_gc(
+    /// The object is allocated before anything else: `gc.alloc` may
+    /// collect, and the stack maps describe the locals, not the scratch
+    /// registers that `operand` and what `place` goes through are read
+    /// into. Reading those makes no call, so nothing collects in between.
+    pub(super) fn assign_gc(
         &mut self,
-        dest: &Regs,
-        ty: &CTy,
+        place: &Place<A>,
         operand: &Operand<A>,
     ) -> Result<(), Unlowered> {
-        let CTy::Pointer { inner, .. } = ty else {
+        let types = self.types;
+        let ty = place_ty(types, &self.tys, place).0;
+        let CTy::Pointer { inner, .. } = &ty else {
             return Err(Unlowered::Rvalue(Built::GcOfType));
         };
-        let types = self.types;
         let index = self.driver.gc_types.index(types, Block::One, inner)?;
         let object = self.scratch(1);
         self.asm
@@ -213,7 +213,16 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         };
         self.assign(&value, operand)?;
         self.transfer(Dir::Store, value.first, object, 0, inner)?;
-        self.copy(dest.first, object, 1);
+        let at = self.place(place)?;
+        let pointer = Regs {
+            first: object,
+            scalars: types.layout(&ty).map_err(Unlowered::Type)?,
+        };
+        match at.loc {
+            Loc::Regs(first) => self.copy(first, object, pointer.scalars.len()),
+            Loc::Mem { .. } => self.commit(&at, &pointer)?,
+        }
+        self.barrier(&at);
         Ok(())
     }
 

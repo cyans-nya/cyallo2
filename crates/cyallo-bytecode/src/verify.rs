@@ -8,6 +8,7 @@
 use std::fmt;
 
 use crate::decode::{DecodeError, Insn, instructions};
+use crate::liveness::is_safepoint;
 use crate::module::{Function, Module, Owned, SLOT_BYTES, Trace, TrapCode};
 use crate::op::{BorrowMode, Op, OperandKind};
 
@@ -315,8 +316,8 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
 }
 
 /// Checks that `function`'s stack maps trace only slots in its frame, the
-/// registers below every call window included, and that each call's map
-/// follows a call, in order; gives the offending offset if not. The
+/// registers below every call window included, and that each site follows
+/// a call or `gc.alloc`, in order, and says what is live there; gives the offending offset if not. The
 /// interpreter then moves a frame block by them without checking.
 fn verify_stack_maps(function: &Function, insns: &[Insn]) -> Result<(), usize> {
     let maps = &function.stack_maps;
@@ -336,16 +337,16 @@ fn verify_stack_maps(function: &Function, insns: &[Insn]) -> Result<(), usize> {
     if !within(&maps.registers, 1, window)
         || !within(&maps.area, SLOT_BYTES, function.area)
         || !within(&maps.result, SLOT_BYTES, function.indirect_result)
+        || maps.live.len() != maps.sites.len() * maps.words()
     {
         return Err(0);
     }
     let mut last = None;
-    for map in &maps.calls {
-        let after_call = insns.iter().any(|insn| {
-            matches!(insn.op, Op::BrCall | Op::BrCallDyn)
-                && insn.offset + insn.size == map.offset as usize
-        });
-        if !after_call || last >= Some(map.offset) || !within(&map.area, SLOT_BYTES, function.area)
+    for map in &maps.sites {
+        let after_site = insns
+            .iter()
+            .any(|insn| is_safepoint(insn.op) && insn.offset + insn.size == map.offset as usize);
+        if !after_site || last >= Some(map.offset) || !within(&map.area, SLOT_BYTES, function.area)
         {
             return Err(map.offset as usize);
         }
