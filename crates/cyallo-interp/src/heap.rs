@@ -305,7 +305,10 @@ impl Heap {
 
     /// Makes a page of `bytes` bytes, within the limit; gives its start.
     fn grow(&mut self, bytes: usize, class: Option<usize>) -> Result<usize, Trap> {
-        let bytes = bytes.max(CHUNK).next_multiple_of(CHUNK);
+        let bytes = bytes
+            .max(CHUNK)
+            .checked_next_multiple_of(CHUNK)
+            .ok_or(Trap::OutOfMemory)?;
         if self.bytes.saturating_add(bytes) > self.limit {
             return Err(Trap::OutOfMemory);
         }
@@ -522,6 +525,20 @@ mod tests {
         assert_eq!(heap.free(a), Err(Trap::BadAddress));
         assert_eq!(heap.alloc(20).unwrap(), a);
         assert_eq!(heap.live_blocks(), 2);
+    }
+
+    #[test]
+    fn a_block_of_any_size_is_given_whole_or_not_at_all() {
+        let mut heap = Heap::default();
+        for size in [
+            usize::MAX,
+            usize::MAX - CHUNK / 2,
+            usize::MAX - CHUNK,
+            isize::MAX as usize,
+        ] {
+            assert_eq!(heap.alloc(size), Err(Trap::OutOfMemory), "{size}");
+        }
+        assert_eq!(heap.bytes(), 0);
     }
 
     #[test]
