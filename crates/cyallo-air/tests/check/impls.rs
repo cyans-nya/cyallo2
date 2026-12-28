@@ -368,3 +368,22 @@ fn a_bound_is_checked_for_a_string_literal_nothing_else_types() {
         );
     }
 }
+
+/// A type written in a body means what the same one in the signature does.
+#[test]
+fn self_in_a_body_is_the_type_of_the_impl() {
+    let (program, analysis) = check(
+        "fn Box1(const T: type) -> type { record { a: T } }
+         fn id[T](x: T) -> T { x }
+         const Copied = trait { fn copied(self) -> Self { let x: Self = self; x } };
+         impl[T] Box1(T) {
+             fn get(self) -> T {
+                 let held: Self = self;
+                 let same = fn |b: Self| -> Self { b };
+                 id::[Self](same(held)).a
+             }
+             fn wrap(self) -> Option(Self) { id::[Option(Self)](Option::Some(self)) }
+         }",
+    );
+    assert_eq!(errors(&program, &analysis), [""; 0]);
+}

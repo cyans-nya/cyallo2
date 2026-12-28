@@ -330,6 +330,9 @@ struct Walker<'a, E: Extend<AirError>> {
     barrier: Option<Barrier>,
     /// Whether the routine being walked has a `self` parameter.
     has_self: bool,
+    /// Whether `Self` means something here: in an `impl`, a trait or a
+    /// `const` that is a constraint.
+    has_self_type: bool,
     /// The method call or path being resolved, to record the traits in
     /// scope for its member.
     member_at: Option<ExprId>,
@@ -360,6 +363,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             lifetime_marks: Vec::new(),
             barrier: None,
             has_self: false,
+            has_self_type: false,
             member_at: None,
         }
     }
@@ -676,6 +680,16 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             self.no_self(only.span);
             return None;
         }
+        if let Some(first) = segments.first()
+            && first.name == SegmentName::SelfType
+            && !self.has_self_type
+        {
+            self.errors.extend([AirError::NoSelfType {
+                file: self.file,
+                span: first.span,
+            }]);
+            return None;
+        }
         if self.starts_ambiguous(segments)
             && let Some(first) = segments.first()
         {
@@ -849,10 +863,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 }
             }
             TypeKind::Trait { supertraits, items } => {
+                let around = std::mem::replace(&mut self.has_self_type, true);
                 self.types(supertraits);
                 for member in self.hir.list(items).iter().copied() {
                     self.item(member);
                 }
+                self.has_self_type = around;
             }
             TypeKind::Routine { params, ret, .. } => {
                 self.types(params);

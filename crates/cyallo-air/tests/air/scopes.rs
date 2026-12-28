@@ -360,3 +360,30 @@ fn a_return_needs_a_routine_or_closure() {
         .map(|(at, message)| format!("main.ya `{at}`: {message}"))
     );
 }
+
+#[test]
+fn the_self_type_needs_an_impl_or_trait() {
+    let (program, _, analysis) = check(&[(
+        "main.ya",
+        "const Bad = record { next: rc Self };
+         const One: Self = 1;
+         proc takes(a: rc Self) {}
+         proc gives() -> Self { loop {} }
+         proc bound[T: Into(Self)](a: T) {}
+         proc main() { let x: Self = 1; Self { a: 1 }; Self::new(); }
+         const P = record { a: i32 };
+         const T = trait { const X: type; fn a(b: Self::X) -> Self; };
+         const N: constraint = T + Into(Self);
+         impl Into(Self) for P {
+             proc ok(self) -> Self { let f = fn |p: Self| p; self }
+             proc nested() { proc inner(a: Self) {} }
+         }
+         proc after(a: Self) {}",
+    )]);
+    let none = "there is no `Self` here: it is the type an `impl` or a trait is for";
+    let found: Vec<String> = errors(&program, &analysis)
+        .into_iter()
+        .filter(|e| e.ends_with(none))
+        .collect();
+    assert_eq!(found, vec![format!("main.ya `Self`: {none}"); 10]);
+}

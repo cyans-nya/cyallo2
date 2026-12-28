@@ -281,11 +281,12 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The type written at `at` in the body being checked, its paths
-    /// through parameters checked against their bounds.
+    /// through parameters checked against their bounds, and `Self` in it
+    /// what it is here.
     pub(in crate::types::check) fn annotation(&mut self, at: TypeId) -> TyId {
         let ty = self.b.ty(self.file, at);
         self.record_projections(ty);
-        ty
+        self.self_in(ty)
     }
 
     /// Records in the table what each `Self::Item` and `I::Item` in `ty`, a

@@ -4,6 +4,7 @@ use super::{
     AirError, DefId, Entry, GenericParam, GenericParamKind, HashSet, ImplInfo, ItemId, ItemKind,
     Local, ParamKind, Res, Routine, Symbol, TypeId, Walker, to_index,
 };
+use crate::prim::Prim;
 use crate::scope::{defined_type, followed};
 
 impl<'a, E: Extend<AirError>> Walker<'a, E> {
@@ -13,7 +14,12 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             ItemKind::Const { ty, value, .. } => {
                 self.opt_ty(ty);
                 if let Some(value) = value {
+                    // What `Self` is in a named constraint is still open.
+                    let constraint = ty.is_some_and(|ty| self.is_constraint(ty));
+                    let around = self.has_self_type;
+                    self.has_self_type |= constraint;
                     self.expr(value);
+                    self.has_self_type = around;
                 }
             }
             ItemKind::Routine(routine) => self.routine(id, routine),
@@ -28,6 +34,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 for &member in self.hir.list(items) {
                     self.item(member);
                 }
+                self.has_self_type = false;
                 self.pop();
             }
             ItemKind::Mod { .. } | ItemKind::Use(_) | ItemKind::Error => {}
@@ -43,6 +50,15 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
         }
     }
 
+    /// True if `ty`, resolved already, is `constraint`.
+    fn is_constraint(&self, ty: TypeId) -> bool {
+        matches!(
+            self.out.types.get(&(self.file, ty)),
+            Some(&Res::Primitive(name))
+                if self.program.name_str(name).as_deref() == Some(Prim::Constraint.name())
+        )
+    }
+
     /// The header of the `impl` item `id`, recorded as an [`ImplInfo`].
     pub(super) fn impl_header(
         &mut self,
@@ -51,6 +67,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
         trait_ref: Option<TypeId>,
         self_ty: TypeId,
     ) {
+        self.has_self_type = true;
         self.generics(id, generics, &mut HashSet::new());
         let trait_def = trait_ref.and_then(|t| self.ty_def(t));
         let self_def = self.ty_def(self_ty);

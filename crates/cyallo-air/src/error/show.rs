@@ -36,6 +36,7 @@ impl AirError {
             | Self::DuplicateCapture { file, span }
             | Self::NotCaptured { file, span }
             | Self::NoSelf { file, span }
+            | Self::NoSelfType { file, span }
             | Self::Ambiguous { file, span }
             | Self::Private { file, span }
             | Self::NotExported { file, span }
@@ -199,6 +200,9 @@ impl fmt::Display for Shown<'_, AirError> {
             }
             AirError::NoSelf { .. } => {
                 f.write_str("there is no `self` here: this routine has no `self` parameter")
+            }
+            AirError::NoSelfType { .. } => {
+                f.write_str("there is no `Self` here: it is the type an `impl` or a trait is for")
             }
             AirError::DuplicateBinding { .. } => {
                 f.write_str("this name is already bound by this pattern or parameter list")

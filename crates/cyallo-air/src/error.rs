@@ -79,6 +79,14 @@ pub enum AirError {
         /// The `self`, or the capture of it.
         span: Span,
     },
+    /// `Self` where no `impl`, trait or constraint around it gives it a
+    /// meaning.
+    NoSelfType {
+        /// The file.
+        file: FileId,
+        /// The `Self`.
+        span: Span,
+    },
     /// A name bound twice by one pattern or parameter list.
     DuplicateBinding {
         /// The file.
