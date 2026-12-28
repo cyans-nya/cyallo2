@@ -417,6 +417,11 @@ mod tests {
         let ty = analyze(b"gc dynamic { a?: i32, .. }", Entry::Type);
         assert!(ty.contains(r#""type":"PointerType""#), "{ty}");
         assert!(ty.contains(r#""optional":true"#), "{ty}");
+        // In both trees of a file, the AST's and the HIR's.
+        let ranged = analyze(b"const Id = u64 in 1..; fn f(x: Id) {}", Entry::File);
+        assert_eq!(ranged.matches(r#""type":"RangedType""#).count(), 2, "{ranged}");
+        assert!(ranged.contains(r#""field":"start""#), "{ranged}");
+        assert!(!ranged.contains(r#""field":"end""#), "{ranged}");
         let pat = analyze(b"Some(x) | None", Entry::Pattern);
         assert!(pat.contains(r#""type":"OrPat""#), "{pat}");
         let body = analyze(b"let x = 1; x + 1", Entry::Statements);

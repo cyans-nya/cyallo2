@@ -654,6 +654,10 @@ impl<'a> Converter<'a> {
                 .child("elem", self.ty(elem))
                 .child("len", self.expr(len)),
             TypeKind::Slice(elem) => n("SliceType").child("elem", self.ty(elem)),
+            TypeKind::Ranged { base, start, end } => n("RangedType")
+                .child("base", self.ty(base))
+                .opt_child("start", start.map(|e| self.expr(e)))
+                .opt_child("end", end.map(|e| self.expr(e))),
             TypeKind::Ref {
                 lifetime,
                 mutable,
