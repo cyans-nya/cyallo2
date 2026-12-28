@@ -182,6 +182,10 @@ pub enum LocalKind {
     DropFlag,
     /// A temporary holding an enum's tag.
     Tag,
+    /// A copy of the `gc` pointer a reference is borrowed through, set
+    /// once: it keeps the object alive until its `StorageDead`, by when
+    /// the reference must be gone (B5.5).
+    Hold,
 }
 
 /// The name of a user variable.

@@ -73,11 +73,14 @@ impl Needed {
 }
 
 /// True if an instruction is a resume point: a call, a loop's back edge, or
-/// a write or count change that must not happen twice.
+/// a write or count change that must not happen twice. An allocation is one
+/// too, as the collector reads the registers there: a local that only holds
+/// an object must be in its own.
 fn is_resume(op: Op) -> bool {
     let name = op.mnemonic();
     name.starts_with("br.call")
         || name == "br.loop"
+        || name == "gc.alloc"
         || name.starts_with("mem.store")
         || name == "mem.copy"
         || name == "mem.fill"

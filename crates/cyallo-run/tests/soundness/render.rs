@@ -41,6 +41,8 @@ enum Ty {
     Closure,
     /// `gc Pair`.
     Gc,
+    /// `frozen gc Pair`.
+    Frozen,
     /// `weak gc Pair`.
     Weak,
 }
@@ -203,13 +205,15 @@ impl Env {
                 } if to == Pointee::Int && (m || !mutable) => {
                     found.push(format!("{borrow}{name}.*.a"));
                 }
-                // A reference into a `gc` object: it holds the object while
-                // it lives, and ends at the next gc effect (B5).
+                // A reference into a `gc` object: it ends with its statement
+                // (B5.5), and at the next gc effect (B5.2).
                 Ty::Gc if to == Pointee::Int => {
                     found.push(format!("{borrow}{name}.a"));
                     found.push(format!("{borrow}{name}.b"));
                 }
                 Ty::Gc if to == Pointee::Pair => found.push(format!("{borrow}{name}.*")),
+                Ty::Frozen if to == Pointee::Int && !mutable => found.push(format!("&{name}.a")),
+                Ty::Frozen if to == Pointee::Pair && !mutable => found.push(format!("&{name}.*")),
                 _ => {}
             }
         }
@@ -260,7 +264,7 @@ impl Env {
                     to: Pointee::IntRef,
                     ..
                 } => found.push(format!("{name}.*.*")),
-                Ty::Gc => {
+                Ty::Gc | Ty::Frozen => {
                     found.push(format!("{name}.a"));
                     found.push(format!("{name}.b"));
                 }
@@ -517,6 +521,53 @@ impl Env {
                 let name = self.fresh();
                 let _ = writeln!(self.out, "let mut {name} = gc Pair {{ a: {a}, b: {b} }};");
                 self.declare(name, Ty::Gc);
+            }
+            Stmt::LetFrozen(a, b) => {
+                let name = self.fresh();
+                let _ = writeln!(
+                    self.out,
+                    "let mut {name} = frozen gc Pair {{ a: {a}, b: {b} }};"
+                );
+                self.declare(name, Ty::Frozen);
+            }
+            Stmt::Lend {
+                mutable,
+                whole,
+                from,
+                body,
+            } => {
+                let mut objects = self.of(Ty::Gc);
+                if !mutable {
+                    objects.extend(self.of(Ty::Frozen));
+                }
+                let Some(g) = pick(&objects, *from).cloned() else {
+                    return;
+                };
+                let borrow = if *mutable { "&mut " } else { "&" };
+                let (to, part) = if *whole {
+                    (Pointee::Pair, "*")
+                } else {
+                    (Pointee::Int, "a")
+                };
+                let name = self.fresh();
+                let _ = writeln!(self.out, "match {borrow}{g}.{part} {{ {name} => {{");
+                // Declared for the body alone.
+                let mark = self.vars.len();
+                self.declare(
+                    name,
+                    Ty::Ref {
+                        mutable: *mutable,
+                        to,
+                    },
+                );
+                self.scoped(body, false);
+                self.vars.truncate(mark);
+                self.out.push_str("} }\n");
+            }
+            Stmt::LendBoxed { frozen, k } => {
+                let make = if *frozen { "made_frozen" } else { "made" };
+                let allocate = super::prelude::ALLOCATE;
+                self.add(&format!("unbox(Box::new(&{make}({k}).a), {allocate})"));
             }
             Stmt::GcAssign { var, from } => {
                 let gcs = self.of(Ty::Gc);

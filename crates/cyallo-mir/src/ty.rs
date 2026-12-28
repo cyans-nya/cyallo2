@@ -132,6 +132,18 @@ impl<'a> Types<'a> {
         }
     }
 
+    /// True for a pointer to an object the collector frees: `gc T` or
+    /// `frozen gc T`.
+    pub fn is_collected(&self, ty: TyId) -> bool {
+        matches!(
+            self.kind(ty),
+            TyKind::Pointer {
+                kind: PointerKind::Gc | PointerKind::FrozenGc,
+                ..
+            }
+        )
+    }
+
     /// `usize`, which AIR has made wherever MIR indexes by itself.
     pub fn usize_ty(&self) -> TyId {
         self.table.prim_id(Prim::Usize).unwrap_or(TyId::NONE)
@@ -279,7 +291,7 @@ pub(crate) fn steps_ty<A: MirAlloc>(
 ) -> TyId {
     use crate::mir::Projection;
     let decl = body.local(local);
-    let mut ty = decl.ty;
+    let ty = decl.ty;
     let mut steps = steps;
     // A borrow MIR took has no type of its own, only what it refers to.
     if let Some(borrow) = decl.borrow {
@@ -288,6 +300,12 @@ pub(crate) fn steps_ty<A: MirAlloc>(
             _ => return TyId::NONE,
         }
     }
+    walk_ty(types, ty, steps)
+}
+
+/// The type `steps` reach from a value of type `ty`.
+pub(crate) fn walk_ty(types: Types<'_>, mut ty: TyId, steps: &[crate::mir::Projection]) -> TyId {
+    use crate::mir::Projection;
     for step in steps {
         ty = match step {
             Projection::Deref => types.deref(ty),

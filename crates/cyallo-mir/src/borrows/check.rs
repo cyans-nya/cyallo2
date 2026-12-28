@@ -37,6 +37,55 @@ struct Loan<A: MirAlloc> {
     /// A gc loan (B5.1): its place goes through a `gc` or `rc` pointer
     /// that isn't `frozen`.
     gc: bool,
+    /// The local that holds the `gc` or `frozen gc` object it is into
+    /// (B5.5).
+    hold: Option<LocalId>,
+    /// It is into one that nothing holds.
+    unheld: bool,
+}
+
+/// Where each hold of a body was copied from (B5.5), by local. A reference
+/// made through a hold is one into what the user wrote, so it is checked
+/// and named as that.
+struct Holds<'a, A: MirAlloc>(Map<LocalId, &'a Place<A>, A>);
+
+impl<'a, A: MirAlloc> Holds<'a, A> {
+    fn new(body: &'a Body<A>) -> Self {
+        let mut from = map_in(body.alloc());
+        for statement in body.blocks.iter().flat_map(|b| &b.statements) {
+            if let Some((hold, place)) = held(body, &statement.kind) {
+                from.insert(hold, place);
+            }
+        }
+        Self(from)
+    }
+
+    /// `place` as it was written.
+    fn written<'p>(&self, place: &'p Place<A>) -> Cow<'p, Place<A>> {
+        match self.0.get(&place.local) {
+            Some(&from) => {
+                let mut whole = from.clone();
+                whole.projection.extend_from_slice(&place.projection);
+                Cow::Owned(whole)
+            }
+            None => Cow::Borrowed(place),
+        }
+    }
+}
+
+/// The hold a statement sets, and the pointer it copies.
+fn held<'a, A: MirAlloc>(
+    body: &Body<A>,
+    kind: &'a StatementKind<A>,
+) -> Option<(LocalId, &'a Place<A>)> {
+    match kind {
+        StatementKind::Assign(dest, Rvalue::Use(Operand::Copy(from)))
+            if body.local(dest.local).kind == LocalKind::Hold =>
+        {
+            Some((dest.local, from))
+        }
+        _ => None,
+    }
 }
 
 /// Whether an access reads or changes what it touches (B2.3).
@@ -75,7 +124,8 @@ pub(super) fn run<A: MirAlloc>(
     facts: &mut TypeFacts<'_, A>,
     errors: &mut impl Extend<MirError>,
 ) {
-    let loans = loans((id, closures), body, points, regions, facts);
+    let holds = Holds::new(body);
+    let loans = loans((id, closures), body, points, regions, facts, &holds);
     let mut checker = Checker {
         closure: (id, closures),
         program,
@@ -85,6 +135,7 @@ pub(super) fn run<A: MirAlloc>(
         facts,
         at_point: map_in(body.alloc()),
         loans,
+        holds,
         reported: set_in(body.alloc()),
         found: Vec::new(),
     };
@@ -92,6 +143,7 @@ pub(super) fn run<A: MirAlloc>(
     checker
         .at_point
         .extend(points_of.map(|(i, l)| (l.point, i)));
+    checker.check_unheld();
     let entry = checker.in_scope();
     let flow = dataflow::analyze(body);
     // Each block starts from its entry state, copied into buffers kept for
@@ -114,6 +166,11 @@ pub(super) fn run<A: MirAlloc>(
                 gc::effect(checker.facts, (id, closures), body, &regions.locals, &at)
             {
                 checker.check_gc(&state, effect, point, block, at.span());
+            }
+            if let At::Statement(stmt) = &at
+                && let StatementKind::StorageDead(local) = stmt.kind
+            {
+                checker.check_held(&state, local);
             }
             if let At::Terminator(term) = &at
                 && matches!(term.kind, TerminatorKind::Return)
@@ -187,6 +244,7 @@ fn loans<A: MirAlloc>(
     points: &Points,
     regions: &Regions<A>,
     facts: &TypeFacts<'_, A>,
+    holds: &Holds<'_, A>,
 ) -> Vec<Loan<A>> {
     let mut out = Vec::new();
     for block in body.block_ids() {
@@ -210,11 +268,12 @@ fn loans<A: MirAlloc>(
             let two_phase = (two_phase && dest.projection.is_empty())
                 .then(|| (use_of(body, points, dest), dest.local));
             let gc = property || gc::through_gc(facts.types, closure, body, &regions.locals, place);
-            let place = if property {
-                place.project(Projection::Deref)
-            } else {
-                place.clone()
-            };
+            let hold = (body.local(place.local).kind == LocalKind::Hold).then_some(place.local);
+            let unheld = !property && gc::unheld(facts.types, closure, body, place);
+            let mut place = holds.written(place).into_owned();
+            if property {
+                place = place.project(Projection::Deref);
+            }
             out.push(Loan {
                 point,
                 place,
@@ -223,6 +282,8 @@ fn loans<A: MirAlloc>(
                 span: stmt.span,
                 two_phase,
                 gc,
+                hold,
+                unheld,
             });
         }
     }
@@ -338,6 +399,7 @@ struct Checker<'a, 'f, 't, A: MirAlloc> {
     regions: &'a Regions<A>,
     facts: &'f mut TypeFacts<'t, A>,
     loans: Vec<Loan<A>>,
+    holds: Holds<'a, A>,
     at_point: Map<usize, usize, A>,
     reported: Set<(u32, u32), A>,
     found: Vec<MirError>,
@@ -422,9 +484,12 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                     // be reached through another `gc` or `rc` pointer, or
                     // through the one written again, so it doesn't end
                     // with the pointer that reached it. That only rejects
-                    // more.
+                    // more. A held object is kept by its hold.
                     let loan = &self.loans[i];
-                    loan.place.local == local && loan.place.has_deref() && !loan.gc
+                    match loan.hold {
+                        Some(hold) => hold == local,
+                        None => loan.place.local == local && loan.place.has_deref() && !loan.gc,
+                    }
                 })
                 .collect();
             for i in ended {
@@ -438,6 +503,13 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
 
     /// The accesses a point makes, in order (B2.2).
     fn touches(&mut self, at: &At<'a, A>, point: usize, out: &mut impl Extend<Touch<'a, A>>) {
+        // The borrow a hold is for reads the pointer: a touch there, of the
+        // place as written, checks it with only what it borrows.
+        if let At::Statement(stmt) = at
+            && held(self.body, &stmt.kind).is_some()
+        {
+            return;
+        }
         for op in operands(at) {
             if let Some(place) = operand_place(op) {
                 let (kind, access) = match op {
@@ -482,7 +554,7 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                             self.index_reads(place, out);
                             let writes = *mutable && !*two_phase;
                             out.extend([Touch {
-                                place: Cow::Borrowed(place),
+                                place: self.holds.written(place),
                                 kind: if writes { Kind::Write } else { Kind::Read },
                                 depth: Depth::Deep,
                                 access: if *mutable {
@@ -706,6 +778,33 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
         }
     }
 
+    /// B5.5: a loan into a `gc` object nothing keeps alive is rejected,
+    /// however short.
+    fn check_unheld(&mut self) {
+        for loan in self.loans.iter().filter(|l| l.unheld) {
+            if self.reported.insert((loan.span.start, loan.span.end)) {
+                self.found.push(MirError::GcLoanOutlives {
+                    file: self.body.file,
+                    span: loan.span,
+                });
+            }
+        }
+    }
+
+    /// B5.5: a loan into a `gc` object still in scope where `hold`, which
+    /// keeps the object alive for it, ends.
+    fn check_held(&mut self, state: &BitSet, hold: LocalId) {
+        for i in state.iter() {
+            let loan = &self.loans[i];
+            if loan.hold == Some(hold) && self.reported.insert((loan.span.start, loan.span.end)) {
+                self.found.push(MirError::GcLoanOutlives {
+                    file: self.body.file,
+                    span: loan.span,
+                });
+            }
+        }
+    }
+
     /// True if a two-phase loan is only reserved at `point` (B2.6): its
     /// holder is still waiting for its one use.
     fn reserved(&self, loan: &Loan<A>, point: usize) -> bool {
@@ -772,7 +871,8 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
             ..
         } = value
         {
-            self.changed(place, Change::BorrowMut, None, stmt.span);
+            let place = self.holds.written(place);
+            self.changed(&place, Change::BorrowMut, None, stmt.span);
         }
         self.changed(dest, Change::Assign, Some((init, flow)), stmt.span);
     }

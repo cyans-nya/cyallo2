@@ -221,6 +221,14 @@ pub enum MirError {
         /// Where the reference was made.
         span: Span,
     },
+    /// A reference into a `gc` object that would outlive the statement it
+    /// was made in, which holds the object (B5.5).
+    GcLoanOutlives {
+        /// The file.
+        file: FileId,
+        /// Where the reference was made.
+        span: Span,
+    },
     /// A change to a place that isn't declared `mut`, or that is behind a
     /// `&` (B2.5).
     NotMutable {
@@ -320,6 +328,7 @@ impl MirError {
             | Self::DropAssumesMore { file, span, .. }
             | Self::ElisionNeedsName { file, span }
             | Self::GcEscapes { file, span }
+            | Self::GcLoanOutlives { file, span }
             | Self::NonExhaustive { file, span, .. }
             | Self::RefutableLet { file, span, .. } => Some((file, span)),
         }
@@ -397,6 +406,9 @@ impl fmt::Display for MirError {
                     ),
                 }
             }
+            Self::GcLoanOutlives { .. } => f.write_str(
+                "reference into a `gc` object lasts only until the end of its statement: copy the value out, or keep the pointer to the object",
+            ),
             Self::GcEscapes { .. } => f.write_str(
                 "reference into a `gc` or `rc` object can't leave the routine that made it: return a copy, or the pointer",
             ),

@@ -6,7 +6,9 @@
 //! then its branch. A read uses a local, as does a write through it or to
 //! part of it; setting a whole local, or a call giving its result to one,
 //! ends it. A local whose address is taken is live at every point, since a
-//! reference reads it later and this pass does not follow references.
+//! reference reads it later and this pass does not follow references. A
+//! local that holds an object for a reference into it is live until its
+//! storage ends (B5.5).
 //!
 //! A point's set also has the local it sets, if that is read afterwards:
 //! its code may write it and then still write memory.
@@ -15,8 +17,8 @@ use crate::bits::BitSet;
 use crate::mir::MirAlloc;
 
 use crate::mir::{
-    Body, Callee, LocalId, Operand, Place, Projection, Rvalue, StatementKind, TerminatorKind,
-    collect_in,
+    Body, Callee, LocalId, LocalKind, Operand, Place, Projection, Rvalue, StatementKind,
+    TerminatorKind, collect_in,
 };
 
 /// The locals live as each point begins, and the one it sets: `live_in[block][i]` for the
@@ -79,7 +81,7 @@ fn written<A: MirAlloc>(place: &Place<A>, point: &mut Point) {
     }
 }
 
-fn statement_point<A: MirAlloc>(kind: &StatementKind<A>) -> Point {
+fn statement_point<A: MirAlloc>(body: &Body<A>, kind: &StatementKind<A>) -> Point {
     let mut point = Point::default();
     match kind {
         StatementKind::Assign(place, rvalue) => {
@@ -89,6 +91,11 @@ fn statement_point<A: MirAlloc>(kind: &StatementKind<A>) -> Point {
         StatementKind::SetProp { object, value, .. } => {
             operand_uses(object, &mut point.uses);
             operand_uses(value, &mut point.uses);
+        }
+        // An object is held until here, though nothing reads the pointer
+        // again.
+        StatementKind::StorageDead(local) if body.local(*local).kind == LocalKind::Hold => {
+            point.uses.push(local.index());
         }
         StatementKind::StorageLive(_) | StatementKind::StorageDead(_) => {}
     }
@@ -143,7 +150,7 @@ pub fn analyze<A: MirAlloc>(body: &Body<A>) -> LiveIn<A> {
             let mut v: Vec<Point> = b
                 .statements
                 .iter()
-                .map(|s| statement_point(&s.kind))
+                .map(|s| statement_point(body, &s.kind))
                 .collect();
             v.push(terminator_point(&b.terminator.kind));
             v

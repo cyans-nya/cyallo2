@@ -17,10 +17,10 @@ use super::sig;
 use super::types::TypeFacts;
 use crate::error::GcEffect;
 use crate::mir::{
-    Body, BodyId, Callee, Constant, Operand, Place, Projection, Rvalue, StatementKind,
+    Body, BodyId, Callee, Constant, LocalKind, Operand, Place, Projection, Rvalue, StatementKind,
     TerminatorKind,
 };
-use crate::ty::{Types, place_ty};
+use crate::ty::{Types, place_ty, steps_ty};
 
 /// B5.1, B5.3: true if `place` goes through a dereference of a `gc` or
 /// `rc` pointer that isn't `frozen`.
@@ -87,6 +87,28 @@ pub(super) fn through_gc<A: MirAlloc>(
             | TyKind::Unknown
             | TyKind::Routine { .. } => true,
         }
+    })
+}
+
+/// B5.5: true if `place` goes into a `gc` or `frozen gc` object that no
+/// hold keeps alive. MIR building holds every one it borrows from, so this
+/// is a borrow it missed.
+pub(super) fn unheld<A: MirAlloc>(
+    types: Types<'_>,
+    (id, closures): (BodyId, &Closures<A>),
+    body: &Body<A>,
+    place: &Place<A>,
+) -> bool {
+    place.projection.iter().enumerate().any(|(i, step)| {
+        if *step != Projection::Deref || i == 0 && body.local(place.local).kind == LocalKind::Hold {
+            return false;
+        }
+        let ty = match closures.place(types, id, body, place.local, &place.projection[..i]) {
+            Some(captured) if captured.by_ref.is_some() => return false,
+            Some(captured) => captured.ty,
+            None => steps_ty(types, body, place.local, &place.projection[..i]),
+        };
+        types.is_collected(ty)
     })
 }
 

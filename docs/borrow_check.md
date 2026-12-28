@@ -12,7 +12,7 @@ In code with no `unsafe`, once a body passes:
 
 - **G1.** No reference is used after what it points to is freed, moved out of, or overwritten.
 - **G2.** While a `&mut` may still be used, its place is reached through nothing else; while a `&` may still be used, its place isn't changed.
-- **G3.** No reference into a mutable `gc` or `rc` object is used after a gc effect (B5.1), and none leaves the routine that made it (B5.4).
+- **G3.** No reference into a mutable `gc` or `rc` object is used after a gc effect (B5.1), and none leaves the routine that made it (B5.4). None into a `gc` or `frozen gc` object outlives its statement, and the object lives as long (B5.5).
 - **G4.** No local is changed that isn't declared `mut`, except by its first assignment.
 
 Moves and initialization, a use after a move and a read before a set, are already checked ([MIR, Checks](./design_note.md#checks)).
@@ -287,11 +287,18 @@ Any other call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
 
 **B5.2.** A gc effect is a deep write to every gc loan in scope: it conflicts with each one whose region contains the effect's point. This covers passing such a reference to a `proc`, since the argument's region contains the call. It is the same machinery as B2.3, with one more kind of access (Q37.2).
 
-**B5.3.** References into a `frozen gc` object are not gc loans: its fields never change (Q34.2).
+**B5.3.** References into a `frozen gc` object are not gc loans: its fields never change (Q34.2), so no gc effect ends one. The object may still be freed, so B5.5 applies.
 
-**B5.4. A gc loan ends with its routine.** A gc loan still in scope where the body returns is an error: the reference has left through the result, a `&mut` parameter or a capture. The caller sees only a lifetime in a signature, not that the reference points into a `gc` object, so no gc effect there would end it. This is the design's rule that such a reference is frame-local ([References into `gc` objects](./design_note.md#references-into-gc-objects)). To hand out what is inside an object, return a copy, or the pointer. A reference into a `frozen gc` object may leave (B5.3).
+**B5.4. A gc loan ends with its routine.** A gc loan still in scope where the body returns is an error: the reference has left through the result, a `&mut` parameter or a capture. The caller sees only a lifetime in a signature, not that the reference points into a `gc` object, so no gc effect there would end it. This is the design's rule that such a reference is frame-local ([References into `gc` objects](./design_note.md#references-into-gc-objects)). To hand out what is inside an object, return a copy, or the pointer. For a `gc` object B5.5 rejects it first; for an `rc` object this is the rule.
 
-*Built* (`borrows/gc.rs`), with these choices:
+**B5.5. A reference into a `gc` object is a loan for one statement, which holds the object** (Q34.1, revised). `&g.x`, with `g: gc T` or `frozen gc T`, copies the pointer into a local of its own and borrows through that: `_h = copy g; _r = &_h.*.x`. The **hold** `_h` lives as a temporary does, to the end of the statement, and keeps the object alive until then, whatever `g` is set to and whenever the collector runs. A loan still in scope where its hold ends is an error.
+
+- **Why it is held.** The collector doesn't look inside a `Vec`'s buffer or a `Box`, so a reference kept there doesn't keep its object alive. A short life alone isn't enough: in `f(Box::new(&make().x), gc P{ .. })` the second argument may run the collector while only the `Box` has the reference.
+- **Why one statement.** A borrow has one hold, so it may not be made again while an earlier reference from it is in use, as in a loop that pushes `&g.x` to a `Vec`. A statement doesn't run twice before its temporaries end.
+- **What is one statement.** As for temporaries: a `match` is one, arms included, so `match g.items.get(0) { Some(p) => .. }` works. What a desugaring binds (`for`'s iterator, `|>`'s `$`) holds as long as its binding, since the user wrote one expression.
+- **An undeclared property** (`o.foo` on a `gc object`) is read as a reference into the object, so it follows the same rule.
+
+*Built* (`borrows/gc.rs`, holds in `build/hold.rs`), with these choices:
 
 - **What is dereferenced.** A dereference of a type MIR doesn't know counts as one of a `gc` pointer, except the first of a temporary a borrow set, which is a reference. `weak`, `pinned` and `indirect` pointers count as `gc` and `rc` ones do.
 - **A `&mut` through a `gc` or `rc` pointer is a gc effect**, as a write through one is: what it changes later is changed through a reference, not a `gc` pointer, so the borrow stands for the write. So `g.bump()`, with `proc bump(&mut self)`, ends every gc loan at the borrow of its receiver.
@@ -317,6 +324,7 @@ Rust's wording and labels, as moves already use (`` `v` is used after it was mov
 - `lifetime may not live long enough`
 - `` reference into a `gc` object used after a `proc` call ``, and the other gc effects (B5)
 - `` reference into a `gc` or `rc` object can't leave the routine that made it ``, at the borrow (B5.4)
+- `` reference into a `gc` object lasts only until the end of its statement ``, at the borrow (B5.5)
 
 A lifetime error names the regions as Rust does: a written lifetime by its name, an elided one by its position among the parameters (`'1`, `'2`). Its variants: `` a text literal lives only as long as this body, so it can't outlive `'a` `` (B1.4), `` `'1` would have to outlive every lifetime: a `fn` or `proc` value here may borrow nothing `` (Q45.5), `this routine isn't general enough for its type` (B4.5), and `missing lifetime` (B4.2). It is shown at the code that made the one region outlive the other.
 

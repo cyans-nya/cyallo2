@@ -30,6 +30,8 @@ use harness::{Verdict, judge};
 mod escape;
 #[path = "soundness/harness.rs"]
 mod harness;
+#[path = "soundness/keep.rs"]
+mod keep;
 #[path = "soundness/prelude.rs"]
 mod prelude;
 #[path = "soundness/program.rs"]
@@ -187,6 +189,37 @@ fn no_reference_escapes_the_routine_that_made_it() {
         wrong.len(),
         wrong.join("\n")
     );
+}
+
+/// No reference into a `gc` or `frozen gc` object outlives the statement it
+/// was made in, wherever it is kept (B5.5).
+#[test]
+fn no_reference_into_a_gc_object_outlives_its_statement() {
+    for (name, source, unsound) in keep::kept() {
+        let verdict = judge(&source, false);
+        assert!(
+            matches!(verdict, Verdict::Rejected),
+            "{name} isn't rejected: {verdict:?}\n{source}"
+        );
+        let past = judge(&source, true);
+        assert!(
+            !unsound || matches!(&past, Verdict::Fails(why) if why.starts_with("unsound")),
+            "{name} runs past the checker: {past:?}\n{source}"
+        );
+    }
+}
+
+/// A reference into a `gc` object holds the object until its statement ends
+/// (B5.5): the program is accepted, and nothing takes the object away.
+#[test]
+fn a_loan_holds_its_object() {
+    for (name, source) in keep::within() {
+        let verdict = judge(&source, false);
+        assert!(
+            matches!(verdict, Verdict::Clean),
+            "{name}: {verdict:?}\n{source}"
+        );
+    }
 }
 
 #[test]

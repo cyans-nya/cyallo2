@@ -74,6 +74,20 @@ pub enum Stmt {
     /// `let mut g = gc Pair { a, b };`: an object the collector traces
     /// (Q60).
     LetGc(i8, i8),
+    /// `let mut f = frozen gc Pair { a, b };`
+    LetFrozen(i8, i8),
+    /// `match &g.a { r => { .. } }`: a reference into a `gc` object, which
+    /// may only be bound so (B5.5), in use while the body runs.
+    Lend {
+        mutable: bool,
+        whole: bool,
+        from: Sel,
+        body: Vec<Stmt>,
+    },
+    /// `acc += unbox(Box::new(&made(k).a), ..);`: nothing but the
+    /// reference, in heap memory, holds the object while the second
+    /// argument allocates.
+    LendBoxed { frozen: bool, k: i8 },
     /// `g = h;`: a `gc` variable points elsewhere, so what it pointed to
     /// may be garbage, unless a reference into it holds it.
     GcAssign { var: Sel, from: Sel },
@@ -138,6 +152,8 @@ fn leaf() -> impl Strategy<Value = Stmt> {
         3 => sel().prop_map(Stmt::LetClosure),
         3 => sel().prop_map(Stmt::CallClosure),
         3 => (small(), small()).prop_map(|(a, b)| Stmt::LetGc(a, b)),
+        1 => (small(), small()).prop_map(|(a, b)| Stmt::LetFrozen(a, b)),
+        1 => (any::<bool>(), small()).prop_map(|(frozen, k)| Stmt::LendBoxed { frozen, k }),
         2 => (sel(), sel()).prop_map(|(var, from)| Stmt::GcAssign { var, from }),
         1 => sel().prop_map(Stmt::LetWeak),
         1 => sel().prop_map(Stmt::Upgrade),
@@ -158,6 +174,8 @@ fn stmt(depth: u32) -> BoxedStrategy<Stmt> {
         1 => body().prop_map(Stmt::Block),
         1 => (sel(), body(), body()).prop_map(|(c, a, b)| Stmt::If(c, a, b)),
         1 => (1u8..=3, body()).prop_map(|(n, b)| Stmt::Loop(n, b)),
+        2 => (any::<bool>(), any::<bool>(), sel(), body())
+            .prop_map(|(mutable, whole, from, body)| Stmt::Lend { mutable, whole, from, body }),
     ]
     .boxed()
 }

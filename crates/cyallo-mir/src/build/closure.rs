@@ -14,6 +14,7 @@ use crate::mir::MirAlloc;
 use cyallo_air::types::{TyId, TyKind};
 use cyallo_hir::ExprId;
 use cyallo_hir::hir::{CaptureMode, CaptureTarget, Closure, ClosureKind};
+use cyallo_lexer::Symbol;
 
 use super::Builder;
 use crate::error::MirError;
@@ -257,15 +258,46 @@ impl<A: MirAlloc> Builder<'_, '_, A> {
             }
         };
         let mode = env.captures[index].1;
-        let field = match name {
-            LocalName::Ident(sym) => sym,
-            LocalName::SelfValue => self.cx.symbol("self")?,
-            LocalName::Generated(n) => self.cx.symbol(&LocalName::generated_field(n))?,
-        };
+        let field = self.capture_field(name)?;
         let place = self.place(LocalId(1)).project(Projection::Field(field));
         Some(match mode {
             CaptureMode::Ref | CaptureMode::RefMut => place.project(Projection::Deref),
             CaptureMode::Value | CaptureMode::Weak => place,
+        })
+    }
+
+    /// The field of the closure's record that keeps the capture `name`.
+    fn capture_field(&self, name: LocalName) -> Option<Symbol> {
+        match name {
+            LocalName::Ident(sym) => Some(sym),
+            LocalName::SelfValue => self.cx.symbol("self"),
+            LocalName::Generated(n) => self.cx.symbol(&LocalName::generated_field(n)),
+        }
+    }
+
+    /// For `local` then `steps` that reach a capture of the closure being
+    /// built: the capture's type outside, and the steps on from it.
+    pub(super) fn captured_field<'s>(
+        &self,
+        local: LocalId,
+        steps: &'s [Projection],
+    ) -> Option<(TyId, &'s [Projection])> {
+        let env = self.env.as_ref()?;
+        let (Projection::Field(field), rest) = steps.split_first()? else {
+            return None;
+        };
+        if local != LocalId(1) {
+            return None;
+        }
+        let &(_, mode, ty) =
+            (env.captures.iter()).find(|(name, ..)| self.capture_field(*name) == Some(*field))?;
+        Some(match mode {
+            // The capture is a reference to the variable.
+            CaptureMode::Ref | CaptureMode::RefMut => match rest.split_first() {
+                Some((Projection::Deref, rest)) => (ty, rest),
+                _ => (TyId::NONE, rest),
+            },
+            CaptureMode::Value | CaptureMode::Weak => (ty, rest),
         })
     }
 }

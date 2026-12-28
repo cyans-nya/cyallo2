@@ -157,7 +157,8 @@ fn a_dynamic_property_is_an_operation_and_a_declared_field_a_place() {
         "read",
     );
     assert!(
-        text.contains("_0 = get_prop(copy _1, \"name\", feedback: #0);"),
+        text.contains("_2 = copy _1;")
+            && text.contains("_0 = get_prop(copy _2, \"name\", feedback: #0);"),
         "{text}"
     );
 }

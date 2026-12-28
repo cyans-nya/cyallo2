@@ -23,6 +23,7 @@
 
 mod closure;
 mod expr;
+mod hold;
 mod matches;
 
 use crate::map::{Map, Set, map_in, set_in};
@@ -224,6 +225,10 @@ struct Scope {
     locals: Vec<LocalId>,
     /// How many names were visible when it started.
     names: usize,
+    /// For the statement that sets a desugaring's binding: the binding.
+    /// What it borrows from is held as long as the binding lives, as the
+    /// user wrote one expression, not a `let` (`for`, `|>`).
+    binding: Option<LocalId>,
 }
 
 /// A loop or labeled block that `break` can leave.
@@ -370,6 +375,7 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
             block: true,
             locals: Vec::new(),
             names: 0,
+            binding: None,
         });
         let mut patterns = Vec::new();
         for param in self.cx.hir.list(params) {
@@ -426,6 +432,7 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
             block: true,
             locals: Vec::new(),
             names: 0,
+            binding: None,
         });
         self.into(self.place(LocalId::RETURN), value);
         let span = self.cx.hir.expr(value).span;
@@ -516,6 +523,7 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
         {
             return;
         }
+        let value = self.holding(value, span);
         self.push(StatementKind::Assign(place, value), span);
     }
 
@@ -668,6 +676,7 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
             block,
             locals: Vec::new(),
             names: self.names.len(),
+            binding: None,
         });
     }
 
@@ -789,6 +798,11 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
             let local = self.declare(pat);
             if let Some(init) = init {
                 self.push_scope(false);
+                if self.generated_binding(pat)
+                    && let Some(scope) = self.scopes.last_mut()
+                {
+                    scope.binding = Some(local);
+                }
                 self.into(self.place(local), init);
                 self.pop_scope(span);
             }

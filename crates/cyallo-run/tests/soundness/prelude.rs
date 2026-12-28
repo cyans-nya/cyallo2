@@ -13,8 +13,9 @@
 /// its argument that the second implements, `churn`, which allocates `gc`
 /// garbage so the collector runs, `change`, which writes to an object the
 /// caller may hold a reference into, and what the routines of
-/// [`escape`](super::escape) use.
-pub const START: &str = "use core::vec::Vec; use core::option::Option;
+/// [`escape`](super::escape) and the programs of [`keep`](super::keep)
+/// use.
+pub const START: &str = "use core::vec::Vec; use core::option::Option; use core::boxed::Box;
 const Pair = record { a: i64, b: i64 };
 fn Get(const T: type) -> constraint { trait { fn get(&self) -> T; } }
 fn Holder('a) -> type { record { r: &'a i64 } }
@@ -28,7 +29,15 @@ proc churn() { let mut i: i64 = 0; while i < 64 { let g = gc Pair { a: i, b: i }
 proc change(g: gc Pair) { g.a = 9; }
 const Keeper = record { p: gc Pair };
 fn pair_part['a](p: &'a Pair) -> &'a i64 { &p.a }
+proc made(a: i64) -> gc Pair { gc Pair { a: a, b: 4 } }
+proc made_frozen(a: i64) -> frozen gc Pair { frozen gc Pair { a: a, b: 4 } }
+fn unbox(b: Box(&i64), n: i64) -> i64 { b.get().*.* + n }
+fn add(r: &i64, n: i64) -> i64 { r.* + n }
 ";
+
+/// Allocates in the body it is in: no gc effect, but the collector may
+/// run. Gives 1.
+pub const ALLOCATE: &str = "{ let t = gc Pair { a: 100, b: 1 }; let w: weak gc Pair = t; t.b }";
 
 /// How a call of a helper is written, and what it gives.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

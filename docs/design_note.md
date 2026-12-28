@@ -102,21 +102,26 @@ Two questions are independent of each other:
 **Objects change as in JavaScript, and the compiler keeps it sound** (Q34). Two `gc` pointers can name one object, which the borrow checker can't see, so a reference into a field could outlive a change made through the other pointer: a `Vec` that reallocates, an enum whose variant changes. Rather than cells or runtime checks, the rule uses the split between `fn` and `proc`: a `fn` can't read `gc`, so it can never reach an object through a second pointer.
 
 - **Fields are read and written freely** through any `gc` or `rc` pointer: `obj.x = 5`, `a.next = b`.
-- **A reference into a `gc` object** (`&obj.items`, or calling a `&mut self` method on `obj.items`) **is valid only until the next gc effect**: a `proc` call, a call of a `proc` closure, a call to a `fn` given a `&mut` to data that isn't plain or a `proc`, a write or `&mut` borrow through a `gc` or `rc` pointer, or dropping a value that isn't plain. Using it afterwards is a compile error.
+- **A reference into a `gc` object** (`&obj.items`, or calling a `&mut self` method on `obj.items`) **lasts for its statement at most, and only until the next gc effect**: a `proc` call, a call of a `proc` closure, a call to a `fn` given a `&mut` to data that isn't plain or a `proc`, a write or `&mut` borrow through a `gc` or `rc` pointer, or dropping a value that isn't plain. Using it afterwards is a compile error.
 - **Such a reference may be passed to a `fn`**, which can't reach the object another way, so `obj.items.push(5)` and `len(&obj.items)` just work. A plain value's destructor can't reach `gc` either, since it has no `gc` fields and there are no globals.
 - **It may not be passed to a `proc`**, which could reach the object some other way. A `proc` takes the object itself, as a JavaScript method takes `this`: a `self: gc Self` receiver, or a `gc Node` argument.
 
 ```
-let r = &a.items[0];
-b.items.push(5);     // a write through a gc pointer: a gc effect, so r ends here
-use(r);              // compile error, never a panic
+let r = &a.items[0];           // compile error: r would outlive its statement
+match a.items.get(0) {
+    Some(r) => {
+        b.items.push(5);       // a write through a gc pointer: a gc effect, so r ends here
+        use(r);                // compile error, never a panic
+    }
+    None => {}
+}
 ```
 
 **Between tasks.** Two tasks changing one object would race, so a mutable `gc T` stays in its task. A **`frozen gc T`** is shared instead:
 
 - It is created frozen, `frozen gc value`, so no mutable pointer to it ever exists, and no field of it can be assigned.
 - `T` must be `Sync`: nothing reachable from it changes without synchronization. Inside go plain data, other `frozen gc` pointers, and `Mutex`, `RwLock` and atomics, whose locks wait rather than fail. A mutable `gc U` can't be inside.
-- So `frozen gc Mutex(T)` is Rust's `Arc<Mutex<T>>`. A reference into a frozen object doesn't end at a gc effect, since its fields never change, so a lock guard lives across `proc` calls.
+- So `frozen gc Mutex(T)` is Rust's `Arc<Mutex<T>>`. A reference into a frozen object doesn't end at a gc effect, since its fields never change, but it does end with its statement, as any into a `gc` object does. So a lock guard, which lives across `proc` calls, can't hold one: it needs `frozen gc ref T` (Q34.5, not built).
 - `Mutex(T)` needs `T: Send`, so a mutable `gc` graph can't be shared under a lock: a pointer copied out could be used after the lock is released. Heap regions guarded by one lock, as in Project Verona, may come later.
 
 ```
@@ -170,7 +175,7 @@ The heap is shared between tasks ([Concurrency](#concurrency)), but a mutable `g
 | Inside an owned value on the stack | `let pair: (gc Node, i64)` | Stack map (which slot) + the type's trace map (where inside it) |
 | Inside a `gc` object | a `Tree` record with a field `left: gc Tree`, itself behind a `gc` | The collector traces the object with its trace map |
 | Inside non-gc heap memory | `rc Pair` where `Pair` holds a `gc Node`; the buffer of a `Vec<gc Node>` | Not allowed as plain `gc T`. Use `pinned gc T` or `indirect gc T`, both registered roots (see [`gc` pointers in non-gc memory](#gc-pointers-in-non-gc-memory)) |
-| A reference *into* a `gc` object | `let r = &p.x` where `p: gc Point` | Allowed only on the stack, as a derived pointer (see [References into `gc` objects](#references-into-gc-objects)) |
+| A reference *into* a `gc` object | `len(&p.items)` where `p: gc Page` | A loan for one statement, during which the frame holds `p` (see [References into `gc` objects](#references-into-gc-objects)) |
 | A `weak gc T` | anywhere a `gc T` can be | Same as a `gc T` in that location, but marked weak: the collector updates it, or clears it if the target died, without keeping the target alive |
 | Held by native (Rust) runtime code | a std function holding a `gc` pointer across an allocation | Handles in a V8-style `HandleScope` (see [Native runtime code](#native-runtime-code)) |
 
@@ -204,13 +209,15 @@ Rules and consequences:
 
 #### References into `gc` objects
 
-`let r = &p.x` with `p: gc Point` is a reference into the middle of a `gc` object. Such a reference is allowed, with two rules:
+`&p.x` with `p: gc Point` is a reference into the middle of a `gc` object. It is a **loan for one statement**, and the compiler holds the object until the statement ends (Q34.1; the rule is B5.5 in [borrow checking](./borrow_check.md)):
 
-- **Frame-local, and not transferable.** It lives in the frame where it was created: in locals, and in values held in that frame (an `Option`, a tuple). It can't leave the frame: not stored in the heap, not returned, not handed to another task. Anywhere else, no stack map pairs it with its base, so it could no longer be updated. Lifetimes alone don't prevent this, because a lifetime limits *how long* a reference lives, not *where* it is stored. A value that contains an interior reference is frame-local too, and so is anything containing that value.
-- **Not passable as an argument.** The caller can't guarantee what the callee does with it, and the callee's frame would hold it without its base. To pass the field, copy it out (`let x = p.x; f(&x)`), or pass `p` itself.
-- **Derived pointer.** At each safepoint, the stack map records `r` together with its base, as (base `p`, offset of `x`). After moving `p`, the collector sets `r` to the new base plus the same offset.
+- **It can't be kept:** not in a variable, in the heap, in a result or in another task. A `Vec`'s buffer isn't traced, so a reference kept there wouldn't keep its object alive, and couldn't be updated if the object moved. To keep the field's value, copy it out; to keep the object, keep `p`.
+- **It may be passed to a `fn`** for that statement, so `p.items.push(5)` and `len(&p.items)` work. A `proc` is given `p` itself, since it could reach the object some other way.
+- **The object is held** by a copy of the pointer in the frame, which the stack maps trace, so it stays alive even if `p` is set to another object meanwhile.
 
-In the native tiers, the simplest way to implement this is to keep the *base* in the stack map, and to recompute the interior address from it after each safepoint rather than keeping it live across one. Cranelift's stack-map API, as documented, takes plain values and has no notion of a derived pointer.
+**When objects move,** one that is lent must stay where it is until its statement ends, or be updated in the callee's frame too. The hold says which objects those are.
+
+A reference that lasts is planned as a type of its own, `gc ref T`: the object and an offset (Q34.5).
 
 #### Native runtime code
 
