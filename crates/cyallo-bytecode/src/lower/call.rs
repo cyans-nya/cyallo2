@@ -8,6 +8,7 @@
 //! the callee is to write it.
 
 use cyallo_air::DefId;
+use cyallo_air::int_range::IntRange;
 use cyallo_air::prim::Prim;
 use cyallo_air::types::TyId;
 use cyallo_hir::LangDecl;
@@ -20,11 +21,11 @@ use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types, t
 use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
 use super::layout::{FAT_REF, Mem, Scalar, Scalars};
-use super::ops::{emit_in_range, to_u32, unary_op};
+use super::ops::{emit_negated_in_range, emit_ranged, range_values, to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use super::stub::native_signature;
 use super::unlowered::{Built, CallKind};
-use crate::encode::{Arg, Assembler};
+use crate::encode::Arg;
 use crate::op::Op;
 
 /// The bytes of a word.
@@ -505,12 +506,6 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             CTy::Ranged(range) => (range.base(), Some(**range)),
             _ => return Err(Unlowered::Callee(CallKind::BuiltinRuleOnCompound)),
         };
-        // A result outside a ranged integer's values is an overflow (Q61.5).
-        let check = |asm: &mut Assembler, value: u32, scalar: Scalar| {
-            if let Some(range) = range {
-                emit_in_range(asm, value, scalar, range);
-            }
-        };
         let scalar = Scalar::of(prim).ok_or(Unlowered::Callee(CallKind::BuiltinRuleOnType))?;
         let one = [scalar];
         let word = [Scalar::Word];
@@ -521,9 +516,16 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 let by_ref = matches!(builtin, Builtin::Compare(_));
                 let a = self.value(&args[0], scalar, by_ref)?;
                 let b = self.value(&args[1], scalar, by_ref)?;
-                self.emit_binary(out.first, op, scalar, a, b)?;
-                if !by_ref {
-                    check(&mut self.asm, out.first, scalar);
+                match range.filter(|_| !by_ref) {
+                    None => self.emit_binary(out.first, op, scalar, a, b)?,
+                    Some(range) => {
+                        let operands = [
+                            (a, self.operand_values(&args[0], scalar)),
+                            (b, self.operand_values(&args[1], scalar)),
+                        ];
+                        emit_ranged(&mut self.asm, out.first, op, scalar, operands, range)
+                            .ok_or(Unlowered::Rvalue(Built::Operator))?;
+                    }
                 }
             }
             Builtin::Cmp => {
@@ -549,23 +551,23 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                     return Err(Unlowered::Place);
                 };
                 let b = self.operand(&args[1], &one)?.first;
-                self.emit_binary(r, op, scalar, r, b)?;
-                check(&mut self.asm, r, scalar);
+                self.assign_op(r, op, scalar, (b, &args[1]), range)?;
             }
             Builtin::Assign(op) => {
                 let ptr = self.operand(&args[0], &word)?.first;
                 let b = self.operand(&args[1], &one)?.first;
                 let v = self.scratch(1);
                 self.load_scalar(v, ptr, 0, scalar);
-                self.emit_binary(v, op, scalar, v, b)?;
-                check(&mut self.asm, v, scalar);
+                self.assign_op(v, op, scalar, (b, &args[1]), range)?;
                 self.store_scalar(v, ptr, 0, scalar);
             }
             Builtin::Unary(op) => {
                 let a = self.operand(&args[0], &one)?.first;
                 let op = unary_op(op, scalar).ok_or(Unlowered::Rvalue(Built::Operator))?;
                 self.asm.emit(op, &[Arg::Reg(out.first), Arg::Reg(a)]);
-                check(&mut self.asm, out.first, scalar);
+                if let Some(range) = range {
+                    emit_negated_in_range(&mut self.asm, out.first, scalar, range);
+                }
             }
             Builtin::Widen => self.cast(&out, &args[0])?,
             Builtin::Forward if let Some(v) = self.vref_arg(&args[0]) => {
@@ -589,6 +591,27 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             }
         }
         self.commit(&at, &out)
+    }
+
+    /// `value op= by`, `by` a register and the operand it holds, on a
+    /// `scalar` or the ranged integer `range` over it.
+    fn assign_op(
+        &mut self,
+        value: u32,
+        op: BinaryOp,
+        scalar: Scalar,
+        (by, operand): (u32, &Operand<A>),
+        range: Option<IntRange>,
+    ) -> Result<(), Unlowered> {
+        let Some(range) = range else {
+            return self.emit_binary(value, op, scalar, value, by);
+        };
+        let operands = [
+            (value, range_values(range, scalar)),
+            (by, self.operand_values(operand, scalar)),
+        ];
+        emit_ranged(&mut self.asm, value, op, scalar, operands, range)
+            .ok_or(Unlowered::Rvalue(Built::Operator))
     }
 
     /// The register holding an operand's scalar: the operand itself, or,

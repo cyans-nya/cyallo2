@@ -162,3 +162,118 @@ fn a_loop_the_jit_translates_overflows_at_the_end() {
     assert_eq!(ran("u32", &body(5000)), value("5000"));
     assert_eq!(ran("u32", &body(5001)), Err(Trap::Overflow));
 }
+
+/// What an operator gives exactly, or near enough where that is past every
+/// type; `None` for a zero divisor.
+type Exact = fn(i128, i128) -> Option<i128>;
+
+/// The operators a ranged integer has.
+const OPERATORS: [(&str, Exact); 5] = [
+    ("+", i128::checked_add),
+    ("-", i128::checked_sub),
+    ("*", |a, b| Some(a.saturating_mul(b))),
+    ("/", i128::checked_div),
+    ("%", i128::checked_rem),
+];
+
+#[test]
+fn every_result_on_a_narrow_range_is_exact_or_traps() {
+    exact_or_trap([("u8 in 0..=100", 0, 100), ("u8 in 200..", 200, 255)]);
+}
+
+#[test]
+fn every_result_on_a_narrow_signed_range_is_exact_or_traps() {
+    exact_or_trap([("i8 in -3..=3", -3, 3), ("i8 in ..=-1", -128, -1)]);
+}
+
+#[test]
+fn every_result_on_a_32_bit_range_is_exact_or_traps() {
+    exact_or_trap([
+        ("i32 in -5..", -5, i128::from(i32::MAX)),
+        ("u32 in 1..", 1, i128::from(u32::MAX)),
+    ]);
+}
+
+#[test]
+fn every_result_on_a_64_bit_range_is_exact_or_traps() {
+    exact_or_trap([
+        ("u64 in 0..=1000", 0, 1000),
+        ("u64 in 1..", 1, i128::from(u64::MAX)),
+    ]);
+}
+
+#[test]
+fn every_result_on_a_64_bit_signed_range_is_exact_or_traps() {
+    exact_or_trap([
+        ("i64 in ..=5", i128::from(i64::MIN), 5),
+        ("i64 in -9..=9", -9, 9),
+    ]);
+}
+
+/// Tries every operator on each range at its ends and around 0, since
+/// lowering leaves out the checks a range makes needless.
+fn exact_or_trap<const N: usize>(ranges: [(&str, i128, i128); N]) {
+    for (ty, first, last) in ranges {
+        let mut values = vec![first, first + 1, -1, 0, 1, 2, last - 1, last];
+        values.retain(|v| (first..=last).contains(v));
+        values.sort_unstable();
+        values.dedup();
+        for (op, exact) in OPERATORS {
+            // Every pair that gives a value in one program; of those that
+            // don't, the least and greatest result and a zero divisor.
+            let mut checks = String::new();
+            let mut outside = Vec::new();
+            for (a, b) in values
+                .iter()
+                .flat_map(|&a| values.iter().map(move |&b| (a, b)))
+            {
+                match exact(a, b) {
+                    // As in Rust, the division `%` does overflows here.
+                    Some(_) if (op, a, b) == ("%", i128::from(i64::MIN), -1) => {}
+                    Some(value) if (first..=last).contains(&value) => {
+                        checks += &format!("&& same({a}, {b}, {value}) ");
+                    }
+                    result => outside.push((result, a, b)),
+                }
+            }
+            outside.sort_unstable();
+            let zero = outside.iter().find(|o| o.0.is_none()).copied();
+            outside.retain(|o| o.0.is_some());
+            let traps = [zero, outside.first().copied(), outside.last().copied()];
+            let decls = format!(
+                "const R = {ty}; fn same(a: R, b: R, want: R) -> bool {{ \
+                     let mut c = a; c {op}= b; a {op} b == want && c == want }}"
+            );
+            let run = |body: &str, shadow| {
+                let source = format!("{decls} proc main() -> bool {{ {body} }}");
+                let limits = Limits {
+                    shadow,
+                    ..Limits::default()
+                };
+                match run_with(&source, limits) {
+                    Ok(ran) => Ok(ran.result),
+                    Err(RunError::Trap(trap)) => Err(trap),
+                    Err(other) => panic!("{other:?}: {source}"),
+                }
+            };
+            for shadow in [false, true] {
+                assert_eq!(
+                    run(&format!("true {checks}"), shadow),
+                    Ok(Returned::Value("true".to_owned())),
+                    "{ty} {op}, shadow: {shadow}"
+                );
+                for (result, a, b) in traps.into_iter().flatten() {
+                    let want = match result {
+                        Some(_) => Trap::Overflow,
+                        None => Trap::DivideByZero,
+                    };
+                    assert_eq!(
+                        run(&format!("same({a}, {b}, {last})"), shadow),
+                        Err(want),
+                        "{a} {op} {b} on {ty}, shadow: {shadow}"
+                    );
+                }
+            }
+        }
+    }
+}

@@ -233,6 +233,7 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
         _ if name.starts_with("math.") && (name.ends_with(".f32") || name.ends_with(".f64")) => {
             def_uses(true)
         }
+        Op::MathWrapAdd | Op::MathWrapSub | Op::MathWrapMul => def_uses(true),
         _ if name.starts_with("math.")
             || name.starts_with("bits.")
             || name.starts_with("conv.") =>

@@ -239,6 +239,9 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             Op::MathNegI16 => self.negate(insn, Int::I16),
             Op::MathNegI32 => self.negate(insn, Int::I32),
             Op::MathNegI64 => self.negate(insn, Int::I64),
+            Op::MathWrapAdd => self.wrapping(insn, Self::add),
+            Op::MathWrapSub => self.wrapping(insn, Self::sub),
+            Op::MathWrapMul => self.wrapping(insn, Self::times),
             Op::TrapOutside => {
                 let constant = |i| self.body.constants[r(i) as usize];
                 let (low, high) = (constant(1), constant(2));
@@ -703,6 +706,18 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             self.trap_if(LtU, result, x)?;
         }
         self.write(index(insn, 0), result)
+    }
+
+    /// `op` on all 64 bits, which `op` does to its first register.
+    fn wrapping(
+        &mut self,
+        insn: &Insn,
+        op: impl FnOnce(&mut Self, Reg, Reg) -> Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        let x = self.read(index(insn, 1))?;
+        let y = self.read(index(insn, 2))?;
+        op(self, x, y)?;
+        self.write(index(insn, 0), x)
     }
 
     fn mul(&mut self, insn: &Insn, int: Int) -> Result<(), CompileError> {

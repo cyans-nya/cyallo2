@@ -431,6 +431,9 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         Op::MathNegI16 => neg!(i16),
         Op::MathNegI32 => neg!(i32),
         Op::MathNegI64 => neg!(i64),
+        Op::MathWrapAdd => binary!(|x, y| x.wrapping_add(y)),
+        Op::MathWrapSub => binary!(|x, y| x.wrapping_sub(y)),
+        Op::MathWrapMul => binary!(|x, y| x.wrapping_mul(y)),
         Op::TrapOutside => {
             let low = cx.function.constants[operand!(1)];
             let high = cx.function.constants[operand!(2)];

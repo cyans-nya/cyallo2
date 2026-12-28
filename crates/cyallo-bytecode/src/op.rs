@@ -237,6 +237,12 @@ opcodes! { $
     MathNegI16 = "math.neg.i16" (Reg, Reg);
     MathNegI32 = "math.neg.i32" (Reg, Reg);
     MathNegI64 = "math.neg.i64" (Reg, Reg);
+    /// The low 64 bits of the result, never trapping: arithmetic whose
+    /// result a check after it finds or that can't overflow (Q61.5). One
+    /// that fits an integer type is as a register holds that type.
+    MathWrapAdd = "math.wrap.add" (Reg, Reg, Reg);
+    MathWrapSub = "math.wrap.sub" (Reg, Reg, Reg);
+    MathWrapMul = "math.wrap.mul" (Reg, Reg, Reg);
     /// Traps as an overflow unless `low <= src <= high`, all three as a
     /// register holds the integer type they are of: what follows
     /// arithmetic on a ranged integer (Q61.5).

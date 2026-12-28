@@ -589,6 +589,42 @@ fn only_a_loop_s_back_edge_charges_the_budget() {
 }
 
 #[test]
+fn a_ranged_operation_has_only_the_checks_it_needs() {
+    // For each: the check of the operation's own type, and of the range.
+    for (ty, value, own, range) in [
+        ("u8 in 0..=100", "a + b", false, true),
+        ("u8 in 0..=100", "a - b", false, true),
+        ("u8 in 0..=100", "a * b", false, true),
+        ("u8 in 0..=100", "a / b", true, false),
+        ("u8 in 0..=100", "a % b", true, false),
+        ("u8 in 1..=100", "a % b", true, true),
+        ("i32 in -9..=9", "a * b", false, true),
+        ("i8 in -3..=3", "-a", true, false),
+        ("i8 in -4..=3", "-a", true, true),
+        ("u64 in 0..=1000", "a * b", false, true),
+        // The largest plus two is 1 once cut to 64 bits.
+        ("u64 in 1..", "a + b", true, true),
+        // Less than 1 by at most 1, or past the last by none.
+        ("u64 in 1..", "a - 1", false, true),
+        ("u64 in 1..", "a * 1", false, false),
+        ("u64 in 1..", "a / 1", true, false),
+    ] {
+        let source = format!("const R = {ty}; fn f(a: R, b: R) -> R {{ {value} }}");
+        let (_, lowered) = lowered(&source);
+        let f = lowered.module.function("f").expect("lowered") as usize;
+        let text = cyallo_bytecode::disasm::function(&lowered.module, &lowered.module.functions[f]);
+        let math = text.matches("math.").count();
+        assert_eq!(math, 1, "{ty}, {value}: {text}");
+        assert_eq!(!text.contains("math.wrap."), own, "{ty}, {value}: {text}");
+        assert_eq!(
+            text.contains("trap.outside"),
+            range,
+            "{ty}, {value}: {text}"
+        );
+    }
+}
+
+#[test]
 fn enums_are_built_and_matched() {
     let source = "fn first(o: Option(i32)) -> i32 { match o { Some(n) => n, None => 0 } }
                   fn some(n: i32) -> i32 { first(Some(n)) }

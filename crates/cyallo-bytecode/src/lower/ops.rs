@@ -8,6 +8,7 @@ use cyallo_lexer::value::char_value;
 
 use super::layout::Scalar;
 use crate::encode::{Arg, Assembler};
+use crate::interval::Interval;
 use crate::op::Op;
 
 /// Emits `dst = a op b` on `scalar`; `None` if no instruction does it.
@@ -126,18 +127,122 @@ pub(super) fn emit_convert(
     Some(())
 }
 
+/// The first and last value of the integer type `scalar`, as a register
+/// holds them.
+fn scalar_ends(scalar: Scalar) -> (u64, u64) {
+    let bits = scalar.bits();
+    if scalar.signed() {
+        let half = 1u64 << (bits - 1);
+        (scalar.normalize(half), half - 1)
+    } else {
+        (0, u64::MAX >> (u64::BITS - bits))
+    }
+}
+
 /// The first and last value of `range` as a register of its base's type
 /// `scalar` holds them.
 pub(super) fn range_ends(range: IntRange, scalar: Scalar) -> (u64, u64) {
-    let bits = scalar.bits();
-    let (first, last) = if scalar.signed() {
-        let half = 1u64 << (bits - 1);
-        (half, half - 1)
-    } else {
-        (0, u64::MAX >> (u64::BITS - bits))
-    };
+    let (first, last) = scalar_ends(scalar);
     let end = |end: Option<u128>, own: u64| scalar.normalize(end.map_or(own, |end| end as u64));
     (end(range.low_bits(), first), end(range.high_bits(), last))
+}
+
+/// The integer the register `bits` holds, of type `scalar`.
+fn integer(bits: u64, scalar: Scalar) -> i128 {
+    if scalar.signed() {
+        i128::from(bits.cast_signed())
+    } else {
+        i128::from(bits)
+    }
+}
+
+/// Every value of the integer type `scalar`.
+pub(super) fn scalar_values(scalar: Scalar) -> Interval {
+    let (first, last) = scalar_ends(scalar);
+    Interval {
+        first: integer(first, scalar),
+        last: integer(last, scalar),
+    }
+}
+
+/// The values of `range`, whose base is `scalar`.
+pub(super) fn range_values(range: IntRange, scalar: Scalar) -> Interval {
+    let (low, high) = range_ends(range, scalar);
+    Interval {
+        first: integer(low, scalar),
+        last: integer(high, scalar),
+    }
+}
+
+/// The one value the literal `text` has as a `scalar`, if it is an integer.
+pub(super) fn literal_value(kind: LitKind, text: &str, scalar: Scalar) -> Option<Interval> {
+    let bits = literal(kind, text, scalar).filter(|_| !scalar.float())?;
+    Some(Interval::only(integer(bits, scalar)))
+}
+
+/// The instruction for the low 64 bits of `left op right`, which never
+/// traps, if there is one.
+fn wrapping_op(op: BinaryOp) -> Option<Op> {
+    match op {
+        BinaryOp::Add => Some(Op::MathWrapAdd),
+        BinaryOp::Sub => Some(Op::MathWrapSub),
+        BinaryOp::Mul => Some(Op::MathWrapMul),
+        BinaryOp::Div
+        | BinaryOp::Rem
+        | BinaryOp::Shl
+        | BinaryOp::Shr
+        | BinaryOp::BitAnd
+        | BinaryOp::BitOr
+        | BinaryOp::BitXor
+        | BinaryOp::And
+        | BinaryOp::Or
+        | BinaryOp::Eq
+        | BinaryOp::Ne
+        | BinaryOp::Lt
+        | BinaryOp::Le
+        | BinaryOp::Gt
+        | BinaryOp::Ge => None,
+    }
+}
+
+/// Emits the trap for `value`, minus a value of `range`, outside `range`
+/// (Q61.5), if it can be: not for a range as long on each side of 0.
+pub(super) fn emit_negated_in_range(
+    asm: &mut Assembler,
+    value: u32,
+    scalar: Scalar,
+    range: IntRange,
+) {
+    let values = range_values(range, scalar);
+    let negated = Interval::only(0).apply(BinaryOp::Sub, values);
+    if !negated.is_some_and(|negated| values.contains(negated)) {
+        emit_in_range(asm, value, scalar, range);
+    }
+}
+
+/// Emits `dst = a op b` on a ranged integer whose base is `scalar`, with
+/// only the checks its operands' values leave needed (Q61.5): each operand
+/// is its register and what it may hold. `None` if no instruction does it.
+pub(super) fn emit_ranged(
+    asm: &mut Assembler,
+    dst: u32,
+    op: BinaryOp,
+    scalar: Scalar,
+    [(a, x), (b, y)]: [(u32, Interval); 2],
+    range: IntRange,
+) -> Option<()> {
+    let values = range_values(range, scalar);
+    let exact = x.apply(op, y);
+    // The check that follows finds every result outside the range by its
+    // 64 bits, so the operation needs none of its own.
+    match wrapping_op(op).filter(|_| exact.is_some_and(|exact| values.tells_apart(exact))) {
+        Some(op) => asm.emit(op, &[Arg::Reg(dst), Arg::Reg(a), Arg::Reg(b)]),
+        None => emit_op(asm, dst, op, scalar, a, b)?,
+    }
+    if !exact.is_some_and(|exact| values.contains(exact)) {
+        emit_in_range(asm, dst, scalar, range);
+    }
+    Some(())
 }
 
 /// Emits a trap for a `value`, a `scalar`, outside `range` (Q61.5).

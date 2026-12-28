@@ -4,6 +4,7 @@ use cyallo_mir::MirAlloc;
 use std::collections::HashSet;
 
 use cyallo_air::DefId;
+use cyallo_air::int_range::IntRange;
 use cyallo_air::prim::Prim;
 use cyallo_air::types::ConstValue;
 use cyallo_hir::hir::{AllocKind, BinaryOp, CastKind, UnaryOp};
@@ -17,11 +18,15 @@ use super::cty::{CArg, CTy, Subst, Types};
 use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
 use super::layout::{Scalar, Scalars};
-use super::ops::{binary_op, emit_convert, emit_in_range, literal, to_u32, unary_op};
+use super::ops::{
+    binary_op, emit_convert, emit_negated_in_range, emit_ranged, literal, literal_value,
+    range_values, scalar_values, to_u32, unary_op,
+};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::unlowered::{Built, CallKind};
 use super::{Driver, Instance, Unlowered};
 use crate::encode::{Arg, Assembler, Label};
+use crate::interval::Interval;
 use crate::module::{AREA_ALIGN, Function, MirLocation, StackMap, StackMaps, Trace, TrapCode};
 use crate::op::Op;
 
@@ -466,15 +471,17 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         match rvalue {
             Rvalue::Use(operand) => self.assign(dest, operand),
             Rvalue::Binary(op, left, right) => {
-                self.binary(dest, *op, left, right)?;
-                if is_comparison(*op) {
-                    return Ok(());
-                }
-                self.check_range(dest, [Some(left), Some(right)], ty)
+                let range = (!is_comparison(*op))
+                    .then(|| self.result_range([Some(left), Some(right)], ty))
+                    .flatten();
+                self.binary(dest, *op, left, right, range)
             }
             Rvalue::Unary(op, operand) => {
                 self.unary(dest, *op, operand)?;
-                self.check_range(dest, [Some(operand), None], ty)
+                match self.result_range([Some(operand), None], ty) {
+                    Some(range) => self.check_negated(dest, range),
+                    None => Ok(()),
+                }
             }
             Rvalue::Cast {
                 kind: CastKind::As,
@@ -580,6 +587,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         op: BinaryOp,
         left: &Operand<A>,
         right: &Operand<A>,
+        range: Option<IntRange>,
     ) -> Result<(), Unlowered> {
         // The operands' type: from whichever has one; else, for one whose
         // result is of that type, the result's; else their default.
@@ -601,35 +609,53 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         }
         let a = self.operand(left, &like)?;
         let b = self.operand(right, &like)?;
-        self.emit_binary(dest.first, op, scalar, a.first, b.first)
+        let Some(range) = range else {
+            return self.emit_binary(dest.first, op, scalar, a.first, b.first);
+        };
+        let operands = [
+            (a.first, self.operand_values(left, scalar)),
+            (b.first, self.operand_values(right, scalar)),
+        ];
+        emit_ranged(&mut self.asm, dest.first, op, scalar, operands, range)
+            .ok_or(Unlowered::Rvalue(Built::Operator))
     }
 
-    /// Traps if `dest`, what arithmetic on `operands` gave, is outside the
-    /// ranged integer type it is of (Q61.5): an operand's, or `ty`, the
-    /// type it is written to.
-    fn check_range(
-        &mut self,
-        dest: &Regs,
-        operands: [Option<&Operand<A>>; 2],
-        ty: &CTy,
-    ) -> Result<(), Unlowered> {
+    /// What `operand`, a `scalar`, may hold, as far as its type or its
+    /// being a literal says.
+    pub(super) fn operand_values(&self, operand: &Operand<A>, scalar: Scalar) -> Interval {
+        if let Operand::Constant(Constant::Lit { kind, text, .. }) = operand
+            && let Some(value) = literal_value(*kind, text, scalar)
+        {
+            return value;
+        }
+        if let CTy::Ranged(range) = operand_ty(self.types, &self.tys, operand) {
+            range_values(*range, scalar)
+        } else {
+            scalar_values(scalar)
+        }
+    }
+
+    /// The ranged integer type arithmetic on `operands` gives, if it gives
+    /// one (Q61.5): an operand's, or `ty`, the type it is written to.
+    fn result_range(&self, operands: [Option<&Operand<A>>; 2], ty: &CTy) -> Option<IntRange> {
         let ranged = |ty: &CTy| match ty {
             CTy::Ranged(range) => Some(**range),
             _ => None,
         };
-        let range = ranged(ty).or_else(|| {
+        ranged(ty).or_else(|| {
             operands
                 .into_iter()
                 .flatten()
                 .find_map(|operand| ranged(&operand_ty(self.types, &self.tys, operand)))
-        });
-        let Some(range) = range else {
-            return Ok(());
-        };
+        })
+    }
+
+    /// Traps if `dest`, a negated value of `range`, is outside it (Q61.5).
+    fn check_negated(&mut self, dest: &Regs, range: IntRange) -> Result<(), Unlowered> {
         let scalar = dest
             .scalar()
             .ok_or(Unlowered::Rvalue(Built::CompoundOperator))?;
-        emit_in_range(&mut self.asm, dest.first, scalar, range);
+        emit_negated_in_range(&mut self.asm, dest.first, scalar, range);
         Ok(())
     }
 

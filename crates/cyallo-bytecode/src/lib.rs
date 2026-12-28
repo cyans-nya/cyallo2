@@ -17,6 +17,7 @@
 pub mod decode;
 pub mod disasm;
 pub mod encode;
+mod interval;
 pub mod lower;
 pub mod module;
 pub mod op;

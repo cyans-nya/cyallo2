@@ -295,6 +295,9 @@ impl Shadow {
             | Op::MathNegI16
             | Op::MathNegI32
             | Op::MathNegI64
+            | Op::MathWrapAdd
+            | Op::MathWrapSub
+            | Op::MathWrapMul
             | Op::BitsAnd
             | Op::BitsOr
             | Op::BitsXor
