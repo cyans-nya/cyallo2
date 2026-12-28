@@ -397,7 +397,10 @@ fn a_closure_that_keeps_a_borrow_past_its_owner_is_stopped() {
          }",
     );
     assert!(
-        matches!(found, Unsound::UseAfterStorageEnd | Unsound::InvalidatedBorrow),
+        matches!(
+            found,
+            Unsound::UseAfterStorageEnd | Unsound::InvalidatedBorrow
+        ),
         "{found:?}"
     );
 }

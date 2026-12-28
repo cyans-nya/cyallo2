@@ -178,7 +178,9 @@ impl Show<'_> {
                         TyArg::Value(written) => self.written(out, *written),
                         TyArg::Region(region) => out.push_str(&match region {
                             Region::Named(name) => self.program.name(*name),
-                            Region::Anonymous | Region::Elided | Region::Inferred => "'_".to_owned(),
+                            Region::Anonymous | Region::Elided | Region::Inferred => {
+                                "'_".to_owned()
+                            }
                         }),
                     }
                 }

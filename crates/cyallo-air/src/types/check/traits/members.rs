@@ -1,8 +1,8 @@
 //! Finding a trait member for a call, and settling which `impl` answers it.
 
 use super::{
-    Candidate, Candidates, Checker, DefId, ExprId, Found, ImplEntry, Inst, ItemId, ItemKind, ParamSig, Symbol,
-    ImplFor, Lookup, TraitCall, TyArg, TyId, TyKind, VarKind,
+    Candidate, Candidates, Checker, DefId, ExprId, Found, ImplEntry, ImplFor, Inst, ItemId,
+    ItemKind, Lookup, ParamSig, Symbol, TraitCall, TyArg, TyId, TyKind, VarKind,
 };
 use crate::AirError;
 use crate::types::Span;
@@ -44,7 +44,8 @@ impl Checker<'_, '_, '_> {
             let mut of: Option<DefId> = None;
             for index in candidates.iter() {
                 let entry = self.b.impls.all[index].clone();
-                if entry.trait_def.is_none() != pass || of.is_some_and(|t| entry.trait_def != Some(t))
+                if entry.trait_def.is_none() != pass
+                    || of.is_some_and(|t| entry.trait_def != Some(t))
                 {
                     continue;
                 }

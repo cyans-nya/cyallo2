@@ -4,7 +4,7 @@
 use cyallo_air::prim::Prim;
 use cyallo_air::types::{TyId, Value};
 use cyallo_bytecode::lower::type_value::{TypeWord, decode};
-use cyallo_bytecode::lower::{CTy, Scalar, TAG, Types};
+use cyallo_bytecode::lower::{CTy, Scalar, Types};
 use cyallo_hir::hir::ShapeKind;
 use cyallo_interp::{Memory, int_value};
 
@@ -123,7 +123,9 @@ impl Reader<'_> {
                     .collect::<Option<Vec<_>>>()
                     .map(Value::Record),
                 CTy::Enum(variants) => {
-                    let index = u32::try_from(self.word(address, TAG)?).ok()?;
+                    let tag = types.tag(ty);
+                    let at = address.checked_add(tag.offset)?;
+                    let index = u32::try_from(self.word(at, tag.scalar)?).ok()?;
                     let payload = match variants.get(index as usize)? {
                         (_, Some(_)) => {
                             let (at, payload) = types.mem_payload(ty, index).ok()?;

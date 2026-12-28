@@ -3,8 +3,8 @@
 use super::known::Known;
 use super::{
     AirError, Arc, BoundCheck, Checker, ConstClass, DefId, ExprId, HashMap, ItemKind, LangTarget,
-    LitTy, Local, ParamSig, PathRef, Prim, Res, RoutineKind, Span, TyId, TyKind, Value,
-    VarKind, Wanted,
+    LitTy, Local, ParamSig, PathRef, Prim, Res, RoutineKind, Span, TyId, TyKind, Value, VarKind,
+    Wanted,
 };
 use cyallo_hir::hir::ConstArg;
 

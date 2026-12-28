@@ -50,7 +50,10 @@ fn a_closure_outlives_the_routine_that_made_it() {
 fn a_proc_closure_owns_what_it_captured_and_frees_it() {
     // Consumed by its call; dropped without one; moved out of by its body.
     for (body, want) in [
-        ("let v: Vec(i64) = Vec::[1, 2, 3]; run(proc [v] || v.len())", "3"),
+        (
+            "let v: Vec(i64) = Vec::[1, 2, 3]; run(proc [v] || v.len())",
+            "3",
+        ),
         (
             "let v: Vec(i64) = Vec::[1, 2, 3]; let f = proc [v] || v.len(); 5",
             "5",

@@ -483,11 +483,11 @@ impl<'a, A: MirAlloc> Glue<'_, 'a, A> {
         if cases.is_empty() {
             return Ok(());
         }
-        // The tag is first in memory.
-        self.asm.emit(
-            Op::MemLoadI64,
-            &[Arg::Reg(T1), Arg::Reg(VALUE), Arg::Imm(0)],
-        );
+        let value = Loc::Mem {
+            ptr: VALUE,
+            offset: 0,
+        };
+        types.tag(ty).load(&mut self.asm, T1, &value);
         let table = self.asm.table(cases, end);
         self.asm
             .emit(Op::BrCase, &[Arg::Reg(T1), Arg::Table(table)]);

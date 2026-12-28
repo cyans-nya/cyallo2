@@ -18,7 +18,7 @@ use super::Unlowered;
 use super::body::{BodyLowerer, operand_ty, place_ty, resolve, signature_types, trait_path_member};
 use super::cty::{CArg, CTy, Subst};
 use super::instance::{Builtin, Native, Target, const_positions};
-use super::layout::{FAT_REF, Mem, Scalar, Scalars, TAG};
+use super::layout::{FAT_REF, Mem, Scalar, Scalars};
 use super::ops::{to_u32, unary_op};
 use super::place::{Loc, Regs, imm};
 use super::stub::native_signature;
@@ -526,10 +526,11 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 let gt = self.scratch(1);
                 self.emit_binary(lt, BinaryOp::Lt, scalar, a, b)?;
                 self.emit_binary(gt, BinaryOp::Lt, scalar, b, a)?;
-                self.asm.load(out.first, u64::from(equal));
-                let tag = TAG;
-                self.emit_binary(out.first, BinaryOp::Add, tag, out.first, gt)?;
-                self.emit_binary(out.first, BinaryOp::Sub, tag, out.first, lt)?;
+                let tag = self.types.tag(ret);
+                tag.set_registers(&mut self.asm, out.first, equal);
+                let at = out.first + tag.register;
+                self.emit_binary(at, BinaryOp::Add, tag.scalar, at, gt)?;
+                self.emit_binary(at, BinaryOp::Sub, tag.scalar, at, lt)?;
             }
             Builtin::Assign(op) if let Some(v) = self.vref_arg(&args[0]) => {
                 let Loc::Regs(r) = v.at.loc else {

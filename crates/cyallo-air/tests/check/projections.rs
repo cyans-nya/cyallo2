@@ -37,26 +37,51 @@ fn a_path_on_a_named_type_is_what_its_impl_says() {
     let signature = "const H = record { a: <<R as It>::Item as Add(i64)>::Output }; \
          impl It for Q { const Item = <R as It>::Item; } \
          fn f(x: R::Item, y: Q::Item) -> i64 { x + y }";
-    assert_eq!(reports(&format!("{DECLS}{signature}")), Vec::<String>::new());
+    assert_eq!(
+        reports(&format!("{DECLS}{signature}")),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
 fn a_path_that_names_nothing_or_two_things_is_reported() {
     let several = "name the trait, as in `<T as Trait>::Item`";
     for (item, want) in [
-        ("fn f(x: R::Nope) {}", "`R::Nope`: `R` has no associated type `Nope`".to_owned()),
-        ("fn f(x: Q::Item) {}", "`Q::Item`: `Q` has no associated type `Item`".to_owned()),
-        ("const H = record { a: i64::Nope };", "`i64::Nope`: `i64` has no associated type `Nope`".to_owned()),
-        ("fn f(x: <Q as It>::Item) {}", "`<Q as It>::Item`: `Q` doesn't implement `It`".to_owned()),
-        ("fn f(x: <R as It>::Nope) {}", "`<R as It>::Nope`: `R` has no associated type `Nope`".to_owned()),
+        (
+            "fn f(x: R::Nope) {}",
+            "`R::Nope`: `R` has no associated type `Nope`".to_owned(),
+        ),
+        (
+            "fn f(x: Q::Item) {}",
+            "`Q::Item`: `Q` has no associated type `Item`".to_owned(),
+        ),
+        (
+            "const H = record { a: i64::Nope };",
+            "`i64::Nope`: `i64` has no associated type `Nope`".to_owned(),
+        ),
+        (
+            "fn f(x: <Q as It>::Item) {}",
+            "`<Q as It>::Item`: `Q` doesn't implement `It`".to_owned(),
+        ),
+        (
+            "fn f(x: <R as It>::Nope) {}",
+            "`<R as It>::Nope`: `R` has no associated type `Nope`".to_owned(),
+        ),
         (
             "impl Jt for R { const Item = u8; } fn f(x: R::Item) {}",
-            format!("`R::Item`: several traits give `Item`: `It` for `R` and `Jt` for `R`; {several}"),
+            format!(
+                "`R::Item`: several traits give `Item`: `It` for `R` and `Jt` for `R`; {several}"
+            ),
         ),
-        ("fn f[T: It](x: T::Nope) {}", "`T::Nope`: `T` has no associated type `Nope`".to_owned()),
+        (
+            "fn f[T: It](x: T::Nope) {}",
+            "`T::Nope`: `T` has no associated type `Nope`".to_owned(),
+        ),
         (
             "fn f[T: It + Jt](x: T::Item) {}",
-            format!("`T::Item`: several traits give `Item`: `It` for `T` and `Jt` for `T`; {several}"),
+            format!(
+                "`T::Item`: several traits give `Item`: `It` for `T` and `Jt` for `T`; {several}"
+            ),
         ),
     ] {
         let found = reports(&format!("{DECLS}{item}"));

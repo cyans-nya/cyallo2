@@ -2,7 +2,7 @@
 
 use super::{
     Arg, BodyLowerer, Built, CArg, CTy, Constant, DefId, Dir, FAT_REF, LitKind, Op, Regs, Scalar,
-    TAG, Unlowered, Value, const_bits, imm, literal, to_u32,
+    Unlowered, Value, const_bits, imm, literal, to_u32,
 };
 use cyallo_mir::MirAlloc;
 
@@ -181,10 +181,10 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
                 // The tag, then the payload in the words after it, as wide
                 // as the widest variant's.
                 let width = types.layout(ty).map_err(Unlowered::Type)?.len();
-                let tag = dest.first + to_u32(*next);
-                self.asm.load(tag, u64::from(*index));
-                let (_, payload_ty) = types.payload(ty, *index).map_err(Unlowered::Type)?;
-                let mut inner = *next + 1;
+                let first = dest.first + to_u32(*next);
+                types.tag(ty).set_registers(&mut self.asm, first, *index);
+                let (at, payload_ty) = types.payload(ty, *index).map_err(Unlowered::Type)?;
+                let mut inner = *next + at;
                 self.const_registers(payload, &payload_ty, dest, &mut inner)?;
                 *next += width;
                 Ok(())
@@ -240,8 +240,9 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             }
             Value::Variant { index, payload } => {
                 let tag = self.scratch(1);
-                self.asm.load(tag, u64::from(*index));
-                self.store_scalar(tag, ptr, offset, TAG);
+                types
+                    .tag(ty)
+                    .set_memory(&mut self.asm, ptr, offset, *index, tag);
                 let (at, t) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
                 self.const_in_memory(ptr, offset + imm(at), &t, payload)?;
             }

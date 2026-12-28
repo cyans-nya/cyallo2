@@ -19,7 +19,7 @@ use std::sync::Arc;
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
-use super::layout::{FAT_REF, Mem, Scalar, Scalars, TAG, is_fat_ref, is_word_pointer};
+use super::layout::{FAT_REF, Mem, Scalar, Scalars, is_fat_ref, is_word_pointer};
 use super::ops::{const_bits, literal, to_u32};
 use super::unlowered::Built;
 use crate::encode::{Arg, Assembler, Label};
@@ -659,8 +659,9 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             }
             Aggregate::Variant { index, .. } => {
                 let tag = self.scratch(1);
-                self.asm.load(tag, u64::from(*index));
-                self.store_scalar(tag, ptr, offset, TAG);
+                types
+                    .tag(ty)
+                    .set_memory(&mut self.asm, ptr, offset, *index, tag);
                 if let Some(operand) = operands.first() {
                     let (at, t) = types.mem_payload(ty, *index).map_err(Unlowered::Type)?;
                     parts.push((at, t, operand));
@@ -762,7 +763,13 @@ pub(super) fn transfer(
                 }
             }
             Some(CTy::Enum(variants)) => {
-                scalar(asm, reg, offset, TAG);
+                let tag = types.tag(ty);
+                scalar(
+                    asm,
+                    reg + tag.register,
+                    offset + imm(tag.offset),
+                    tag.scalar,
+                );
                 transfer_payload(asm, types, at, dir, ty, &variants)?;
             }
             _ => return Err(Unlowered::Place),
@@ -786,8 +793,9 @@ fn flat(
     }
 }
 
-/// Moves an enum's payload, its tag in `at.reg`, as its variant lays it
-/// out: a `br.case` on the tag, to one arm per variant with a payload.
+/// Moves an enum's payload, its tag already in its register, as its
+/// variant lays it out: a `br.case` on the tag, to one arm per variant with
+/// a payload.
 fn transfer_payload(
     asm: &mut Assembler,
     types: Types<'_>,
@@ -815,7 +823,8 @@ fn transfer_payload(
         .map(|(&(index, _), &label)| (u64::from(index), label))
         .collect();
     let table = asm.table(cases, end);
-    asm.emit(Op::BrCase, &[Arg::Reg(reg), Arg::Table(table)]);
+    let tag = reg + types.tag(ty).register;
+    asm.emit(Op::BrCase, &[Arg::Reg(tag), Arg::Table(table)]);
     for ((index, payload), label) in arms.iter().zip(labels) {
         asm.bind(label);
         let (r, _) = types.payload(ty, *index).map_err(Unlowered::Type)?;

@@ -21,7 +21,7 @@ use cyallo_mir::MirAlloc;
 
 use super::body::Failure;
 use super::cty::{CArg, CTy, Types};
-use super::layout::{FAT_REF, Scalar, TAG, is_run};
+use super::layout::{FAT_REF, Scalar, is_run};
 use super::ops::to_u32;
 use super::place::{Dir, Slot, imm, transfer};
 use super::stub::native_signature;
@@ -52,7 +52,7 @@ const FIRST_CAPACITY: u64 = 4;
 const GROWTH: u64 = 2;
 
 /// `Option`'s variants, as `core/option.ya` writes them.
-const SOME: u32 = 0;
+pub(super) const SOME: u32 = 0;
 const NONE: u32 = 1;
 
 /// One of `core`'s owned types, and what it holds.
@@ -473,8 +473,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         self.branch_if_zero(len, empty);
         self.asm.emit(Op::Br, &[Arg::Target(some)]);
         self.asm.bind(empty);
-        self.asm.load(tag, u64::from(NONE));
-        self.store_tag(&result, tag);
+        self.set_variant(NONE, tag);
         self.asm.emit(Op::Br, &[Arg::Target(end)]);
         self.asm.bind(some);
         self.asm.load(one, 1);
@@ -488,8 +487,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
             Op::AddrStep,
             &[Arg::Reg(at), Arg::Reg(at), Arg::Reg(len), Arg::Imm(stride)],
         );
-        self.asm.load(tag, u64::from(SOME));
-        self.store_tag(&result, tag);
+        self.set_variant(SOME, tag);
         let types = self.types();
         match result {
             Pass::Regs(first) => {
@@ -523,11 +521,11 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
     fn weak_upgrade(&mut self) -> Result<(), Unlowered> {
         let weak = self.param(0)?;
         let end = self.asm.label();
-        // `Option(gc T)` is the tag, then the pointer.
-        self.load_word(1, weak, 0);
-        self.asm.load(0, u64::from(NONE));
-        self.branch_if_zero(1, end);
-        self.asm.load(0, u64::from(SOME));
+        let (pointer, temp) = (self.some_register()?, self.temp());
+        self.load_word(pointer, weak, 0);
+        self.set_variant(NONE, temp);
+        self.branch_if_zero(pointer, end);
+        self.set_variant(SOME, temp);
         self.asm.bind(end);
         Ok(())
     }
@@ -564,16 +562,30 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         Ok(())
     }
 
-    /// Sets an `Option` result's tag to what `tag` holds.
-    fn store_tag(&mut self, result: &Pass, tag: u32) {
+    /// Makes the result, an `Option`, its variant `index`, with `temp` a
+    /// free register.
+    fn set_variant(&mut self, index: u32, temp: u32) {
+        let types = self.types();
+        let (option, result) = &self.sig[0];
+        let tag = types.tag(option);
         match *result {
-            Pass::Regs(first) => {
-                self.asm
-                    .emit(Op::MoveReg, &[Arg::Reg(first), Arg::Reg(tag)]);
-            }
-            // The tag is first in memory.
-            Pass::Addr(dst) => super::place::store_scalar(&mut self.asm, tag, dst, 0, TAG),
+            Pass::Regs(first) => tag.set_registers(&mut self.asm, first, index),
+            Pass::Addr(dst) => tag.set_memory(&mut self.asm, dst, 0, index, temp),
         }
+    }
+
+    /// The first register of what `Some` holds, in a result that is an
+    /// `Option` in registers.
+    fn some_register(&self) -> Result<u32, Unlowered> {
+        let (option, result) = &self.sig[0];
+        let Pass::Regs(first) = *result else {
+            return Err(Unlowered::Callee(CallKind::NativeMethodShape));
+        };
+        let (at, _) = self
+            .types()
+            .payload(option, SOME)
+            .map_err(Unlowered::Type)?;
+        Ok(first + to_u32(at))
     }
 
     /// `v.get(index)`: `Some` of a reference to the item, or `None` past
@@ -583,22 +595,27 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         let stride = self.size(item)?;
         let (inside, end) = (self.asm.label(), self.asm.label());
         let (len, cond) = (self.temp(), self.temp());
+        let item = self.some_register()?;
         self.load_word(len, vec, VEC_LEN);
         self.asm.emit(
             Op::CmpLtU64,
             &[Arg::Reg(cond), Arg::Reg(index), Arg::Reg(len)],
         );
         self.branch_if(cond, inside);
-        self.asm.load(0, u64::from(NONE));
+        self.set_variant(NONE, cond);
         self.asm.emit(Op::Br, &[Arg::Target(end)]);
         self.asm.bind(inside);
-        // `Option(&T)` is the tag, then the reference.
-        self.load_word(1, vec, VEC_PTR);
+        self.load_word(item, vec, VEC_PTR);
         self.asm.emit(
             Op::AddrStep,
-            &[Arg::Reg(1), Arg::Reg(1), Arg::Reg(index), Arg::Imm(stride)],
+            &[
+                Arg::Reg(item),
+                Arg::Reg(item),
+                Arg::Reg(index),
+                Arg::Imm(stride),
+            ],
         );
-        self.asm.load(0, u64::from(SOME));
+        self.set_variant(SOME, cond);
         self.asm.bind(end);
         Ok(())
     }

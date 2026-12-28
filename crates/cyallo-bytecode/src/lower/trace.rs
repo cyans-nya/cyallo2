@@ -11,6 +11,7 @@ use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
 use super::layout::{FAT_REF, MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
+use super::ops::to_u32;
 use crate::module::Trace;
 
 /// The registers a reference to an unsized value takes: its address and
@@ -71,11 +72,15 @@ impl Types<'_> {
                     }
                 }
                 Some(CTy::Enum(variants)) => {
-                    let tag = *at;
+                    let first = *at;
+                    let tag = first + self.tag(ty).register;
                     for (value, (_, payload)) in variants.iter().enumerate() {
                         let Some(payload) = payload else { continue };
+                        let index = u32::try_from(value).map_err(|_| self.unlaid(ty))?;
+                        let (offset, _) = self.payload(ty, index)?;
                         let mut items = Vec::new();
-                        self.regs_at(payload, &mut (tag + 1), &mut items, depth + 1)?;
+                        let mut inner = first + to_u32(offset);
+                        self.regs_at(payload, &mut inner, &mut items, depth + 1)?;
                         push_case(out, tag, value, items);
                     }
                     *at += self.width(ty)?;
@@ -146,7 +151,7 @@ impl Types<'_> {
                     self.fields_at(ty, fields.iter().map(|(_, f)| f), at, out, depth)?;
                 }
                 Some(CTy::Enum(variants)) => {
-                    let tag = slot(at)?;
+                    let tag = slot(at + self.tag(ty).offset)?;
                     for (value, (_, payload)) in variants.iter().enumerate() {
                         let Some(payload) = payload else { continue };
                         let index = u32::try_from(value).map_err(|_| self.unlaid(ty))?;

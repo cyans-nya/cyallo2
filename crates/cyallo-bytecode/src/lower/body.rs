@@ -16,7 +16,7 @@ use cyallo_mir::mir::{
 use super::cty::{CArg, CTy, Subst, Types};
 use super::frame::plan_frame;
 use super::instance::{Resolved, const_positions, param_ty, signature_params};
-use super::layout::{Scalar, Scalars, TAG};
+use super::layout::{Scalar, Scalars};
 use super::ops::{binary_op, emit_convert, literal, to_u32, unary_op};
 use super::place::{At, Dir, Home, Loc, Regs};
 use super::unlowered::{Built, CallKind};
@@ -488,11 +488,9 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 self.shadow_borrow(dest, &at, *mutable, *two_phase)
             }
             Rvalue::Discriminant(place) => {
-                // The tag is an enum's first register, and first in memory.
-                match self.place(place)?.loc {
-                    Loc::Regs(r) => self.copy(dest.first, r, 1),
-                    Loc::Mem { ptr, offset } => self.load_scalar(dest.first, ptr, offset, TAG),
-                }
+                let ty = place_ty(self.types, &self.tys, place).0;
+                let at = self.place(place)?.loc;
+                self.types.tag(&ty).load(&mut self.asm, dest.first, &at);
                 Ok(())
             }
             Rvalue::Repeat(..) => Err(Unlowered::Rvalue(Built::Array)),
@@ -545,7 +543,9 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 }
             }
             Aggregate::Variant { index, .. } => {
-                self.asm.load(dest.first, u64::from(*index));
+                types
+                    .tag(ty)
+                    .set_registers(&mut self.asm, dest.first, *index);
                 if let Some(operand) = operands.first() {
                     let (offset, t) = types.payload(ty, *index).map_err(Unlowered::Type)?;
                     parts.push((offset, t, operand));

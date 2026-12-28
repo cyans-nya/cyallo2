@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use cyallo_hir::hir::ParamKind;
 
-use crate::types::ParamSig;
-use crate::types::Region;
-use crate::types::TyArg;
 use super::{
     Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, SegmentName, Symbol, TyId,
     TyKind, TypeId, TypeKind, VarKind,
 };
+use crate::types::ParamSig;
+use crate::types::Region;
+use crate::types::TyArg;
 
 impl Checker<'_, '_, '_> {
     /// Runs `f`, undoing every variable it bound if it gives false.

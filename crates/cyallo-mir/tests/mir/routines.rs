@@ -123,16 +123,23 @@ fn a_fn_value_is_moved_but_calling_it_does_not_consume_it() {
     // consumed by its call.
     for (body, moved) in [
         ("let f = fn || 1i64; let a = f(); let b = f();", false),
-        ("let f = fn || 1i64; let a = twice(f); let b = twice(f);", true),
+        (
+            "let f = fn || 1i64; let a = twice(f); let b = twice(f);",
+            true,
+        ),
         ("let f = fn || 1i64; let g = f; let a = f();", true),
-        ("let n = 1i64; let f = proc [n] || n; let a = f(); let b = f();", true),
+        (
+            "let n = 1i64; let f = proc [n] || n; let a = f(); let b = f();",
+            true,
+        ),
     ] {
-        let source = format!(
-            "fn twice(f: fn() -> i64) -> i64 {{ f() + f() }} proc main() {{ {body} }}"
-        );
+        let source =
+            format!("fn twice(f: fn() -> i64) -> i64 {{ f() + f() }} proc main() {{ {body} }}");
         let found = mir_errors(&source);
         assert_eq!(
-            found.iter().any(|e| e.contains("`f` is used after it was moved")),
+            found
+                .iter()
+                .any(|e| e.contains("`f` is used after it was moved")),
             moved,
             "{body}: {found:?}"
         );

@@ -19,17 +19,47 @@ const DECLS: &str = "use core::marker::Copy; \
 fn two_impls_that_could_be_for_one_type_are_rejected() {
     for (first, second, at, trait_ty) in [
         ("impl X for R {}", "impl X for R {}", "R", "X"),
-        ("impl A for R {} impl[T: A] X for T {}", "impl X for R {}", "R", "X"),
-        ("impl X for R {} impl A for R {}", "impl[T: A] X for T {}", "T", "X"),
+        (
+            "impl A for R {} impl[T: A] X for T {}",
+            "impl X for R {}",
+            "R",
+            "X",
+        ),
+        (
+            "impl X for R {} impl A for R {}",
+            "impl[T: A] X for T {}",
+            "T",
+            "X",
+        ),
         ("impl[T: A] X for T {}", "impl[T: B] X for T {}", "T", "X"),
         ("impl[T] X for T {}", "impl X for &R {}", "&R", "X"),
-        ("impl[N: usize] X for G(u8, N) {}", "impl X for G(u8, 2) {}", "G(u8, 2)", "X"),
-        ("impl X for W(2) {}", "impl X for W(1 + 1) {}", "W(1 + 1)", "X"),
-        ("impl[T] F(T) for R {}", "impl F(i64) for R {}", "R", "F(i64)"),
+        (
+            "impl[N: usize] X for G(u8, N) {}",
+            "impl X for G(u8, 2) {}",
+            "G(u8, 2)",
+            "X",
+        ),
+        (
+            "impl X for W(2) {}",
+            "impl X for W(1 + 1) {}",
+            "W(1 + 1)",
+            "X",
+        ),
+        (
+            "impl[T] F(T) for R {}",
+            "impl F(i64) for R {}",
+            "R",
+            "F(i64)",
+        ),
         // An argument the trait never uses is no part of it (Q46.1).
         ("impl U(i64) for R {}", "impl U(u8) for R {}", "R", "U(u8)"),
         ("impl[T: Copy] X for T {}", "impl X for i64 {}", "i64", "X"),
-        ("impl A for R {} impl[T: A] B for T {} impl[T: B] X for T {}", "impl X for R {}", "R", "X"),
+        (
+            "impl A for R {} impl[T: A] B for T {} impl[T: B] X for T {}",
+            "impl X for R {}",
+            "R",
+            "X",
+        ),
     ] {
         let found = reports(&format!("{DECLS}{first} {second}"));
         let want = format!("`{at}`: another `impl` of `{trait_ty}` could also be for `{at}`");

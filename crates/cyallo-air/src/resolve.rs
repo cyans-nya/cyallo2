@@ -802,9 +802,9 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                 }
                 self.ty(traits);
             }
-            TypeKind::Slice(inner)
-            | TypeKind::Maybe(inner)
-            | TypeKind::Pointer { inner, .. } => self.ty(inner),
+            TypeKind::Slice(inner) | TypeKind::Maybe(inner) | TypeKind::Pointer { inner, .. } => {
+                self.ty(inner)
+            }
             TypeKind::Qualified {
                 self_ty, trait_ref, ..
             } => {

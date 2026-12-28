@@ -613,6 +613,22 @@ Options: **(a)** `impl` in argument position only: shorthand for a generic param
 
 *Tested* by `crates/cyallo-run/tests/run/gc.rs`, each program run plainly, collecting at every allocation, that in shadow mode, and with the JIT plainly and collecting at every allocation, where using an object the collector freed traps; and by the soundness fuzzer, whose programs allocate, borrow into, repoint and upgrade `gc` values and run collecting at every allocation, in shadow mode and then with the JIT, where objects may stay in their frames and the result must be the same. A unit test in `heap.rs` compares the heap native code leaves with the interpreter's, byte for byte. The fuzzer found a borrow-checker hole on its first long runs: writing a `gc` pointer again (`g = g`) ended the loans into its object, so a `&mut g.*` after it went unchecked (B2.1 now keeps gc loans).
 
+### Q61. Ranged integers
+
+An integer type that holds only part of its base's values, `u8 in 0..=100` (S44). It says what a value may be, and the values it can't be let an enum around it drop its tag: `Option(u64)` is a tag and a word, 16 bytes and two registers, where `Option(u64 in 1..)` can be 8 bytes and one, with 0 as `None`.
+
+1. **Syntax.** Decided (the user's choice): `u8 in 0..=100`. Rejected: a native type-building `fn`, `Ranged(u8, 0, 100)`. Also decided: `&u8 in 0..=9` is an error that says to name the ranged type with a `const` and write `&Digit`, because the range is a suffix; the same holds after every other prefix (`gc`, `rc`, `[N]`, `[]`).
+2. **What it may range over.** *Assumed:* the integer types only. Both ends are known while checking and must be values of the base; for `usize` and `isize`, of a 32-bit one, since code checks the same on every target (Q47). A range that holds nothing is an error. The base may be a type parameter, checked at each call, so `fn NonZero(const T: type) -> type { T in 1.. }` needs nothing more. A signed "not zero" isn't one range, and has no type.
+3. **Identity.** *Assumed:* its base and its two ends, however written, so `u8 in 0..=9` is `u8 in 0..10`, and a range of every value is the base itself.
+4. **Conversions**, as Q47's. *Assumed:* a literal converts where its value is in the range, checked before running. `as`, `From` and `Into` go to the base, to what the base widens to, and to a range that holds this one. `TryFrom` and `TryInto` go the other way, checked at runtime. Nothing converts without being written, but a literal.
+5. **Operators.** *Assumed:* arithmetic takes ranged integers as their base and gives the base, checked for overflow as ever, so the sum of two `u8 in 0..=100` is a `u8`. Comparison works between two of one type.
+6. **References.** *Assumed:* `&mut` to a ranged integer is never `&mut` to its base, since a write through it could leave the range.
+7. **Layout.** An enum has no tag where one variant holds a payload with enough values it can't be, and the others hold nothing: each of those is one of the unused values, as in Rust. Values are used from just past the range's end, then from just before its start, and those left over serve an enum around it, so `Option(Option(u8 in 0..=100))` is one byte. `bool` and `char` have unused values too. References, `Box` and `gc` pointers do if an address is never 0, which has to be checked first; a `weak gc` doesn't, since the collector clears it to null (Q60.5).
+
+**Order of work:** (a) every read and write of an enum's tag goes through one place (`lower/tag.rs`), with the layout unchanged; (b) the type: parsing, checking, conversions and operators; (c) layout without a tag for ranged integers, then `bool` and `char`; (d) the same for pointers.
+
+*Built:* (a).
+
 ### Q57. Value arguments in a call's result type
 
 A call's value arguments aren't put into its result type: `make(K)`, for `fn make(const N: usize) -> [N]u8`, has the type `[N]u8` in the caller, so lowering takes the length from what is assigned (`typing::local_types`, up to `LENGTH_PASSES` times). The fix is for the checker to substitute them, as it does for a type-building `fn`, which needs their values while checking the body that calls.

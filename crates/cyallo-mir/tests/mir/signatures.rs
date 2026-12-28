@@ -361,7 +361,9 @@ fn a_declarations_lifetime_names_mean_nothing_where_it_is_used() {
     }
     // What the value borrows is still followed.
     rejects(
-        &format!("{items}proc f() {{ let g = pick; let r; {{ let n = 3i64; r = g(&n); }} let _x = r.*; }}"),
+        &format!(
+            "{items}proc f() {{ let g = pick; let r; {{ let n = 3i64; r = g(&n); }} let _x = r.*; }}"
+        ),
         &["`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope"],
     );
 }
@@ -396,7 +398,9 @@ fn an_associated_type_is_one_type_wherever_it_is_written() {
                  fn first[I: It](i: &I) -> I::Item {{ i.get() }}\n\
                  proc f() {{ let r; {{ let n = 3i64; {call} }} let _x = r.*; }}"
             ),
-            &["`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope"],
+            &[
+                "`&n`: `n` doesn't live long enough: it is still borrowed where it goes out of scope",
+            ],
         );
     }
 }

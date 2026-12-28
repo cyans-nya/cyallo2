@@ -34,9 +34,8 @@ impl Builder<'_> {
             .collect();
         // Errors come in the order written, and an inner path first.
         let program = self.program;
-        written.sort_unstable_by_key(|&(file, at, _)| {
-            (file, program.file(file).hir.ty(at).span.end)
-        });
+        written
+            .sort_unstable_by_key(|&(file, at, _)| (file, program.file(file).hir.ty(at).span.end));
         for (file, at, ty) in written {
             let Some(item) = self.program.file(file).hir.item_ids().next() else {
                 continue;
@@ -330,9 +329,9 @@ impl Checker<'_, '_, '_> {
     pub(super) fn trait_has_const(&mut self, def: DefId, name: cyallo_lexer::Symbol) -> bool {
         let (members, _) = self.b.trait_parts(def);
         let hir = &self.b.program.file(def.file).hir;
-        members.iter().any(
-            |&m| matches!(hir.item(m).kind, ItemKind::Const { name: n, .. } if n.name == name),
-        )
+        members
+            .iter()
+            .any(|&m| matches!(hir.item(m).kind, ItemKind::Const { name: n, .. } if n.name == name))
     }
 
     /// True if `ty` names a generic parameter or `Self`, so what it means

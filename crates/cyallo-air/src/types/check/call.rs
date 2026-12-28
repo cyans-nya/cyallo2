@@ -81,10 +81,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         expected: Option<TyId>,
     ) -> Option<traits::Found> {
         let (args, ret) = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
-            Some(TyKind::Routine { params, ret, .. }) => (
-                params.iter().map(|&p| (expr, Some(p))).collect(),
-                Some(ret),
-            ),
+            Some(TyKind::Routine { params, ret, .. }) => {
+                (params.iter().map(|&p| (expr, Some(p))).collect(), Some(ret))
+            }
             _ => (Vec::new(), None),
         };
         self.choose(expr, candidates, base, Args::Mixed(&args), ret)

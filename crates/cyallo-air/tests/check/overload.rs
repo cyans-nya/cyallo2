@@ -28,9 +28,21 @@ const DECLS: &str = "use core::ops::Add; \
 #[test]
 fn what_nothing_decides_is_ambiguous() {
     for (body, at, fit) in [
-        ("R {}.take(5);", "R {}.take(5)", "`G(u8)` for `R` and `G(u16)` for `R`"),
-        ("R {} + 1;", "R {} + 1", "`Add(u8)` for `R` and `Add(u16)` for `R`"),
-        ("Two::two(1);", "Two::two(1)", "`Two` for `i32` and `Two` for `u8`"),
+        (
+            "R {}.take(5);",
+            "R {}.take(5)",
+            "`G(u8)` for `R` and `G(u16)` for `R`",
+        ),
+        (
+            "R {} + 1;",
+            "R {} + 1",
+            "`Add(u8)` for `R` and `Add(u16)` for `R`",
+        ),
+        (
+            "Two::two(1);",
+            "Two::two(1)",
+            "`Two` for `i32` and `Two` for `u8`",
+        ),
         (
             "let x = R {}.into();",
             "R {}.into()",
@@ -38,7 +50,8 @@ fn what_nothing_decides_is_ambiguous() {
         ),
     ] {
         let found = reports(&format!("{DECLS} proc main() {{ {body} }}"));
-        let want = format!("`{at}`: several `impl`s fit here: {fit}; write the types, so that one does");
+        let want =
+            format!("`{at}`: several `impl`s fit here: {fit}; write the types, so that one does");
         assert_eq!(found.first(), Some(&want), "{body}: {found:#?}");
     }
 }

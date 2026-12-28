@@ -87,7 +87,10 @@ fn qualified_paths() {
         ty,
         &[
             ("<T as It>::Item", "(qualified T It Item)"),
-            ("<Vec(T) as From(i64)>::X", "(qualified (app Vec T) (app From i64) X)"),
+            (
+                "<Vec(T) as From(i64)>::X",
+                "(qualified (app Vec T) (app From i64) X)",
+            ),
             // `<<` opens two.
             (
                 "<<T as It>::Item as Jt>::X",

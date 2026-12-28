@@ -72,6 +72,7 @@ mod owned;
 mod place;
 mod shadow;
 mod stub;
+mod tag;
 mod trace;
 pub mod type_value;
 mod unlowered;
@@ -94,8 +95,9 @@ use cyallo_mir::mir::BodyOwner;
 
 pub use cty::{CArg, CTy, Subst, Types};
 pub use gate::{Rejected, gate, gate_earlier};
-pub use layout::{Layouts, Scalar, Scalars, TAG, Unlaid};
+pub use layout::{Layouts, Scalar, Scalars, Unlaid};
 pub use owned::Owned;
+pub use tag::Tag;
 
 use crate::encode::EncodeError;
 use crate::module::{Function, Module};

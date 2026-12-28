@@ -163,8 +163,8 @@ impl fmt::Display for Unlaid {
 /// How deeply types nest before the layout gives up.
 pub(super) const MAX_DEPTH: u32 = 64;
 
-/// The register an enum's tag takes.
-pub const TAG: Scalar = Scalar::U64;
+/// The register an enum's tag takes. Where it is, [`super::tag`] says.
+pub(super) const TAG: Scalar = Scalar::U64;
 
 /// A reference to a slice, `&[]T`, or to text, `&utf8`: the address of
 /// its first unit, then how many there are (Q39.7).
