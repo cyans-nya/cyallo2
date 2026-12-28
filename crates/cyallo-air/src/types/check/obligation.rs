@@ -11,6 +11,7 @@
 use super::known::Known;
 use super::{AirError, BinaryOp, Checker, ExprId, PatId, Span, Symbol, TyId, UnaryOp, VarKind};
 use crate::types::TyKind;
+use cyallo_hir::LangDecl;
 
 /// A question waiting for the variable in [`Obligation::waits`].
 pub(super) struct Obligation {
@@ -86,7 +87,7 @@ pub(super) enum Wait {
     Cast { expr: ExprId, from: TyId, to: TyId },
     /// `left op right` through the operator's trait.
     Operator {
-        trait_name: &'static str,
+        lang_trait: LangDecl,
         text: &'static str,
         left: TyId,
         right: TyId,
@@ -95,7 +96,7 @@ pub(super) enum Wait {
     Compare {
         op: BinaryOp,
         ty: TyId,
-        trait_name: &'static str,
+        lang_trait: LangDecl,
     },
     /// `.{ .. }` where the variable `result` is expected: `record` is
     /// the record of what is written.
@@ -227,13 +228,13 @@ impl Checker<'_, '_, '_> {
                 return;
             }
             Wait::Operator {
-                trait_name,
+                lang_trait,
                 text,
                 left,
                 right,
-            } => self.trait_operator(o.span, (trait_name, text), left, right),
-            Wait::Compare { op, ty, trait_name } => {
-                self.comparable(o.span, op, ty, trait_name);
+            } => self.trait_operator(o.span, (lang_trait, text), left, right),
+            Wait::Compare { op, ty, lang_trait } => {
+                self.comparable(o.span, op, ty, lang_trait);
                 return;
             }
             Wait::Literal { expr, record } => {

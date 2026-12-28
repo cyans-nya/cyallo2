@@ -12,6 +12,7 @@ use cyallo_air::program::FileId;
 use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
 use cyallo_hir::ExprId;
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{ExprKind, LitKind, PathRef, SegmentName};
 use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::LocalDecl;
@@ -451,7 +452,7 @@ pub(in crate::lower) fn resolve<A: MirAlloc>(
         Callee::Routine(def) => *def,
         Callee::Operator(op) => driver
             .index
-            .operator(driver.types, op.trait_name(), op.method_name())
+            .operator(driver.types, op.lang_trait(), op.method_name())
             .ok_or(Unlowered::Callee(CallKind::OperatorMethod))?,
         Callee::Value(_) => return Err(Unlowered::Callee(CallKind::RoutineValue)),
         Callee::Prop { .. } => return Err(Unlowered::Callee(CallKind::PropertyMethod)),
@@ -459,9 +460,9 @@ pub(in crate::lower) fn resolve<A: MirAlloc>(
         // `FromFields::from_fields`, chosen for the type built (S31).
         Callee::Init { list, .. } => {
             let (name, method) = if *list {
-                ("FromList", "from_list")
+                (LangDecl::FromList, "from_list")
             } else {
-                ("FromFields", "from_fields")
+                (LangDecl::FromFields, "from_fields")
             };
             driver
                 .index

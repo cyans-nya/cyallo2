@@ -9,6 +9,7 @@
 //! order it writes them. A call through the object finds its slot by the
 //! same order.
 
+use cyallo_hir::LangDecl;
 use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -194,7 +195,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
 
     /// What `Some` holds in `ty`, an `Option`.
     fn some_of(&self, ty: &CTy) -> Option<CTy> {
-        let lang_option = self.types.analysis.lang.decls.get("Option").copied();
+        let lang_option = self.types.analysis.lang.decl(LangDecl::Option);
         match ty {
             CTy::Apply(def, args) if Some(*def) == lang_option => match args.first() {
                 Some(super::cty::CArg::Ty(t)) => Some(t.clone()),

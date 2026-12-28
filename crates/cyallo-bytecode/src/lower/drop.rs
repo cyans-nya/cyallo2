@@ -16,6 +16,7 @@
 //! A `weak rc` isn't lowered yet, so the weak count stays zero and the last
 //! owner frees the block.
 
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{PointerKind, ShapeKind};
 use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{LocalId, Operand, Place, Projection};
@@ -63,7 +64,7 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
     if is_rc(ty)
         || types.is_int(ty)
         || types.owned(ty).is_some()
-        || index.has_impl(types, "Drop", ty)
+        || index.has_impl(types, LangDecl::Drop, ty)
     {
         return true;
     }
@@ -549,7 +550,7 @@ impl Index {
         types: Types<'_>,
         ty: &CTy,
     ) -> Option<(cyallo_air::DefId, Subst)> {
-        let &trait_def = types.analysis.lang.decls.get("Drop")?;
+        let trait_def = types.analysis.lang.decl(LangDecl::Drop)?;
         let (entry, mut subst) = self.select(types, trait_def, ty, &Subst::default())?;
         let def = self.member_named(types, entry.def, "drop")?;
         subst.self_ty = Some(ty.clone());

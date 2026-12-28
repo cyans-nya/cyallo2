@@ -6,6 +6,7 @@ use super::{
 };
 use crate::AirError;
 use crate::types::Span;
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::ConstArg;
 
 impl Checker<'_, '_, '_> {
@@ -98,7 +99,7 @@ impl Checker<'_, '_, '_> {
     /// The built-in `From` for a number type `ty`, if `trait_def` is `From`
     /// and `name` its member.
     fn widening(&mut self, ty: TyId, trait_def: Option<DefId>, name: Symbol) -> Option<Candidate> {
-        let trait_def = trait_def.filter(|t| self.cx.lang.decls.get("From") == Some(t))?;
+        let trait_def = trait_def.filter(|&t| self.cx.lang.decl(LangDecl::From) == Some(t))?;
         if !matches!(self.kind(ty), TyKind::Prim(_) | TyKind::Ranged(_)) {
             return None;
         }

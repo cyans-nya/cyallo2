@@ -8,6 +8,7 @@ use super::{
     AllocKind, Arc, CastKind, Checker, ExprId, ExprKind, LitKind, LoopTy, PatId, PatKind,
     PointerKind, Prim, Region, Span, StmtKind, TyId, TyKind, VarKind, literal_text, suffix,
 };
+use cyallo_hir::LangDecl;
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// The type of `expr`, with `expected` as a hint. The caller checks it
@@ -420,8 +421,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     // By a range: through `Index`, as the slice an array is
                     // seen as.
                     let slice = self.intern(TyKind::Slice(elem));
-                    self.want_operator(expr, "Index", slice, Some(index_ty));
-                    let output = self.operator_output("Index", slice, Some(index_ty));
+                    self.want_operator(expr, LangDecl::Index, slice, Some(index_ty));
+                    let output = self.operator_output(LangDecl::Index, slice, Some(index_ty));
                     match output {
                         Ok(Some(out)) => out,
                         Ok(None) => self.bad_operand(expr, "[]", slice),
@@ -437,8 +438,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 }
             }
             _ => {
-                self.want_operator(expr, "Index", t, Some(index_ty));
-                match self.operator_output("Index", t, Some(index_ty)) {
+                self.want_operator(expr, LangDecl::Index, t, Some(index_ty));
+                match self.operator_output(LangDecl::Index, t, Some(index_ty)) {
                     Ok(Some(out)) => {
                         let span = self.span(expr);
                         self.note_operator(span, "[]", t);

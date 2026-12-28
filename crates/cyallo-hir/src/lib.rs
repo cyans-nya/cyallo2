@@ -44,7 +44,7 @@ use cyallo_parser::ast;
 
 pub use error::LowerError;
 pub use hir::{ExprId, File, GenLocal, Hir, ItemId, PatId, PathRef, StmtId, TypeId};
-pub use lang::{Desugaring, LangField, LangItem};
+pub use lang::{Desugaring, LangDecl, LangField, LangItem};
 pub use operator::{Operator, Receiver};
 
 use crate::lower::Lowerer;

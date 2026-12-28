@@ -31,6 +31,7 @@ mod project;
 pub(in crate::types::check) use overload::{Candidate, ImplFor, Lookup};
 
 use crate::types::{GenericSig, Region};
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::SelfMode;
 use cyallo_hir::hir::{
     ExprKind, GenericParam, GenericParamKind, ItemKind, List, SegmentName, TypeKind,
@@ -61,37 +62,37 @@ const MAX_GOAL_DEPTH: u32 = 64;
 
 /// The traits an operator calls (Q35), whose methods may be `proc`s on
 /// data that isn't plain (Q35.4).
-const OPERATOR_TRAITS: [&str; 30] = [
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "BitAnd",
-    "BitOr",
-    "BitXor",
-    "Shl",
-    "Shr",
-    "Neg",
-    "Not",
-    "AddAssign",
-    "SubAssign",
-    "MulAssign",
-    "DivAssign",
-    "RemAssign",
-    "BitAndAssign",
-    "BitOrAssign",
-    "BitXorAssign",
-    "ShlAssign",
-    "ShrAssign",
-    "Index",
-    "IndexMut",
-    "PartialEq",
-    "Eq",
-    "PartialOrd",
-    "Ord",
-    "Deref",
-    "DerefMut",
+const OPERATOR_TRAITS: [LangDecl; 30] = [
+    LangDecl::Add,
+    LangDecl::Sub,
+    LangDecl::Mul,
+    LangDecl::Div,
+    LangDecl::Rem,
+    LangDecl::BitAnd,
+    LangDecl::BitOr,
+    LangDecl::BitXor,
+    LangDecl::Shl,
+    LangDecl::Shr,
+    LangDecl::Neg,
+    LangDecl::Not,
+    LangDecl::AddAssign,
+    LangDecl::SubAssign,
+    LangDecl::MulAssign,
+    LangDecl::DivAssign,
+    LangDecl::RemAssign,
+    LangDecl::BitAndAssign,
+    LangDecl::BitOrAssign,
+    LangDecl::BitXorAssign,
+    LangDecl::ShlAssign,
+    LangDecl::ShrAssign,
+    LangDecl::Index,
+    LangDecl::IndexMut,
+    LangDecl::PartialEq,
+    LangDecl::Eq,
+    LangDecl::PartialOrd,
+    LangDecl::Ord,
+    LangDecl::Deref,
+    LangDecl::DerefMut,
 ];
 
 /// A parameter in the brackets of an `impl`.
@@ -226,14 +227,14 @@ impl Builder<'_> {
         impls.by_head = by_head.into_iter().map(|(h, at)| (h, at.into())).collect();
         impls.blanket = blanket.into();
         self.impls = impls;
-        for (&name, &def) in &self.lang.decls {
+        for (&decl, &def) in &self.lang.decls {
             let given = Prim::ALL
                 .iter()
                 .copied()
-                .filter(|&p| implements::builtin_rule(name, p))
+                .filter(|&p| implements::builtin_rule(decl, p))
                 .map(|p| (def, p));
             self.table.builtin_impls.extend(given);
-            if implements::ranged_rule(name) {
+            if implements::ranged_rule(decl) {
                 self.table.ranged_impls.insert(def);
             }
         }
@@ -261,7 +262,7 @@ impl Builder<'_> {
                 let (d, t) = (*d, t);
                 let marker = super::marker::Marker::ALL
                     .into_iter()
-                    .any(|m| self.lang.decls.get(m.name()) == Some(&d));
+                    .any(|m| self.lang.decl(m.decl()) == Some(d));
                 if !marker {
                     required.push((index, t));
                 }
@@ -750,22 +751,22 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// The trait an operator goes through, by its lang name.
-    pub(super) fn operator_trait(&self, name: &str) -> Option<DefId> {
-        self.cx.lang.decls.get(name).copied()
+    /// The trait an operator goes through, by its lang item.
+    pub(super) fn operator_trait(&self, decl: LangDecl) -> Option<DefId> {
+        self.cx.lang.decl(decl)
     }
 
     /// The `Output` an operator trait's `impl` gives for `left op right`,
     /// or `None` if `left`'s type has no such `impl`.
     pub(super) fn operator_output(
         &mut self,
-        trait_name: &str,
+        lang_trait: LangDecl,
         left: TyId,
         right: Option<TyId>,
     ) -> Result<Option<TyId>, Vec<usize>> {
         self.proc_operator = false;
         let (Some(trait_def), Some(output)) = (
-            self.operator_trait(trait_name),
+            self.operator_trait(lang_trait),
             self.intern_symbol("Output"),
         ) else {
             return Ok(None);
@@ -856,7 +857,7 @@ impl Checker<'_, '_, '_> {
             .lang
             .decls
             .iter()
-            .any(|(name, &d)| d == trait_def && OPERATOR_TRAITS.contains(name));
+            .any(|(decl, &d)| d == trait_def && OPERATOR_TRAITS.contains(decl));
         for &item in &entry.members {
             let def = DefId {
                 file: entry.def.file,

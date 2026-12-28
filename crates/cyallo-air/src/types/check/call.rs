@@ -6,6 +6,7 @@ use super::{
     AirError, Arc, BoundCheck, Checker, DefId, ExprId, ItemKind, ParamSig, PointerKind, Prim, Res,
     RoutineKind, SelfMode, Symbol, TyId, TyKind, VarKind, Wanted, marker, traits,
 };
+use cyallo_hir::LangDecl;
 
 impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn call(
@@ -662,13 +663,13 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     /// Asks, once inference is done, for the `impl` of the operator trait
-    /// `trait_name` chosen for `ty` at `at`, to record it; `rhs` is the
+    /// `lang_trait` chosen for `ty` at `at`, to record it; `rhs` is the
     /// trait's parameter, for one built by a `fn` (`Add(Rhs)`). A
     /// primitive type has none to record.
     pub(super) fn want_operator(
         &mut self,
         at: ExprId,
-        trait_name: &str,
+        lang_trait: LangDecl,
         ty: TyId,
         rhs: Option<TyId>,
     ) {
@@ -676,7 +677,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if matches!(self.kind(ty), TyKind::Prim(_)) {
             return;
         }
-        let Some(trait_def) = self.operator_trait(trait_name) else {
+        let Some(trait_def) = self.operator_trait(lang_trait) else {
             return;
         };
         let mut asked = traits::Inst::default();
@@ -770,7 +771,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             TyKind::Array { elem, .. } => Some(self.intern(TyKind::Slice(elem))),
             TyKind::Var(_) | TyKind::Unknown | TyKind::Error | TyKind::Prim(_) => None,
             _ => {
-                let deref = self.operator_trait("Deref")?;
+                let deref = self.operator_trait(LangDecl::Deref)?;
                 let target = self.b.program.intern("Target")?;
                 self.project(ty, target, Some(deref))
             }

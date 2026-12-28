@@ -386,12 +386,12 @@ fn a_type_is_its_fn_and_arguments() {
 #[test]
 fn core_binds_every_declared_lang_item() {
     let (_, analysis) = check("proc main() {}");
-    let missing: Vec<&str> = cyallo_air::lang::DECLS
+    let missing: Vec<cyallo_hir::LangDecl> = cyallo_hir::LangDecl::ALL
         .iter()
         .copied()
         .filter(|name| !analysis.lang.decls.contains_key(name))
         .collect();
-    assert_eq!(missing, Vec::<&str>::new());
+    assert_eq!(missing, []);
 }
 
 #[test]

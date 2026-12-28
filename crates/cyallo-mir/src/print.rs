@@ -15,6 +15,7 @@
 //! ```
 
 use crate::mir::MirAlloc;
+use cyallo_hir::LangDecl;
 use std::fmt::Write;
 
 use cyallo_air::program::{FileId, Program};
@@ -129,13 +130,12 @@ impl<A: MirAlloc> Printer<'_, A> {
         self.analysis.qualified_path(self.program, def)
     }
 
-    /// The full path of the lang item `name`.
-    fn lang(&self, name: &str) -> String {
+    /// The full path of the lang item `decl`.
+    fn lang(&self, decl: LangDecl) -> String {
         self.analysis
             .lang
-            .decls
-            .get(name)
-            .map_or_else(|| name.to_owned(), |&def| self.path(def))
+            .decl(decl)
+            .map_or_else(|| decl.to_string(), |def| self.path(def))
     }
 
     fn body(&self, out: &mut String, id: BodyId) {
@@ -293,7 +293,7 @@ impl<A: MirAlloc> Printer<'_, A> {
             Callee::Routine(def) => self.path(*def),
             Callee::Value(op) => self.operand(op),
             Callee::Operator(op) => {
-                format!("{}::{}", self.lang(op.trait_name()), op.method_name())
+                format!("{}::{}", self.lang(op.lang_trait()), op.method_name())
             }
             Callee::Prop {
                 object,
@@ -307,9 +307,9 @@ impl<A: MirAlloc> Printer<'_, A> {
             ),
             Callee::Init { list, ty } => {
                 let (t, m) = if *list {
-                    ("FromList", "from_list")
+                    (LangDecl::FromList, "from_list")
                 } else {
-                    ("FromFields", "from_fields")
+                    (LangDecl::FromFields, "from_fields")
                 };
                 format!("<{} as {}>::{m}", self.ty(*ty), self.lang(t))
             }

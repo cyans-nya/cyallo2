@@ -8,6 +8,7 @@
 //! and comparison traits, only built-in rules (Q23.7); those become
 //! instructions.
 
+use cyallo_hir::LangDecl;
 use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -69,49 +70,77 @@ const UTF8_NATIVES: &[(&str, Native)] = &[
 ];
 
 /// The built-in rules, by the lang name of the trait and the member.
-const BUILTINS: &[(&str, &str, Builtin)] = &[
-    ("PartialEq", "eq", Builtin::Compare(BinaryOp::Eq)),
-    ("PartialEq", "ne", Builtin::Compare(BinaryOp::Ne)),
-    ("PartialOrd", "lt", Builtin::Compare(BinaryOp::Lt)),
-    ("PartialOrd", "le", Builtin::Compare(BinaryOp::Le)),
-    ("PartialOrd", "gt", Builtin::Compare(BinaryOp::Gt)),
-    ("PartialOrd", "ge", Builtin::Compare(BinaryOp::Ge)),
-    ("Ord", "cmp", Builtin::Cmp),
-    ("Add", "add", Builtin::Arith(BinaryOp::Add)),
-    ("Sub", "sub", Builtin::Arith(BinaryOp::Sub)),
-    ("Mul", "mul", Builtin::Arith(BinaryOp::Mul)),
-    ("Div", "div", Builtin::Arith(BinaryOp::Div)),
-    ("Rem", "rem", Builtin::Arith(BinaryOp::Rem)),
-    ("BitAnd", "bitand", Builtin::Arith(BinaryOp::BitAnd)),
-    ("BitOr", "bitor", Builtin::Arith(BinaryOp::BitOr)),
-    ("BitXor", "bitxor", Builtin::Arith(BinaryOp::BitXor)),
-    ("Shl", "shl", Builtin::Arith(BinaryOp::Shl)),
-    ("Shr", "shr", Builtin::Arith(BinaryOp::Shr)),
-    ("AddAssign", "add_assign", Builtin::Assign(BinaryOp::Add)),
-    ("SubAssign", "sub_assign", Builtin::Assign(BinaryOp::Sub)),
-    ("MulAssign", "mul_assign", Builtin::Assign(BinaryOp::Mul)),
-    ("DivAssign", "div_assign", Builtin::Assign(BinaryOp::Div)),
-    ("RemAssign", "rem_assign", Builtin::Assign(BinaryOp::Rem)),
+const BUILTINS: &[(LangDecl, &str, Builtin)] = &[
+    (LangDecl::PartialEq, "eq", Builtin::Compare(BinaryOp::Eq)),
+    (LangDecl::PartialEq, "ne", Builtin::Compare(BinaryOp::Ne)),
+    (LangDecl::PartialOrd, "lt", Builtin::Compare(BinaryOp::Lt)),
+    (LangDecl::PartialOrd, "le", Builtin::Compare(BinaryOp::Le)),
+    (LangDecl::PartialOrd, "gt", Builtin::Compare(BinaryOp::Gt)),
+    (LangDecl::PartialOrd, "ge", Builtin::Compare(BinaryOp::Ge)),
+    (LangDecl::Ord, "cmp", Builtin::Cmp),
+    (LangDecl::Add, "add", Builtin::Arith(BinaryOp::Add)),
+    (LangDecl::Sub, "sub", Builtin::Arith(BinaryOp::Sub)),
+    (LangDecl::Mul, "mul", Builtin::Arith(BinaryOp::Mul)),
+    (LangDecl::Div, "div", Builtin::Arith(BinaryOp::Div)),
+    (LangDecl::Rem, "rem", Builtin::Arith(BinaryOp::Rem)),
+    (LangDecl::BitAnd, "bitand", Builtin::Arith(BinaryOp::BitAnd)),
+    (LangDecl::BitOr, "bitor", Builtin::Arith(BinaryOp::BitOr)),
+    (LangDecl::BitXor, "bitxor", Builtin::Arith(BinaryOp::BitXor)),
+    (LangDecl::Shl, "shl", Builtin::Arith(BinaryOp::Shl)),
+    (LangDecl::Shr, "shr", Builtin::Arith(BinaryOp::Shr)),
     (
-        "BitAndAssign",
+        LangDecl::AddAssign,
+        "add_assign",
+        Builtin::Assign(BinaryOp::Add),
+    ),
+    (
+        LangDecl::SubAssign,
+        "sub_assign",
+        Builtin::Assign(BinaryOp::Sub),
+    ),
+    (
+        LangDecl::MulAssign,
+        "mul_assign",
+        Builtin::Assign(BinaryOp::Mul),
+    ),
+    (
+        LangDecl::DivAssign,
+        "div_assign",
+        Builtin::Assign(BinaryOp::Div),
+    ),
+    (
+        LangDecl::RemAssign,
+        "rem_assign",
+        Builtin::Assign(BinaryOp::Rem),
+    ),
+    (
+        LangDecl::BitAndAssign,
         "bitand_assign",
         Builtin::Assign(BinaryOp::BitAnd),
     ),
     (
-        "BitOrAssign",
+        LangDecl::BitOrAssign,
         "bitor_assign",
         Builtin::Assign(BinaryOp::BitOr),
     ),
     (
-        "BitXorAssign",
+        LangDecl::BitXorAssign,
         "bitxor_assign",
         Builtin::Assign(BinaryOp::BitXor),
     ),
-    ("ShlAssign", "shl_assign", Builtin::Assign(BinaryOp::Shl)),
-    ("ShrAssign", "shr_assign", Builtin::Assign(BinaryOp::Shr)),
-    ("Neg", "neg", Builtin::Unary(UnaryOp::Neg)),
-    ("Not", "not", Builtin::Unary(UnaryOp::Not)),
-    ("Step", "forward", Builtin::Forward),
+    (
+        LangDecl::ShlAssign,
+        "shl_assign",
+        Builtin::Assign(BinaryOp::Shl),
+    ),
+    (
+        LangDecl::ShrAssign,
+        "shr_assign",
+        Builtin::Assign(BinaryOp::Shr),
+    ),
+    (LangDecl::Neg, "neg", Builtin::Unary(UnaryOp::Neg)),
+    (LangDecl::Not, "not", Builtin::Unary(UnaryOp::Not)),
+    (LangDecl::Step, "forward", Builtin::Forward),
 ];
 
 /// What a call runs.
@@ -143,7 +172,7 @@ pub(super) struct Index {
     trait_of: HashMap<DefId, DefId>,
     impl_of: HashMap<DefId, DefId>,
     impls: Vec<ImplEntry>,
-    lang_of: HashMap<DefId, &'static str>,
+    lang_of: HashMap<DefId, LangDecl>,
 }
 
 impl Index {
@@ -197,7 +226,7 @@ impl Index {
             .lang
             .decls
             .iter()
-            .map(|(&name, &def)| (def, name))
+            .map(|(&decl, &def)| (def, decl))
             .collect();
         Self {
             body_of,
@@ -224,8 +253,8 @@ impl Index {
             || has_const_params(types, def)
     }
 
-    /// The lang name of `def`, as `Range`, if it has one.
-    pub fn lang(&self, def: DefId) -> Option<&'static str> {
+    /// The lang item `def` is, as `Range`, if it is one.
+    pub fn lang(&self, def: DefId) -> Option<LangDecl> {
         self.lang_of.get(&def).copied()
     }
 
@@ -272,9 +301,9 @@ impl Index {
         }
     }
 
-    /// The trait `name` names in the lang table, and its member `method`.
-    pub fn operator(&self, types: Types<'_>, name: &str, method: &str) -> Option<DefId> {
-        let &trait_def = types.analysis.lang.decls.get(name)?;
+    /// The member `method` of the lang trait `decl`.
+    pub fn operator(&self, types: Types<'_>, decl: LangDecl, method: &str) -> Option<DefId> {
+        let trait_def = types.analysis.lang.decl(decl)?;
         let method = types.program.intern(method)?;
         let item = cyallo_air::scope::trait_member(types.program, trait_def, method)?;
         Some(DefId {
@@ -283,9 +312,9 @@ impl Index {
         })
     }
 
-    /// The `impl` of the lang trait `name` for `ty`, if it has one.
-    pub fn has_impl(&self, types: Types<'_>, name: &str, ty: &CTy) -> bool {
-        let Some(&trait_def) = types.analysis.lang.decls.get(name) else {
+    /// The `impl` of the lang trait `decl` for `ty`, if it has one.
+    pub fn has_impl(&self, types: Types<'_>, decl: LangDecl, ty: &CTy) -> bool {
+        let Some(trait_def) = types.analysis.lang.decl(decl) else {
             return false;
         };
         self.select(types, trait_def, ty, &Subst::default())

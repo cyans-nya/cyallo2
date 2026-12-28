@@ -16,6 +16,7 @@
 //! drop glue. The interpreter has no code of its own per collection.
 
 use cyallo_air::DefId;
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::PointerKind;
 use cyallo_mir::MirAlloc;
 
@@ -74,10 +75,10 @@ impl Types<'_> {
             [CArg::Ty(t)] => t.clone(),
             _ => return None,
         };
-        let lang = |name: &str| self.analysis.lang.decls.get(name).copied();
-        if Some(*def) == lang("Vec") {
+        let lang = |decl| self.analysis.lang.decl(decl);
+        if Some(*def) == lang(LangDecl::Vec) {
             Some(Owned::Vec(held))
-        } else if Some(*def) == lang("Box") {
+        } else if Some(*def) == lang(LangDecl::Box) {
             Some(Owned::Box(held))
         } else {
             None
@@ -104,8 +105,10 @@ fn unsized_held(held: &CTy) -> bool {
 /// lowering writes, as it does an owned type's methods, for each pair of
 /// number types (Q47).
 pub(super) fn is_conversion(types: Types<'_>, def: DefId) -> bool {
-    let decls = &types.analysis.lang.decls;
-    [decls.get("truncate"), decls.get("exact")].contains(&Some(&def))
+    let lang = &types.analysis.lang;
+    [LangDecl::Truncate, LangDecl::Exact]
+        .into_iter()
+        .any(|decl| lang.decl(decl) == Some(def))
 }
 
 /// Lowers `instance`, `truncate` or `exact` for one pair of number types:
@@ -140,7 +143,7 @@ pub(super) fn lower_conversion<A: MirAlloc>(
         _ => None,
     };
     let value = native.param(0).map_err(fail)?;
-    let exact = types.analysis.lang.decls.get("exact") == Some(&instance.def);
+    let exact = types.analysis.lang.decl(LangDecl::Exact) == Some(instance.def);
     if exact {
         // An `Option`: its tag, then its payload's word. The code is
         // written apart while `temp` takes registers from `native`.

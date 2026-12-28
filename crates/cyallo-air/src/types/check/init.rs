@@ -5,6 +5,7 @@
 //! type's `Fields`. `delete o.f` gives `Result(Option(F), Fixed)`.
 
 use cyallo_hir::ExprId;
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{ExprKind, FieldInit, ItemKind, List, LiteralRest, ShapeKind};
 
 use super::Checker;
@@ -28,7 +29,7 @@ impl Checker<'_, '_, '_> {
         let elements = self.list(elements);
         let ty = self.init_target(target, expected);
         let item = match ty {
-            Some(ty) => self.init_member(expr, ty, "FromList", "Item", true),
+            Some(ty) => self.init_member(expr, ty, LangDecl::FromList, "Item", true),
             None => None,
         };
         for &element in elements {
@@ -69,7 +70,7 @@ impl Checker<'_, '_, '_> {
     ) -> TyId {
         let ty = self.init_target(target, expected);
         let record = match ty {
-            Some(ty) => self.init_member(expr, ty, "FromFields", "Fields", false),
+            Some(ty) => self.init_member(expr, ty, LangDecl::FromFields, "Fields", false),
             None => None,
         };
         if let Some(record) = record {
@@ -147,16 +148,16 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The associated `const` `member` of `ty`'s `impl` of the lang trait
-    /// `trait_name`, or a report that it has none.
+    /// `lang_trait`, or a report that it has none.
     fn init_member(
         &mut self,
         expr: ExprId,
         ty: TyId,
-        trait_name: &str,
+        lang_trait: LangDecl,
         member: &str,
         list: bool,
     ) -> Option<TyId> {
-        let trait_def = self.operator_trait(trait_name)?;
+        let trait_def = self.operator_trait(lang_trait)?;
         let name = self.b.program.intern(member)?;
         let shallow = self.shallow(ty);
         if matches!(
@@ -200,9 +201,9 @@ impl Checker<'_, '_, '_> {
         let removed = self.deleted_field(expr, base_ty, name.name);
         self.exprs.push((place, removed));
         let removed_or_none = self.option_of(removed);
-        let (Some(&result), Some(&fixed)) = (
-            self.cx.lang.decls.get("Result"),
-            self.cx.lang.decls.get("Fixed"),
+        let (Some(result), Some(fixed)) = (
+            self.cx.lang.decl(LangDecl::Result),
+            self.cx.lang.decl(LangDecl::Fixed),
         ) else {
             // A missing lang item is reported where lang items are read.
             return self.reported();

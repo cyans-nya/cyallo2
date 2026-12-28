@@ -8,9 +8,9 @@
 
 use hashbrown::HashMap;
 
-use cyallo_hir::LangItem;
 use cyallo_hir::hir::Attribute;
 use cyallo_hir::hir::ItemKind;
+use cyallo_hir::{LangDecl, LangItem};
 use cyallo_lexer::Span;
 
 use crate::error::AirError;
@@ -37,90 +37,24 @@ pub const ALL: [LangItem; 14] = [
     LangItem::FromResidual,
 ];
 
-/// The names `#[lang = ".."]` accepts.
-pub const DECLS: [&str; 62] = [
-    "From",
-    "Number",
-    "Numeric",
-    "Int",
-    "Vec",
-    "Box",
-    "Sized",
-    "Plain",
-    "Owned",
-    "Send",
-    "Sync",
-    "Copy",
-    "FromList",
-    "FromFields",
-    "Result",
-    "Fixed",
-    "Drop",
-    "Option",
-    "Iterator",
-    "IntoIterator",
-    "Range",
-    "RangeInclusive",
-    "RangeFrom",
-    "RangeTo",
-    "RangeToInclusive",
-    "RangeFull",
-    "Try",
-    "ControlFlow",
-    "FromResidual",
-    "PartialEq",
-    "Eq",
-    "PartialOrd",
-    "Ord",
-    "Add",
-    "Sub",
-    "Mul",
-    "Div",
-    "Rem",
-    "BitAnd",
-    "BitOr",
-    "BitXor",
-    "Shl",
-    "Shr",
-    "Neg",
-    "Not",
-    "AddAssign",
-    "SubAssign",
-    "MulAssign",
-    "DivAssign",
-    "RemAssign",
-    "BitAndAssign",
-    "BitOrAssign",
-    "BitXorAssign",
-    "ShlAssign",
-    "ShrAssign",
-    "Index",
-    "IndexMut",
-    "Deref",
-    "DerefMut",
-    "Step",
-    "truncate",
-    "exact",
-];
-
 /// Where a lang item is: the marked item, and the member inside it if the
 /// lang item is a member.
-fn location(item: LangItem) -> (&'static str, Option<&'static str>) {
+fn location(item: LangItem) -> (LangDecl, Option<&'static str>) {
     match item {
-        LangItem::IntoIter => ("IntoIterator", Some("into_iter")),
-        LangItem::Next => ("Iterator", Some("next")),
-        LangItem::Some => ("Option", Some("Some")),
-        LangItem::None => ("Option", Some("None")),
-        LangItem::Range => ("Range", None),
-        LangItem::RangeInclusive => ("RangeInclusive", None),
-        LangItem::RangeFrom => ("RangeFrom", None),
-        LangItem::RangeTo => ("RangeTo", None),
-        LangItem::RangeToInclusive => ("RangeToInclusive", None),
-        LangItem::RangeFull => ("RangeFull", None),
-        LangItem::TryBranch => ("Try", Some("branch")),
-        LangItem::ControlFlowContinue => ("ControlFlow", Some("Continue")),
-        LangItem::ControlFlowBreak => ("ControlFlow", Some("Break")),
-        LangItem::FromResidual => ("FromResidual", Some("from_residual")),
+        LangItem::IntoIter => (LangDecl::IntoIterator, Some("into_iter")),
+        LangItem::Next => (LangDecl::Iterator, Some("next")),
+        LangItem::Some => (LangDecl::Option, Some("Some")),
+        LangItem::None => (LangDecl::Option, Some("None")),
+        LangItem::Range => (LangDecl::Range, None),
+        LangItem::RangeInclusive => (LangDecl::RangeInclusive, None),
+        LangItem::RangeFrom => (LangDecl::RangeFrom, None),
+        LangItem::RangeTo => (LangDecl::RangeTo, None),
+        LangItem::RangeToInclusive => (LangDecl::RangeToInclusive, None),
+        LangItem::RangeFull => (LangDecl::RangeFull, None),
+        LangItem::TryBranch => (LangDecl::Try, Some("branch")),
+        LangItem::ControlFlowContinue => (LangDecl::ControlFlow, Some("Continue")),
+        LangItem::ControlFlowBreak => (LangDecl::ControlFlow, Some("Break")),
+        LangItem::FromResidual => (LangDecl::FromResidual, Some("from_residual")),
     }
 }
 
@@ -157,13 +91,18 @@ impl LangTarget {
 /// The lang-item table.
 #[derive(Clone, Debug, Default)]
 pub struct LangItems {
-    /// Marked items, by the name in their attribute.
-    pub decls: HashMap<&'static str, DefId>,
+    /// Marked items, by what their attribute names.
+    pub decls: HashMap<LangDecl, DefId>,
     /// Lang items HIR generates, by what they are bound to.
     pub items: HashMap<LangItem, LangTarget>,
 }
 
 impl LangItems {
+    /// The item marked as `decl`, if `core` has one.
+    pub fn decl(&self, decl: LangDecl) -> Option<DefId> {
+        self.decls.get(&decl).copied()
+    }
+
     /// What `item` is bound to, if `core` provides it.
     pub fn get(&self, item: LangItem) -> Option<LangTarget> {
         self.items.get(&item).copied()
@@ -197,12 +136,12 @@ pub fn bind(
             let Some(value) = attr.value.filter(|_| is_lang && can_be_lang) else {
                 continue;
             };
-            match DECLS
+            match LangDecl::ALL
                 .iter()
-                .find(|&&name| literal_is(program, def.file, value, name))
+                .find(|decl| literal_is(program, def.file, value, decl.name()))
             {
-                Some(&name) => {
-                    if table.decls.insert(name, def).is_some() {
+                Some(&decl) => {
+                    if table.decls.insert(decl, def).is_some() {
                         errors.extend([AirError::DuplicateLangItem {
                             file: def.file,
                             span: attr.span,
@@ -218,7 +157,7 @@ pub fn bind(
     }
     for item in ALL {
         let (decl, member) = location(item);
-        let Some(&def) = table.decls.get(decl) else {
+        let Some(def) = table.decl(decl) else {
             continue;
         };
         let target = match member {

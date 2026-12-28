@@ -21,6 +21,7 @@
 use crate::map::{Map, map_in};
 use crate::mir::MirAlloc;
 use crate::mir::collect_in;
+use cyallo_hir::LangDecl;
 
 use cyallo_air::program::Program;
 use cyallo_air::types::{TyId, TyKind};
@@ -36,7 +37,7 @@ use crate::mir::{
 use crate::ty::{Types, place_ty};
 
 /// The core types whose values own something no field shows.
-const OWNING: [&str; 3] = ["Vec", "Box", "Int"];
+const OWNING: [LangDecl; 3] = [LangDecl::Vec, LangDecl::Box, LangDecl::Int];
 
 /// How deep a type is looked into before it is taken to need its drop.
 const MAX_DEPTH: u32 = 16;
@@ -56,7 +57,7 @@ pub fn forget_inert<A: MirAlloc>(
     };
     let owning: Vec<DefId> = OWNING
         .iter()
-        .filter_map(|&name| analysis.lang.decls.get(name).copied())
+        .filter_map(|&decl| analysis.lang.decl(decl))
         .collect();
     let inert = Inert {
         types,

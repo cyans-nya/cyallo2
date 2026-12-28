@@ -6,6 +6,7 @@ use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_air::program::Program;
 use cyallo_air::types::{ConstClass, Expansion, FieldTy, NominalKind, TyId, TyKind, TypeTable};
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{ExprKind, ItemKind, PointerKind, ShapeKind};
 use cyallo_lexer::Symbol;
 
@@ -67,11 +68,11 @@ impl<'a> Types<'a> {
     }
 
     /// True if the header of a named type, or of one a call builds, gives
-    /// up the marker `name` (`record: !Plain { .. }`, Q34.4).
-    pub fn gives_up(&self, ty: TyId, name: &str) -> bool {
+    /// up `marker` (`record: !Plain { .. }`, Q34.4).
+    pub fn gives_up(&self, ty: TyId, marker: LangDecl) -> bool {
         match self.body(ty).map(|b| self.kind(b)) {
             Some(TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up, _)) => {
-                given_up.contains(name)
+                given_up.contains(marker)
             }
             _ => false,
         }

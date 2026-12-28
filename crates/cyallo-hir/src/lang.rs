@@ -8,6 +8,105 @@
 
 use std::fmt;
 
+/// Declares [`LangDecl`]: each variant and its name in the attribute.
+macro_rules! lang_decls {
+    ($($variant:ident = $name:literal,)*) => {
+        /// An item of `core` marked `#[lang = "Name"]`: every one the
+        /// compiler knows. A [`LangItem`] is one of these or a member of
+        /// one.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum LangDecl {
+            $(
+                #[doc = concat!("`#[lang = \"", $name, "\"]`.")]
+                $variant,
+            )*
+        }
+
+        impl LangDecl {
+            /// Every one.
+            pub const ALL: &'static [LangDecl] = &[$(Self::$variant,)*];
+
+            /// The name in the attribute.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name,)*
+                }
+            }
+        }
+    };
+}
+
+lang_decls! {
+    From = "From",
+    Number = "Number",
+    Numeric = "Numeric",
+    Int = "Int",
+    Vec = "Vec",
+    Box = "Box",
+    Sized = "Sized",
+    Plain = "Plain",
+    Owned = "Owned",
+    Send = "Send",
+    Sync = "Sync",
+    Copy = "Copy",
+    FromList = "FromList",
+    FromFields = "FromFields",
+    Result = "Result",
+    Fixed = "Fixed",
+    Drop = "Drop",
+    Option = "Option",
+    Iterator = "Iterator",
+    IntoIterator = "IntoIterator",
+    Range = "Range",
+    RangeInclusive = "RangeInclusive",
+    RangeFrom = "RangeFrom",
+    RangeTo = "RangeTo",
+    RangeToInclusive = "RangeToInclusive",
+    RangeFull = "RangeFull",
+    Try = "Try",
+    ControlFlow = "ControlFlow",
+    FromResidual = "FromResidual",
+    PartialEq = "PartialEq",
+    Eq = "Eq",
+    PartialOrd = "PartialOrd",
+    Ord = "Ord",
+    Add = "Add",
+    Sub = "Sub",
+    Mul = "Mul",
+    Div = "Div",
+    Rem = "Rem",
+    BitAnd = "BitAnd",
+    BitOr = "BitOr",
+    BitXor = "BitXor",
+    Shl = "Shl",
+    Shr = "Shr",
+    Neg = "Neg",
+    Not = "Not",
+    AddAssign = "AddAssign",
+    SubAssign = "SubAssign",
+    MulAssign = "MulAssign",
+    DivAssign = "DivAssign",
+    RemAssign = "RemAssign",
+    BitAndAssign = "BitAndAssign",
+    BitOrAssign = "BitOrAssign",
+    BitXorAssign = "BitXorAssign",
+    ShlAssign = "ShlAssign",
+    ShrAssign = "ShrAssign",
+    Index = "Index",
+    IndexMut = "IndexMut",
+    Deref = "Deref",
+    DerefMut = "DerefMut",
+    Step = "Step",
+    Truncate = "truncate",
+    Exact = "exact",
+}
+
+impl fmt::Display for LangDecl {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// A core item that desugared code refers to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LangItem {

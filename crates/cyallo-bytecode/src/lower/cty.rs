@@ -6,6 +6,7 @@
 //! type with every generic parameter, `Self` and `Self::Item`-style
 //! projection put in from a [`Subst`].
 
+use cyallo_hir::LangDecl;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -145,7 +146,7 @@ const MAX_DEPTH: u32 = 64;
 impl<'a> Types<'a> {
     /// `core::Int`'s item: the lang item `Int` (Q44.7).
     pub fn int_def(&self) -> Option<DefId> {
-        self.analysis.lang.decls.get("Int").copied()
+        self.analysis.lang.decl(LangDecl::Int)
     }
 
     /// True if `ty` is `core::Int`.
@@ -653,7 +654,7 @@ impl<'a> Types<'a> {
     /// `source`: `From`, one of the two a ranged integer, and every value
     /// of `source` one of `ty`'s (Q61.4).
     pub fn widens_from(&self, ty: &CTy, trait_def: DefId, source: &CTy) -> bool {
-        self.analysis.lang.decls.get("From") == Some(&trait_def)
+        self.analysis.lang.decl(LangDecl::From) == Some(trait_def)
             && source != ty
             && match (scalar_ty(source), scalar_ty(ty)) {
                 (Some(from), Some(to)) => from.converts(to) == Converts::Fits,

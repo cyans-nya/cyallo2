@@ -5,6 +5,7 @@
 //! A path whose type names no parameter is resolved once, before any body,
 //! and recorded for checking and later stages to look up.
 
+use cyallo_hir::LangDecl;
 use cyallo_hir::TypeId;
 use cyallo_hir::hir::{ItemKind, SegmentName, TypeKind};
 
@@ -19,7 +20,7 @@ const OUTPUT: &str = "Output";
 
 /// One lang trait with an operator for each kind of primitive that has one:
 /// a number's `Add`, and `bool`'s `BitAnd`.
-const OPERATORS: [&str; 2] = ["Add", "BitAnd"];
+const OPERATORS: [LangDecl; 2] = [LangDecl::Add, LangDecl::BitAnd];
 
 impl Builder<'_> {
     /// Resolves every associated type path on a type that names no
@@ -266,7 +267,7 @@ impl Checker<'_, '_, '_> {
     fn has_builtin_operator(&self, prim: Prim) -> bool {
         OPERATORS
             .iter()
-            .any(|name| super::implements::builtin_rule(name, prim))
+            .any(|&decl| super::implements::builtin_rule(decl, prim))
     }
 
     /// The traits a bound of the parameter `index` of `def` gives the

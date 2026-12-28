@@ -5,6 +5,7 @@
 //! An operator with no method (`&&`, `||`, plain `=`) has none here
 //! rather than a default one.
 
+use crate::lang::LangDecl;
 use cyallo_parser::ast::{AssignOp, BinaryOp, UnaryOp};
 
 /// How an operator's method takes `self`, as `core` declares it.
@@ -185,33 +186,33 @@ impl Operator {
     }
 
     /// The trait, as `#[lang]` names it.
-    pub fn trait_name(self) -> &'static str {
+    pub fn lang_trait(self) -> LangDecl {
         match self {
-            Self::Add => "Add",
-            Self::Sub => "Sub",
-            Self::Mul => "Mul",
-            Self::Div => "Div",
-            Self::Rem => "Rem",
-            Self::BitAnd => "BitAnd",
-            Self::BitOr => "BitOr",
-            Self::BitXor => "BitXor",
-            Self::Shl => "Shl",
-            Self::Shr => "Shr",
-            Self::Eq | Self::Ne => "PartialEq",
-            Self::Lt | Self::Le | Self::Gt | Self::Ge => "PartialOrd",
-            Self::Neg => "Neg",
-            Self::Not => "Not",
-            Self::AddAssign => "AddAssign",
-            Self::SubAssign => "SubAssign",
-            Self::MulAssign => "MulAssign",
-            Self::DivAssign => "DivAssign",
-            Self::RemAssign => "RemAssign",
-            Self::BitAndAssign => "BitAndAssign",
-            Self::BitOrAssign => "BitOrAssign",
-            Self::BitXorAssign => "BitXorAssign",
-            Self::ShlAssign => "ShlAssign",
-            Self::ShrAssign => "ShrAssign",
-            Self::Index => "Index",
+            Self::Add => LangDecl::Add,
+            Self::Sub => LangDecl::Sub,
+            Self::Mul => LangDecl::Mul,
+            Self::Div => LangDecl::Div,
+            Self::Rem => LangDecl::Rem,
+            Self::BitAnd => LangDecl::BitAnd,
+            Self::BitOr => LangDecl::BitOr,
+            Self::BitXor => LangDecl::BitXor,
+            Self::Shl => LangDecl::Shl,
+            Self::Shr => LangDecl::Shr,
+            Self::Eq | Self::Ne => LangDecl::PartialEq,
+            Self::Lt | Self::Le | Self::Gt | Self::Ge => LangDecl::PartialOrd,
+            Self::Neg => LangDecl::Neg,
+            Self::Not => LangDecl::Not,
+            Self::AddAssign => LangDecl::AddAssign,
+            Self::SubAssign => LangDecl::SubAssign,
+            Self::MulAssign => LangDecl::MulAssign,
+            Self::DivAssign => LangDecl::DivAssign,
+            Self::RemAssign => LangDecl::RemAssign,
+            Self::BitAndAssign => LangDecl::BitAndAssign,
+            Self::BitOrAssign => LangDecl::BitOrAssign,
+            Self::BitXorAssign => LangDecl::BitXorAssign,
+            Self::ShlAssign => LangDecl::ShlAssign,
+            Self::ShrAssign => LangDecl::ShrAssign,
+            Self::Index => LangDecl::Index,
         }
     }
 
@@ -350,7 +351,7 @@ mod tests {
             let found = Operator::binary(op);
             assert_eq!(found.is_none(), matches!(op, And | Or), "{op:?}");
             if let Some(found) = found {
-                assert!(!found.trait_name().ends_with("Assign"), "{op:?}");
+                assert!(!found.lang_trait().name().ends_with("Assign"), "{op:?}");
             }
         }
     }
@@ -364,14 +365,14 @@ mod tests {
             let found = Operator::assign(op);
             assert_eq!(found.is_none(), op == Assign, "{op:?}");
             if let Some(found) = found {
-                assert!(found.trait_name().ends_with("Assign"), "{op:?}");
+                assert!(found.lang_trait().name().ends_with("Assign"), "{op:?}");
                 assert_eq!(found.receiver(), Receiver::Ref, "{op:?}");
                 // `a op= b` calls the assign form of what `a op b` calls.
                 let applied = Operator::applied(op).and_then(Operator::binary);
-                let binary = applied.map(|b| b.trait_name());
+                let binary = applied.map(|b| b.lang_trait());
                 assert_eq!(
                     binary.map(|name| format!("{name}Assign")),
-                    Some(found.trait_name().to_owned()),
+                    Some(found.lang_trait().name().to_owned()),
                     "{op:?}"
                 );
             }

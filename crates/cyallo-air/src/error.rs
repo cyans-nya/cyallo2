@@ -6,6 +6,7 @@ use crate::prim::Prim;
 use crate::reasons::{Impurity, NoLiteral, NotCopy, NotDyn, PatternKind};
 use crate::res::DefId;
 use crate::types::TyId;
+use cyallo_hir::LangDecl;
 use cyallo_lexer::Symbol;
 use std::fmt;
 
@@ -667,7 +668,7 @@ pub enum AirError {
         /// The trait written.
         span: Span,
         /// The marker.
-        marker: &'static str,
+        marker: LangDecl,
     },
     /// A value seen as a trait object whose type doesn't implement one
     /// of its traits.

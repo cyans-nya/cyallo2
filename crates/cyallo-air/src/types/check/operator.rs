@@ -5,8 +5,9 @@ use super::obligation::Wait;
 use super::{
     AirError, Arc, BinaryOp, Checker, ExprId, ExprKind, ItemKind, LitKind, PathRef, PointerKind,
     Prim, Region, Res, Span, TyArg, TyId, TyKind, UnaryOp, VarKind, assign_op, assign_op_text,
-    compound_trait_name, is_arithmetic, op_text, operator_trait_name,
+    binary_trait, compound_trait, is_arithmetic, op_text,
 };
+use cyallo_hir::LangDecl;
 
 use crate::int_range::Ints;
 use crate::types::ranged::{Converts, base};
@@ -129,9 +130,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `-ty` or `!ty`: built in on primitives, otherwise through `Neg`
     /// or `Not`.
     pub(super) fn unary_on(&mut self, expr: ExprId, op: UnaryOp, ty: TyId) -> TyId {
-        let (trait_name, operator) = match op {
-            UnaryOp::Not => ("Not", Operator::Not),
-            _ => ("Neg", Operator::Neg),
+        let (lang_trait, operator) = match op {
+            UnaryOp::Not => (LangDecl::Not, Operator::Not),
+            _ => (LangDecl::Neg, Operator::Neg),
         };
         let text = operator.text();
         let t = match self.known(ty) {
@@ -152,8 +153,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             Known::Reported => return self.reported(),
         };
         if !self.is_builtin(t) {
-            self.want_operator(expr, trait_name, t, None);
-            return self.unary_trait(expr, trait_name, text, t);
+            self.want_operator(expr, lang_trait, t, None);
+            return self.unary_trait(expr, lang_trait, text, t);
         }
         if self.takes(operator, t) {
             // A negated literal is checked as the value it is.
@@ -187,7 +188,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             TyKind::Prim(_) | TyKind::Ranged(_) => self.bad_operand(expr, ".*", t),
             _ => {
                 let target = match (
-                    self.operator_trait("Deref"),
+                    self.operator_trait(LangDecl::Deref),
                     self.b.program.intern("Target"),
                 ) {
                     (Some(deref), Some(target)) => self.project(t, target, Some(deref)),
@@ -195,7 +196,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 };
                 match target {
                     Some(target) => {
-                        self.want_operator(expr, "Deref", t, None);
+                        self.want_operator(expr, LangDecl::Deref, t, None);
                         target
                     }
                     None => {
@@ -253,21 +254,21 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     if !self.unify(left, right) {
                         self.mismatch(term.operand, left, right);
                     }
-                    let trait_name = operator_trait_name(term.op);
-                    self.comparable(span, term.op, left, trait_name);
+                    let lang_trait = binary_trait(term.op);
+                    self.comparable(span, term.op, left, lang_trait);
                     let peeled = self.peel_refs(left);
-                    self.want_operator(term.operand, trait_name, peeled, Some(peeled));
+                    self.want_operator(term.operand, lang_trait, peeled, Some(peeled));
                     self.prim(Prim::Bool)
                 }
                 op @ (BinaryOp::Shl | BinaryOp::Shr) => {
                     let right = self.expr(term.operand, None);
-                    self.want_operator(term.operand, operator_trait_name(op), left, Some(right));
+                    self.want_operator(term.operand, binary_trait(op), left, Some(right));
                     let right_span = self.span(term.operand);
                     self.shift(span, op, left, (right_span, right))
                 }
                 op => {
                     let right = self.expr(term.operand, Some(left));
-                    self.want_operator(term.operand, operator_trait_name(op), left, Some(right));
+                    self.want_operator(term.operand, binary_trait(op), left, Some(right));
                     self.arithmetic(span, op, left, right)
                 }
             };
@@ -613,8 +614,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     }
 
     pub(super) fn option_of(&mut self, inner: TyId) -> TyId {
-        match self.cx.lang.decls.get("Option") {
-            Some(&def) => self.intern(TyKind::Apply {
+        match self.cx.lang.decl(LangDecl::Option) {
+            Some(def) => self.intern(TyKind::Apply {
                 def,
                 args: Arc::from([TyArg::Ty(inner)]),
             }),
@@ -637,7 +638,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         found: TyId,
     ) {
         let span = self.span(expr);
-        self.want_operator(expr, compound_trait_name(op), target, Some(found));
+        self.want_operator(expr, compound_trait(op), target, Some(found));
         let (l, r) = (self.shallow(target), self.shallow(found));
         if self.is_builtin(l) && self.is_builtin(r) {
             match assign_op(op) {
@@ -650,7 +651,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
         } else {
             let text = assign_op_text(op);
-            self.trait_operator(span, (compound_trait_name(op), text), l, r);
+            self.trait_operator(span, (compound_trait(op), text), l, r);
         }
     }
 
@@ -661,19 +662,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         left: TyId,
         right: TyId,
     ) -> TyId {
-        self.trait_operator(span, (operator_trait_name(op), op_text(op)), left, right)
+        self.trait_operator(span, (binary_trait(op), op_text(op)), left, right)
     }
 
-    /// `left op right` through the operator trait `trait_name`, whose
+    /// `left op right` through the operator trait `lang_trait`, whose
     /// operator is written `text`.
     pub(super) fn trait_operator(
         &mut self,
         span: Span,
-        (trait_name, text): (&'static str, &'static str),
+        (lang_trait, text): (LangDecl, &'static str),
         left: TyId,
         right: TyId,
     ) -> TyId {
-        let output = match self.operator_output(trait_name, left, Some(right)) {
+        let output = match self.operator_output(lang_trait, left, Some(right)) {
             Ok(output) => output,
             // What isn't known yet may choose.
             Err(indices) => match self.known(right) {
@@ -682,7 +683,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                         span,
                         var,
                         Wait::Operator {
-                            trait_name,
+                            lang_trait,
                             text,
                             left,
                             right,
@@ -714,7 +715,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                             span,
                             var,
                             Wait::Operator {
-                                trait_name,
+                                lang_trait,
                                 text,
                                 left,
                                 right,
@@ -740,11 +741,11 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     pub(super) fn unary_trait(
         &mut self,
         expr: ExprId,
-        trait_name: &str,
+        lang_trait: LangDecl,
         op: &'static str,
         ty: TyId,
     ) -> TyId {
-        match self.operator_output(trait_name, ty, None) {
+        match self.operator_output(lang_trait, ty, None) {
             Ok(Some(out)) => {
                 let span = self.span(expr);
                 self.note_operator(span, op, ty);
@@ -766,13 +767,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// `PartialOrd`.
     /// References compare by what they point to, as Rust's
     /// `impl PartialEq for &A` does.
-    pub(super) fn comparable(
-        &mut self,
-        span: Span,
-        op: BinaryOp,
-        ty: TyId,
-        trait_name: &'static str,
-    ) {
+    pub(super) fn comparable(&mut self, span: Span, op: BinaryOp, ty: TyId, lang_trait: LangDecl) {
         let mut t = self.shallow(ty);
         for _ in 0..crate::types::MAX_NESTING {
             match self.kind(t) {
@@ -783,7 +778,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let t = match self.known(t) {
             Known::Is(t) => t,
             Known::Unbound(var) => {
-                self.wait(span, var, Wait::Compare { op, ty, trait_name });
+                self.wait(span, var, Wait::Compare { op, ty, lang_trait });
                 return;
             }
             Known::Pending | Known::Reported => return,
@@ -791,7 +786,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if self.is_builtin(t) {
             return;
         }
-        let Some(trait_def) = self.operator_trait(trait_name) else {
+        let Some(trait_def) = self.operator_trait(lang_trait) else {
             return;
         };
         let trait_ty = self.intern(TyKind::Named(trait_def));

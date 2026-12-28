@@ -1,6 +1,7 @@
 //! Whether a type implements a trait: candidate `impl`s, bounds and built-in
 //! rules.
 
+use cyallo_hir::LangDecl;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -468,7 +469,7 @@ impl Checker<'_, '_, '_> {
     /// one of them a ranged integer: the conversions `as` makes (Q61.4),
     /// which no `impl` could list. A type's own `From` is `core`'s `impl`.
     fn ranged_from(&mut self, ty: TyId, trait_def: DefId, trait_ty: TyId) -> bool {
-        if self.cx.lang.decls.get("From") != Some(&trait_def) {
+        if self.cx.lang.decl(LangDecl::From) != Some(trait_def) {
             return false;
         }
         let TyKind::Apply { args, .. } = self.kind(trait_ty) else {
@@ -491,62 +492,125 @@ impl Checker<'_, '_, '_> {
 
     /// The traits a primitive type implements by built-in rules (Q23.7).
     pub(super) fn builtin(&mut self, trait_def: DefId, prim: Prim) -> bool {
-        let Some(name) = self
+        let Some(decl) = self
             .cx
             .lang
             .decls
             .iter()
             .find(|(_, d)| **d == trait_def)
-            .map(|(n, _)| *n)
+            .map(|(decl, _)| *decl)
         else {
             return false;
         };
-        builtin_rule(name, prim)
+        builtin_rule(decl, prim)
     }
 }
 
-/// True if the built-in rules give every ranged integer the trait with the
-/// lang name `name` (Q61.5): what its operators go through. A range says
-/// nothing useful of a number's bits, so it has no bitwise operators.
-pub(super) fn ranged_rule(name: &str) -> bool {
-    matches!(
-        name,
-        "PartialEq"
-            | "PartialOrd"
-            | "Eq"
-            | "Ord"
-            | "Add"
-            | "Sub"
-            | "Mul"
-            | "Div"
-            | "Rem"
-            | "Neg"
-            | "AddAssign"
-            | "SubAssign"
-            | "MulAssign"
-            | "DivAssign"
-            | "RemAssign"
-            | "Number"
-            | "Numeric"
-    )
+/// The built-in types a trait is given to without an `impl` (Q23.7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    /// `PartialEq` and `PartialOrd`: numbers, `bool` and `char`.
+    Partial,
+    /// `Eq` and `Ord`: those but the floats.
+    Total,
+    /// `Step`: integers.
+    Step,
+    /// `Add` and the others: numbers.
+    Arithmetic,
+    /// `BitAnd` and the others: integers and `bool`.
+    Bitwise,
+    /// `Shl` and `Shr`: integers.
+    Shift,
+    /// `Number` and `Numeric`: ranged integers alone, since `core` has an
+    /// `impl` for each other number type.
+    Number,
+    /// Only what has an `impl`.
+    None,
 }
 
-/// True if the built-in rules give `prim` the trait with the lang name
-/// `name` (Q23.7).
-pub(super) fn builtin_rule(name: &str, prim: Prim) -> bool {
+/// The rule for the trait `decl`.
+fn rule(decl: LangDecl) -> Rule {
+    match decl {
+        LangDecl::PartialEq | LangDecl::PartialOrd => Rule::Partial,
+        LangDecl::Eq | LangDecl::Ord => Rule::Total,
+        LangDecl::Step => Rule::Step,
+        LangDecl::Add
+        | LangDecl::Sub
+        | LangDecl::Mul
+        | LangDecl::Div
+        | LangDecl::Rem
+        | LangDecl::Neg
+        | LangDecl::AddAssign
+        | LangDecl::SubAssign
+        | LangDecl::MulAssign
+        | LangDecl::DivAssign
+        | LangDecl::RemAssign => Rule::Arithmetic,
+        LangDecl::BitAnd
+        | LangDecl::BitOr
+        | LangDecl::BitXor
+        | LangDecl::Not
+        | LangDecl::BitAndAssign
+        | LangDecl::BitOrAssign
+        | LangDecl::BitXorAssign => Rule::Bitwise,
+        LangDecl::Shl | LangDecl::Shr | LangDecl::ShlAssign | LangDecl::ShrAssign => Rule::Shift,
+        LangDecl::Number | LangDecl::Numeric => Rule::Number,
+        LangDecl::From
+        | LangDecl::Int
+        | LangDecl::Vec
+        | LangDecl::Box
+        | LangDecl::Sized
+        | LangDecl::Plain
+        | LangDecl::Owned
+        | LangDecl::Send
+        | LangDecl::Sync
+        | LangDecl::Copy
+        | LangDecl::FromList
+        | LangDecl::FromFields
+        | LangDecl::Result
+        | LangDecl::Fixed
+        | LangDecl::Drop
+        | LangDecl::Option
+        | LangDecl::Iterator
+        | LangDecl::IntoIterator
+        | LangDecl::Range
+        | LangDecl::RangeInclusive
+        | LangDecl::RangeFrom
+        | LangDecl::RangeTo
+        | LangDecl::RangeToInclusive
+        | LangDecl::RangeFull
+        | LangDecl::Try
+        | LangDecl::ControlFlow
+        | LangDecl::FromResidual
+        | LangDecl::Index
+        | LangDecl::IndexMut
+        | LangDecl::Deref
+        | LangDecl::DerefMut
+        | LangDecl::Truncate
+        | LangDecl::Exact => Rule::None,
+    }
+}
+
+/// True if the built-in rules give every ranged integer the trait `decl`
+/// (Q61.5): what its operators and conversions go through. A range says
+/// nothing useful of a number's bits, so it has no bitwise operators.
+pub(super) fn ranged_rule(decl: LangDecl) -> bool {
+    match rule(decl) {
+        Rule::Partial | Rule::Total | Rule::Arithmetic | Rule::Number => true,
+        Rule::Step | Rule::Bitwise | Rule::Shift | Rule::None => false,
+    }
+}
+
+/// True if the built-in rules give `prim` the trait `decl` (Q23.7).
+pub(super) fn builtin_rule(decl: LangDecl, prim: Prim) -> bool {
     let int = prim.is_int();
     let float = prim.is_float();
     let scalar = matches!(prim.class(), PrimClass::Bool | PrimClass::Char);
-    match name {
-        "PartialEq" | "PartialOrd" => int || float || scalar,
-        "Eq" | "Ord" => int || scalar,
-        "Step" => int,
-        "Add" | "Sub" | "Mul" | "Div" | "Rem" | "Neg" | "AddAssign" | "SubAssign" | "MulAssign"
-        | "DivAssign" | "RemAssign" => int || float,
-        "BitAnd" | "BitOr" | "BitXor" | "Not" | "BitAndAssign" | "BitOrAssign" | "BitXorAssign" => {
-            int || prim == Prim::Bool
-        }
-        "Shl" | "Shr" | "ShlAssign" | "ShrAssign" => int,
-        _ => false,
+    match rule(decl) {
+        Rule::Partial => int || float || scalar,
+        Rule::Total => int || scalar,
+        Rule::Arithmetic => int || float,
+        Rule::Bitwise => int || prim == Prim::Bool,
+        Rule::Step | Rule::Shift => int,
+        Rule::Number | Rule::None => false,
     }
 }

@@ -10,6 +10,7 @@
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_air::types::TyId;
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::BinaryOp;
 use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{Callee, Constant, Operand, Place};
@@ -336,7 +337,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             Ok(regs.first + to_u32(at))
         };
         let start = match kind {
-            "Range" | "RangeInclusive" | "RangeFrom" => field("start")?,
+            LangDecl::Range | LangDecl::RangeInclusive | LangDecl::RangeFrom => field("start")?,
             _ => {
                 let zero = self.scratch(1);
                 self.asm.load(zero, 0);
@@ -344,8 +345,8 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             }
         };
         let end = match kind {
-            "Range" | "RangeTo" => field("end")?,
-            "RangeInclusive" | "RangeToInclusive" => {
+            LangDecl::Range | LangDecl::RangeTo => field("end")?,
+            LangDecl::RangeInclusive | LangDecl::RangeToInclusive => {
                 // Past `last`; at `usize::MAX` this overflows and traps.
                 let last = field("last")?;
                 let one = self.scratch(1);
@@ -354,7 +355,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 self.emit_binary(end, BinaryOp::Add, usize_scalar(), last, one)?;
                 end
             }
-            "RangeFrom" | "RangeFull" => len,
+            LangDecl::RangeFrom | LangDecl::RangeFull => len,
             _ => return Err(Unlowered::Callee(CallKind::IndexByNonRange)),
         };
         Ok((start, end))

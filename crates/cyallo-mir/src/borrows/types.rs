@@ -11,18 +11,10 @@ use crate::mir::MirAlloc;
 use cyallo_air::program::{FileId, Program};
 use cyallo_air::types::{TyArg, TyId, TyKind};
 use cyallo_air::{AnalysisRef, DefId};
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{ItemKind, PointerKind, RoutineKind, ShapeKind};
 
 use crate::ty::Types;
-
-/// The `#[lang]` name of the marker for values that hold no references.
-const OWNED: &str = "Owned";
-
-/// The `#[lang]` name of the destructor trait.
-const DROP: &str = "Drop";
-
-/// The marker for data that holds no `gc` or `rc` pointer (B5.1).
-const PLAIN: &str = "Plain";
 
 /// The types with a `Drop` impl: a named type, or a type-building routine
 /// whose every instance has one; and those `impl` items.
@@ -40,12 +32,12 @@ impl<A: MirAlloc> Destructors<A> {
     /// Finds every `impl Drop for ..` in `program`.
     pub fn find(program: &Program, analysis: AnalysisRef<'_>, alloc: A) -> Self {
         let mut found = Self {
-            owned_marker: analysis.lang.decls.get(OWNED).copied(),
+            owned_marker: analysis.lang.decl(LangDecl::Owned),
             heads: set_in(alloc.clone()),
             impls: set_in(alloc),
             open: false,
         };
-        let Some(&drop) = analysis.lang.decls.get(DROP) else {
+        let Some(drop) = analysis.lang.decl(LangDecl::Drop) else {
             return found;
         };
         let table = &analysis.types;
@@ -227,7 +219,7 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             TyKind::Tuple(items) => items.iter().any(|&t| self.reaches_impure(t, seen)),
             TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.reaches_impure(*elem, seen),
             TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up, _)
-                if given_up.contains(PLAIN) =>
+                if given_up.contains(LangDecl::Plain) =>
             {
                 true
             }
@@ -237,10 +229,10 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
                 ..
             } => true,
             TyKind::Shape { .. } | TyKind::Enum(..) | TyKind::Named(_) => {
-                types.gives_up(ty, PLAIN) || self.impure_parts(ty, seen).unwrap_or(true)
+                types.gives_up(ty, LangDecl::Plain) || self.impure_parts(ty, seen).unwrap_or(true)
             }
             TyKind::Apply { args, .. } => {
-                if types.gives_up(ty, PLAIN) {
+                if types.gives_up(ty, LangDecl::Plain) {
                     return true;
                 }
                 if let Some(answer) = self.impure_parts(ty, seen) {

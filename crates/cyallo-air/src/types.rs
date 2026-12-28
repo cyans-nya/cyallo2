@@ -14,6 +14,7 @@
 //! something that takes none, and a `const` type alias that refers to
 //! itself.
 
+use cyallo_hir::LangDecl;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Arc;
 
@@ -139,36 +140,41 @@ pub struct Applied {
 pub struct GivenUp(u8);
 
 impl GivenUp {
-    /// The markers a type may give up, by name. `Sized` follows from the
+    /// The markers a type may give up. `Sized` follows from the
     /// fields alone, and `Copy` is opted into, not computed.
-    pub const MARKERS: [&'static str; 4] = ["Plain", "Owned", "Send", "Sync"];
+    pub const MARKERS: [LangDecl; 4] = [
+        LangDecl::Plain,
+        LangDecl::Owned,
+        LangDecl::Send,
+        LangDecl::Sync,
+    ];
 
     /// None given up.
     pub const NONE: GivenUp = GivenUp(0);
 
-    /// The bit for the marker `name`, if a type may give it up.
-    fn bit(name: &str) -> Option<u8> {
+    /// The bit for `marker`, if a type may give it up.
+    fn bit(marker: LangDecl) -> Option<u8> {
         Self::MARKERS
             .iter()
-            .position(|&m| m == name)
+            .position(|&m| m == marker)
             .map(|i| 1 << i)
     }
 
-    /// True if a type may give up the marker `name`.
-    pub fn can_give_up(name: &str) -> bool {
-        Self::bit(name).is_some()
+    /// True if a type may give up `marker`.
+    pub fn can_give_up(marker: LangDecl) -> bool {
+        Self::bit(marker).is_some()
     }
 
-    /// These with the marker `name` too; unchanged if it isn't one a type
+    /// These with `marker` too; unchanged if it isn't one a type
     /// may give up.
     #[must_use]
-    pub fn with(self, name: &str) -> GivenUp {
-        GivenUp(self.0 | Self::bit(name).unwrap_or(0))
+    pub fn with(self, marker: LangDecl) -> GivenUp {
+        GivenUp(self.0 | Self::bit(marker).unwrap_or(0))
     }
 
-    /// True if the marker `name` is given up.
-    pub fn contains(self, name: &str) -> bool {
-        Self::bit(name).is_some_and(|b| self.0 & b != 0)
+    /// True if `marker` is given up.
+    pub fn contains(self, marker: LangDecl) -> bool {
+        Self::bit(marker).is_some_and(|b| self.0 & b != 0)
     }
 
     /// True if none is given up.
@@ -194,8 +200,8 @@ impl GivenUp {
         GivenUp(self.0 | other.0)
     }
 
-    /// The names given up, in [`GivenUp::MARKERS`] order.
-    pub fn names(self) -> impl Iterator<Item = &'static str> {
+    /// The markers given up, in [`GivenUp::MARKERS`] order.
+    pub fn markers(self) -> impl Iterator<Item = LangDecl> {
         Self::MARKERS
             .into_iter()
             .enumerate()
@@ -207,9 +213,9 @@ impl GivenUp {
 /// Writes a type's header of the markers it gives up, `: !Plain + !Send`,
 /// or nothing if it gives up none.
 fn given_up_header(out: &mut String, given_up: GivenUp) {
-    for (i, name) in given_up.names().enumerate() {
+    for (i, marker) in given_up.markers().enumerate() {
         out.push_str(if i == 0 { ": !" } else { " + !" });
-        out.push_str(name);
+        out.push_str(marker.name());
     }
 }
 
@@ -807,7 +813,7 @@ impl<'a> Builder<'a> {
             let name = match self.table.kind(ty) {
                 TyKind::Named(def) => GivenUp::MARKERS
                     .into_iter()
-                    .find(|&name| self.lang.decls.get(name) == Some(def)),
+                    .find(|&marker| self.lang.decls.get(&marker) == Some(def)),
                 // Already reported.
                 TyKind::Error => continue,
                 _ => None,

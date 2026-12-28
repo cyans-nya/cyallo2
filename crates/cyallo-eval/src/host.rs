@@ -155,7 +155,7 @@ impl<'a> Host<'a> {
         let name = match self.types.kind(marker) {
             TyKind::Named(def) | TyKind::Const(def) => GivenUp::MARKERS
                 .into_iter()
-                .find(|&name| self.lang.decls.get(name) == Some(def)),
+                .find(|&name| self.lang.decls.get(&name) == Some(def)),
             TyKind::Param { .. } | TyKind::ConstParam { .. } => return Err(Trap::Undecided),
             _ => None,
         };

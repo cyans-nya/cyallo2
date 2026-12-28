@@ -12,6 +12,7 @@
 //! `impl`. A recursive type has a marker unless something in it takes it
 //! away, as Rust's auto traits are coinductive.
 
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{ItemKind, ShapeKind};
 use rustc_hash::FxHashMap as HashMap;
 
@@ -47,14 +48,14 @@ impl Marker {
         Marker::Copy,
     ];
 
-    pub(in crate::types) fn name(self) -> &'static str {
+    pub(in crate::types) fn decl(self) -> LangDecl {
         match self {
-            Marker::Sized => "Sized",
-            Marker::Plain => "Plain",
-            Marker::Owned => "Owned",
-            Marker::Send => "Send",
-            Marker::Sync => "Sync",
-            Marker::Copy => "Copy",
+            Marker::Sized => LangDecl::Sized,
+            Marker::Plain => LangDecl::Plain,
+            Marker::Owned => LangDecl::Owned,
+            Marker::Send => LangDecl::Send,
+            Marker::Sync => LangDecl::Sync,
+            Marker::Copy => LangDecl::Copy,
         }
     }
 }
@@ -64,7 +65,7 @@ impl Checker<'_, '_, '_> {
     pub(super) fn marker_of(&self, def: DefId) -> Option<Marker> {
         Marker::ALL
             .into_iter()
-            .find(|m| self.cx.lang.decls.get(m.name()) == Some(&def))
+            .find(|m| self.cx.lang.decl(m.decl()) == Some(def))
     }
 
     /// Notes whether `ty`, resolved, is `Copy`, for MIR.
@@ -154,7 +155,7 @@ impl Checker<'_, '_, '_> {
             // can't be: the first follows from the fields, the second is
             // opted into.
             TyKind::Shape { given_up, .. } | TyKind::Enum(_, given_up, _)
-                if given_up.contains(m.name()) =>
+                if given_up.contains(m.decl()) =>
             {
                 false
             }
@@ -325,7 +326,7 @@ impl Checker<'_, '_, '_> {
     /// True if `ty` names the marker `m`.
     fn is_marker_trait(&self, ty: TyId, m: Marker) -> bool {
         matches!(self.b.table.kind(ty), TyKind::Named(d)
-            if self.cx.lang.decls.get(m.name()) == Some(d))
+            if self.cx.lang.decl(m.decl()) == Some(*d))
     }
 
     /// True if `ty` is `Self` or a generic parameter bounded by `?Plain`: one a `fn`
@@ -347,7 +348,7 @@ impl Checker<'_, '_, '_> {
     /// True if the bound `bound` is the marker `m`, requires it, or is
     /// `Copy` where `m` is `Plain`.
     fn bound_gives(&mut self, bound: TyId, m: Marker) -> bool {
-        let Some(&want) = self.cx.lang.decls.get(m.name()) else {
+        let Some(want) = self.cx.lang.decl(m.decl()) else {
             return true;
         };
         if self.trait_includes(bound, want) {
@@ -357,9 +358,8 @@ impl Checker<'_, '_, '_> {
             && self
                 .cx
                 .lang
-                .decls
-                .get("Copy")
-                .is_some_and(|&copy| self.trait_includes(bound, copy))
+                .decl(LangDecl::Copy)
+                .is_some_and(|copy| self.trait_includes(bound, copy))
     }
 
     /// True if an `impl` of `trait_def` matches `ty`. Nothing stays bound.
@@ -386,7 +386,7 @@ impl Checker<'_, '_, '_> {
     /// True if the type item `def`, a `const` or a type-building `fn`,
     /// has an `impl Copy`.
     fn opted_copy(&self, def: DefId) -> bool {
-        let Some(&copy) = self.cx.lang.decls.get(Marker::Copy.name()) else {
+        let Some(copy) = self.cx.lang.decl(LangDecl::Copy) else {
             return false;
         };
         self.b.impls.by_head.get(&Head::Def(def)).is_some_and(|at| {
@@ -400,8 +400,7 @@ impl Checker<'_, '_, '_> {
         let core = self
             .cx
             .lang
-            .decls
-            .get("Option")
+            .decl(LangDecl::Option)
             .map(|d| self.b.component_of(d.file));
         core.is_some() && core == Some(self.b.component_of(file))
     }
@@ -417,7 +416,7 @@ impl Checker<'_, '_, '_> {
         }
         // `core`'s `impl` of it for a native type. One of a computed
         // marker outside `core` is reported, and counts for nothing.
-        if let Some(&marker) = self.cx.lang.decls.get(m.name())
+        if let Some(marker) = self.cx.lang.decl(m.decl())
             && let Some(file) = self.impl_file(ty, marker)
             && self.in_core(file)
         {
@@ -448,7 +447,7 @@ impl Builder<'_> {
     /// expression has. A parameter takes its bounds from its declaration,
     /// so no body is needed.
     pub(in crate::types) fn record_markers(&mut self, cx: &Context<'_>) {
-        let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
+        let Some(entry) = cx.lang.decl(LangDecl::Sized) else {
             return;
         };
         let types: Vec<TyId> = self
@@ -470,7 +469,7 @@ impl Builder<'_> {
     /// parameter's bound and the implicit `Sized` (Q41.3, Q42.1), and that
     /// no bound lifts anything but `Sized` and `Plain`.
     pub(in crate::types) fn check_type_args(&mut self, cx: &Context<'_>) {
-        let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
+        let Some(entry) = cx.lang.decl(LangDecl::Sized) else {
             return;
         };
         let uses = std::mem::take(&mut self.type_args);
@@ -515,15 +514,14 @@ impl Builder<'_> {
     pub(in crate::types) fn check_markers(&mut self, cx: &Context<'_>) {
         let core = cx
             .lang
-            .decls
-            .get("Option")
+            .decl(LangDecl::Option)
             .map(|d| self.component_of(d.file));
         for index in 0..self.impls.all.len() {
             let entry = self.impls.all[index].clone();
             let m = entry.trait_def.and_then(|trait_def| {
                 Marker::ALL
                     .into_iter()
-                    .find(|m| cx.lang.decls.get(m.name()) == Some(&trait_def))
+                    .find(|m| cx.lang.decl(m.decl()) == Some(trait_def))
             });
             let self_fn = match self.table.kind(entry.self_ty) {
                 TyKind::Named(d) if self.builds_type(*d) => Some(*d),
@@ -552,7 +550,7 @@ impl Builder<'_> {
                     self.errors.push(AirError::MarkerImpl {
                         file: entry.def.file,
                         span,
-                        marker: m.name(),
+                        marker: m.decl(),
                     });
                 }
                 continue;
@@ -650,7 +648,7 @@ impl Checker<'_, '_, '_> {
         if !self.has_marker(ty, Marker::Plain) {
             return Some(NotCopy::NotPlain);
         }
-        if let Some(&drop) = self.cx.lang.decls.get("Drop")
+        if let Some(drop) = self.cx.lang.decl(LangDecl::Drop)
             && self.has_impl(ty, drop)
         {
             return Some(NotCopy::HasDrop);

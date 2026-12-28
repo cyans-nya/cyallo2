@@ -17,11 +17,12 @@
 //! A generic parameter isn't checked here: lowering checks each instance.
 
 use cyallo_hir::ExprId;
+use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{AllocKind, ExprKind, PointerKind as HirPointer, TypeKind};
 use cyallo_lexer::Span;
 use rustc_hash::FxHashSet as HashSet;
 
-use super::{Checker, Context, Marker};
+use super::{Checker, Context};
 use crate::error::AirError;
 use crate::program::FileId;
 use crate::types::{Builder, Expansion, PointerKind, TyArg, TyId, TyKind};
@@ -138,8 +139,9 @@ impl Checker<'_, '_, '_> {
                 inner,
             } => Some(*inner),
             TyKind::Apply { def, args } => {
-                let decls = &self.cx.lang.decls;
-                let heap = decls.get("Vec") == Some(def) || decls.get("Box") == Some(def);
+                let lang = &self.cx.lang;
+                let heap = lang.decl(LangDecl::Vec) == Some(*def)
+                    || lang.decl(LangDecl::Box) == Some(*def);
                 match args.first() {
                     Some(TyArg::Ty(inner)) if heap => Some(*inner),
                     _ => None,
@@ -196,7 +198,7 @@ impl Builder<'_> {
     /// non-gc memory, then each such type that only an expression has,
     /// once per file, at its first expression.
     pub(in crate::types) fn check_plain_gc_in_heap(&mut self, cx: &Context<'_>) {
-        let Some(&entry) = cx.lang.decls.get(Marker::Sized.name()) else {
+        let Some(entry) = cx.lang.decl(LangDecl::Sized) else {
             return;
         };
         let program = self.program;
