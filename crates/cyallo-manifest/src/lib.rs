@@ -237,6 +237,11 @@ fn import_source(name: &str, item: &Item) -> Result<ImportSource, ManifestError>
 pub trait Files {
     /// The bytes of the file at `path`, if there is one.
     fn read(&self, path: &Path) -> Option<Vec<u8>>;
+
+    /// The folder a relative path is in, if there are folders above it.
+    fn current_dir(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Files on disk.
@@ -246,6 +251,10 @@ pub struct Disk;
 impl Files for Disk {
     fn read(&self, path: &Path) -> Option<Vec<u8>> {
         std::fs::read(path).ok()
+    }
+
+    fn current_dir(&self) -> Option<PathBuf> {
+        std::env::current_dir().ok()
     }
 }
 
@@ -278,11 +287,16 @@ pub fn locate(path: &Path, files: &dyn Files) -> Result<ComponentRoot, ManifestP
     } else {
         Some(path)
     };
-    let found = start.into_iter().flat_map(Path::ancestors).find_map(|dir| {
-        files
-            .read(&dir.join(MANIFEST_FILE))
-            .map(|bytes| (dir, bytes))
-    });
+    // A relative path names only folders below the current one; the
+    // folders above that are found through the absolute path.
+    let whole = start.map(|start| absolute(start, files));
+    let found = (start.into_iter().chain(whole.as_deref()))
+        .flat_map(Path::ancestors)
+        .find_map(|dir| {
+            files
+                .read(&dir.join(MANIFEST_FILE))
+                .map(|bytes| (dir, bytes))
+        });
     match found {
         Some((dir, bytes)) => in_folder(dir, &bytes, files),
         None => {
@@ -366,7 +380,7 @@ pub fn load(root: &ComponentRoot, files: &dyn Files, options: Options) -> Loaded
     };
     if let Some(component) = component {
         let mut seen = HashMap::new();
-        seen.insert(normalize(&root.dir), component);
+        seen.insert(absolute(&root.dir, files), component);
         loaded.dirs.push((component, root.dir.clone()));
         imports(&mut loaded, root, component, files, &mut seen);
     }
@@ -387,7 +401,7 @@ fn imports(
     let path = root.dir.join(MANIFEST_FILE);
     for import in &manifest.imports {
         let dir = match &import.source {
-            ImportSource::Path(dir) => normalize(&root.dir.join(dir)),
+            ImportSource::Path(dir) => absolute(&root.dir.join(dir), files),
             ImportSource::Version(_) => {
                 loaded.problems.push(ManifestProblem {
                     path: path.clone(),
@@ -440,18 +454,30 @@ fn load_import(
     Some(other)
 }
 
-/// `path` with `.` and `..` parts resolved by text, so a component
-/// reached by two paths is one.
+/// The absolute path of `path`, with `.` and `..` parts resolved by text,
+/// so a component reached by two paths, a relative one included, is one.
+/// Where `files` has no current folder, it stays relative.
+fn absolute(path: &Path, files: &dyn Files) -> PathBuf {
+    match files.current_dir() {
+        Some(current) if path.is_relative() => normalize(&current.join(path)),
+        _ => normalize(path),
+    }
+}
+
+/// `path` with `.` and `..` parts resolved by text.
 fn normalize(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
             PathPart::CurDir => {}
-            PathPart::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
+            PathPart::ParentDir => match out.components().next_back() {
+                Some(PathPart::Normal(_)) => {
+                    out.pop();
                 }
-            }
+                // The folder above the root is the root.
+                Some(PathPart::RootDir | PathPart::Prefix(_)) => {}
+                Some(PathPart::ParentDir | PathPart::CurDir) | None => out.push(".."),
+            },
             other => out.push(other),
         }
     }
@@ -481,5 +507,29 @@ impl Loader for FolderLoader<'_> {
             }
         }
         self.files.read(&self.dir.join(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::normalize;
+
+    #[test]
+    fn a_path_is_resolved_by_text() {
+        for (path, resolved) in [
+            ("../../text", "../../text"),
+            ("a/../../text", "../text"),
+            ("a/./b/../c", "a/c"),
+            ("/../text", "/text"),
+            ("/a/../../text", "/text"),
+        ] {
+            assert_eq!(
+                normalize(Path::new(path)),
+                PathBuf::from(resolved),
+                "{path}"
+            );
+        }
     }
 }

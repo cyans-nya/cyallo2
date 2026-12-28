@@ -198,3 +198,56 @@ fn a_file_in_another_components_folder_is_not_a_module() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("sub"), "{errors:?}");
 }
+
+/// Files held in memory, seen from the folder [`HERE`].
+struct FromHere(Memory);
+
+const HERE: &str = "/work/app";
+
+impl Files for FromHere {
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        self.0.read(&Path::new(HERE).join(path))
+    }
+
+    fn current_dir(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(HERE))
+    }
+}
+
+/// A path relative to the current folder is of the same component as its
+/// absolute path: the manifest may be above the current folder, and a
+/// component that imports this one back finds it, not a second copy.
+#[test]
+fn a_relative_path_is_of_the_same_component() {
+    let files = FromHere(Memory::new(&[
+        (
+            "/work/app/cyallo.toml",
+            "[component]\nname = \"app\"\n[imports]\ntext = { path = \"../text\" }\n",
+        ),
+        (
+            "/work/app/main.ya",
+            "pub const P = record { a: i64 };\nproc main() -> i64 { text::two(P { a: 1 }) }\n",
+        ),
+        (
+            "/work/text/cyallo.toml",
+            "[component]\nname = \"text\"\n[imports]\napp = { path = \"../app\" }\n",
+        ),
+        (
+            "/work/text/lib.ya",
+            "pub fn two(p: app::P) -> i64 { p.a }\n",
+        ),
+    ]));
+    let root = locate(Path::new("main.ya"), &files).expect("a good manifest");
+    let loaded = load(&root, &files, Options::default());
+    assert_eq!(loaded.problems, []);
+    assert_eq!(loaded.dirs.len(), 2);
+    let analysis = analyze(&loaded.program).expect("it is analysed");
+    assert!(analysis.errors.is_empty(), "{:?}", analysis.errors);
+
+    let files = FromHere(Memory::new(&[(
+        "/work/cyallo.toml",
+        "[component]\nname = \"work\"\n",
+    )]));
+    let root = locate(Path::new("main.ya"), &files).expect("a good manifest");
+    assert_eq!(root.dir, Path::new("/work"));
+}

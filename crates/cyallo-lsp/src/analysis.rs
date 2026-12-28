@@ -253,7 +253,6 @@ impl DocumentAnalysis {
         Some((name.span, text))
     }
 
-    /// True if `file` belongs to the document's component, not to `core`.
     /// The folder of the component `file` is in, if it was read from disk
     /// (not `core`).
     fn dir_of(&self, file: FileId) -> Option<&Path> {

@@ -288,15 +288,28 @@ fn main() -> ExitCode {
     }
 }
 
+/// Fails if `path` is neither a folder with a manifest in it or above it
+/// nor a file that can be read: an I/O failure, not a problem of the
+/// program.
+fn readable(path: &Path) -> Result<(), CliError> {
+    let folder = path.is_dir()
+        && !cyallo_manifest::locate(path, &cyallo_manifest::Disk)
+            .is_ok_and(|root| root.manifest.is_none());
+    if folder {
+        return Ok(());
+    }
+    std::fs::read(path)
+        .map(|_| ())
+        .map_err(|source| CliError::Read {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
 /// `cyallo check`: reports every problem of the program whose entry file is
 /// `file` on stderr, and a summary on stdout.
 fn check(file: &Path, color: ColorChoice, options: Options) -> Result<Outcome, CliError> {
-    // Read once here so an entry file that can't be read (missing, a folder,
-    // not permitted) is an I/O failure, not a problem.
-    std::fs::read(file).map_err(|source| CliError::Read {
-        path: file.to_path_buf(),
-        source,
-    })?;
+    readable(file)?;
     let stderr_color = color.enabled(&io::stderr());
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
@@ -317,11 +330,7 @@ fn run_program(
     how: run::Execution,
     options: Options,
 ) -> Result<Outcome, CliError> {
-    // As for `check`: an entry file that can't be read is an I/O failure.
-    std::fs::read(file).map_err(|source| CliError::Read {
-        path: file.to_path_buf(),
-        source,
-    })?;
+    readable(file)?;
     let stderr_color = color.enabled(&io::stderr());
     let mut stdout = io::stdout().lock();
     let mut stderr = io::stderr().lock();
