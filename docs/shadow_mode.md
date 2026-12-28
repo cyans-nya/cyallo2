@@ -91,7 +91,7 @@ Tests need programs the checker rejects, run anyway, to see that what the checke
 
 `crates/cyallo-run/tests/soundness.rs` makes programs at random with `proptest`, runs the ones the checker accepts in shadow mode, and fails if one is unsound. A failing program is shrunk to a small one, and its seed saved to `proptest-regressions/soundness.txt`.
 
-The programs (`tests/soundness/`) are statements over typed variables: `i64`s, a record, a `Vec(i64)`, a `Vec(&i64)`, a record that holds a reference; `&` and `&mut`, of a variable, a field or a reference (a reborrow); moves; reassigning a reference; writing and reading through them; `push`, `get` and `pop`; nested blocks, `if` and bounded loops; and calls of helper functions with different lifetime signatures: lifetimes tied to one parameter or another, bounds between them (`'b: 'a`), generics (`refid['a, T]`), a generic bound by a trait with a lifetime argument (`T: Get(&'a i64)`), a trait object (`&dyn Get(&'x i64)`, `+ 'b`), and closures: helpers that take a `fn` or `proc` closure giving back a parameter, a captured reference or a `Vec` it owns, and a closure kept in a variable that holds a reference and is called later. And `gc` values (Q60): a `gc` record read, written and borrowed into, a `gc` variable pointed elsewhere, weak pointers taken and upgraded, and garbage made by a `proc`, all run collecting at every `gc` allocation, so a reference the collector misses is found the first time its object could be freed. A block the collector frees is dead in shadow mode, so a use of it traps as a use after free. A helper's definition is in a program only if it calls it, and some helpers are wrong on purpose (a body that doesn't keep its signature): a program calling one is rejected unless the checker is wrong.
+The programs (`tests/soundness/`) are statements over typed variables: `i64`s, a record, a `Vec(i64)`, a `Vec(&i64)`, a record that holds a reference; `&` and `&mut`, of a variable, a field or a reference (a reborrow); moves; reassigning a reference; writing and reading through them; `push`, `get` and `pop`; nested blocks, `if` and bounded loops; and calls of helper functions with different lifetime signatures: lifetimes tied to one parameter or another, bounds between them (`'b: 'a`), generics (`refid['a, T]`), a generic bound by a trait with a lifetime argument (`T: Get(&'a i64)`), a trait object (`&dyn Get(&'x i64)`, `+ 'b`), and closures: helpers that take a `fn` or `proc` closure giving back a parameter, a captured reference or a `Vec` it owns, and a closure kept in a variable that holds a reference and is called later. And `gc` values (Q60): a `gc` record read, written and borrowed into, a `gc` variable pointed elsewhere, weak pointers taken and upgraded, and garbage made by a `proc`, all run collecting at every `gc` allocation, so a reference the collector misses is found the first time its object could be freed. A block the collector frees is dead in shadow mode, so a use of it traps as a use after free. `change` writes to an object in a routine of its own, and an *escape* is a routine or closure that lets a reference into a `gc` object, or to what a closure holds, get out (`tests/soundness/escape.rs`): one of every way to hold the object, borrow from it and hand the reference on. A helper's definition is in a program only if it calls it, and some helpers are wrong on purpose (a body that doesn't keep its signature): a program calling one is rejected unless the checker is wrong.
 
 A statement picks what it works on by a *selector*, which the renderer turns into one of the variables or expressions in scope, so every program types, however it is shrunk. Small selectors pick what was made last, so statements conflict.
 
@@ -101,7 +101,8 @@ What the run checks:
 - an accepted program that is unsound fails the run: that is a bug in the borrow checker, or in the model;
 - an accepted program that doesn't lower, or traps for any other reason, fails too, since a program that isn't run proves nothing;
 - the share of programs accepted is printed (`--nocapture`), and the run fails if it is too low, since a generator whose programs are all rejected finds nothing;
-- a second test runs the same programs past the checker's rejections (`run_rejected`), and fails unless it finds one that is unsound.
+- every escape, one by one, must be rejected, and found unsound when run past the rejection;
+- another test runs the same programs past the checker's rejections (`run_rejected`), and fails unless it finds one that is unsound.
 
 ### When a property fails
 
@@ -125,8 +126,9 @@ The command line is `crates/cyallo-run/examples/soundness.rs`:
 | `soundness run <cases> [seed]` | makes and runs that many programs, with a new seed if none is given, and keeps and prints the first that fails |
 | `soundness check <file> [--through]` | runs a source in shadow mode; `--through` runs it past the checker's rejections |
 | `soundness check --seed <seed>` | the same for the source a failure of that seed kept |
+| `soundness escape <n>` | prints the program of escape number `n` |
 
-The second test, which runs past the checker's rejections, fails on purpose: it is the practice of a failing property, and what it reports is what a real failure reports.
+The last test, which runs past the checker's rejections, fails on purpose: it is the practice of a failing property, and what it reports is what a real failure reports.
 
 ```
 just test                                              # 48 programs

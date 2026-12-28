@@ -81,6 +81,13 @@ pub enum Stmt {
     LetWeak(Sel),
     /// `match w.upgrade() { Some(g) => acc += g.a, None => {} }`
     Upgrade(Sel),
+    /// `change(g);`: writes to the object `g` points to, in a routine of
+    /// its own, so nothing here says which object changed.
+    Change(Sel),
+    /// A call of a routine or closure that lets a reference into a `gc`
+    /// object out, the one [`Escape::nth`](super::escape::Escape::nth)
+    /// gives for `which`. The checker must reject it.
+    Escape { which: u16, from: Sel },
     /// `churn();`: allocates what nothing holds, so the collector runs.
     Churn,
 }
@@ -134,6 +141,8 @@ fn leaf() -> impl Strategy<Value = Stmt> {
         2 => (sel(), sel()).prop_map(|(var, from)| Stmt::GcAssign { var, from }),
         1 => sel().prop_map(Stmt::LetWeak),
         1 => sel().prop_map(Stmt::Upgrade),
+        2 => sel().prop_map(Stmt::Change),
+        1 => (any::<u16>(), sel()).prop_map(|(which, from)| Stmt::Escape { which, from }),
         2 => Just(Stmt::Churn),
     ]
 }

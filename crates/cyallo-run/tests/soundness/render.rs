@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
+use super::escape::Escape;
 use super::prelude::{HELPERS, START, Shape};
 use super::program::{Program, Sel, Stmt};
 
@@ -59,6 +60,8 @@ struct Env {
     /// being written, which would be moved again by its next round.
     movable_from: usize,
     helpers: BTreeSet<&'static str>,
+    /// The definitions of the escaping routines called.
+    escapes: BTreeSet<String>,
     out: String,
 }
 
@@ -69,6 +72,7 @@ pub fn render(program: &Program) -> String {
         next: 0,
         movable_from: 0,
         helpers: BTreeSet::new(),
+        escapes: BTreeSet::new(),
         out: String::new(),
     };
     env.preamble();
@@ -81,6 +85,7 @@ pub fn render(program: &Program) -> String {
         source.push_str(helper.def);
         source.push('\n');
     }
+    source.extend(env.escapes);
     let _ = write!(
         source,
         "proc main() -> i64 {{\nlet mut acc: i64 = 0;\n{}acc\n}}\n",
@@ -531,6 +536,26 @@ impl Env {
                     let _ = writeln!(
                         self.out,
                         "match {w}.upgrade() {{ Option::Some(g) => acc += g.a, Option::None => {{}} }}"
+                    );
+                }
+            }
+            Stmt::Change(sel) => {
+                if let Some(g) = pick(&self.of(Ty::Gc), *sel).cloned() {
+                    let _ = writeln!(self.out, "change({g});");
+                }
+            }
+            Stmt::Escape { which, from } => {
+                if let Some(g) = pick(&self.of(Ty::Gc), *from).cloned() {
+                    let escape = Escape::nth(usize::from(*which));
+                    let name = self.fresh();
+                    let _ = writeln!(self.out, "{}", escape.statements(&g, &name));
+                    self.escapes.extend(escape.definition());
+                    self.declare(
+                        name,
+                        Ty::Ref {
+                            mutable: false,
+                            to: Pointee::Int,
+                        },
                     );
                 }
             }

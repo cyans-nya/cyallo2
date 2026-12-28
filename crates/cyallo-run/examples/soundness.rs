@@ -9,6 +9,7 @@
 //!                                  run a source in shadow mode; --through runs it past the
 //!                                  borrow checker's rejections
 //! soundness check --seed <seed>    the same for the source a run of that seed kept
+//! soundness escape <n>             print the program of escape number <n>
 //! ```
 //!
 //! A failing test prints the seed and the program's number, and keeps the
@@ -19,6 +20,8 @@ use std::process::ExitCode;
 use proptest::strategy::{Strategy, ValueTree};
 use proptest::test_runner::Config;
 
+#[path = "../tests/soundness/escape.rs"]
+mod escape;
 #[path = "../tests/soundness/harness.rs"]
 mod harness;
 #[path = "../tests/soundness/prelude.rs"]
@@ -111,8 +114,13 @@ fn command(args: &[String]) -> Result<ExitCode, String> {
                 _ => ExitCode::SUCCESS,
             })
         }
+        Some("escape") => {
+            let index = number(args.get(1), "escape")?;
+            println!("{}", escape::Escape::nth(index as usize).program());
+            Ok(ExitCode::SUCCESS)
+        }
         _ => Err(
-            "usage: soundness source <seed> <case> | run <cases> [seed] | check <file> [--through] | check --seed <seed>"
+            "usage: soundness source <seed> <case> | run <cases> [seed] | check <file> [--through] | check --seed <seed> | escape <n>"
                 .to_owned(),
         ),
     }

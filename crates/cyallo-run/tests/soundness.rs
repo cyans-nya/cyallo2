@@ -23,8 +23,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence, TestError};
 
+use escape::{Escape, Owner};
 use harness::{Verdict, judge};
 
+#[path = "soundness/escape.rs"]
+mod escape;
 #[path = "soundness/harness.rs"]
 mod harness;
 #[path = "soundness/prelude.rs"]
@@ -153,6 +156,36 @@ fn what_the_borrow_checker_accepts_is_sound() {
         tally.accepted_percent() >= MIN_ACCEPTED_PERCENT,
         "too few programs accepted to find anything (seed {seed}): {}",
         tally.report()
+    );
+}
+
+/// Every way a reference into a `gc` object, or to what a closure holds,
+/// can leave the routine that made it is rejected (B5.4, B4.8), and is
+/// unsound when run anyway: the oracle says each one is a real hole.
+#[test]
+fn no_reference_escapes_the_routine_that_made_it() {
+    let mut wrong = Vec::new();
+    for escape in (0..escape::COUNT).map(Escape::nth) {
+        let source = escape.program();
+        // A closure that captured a `gc` pointer by value can't be made yet
+        // (Q60), so it is only checked. Once it can, this fails.
+        let runs = escape.owner != Owner::Capture;
+        match judge(&source, false) {
+            Verdict::Rejected => {}
+            other => wrong.push(format!("{escape:?} isn't rejected: {other:?}\n{source}")),
+        }
+        match judge(&source, true) {
+            Verdict::Fails(why) if why.starts_with("unsound") == runs => {}
+            other => wrong.push(format!(
+                "{escape:?} runs past the checker: {other:?}\n{source}"
+            )),
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
     );
 }
 

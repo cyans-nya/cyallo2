@@ -10,8 +10,10 @@
 
 /// What every program starts with: `Vec`, `Option`, a record of two
 /// numbers, a record that holds a reference, a trait with a lifetime in
-/// its argument that the second implements, and `churn`, which allocates
-/// `gc` garbage so the collector runs.
+/// its argument that the second implements, `churn`, which allocates `gc`
+/// garbage so the collector runs, `change`, which writes to an object the
+/// caller may hold a reference into, and what the routines of
+/// [`escape`](super::escape) use.
 pub const START: &str = "use core::vec::Vec; use core::option::Option;
 const Pair = record { a: i64, b: i64 };
 fn Get(const T: type) -> constraint { trait { fn get(&self) -> T; } }
@@ -23,6 +25,9 @@ impl Pair {
     fn take(&mut self, other: &i64) { self.b = other.*; }
 }
 proc churn() { let mut i: i64 = 0; while i < 64 { let g = gc Pair { a: i, b: i }; let w: weak gc Pair = g; i += 1; } }
+proc change(g: gc Pair) { g.a = 9; }
+const Keeper = record { p: gc Pair };
+fn pair_part['a](p: &'a Pair) -> &'a i64 { &p.a }
 ";
 
 /// How a call of a helper is written, and what it gives.
