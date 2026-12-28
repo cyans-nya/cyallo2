@@ -100,6 +100,9 @@ pub struct TypeTable {
     /// did: the borrow checker proves what its header says there
     /// (`docs/borrow_check.md`, B4.6).
     pub chosen: HashMap<(FileId, ExprId), Vec<Chosen>>,
+    /// Each `a[i]` whose element is changed, so that it goes through
+    /// `IndexMut`, not `Index` (Q35.9).
+    pub index_muts: HashSet<(FileId, ExprId)>,
     /// Each expression whose value is seen as a trait object: a reference
     /// coerced to `&dyn Trait` (`docs/borrow_check.md`, B4.6).
     pub dyn_coercions: HashMap<(FileId, ExprId), DynCoercion>,

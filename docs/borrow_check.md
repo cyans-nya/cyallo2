@@ -117,7 +117,9 @@ Two indexes always overlap, since their values aren't known. A shallow access ov
 
 - A write to a local not declared `mut`, other than its first assignment on every path.
 - `&mut` to a local not declared `mut`.
-- Any write through `r.*` where `r: &T`, or `&mut r.*` there.
+- Any write through `r.*` where `r: &T`, or `&mut r.*` there. This holds however the reference is reached: in a variable, in a temporary (`p.me().set()`), or in a closure's body, where a `&x` capture is a `&T` and a captured value has the type it has outside. A dereference of something whose type isn't known counts as one of a `&`, which only rejects more.
+
+`a[i]` that goes through a trait borrows `a` as `&mut`, through `IndexMut`, where the element is written or lent as `&mut`, and as `&` through `Index` elsewhere (Q35.9). An array whose method is one of `[]T` is borrowed itself, as a `&[]T`: that is no dereference, so the reference lives no longer than the array.
 
 A `mut` binding that is never written is not an error (a lint may come later). `self` taken by value isn't checked: there is no `mut self` to write (the syntax has `self`, `&self` and `&mut self` only), so it counts as `mut`. A closure's captures are its own to change. A `|>`'s `$` is a local never declared `mut` (S40).
 

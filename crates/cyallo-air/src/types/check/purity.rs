@@ -331,40 +331,8 @@ impl Checker<'_, '_, '_> {
         }
     }
 
-    /// Reports a write into a `frozen gc` object, whose fields never change
-    /// once it is made (Q34.2): `place` is what an assignment or `&mut`
-    /// writes to, and any pointer it goes through may be frozen.
-    pub(super) fn check_frozen_write(&mut self, place: ExprId) {
-        let hir = &self.b.program.file(self.file).hir;
-        let mut at = place;
-        for _ in 0..crate::types::MAX_NESTING {
-            let base = match hir.expr(at).kind {
-                ExprKind::Field { base, .. }
-                | ExprKind::TupleIndex { base, .. }
-                | ExprKind::Index { base, .. } => base,
-                ExprKind::Unary {
-                    op: cyallo_hir::hir::UnaryOp::Deref,
-                    operand,
-                } => operand,
-                _ => return,
-            };
-            if let Some(ty) = self.recorded_type(base)
-                && self.goes_through_frozen(ty)
-            {
-                let shown = self.resolve(ty);
-                self.b.errors.push(AirError::FrozenWrite {
-                    file: self.file,
-                    span: self.span(place),
-                    ty: shown,
-                });
-                return;
-            }
-            at = base;
-        }
-    }
-
     /// True if reaching a field of a `ty` goes through a `frozen gc`.
-    fn goes_through_frozen(&mut self, ty: TyId) -> bool {
+    pub(super) fn goes_through_frozen(&mut self, ty: TyId) -> bool {
         let mut t = self.shallow(ty);
         for _ in 0..crate::types::MAX_NESTING {
             match self.kind(t) {

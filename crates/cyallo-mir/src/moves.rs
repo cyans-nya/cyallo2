@@ -167,27 +167,21 @@ impl<A: MirAlloc, E: Extend<MirError>> Checker<'_, '_, A, E> {
         let Some(missing) = missing else {
             return;
         };
-        let Some(name) = self.name(place) else {
-            return;
-        };
         if !self.reported.insert((span.start, span.end)) {
             return;
         }
         let file = self.body.file;
+        let name = self.name(place).map(Into::into);
         let moved = state.maybe_moved.contains(missing);
         self.errors
             .extend([match (moved, self.moved_at.get(&missing)) {
                 (true, Some(&at)) => MirError::UseAfterMove {
                     file,
                     span,
-                    name: name.into(),
+                    name,
                     moved: at,
                 },
-                _ => MirError::Uninitialized {
-                    file,
-                    span,
-                    name: name.into(),
-                },
+                _ => MirError::Uninitialized { file, span, name },
             }]);
     }
 

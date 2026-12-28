@@ -125,7 +125,9 @@ impl<A: MirAlloc> Closures<A> {
                         let name = match c.name {
                             LocalName::Ident(sym) => Some(sym),
                             LocalName::SelfValue => program.intern(SELF),
-                            LocalName::Generated(_) => None,
+                            LocalName::Generated(n) => {
+                                program.intern(&LocalName::generated_field(n))
+                            }
                         };
                         let Some(name) = name else { continue };
                         let captured = match (c.mode, &c.operand) {

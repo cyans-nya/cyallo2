@@ -158,8 +158,8 @@ pub enum MirError {
         file: FileId,
         /// The use.
         span: Span,
-        /// The variable, as written.
-        name: SmolStr,
+        /// The variable, as written; `None` for a temporary value.
+        name: Option<SmolStr>,
         /// Where it was moved.
         moved: Span,
     },
@@ -169,8 +169,8 @@ pub enum MirError {
         file: FileId,
         /// The read.
         span: Span,
-        /// The variable, as written.
-        name: SmolStr,
+        /// The variable, as written; `None` for a temporary value.
+        name: Option<SmolStr>,
     },
     /// A value that isn't `Copy` moved out from behind a reference,
     /// pointer or index, which would leave a hole there.
@@ -236,8 +236,8 @@ pub enum MirError {
         file: FileId,
         /// The change.
         span: Span,
-        /// The place, as written.
-        name: SmolStr,
+        /// The place, as written; `None` for a temporary value.
+        name: Option<SmolStr>,
         /// What the change is.
         change: Change,
         /// Why the place can't change.
@@ -352,12 +352,26 @@ fn patterns(missing: &[SmolStr]) -> String {
     }
 }
 
+/// A place as a message names it: `None` is a temporary value.
+struct Named<'a>(&'a Option<SmolStr>);
+
+impl fmt::Display for Named<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(name) => write!(f, "`{name}`"),
+            None => f.write_str("a temporary value"),
+        }
+    }
+}
+
 impl fmt::Display for MirError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::UseAfterMove { name, .. } => write!(f, "`{name}` is used after it was moved"),
+            Self::UseAfterMove { name, .. } => {
+                write!(f, "{} is used after it was moved", Named(name))
+            }
             Self::Uninitialized { name, .. } => {
-                write!(f, "`{name}` is read where it may not be set yet")
+                write!(f, "{} is read where it may not be set yet", Named(name))
             }
             Self::MoveOutOfBorrow { behind, ty, .. } => write!(
                 f,
@@ -371,9 +385,7 @@ impl fmt::Display for MirError {
             Self::Borrowed {
                 name, access, loan, ..
             } => {
-                let name = name
-                    .as_ref()
-                    .map_or_else(|| "a temporary value".to_owned(), |n| format!("`{n}`"));
+                let name = Named(name);
                 match (access, loan) {
                     (Access::Use, _) => {
                         write!(f, "{name} can't be used while it is borrowed as mutable")
@@ -419,22 +431,23 @@ impl fmt::Display for MirError {
                     Change::Assign => "assigned",
                     Change::BorrowMut => "borrowed as mutable",
                 };
+                let place = Named(name);
                 match why {
                     Immutable::Shared => {
-                        write!(f, "`{name}` can't be {what}: it is behind a `&` reference")
+                        write!(f, "{place} can't be {what}: it is behind a `&` reference")
                     }
-                    Immutable::Local(base) if base == name && *change == Change::Assign => {
-                        write!(f, "`{name}` is assigned twice, but isn't declared `mut`")
+                    Immutable::Local(base)
+                        if name.as_ref() == Some(base) && *change == Change::Assign =>
+                    {
+                        write!(f, "{place} is assigned twice, but isn't declared `mut`")
                     }
                     Immutable::Local(base) => {
-                        write!(f, "`{name}` can't be {what}: `{base}` isn't declared `mut`")
+                        write!(f, "{place} can't be {what}: `{base}` isn't declared `mut`")
                     }
-                    Immutable::Piped => {
-                        write!(
-                            f,
-                            "`{name}` can't be {what}: the value `|>` pipes is never `mut`"
-                        )
-                    }
+                    Immutable::Piped => write!(
+                        f,
+                        "{place} can't be {what}: the value `|>` pipes is never `mut`"
+                    ),
                 }
             }
             Self::LifetimeTooShort {

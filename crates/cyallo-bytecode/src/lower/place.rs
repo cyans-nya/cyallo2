@@ -14,7 +14,6 @@ use cyallo_air::types::Value;
 use cyallo_hir::hir::{LitKind, PointerKind};
 use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
-use std::sync::Arc;
 
 use super::Unlowered;
 use super::body::BodyLowerer;
@@ -215,27 +214,6 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
                             offset: offset + imm(at),
                         },
                         t,
-                    )
-                }
-                // MIR's receiver adjustment `&xs.*` views an array as a
-                // slice: the same bytes, with its length.
-                (
-                    Projection::Deref,
-                    Loc::Mem {
-                        ptr: array_ptr,
-                        offset: array_offset,
-                    },
-                ) if matches!(ty, CTy::Array { .. }) => {
-                    let array = types.array(&ty).map_err(Unlowered::Type)?;
-                    let n = self.scratch(1);
-                    self.asm.load(n, array.len);
-                    next_len = Some(n);
-                    (
-                        Loc::Mem {
-                            ptr: array_ptr,
-                            offset: array_offset,
-                        },
-                        CTy::Slice(Arc::new(array.elem)),
                     )
                 }
                 (Projection::Deref, loc) => {

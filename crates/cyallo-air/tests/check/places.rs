@@ -259,3 +259,75 @@ fn a_struct_pattern_without_rest_names_every_field() {
         ]
     );
 }
+
+#[test]
+fn a_frozen_object_is_changed_by_no_route() {
+    let (program, analysis) = check(
+        "const P = record { x: i64 };
+         const Q = record { p: P };
+         impl P { fn set(&mut self) { self.x = 9; } fn get(&self) -> i64 { self.x } }
+         proc f(p: frozen gc P, q: frozen gc Q, mut own: frozen gc P, g: gc P) {
+             p.set();
+             q.p.set();
+             match p.x { ref mut y => { y.* = 7; } }
+             let P { x: ref mut z } = p.*;
+             // Read, or another pointer put in its place.
+             let n = p.get();
+             match p.x { ref y => {} }
+             own = p;
+             g.set();
+         }",
+    );
+    let frozen = |ty: &str| {
+        format!(
+            "this writes into a `frozen gc {ty}` object, whose fields never change once it is made"
+        )
+    };
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`p`: {}", frozen("P")),
+            format!("`q.p`: {}", frozen("Q")),
+            format!("`p.x`: {}", frozen("P")),
+            format!("`p.*`: {}", frozen("P")),
+        ]
+    );
+}
+
+#[test]
+fn changing_an_element_needs_index_mut() {
+    let decls = "use core::ops::{Index, IndexMut};
+         const R = record { x: i64 };
+         impl Index(usize) for R { const Output = i64; fn index(&self, i: usize) -> &i64 { &self.x } }
+         const W = record { x: i64 };
+         impl Index(usize) for W { const Output = i64; fn index(&self, i: usize) -> &i64 { &self.x } }
+         impl IndexMut(usize) for W { fn index_mut(&mut self, i: usize) -> &mut i64 { &mut self.x } }";
+    let (program, analysis) = check(&format!(
+        "{decls}
+         fn read[T: Index(usize)](t: &mut T, x: T::Output) {{ t[0] = x; }}
+         fn write[T: IndexMut(usize)](t: &mut T, x: T::Output) {{ t[0] = x; }}
+         proc f(mut r: R, mut w: W, t: (&R, i64)) {{
+             w[0] = 1;
+             w[0] += 1;
+             let a = &mut w[0];
+             let b = r[0] + t.0[0];
+             r[0] = 1;
+             r[0] += 1;
+             let c = &mut r[0];
+             match r[0] {{ ref mut y => {{}} }}
+         }}"
+    ));
+    let missing = |ty: &str| {
+        format!("what `[]` gives of `{ty}` can't be changed: it has `Index`, but not `IndexMut`")
+    };
+    assert_eq!(
+        errors(&program, &analysis),
+        [
+            format!("`t[0]`: {}", missing("T")),
+            format!("`r[0]`: {}", missing("R")),
+            format!("`r[0]`: {}", missing("R")),
+            format!("`r[0]`: {}", missing("R")),
+            format!("`r[0]`: {}", missing("R")),
+        ]
+    );
+}

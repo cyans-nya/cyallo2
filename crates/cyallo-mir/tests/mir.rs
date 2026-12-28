@@ -5,6 +5,8 @@ mod borrows;
 #[path = "mir/chosen.rs"]
 mod chosen;
 mod common;
+#[path = "mir/mutability.rs"]
+mod mutability;
 #[path = "mir/routines.rs"]
 mod routines;
 #[path = "mir/signatures.rs"]

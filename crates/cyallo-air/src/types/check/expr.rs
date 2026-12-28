@@ -276,6 +276,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             ExprKind::Let { pat, scrutinee } => {
                 let ty = self.expr(scrutinee, None);
                 self.pattern(pat, ty);
+                self.changes_matched(scrutinee, pat);
                 self.prim(Prim::Bool)
             }
             ExprKind::Match { scrutinee, arms } => {
@@ -287,6 +288,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let result = expected.unwrap_or_else(|| self.fresh(VarKind::Any));
                 for arm in arms {
                     self.pattern(arm.pat, scrutinee_ty);
+                    self.changes_matched(scrutinee, arm.pat);
                     if let Some(guard) = arm.guard {
                         self.condition(guard);
                     }
@@ -522,6 +524,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                     // `let g = f;` with `f` given: `g` is given too.
                     if let Some(init) = init {
                         self.alias_given(pat, init);
+                        self.changes_matched(init, pat);
                     }
                     // Like Zig's `var`, a mutable variable needs a type; an
                     // immutable one is a constant, and its literal may stay

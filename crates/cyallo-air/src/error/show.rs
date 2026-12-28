@@ -121,6 +121,7 @@ impl AirError {
             | Self::ParamInType { file, span, .. }
             | Self::UnfixedLiteral { file, span }
             | Self::BadOperand { file, span, .. }
+            | Self::NoIndexMut { file, span, .. }
             | Self::BadCast { file, span, .. }
             | Self::NarrowingCast { file, span, .. }
             | Self::NarrowingRange { file, span, .. }
@@ -654,6 +655,13 @@ impl fmt::Display for Shown<'_, AirError> {
             AirError::BadOperand { op, ty, .. } => {
                 let ty = words.ty(*ty);
                 write!(f, "`{op}` doesn't apply to `{ty}`")
+            }
+            AirError::NoIndexMut { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
+                    f,
+                    "what `[]` gives of `{ty}` can't be changed: it has `Index`, but not `IndexMut`"
+                )
             }
             AirError::BadCast { from, to, .. } => {
                 let from = words.ty(*from);

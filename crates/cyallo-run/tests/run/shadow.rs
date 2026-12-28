@@ -404,3 +404,54 @@ fn a_closure_that_keeps_a_borrow_past_its_owner_is_stopped() {
         "{found:?}"
     );
 }
+
+#[test]
+fn an_element_is_changed_in_place() {
+    // Ranges of an array or slice, and a type's own `IndexMut`, called
+    // for a type parameter too.
+    let decls = "use core::ops::{Index, IndexMut};
+        const G = record { a: i64, b: i64 };
+        impl Index(usize) for G {
+            const Output = i64;
+            fn index(&self, i: usize) -> &i64 { if i == 0 { &self.a } else { &self.b } }
+        }
+        impl IndexMut(usize) for G {
+            fn index_mut(&mut self, i: usize) -> &mut i64 {
+                if i == 0 { &mut self.a } else { &mut self.b }
+            }
+        }
+        fn put[T: IndexMut(usize)](t: &mut T, x: T::Output) { t[1] = x; }
+        proc zero(xs: &mut []i64) { xs[0] = 0; }";
+    for (body, expected) in [
+        (
+            "let mut xs = [5i64, 6, 7]; zero(&mut xs[1..]); xs[..2][0] = 8; xs[0] * 10 + xs[1]",
+            "80",
+        ),
+        (
+            "let mut xs = [5i64, 6, 7]; zero(&mut xs[1..][1..]); xs[1] * 10 + xs[2]",
+            "60",
+        ),
+        (
+            "let mut g = G { a: 1, b: 2 }; g[0] = 7; g[1] += 3; g[0] * 10 + g[1]",
+            "75",
+        ),
+        (
+            "let mut g = G { a: 1, b: 2 }; put(&mut g, 6); g[0] * 10 + g[1]",
+            "16",
+        ),
+        (
+            "let g = gc G { a: 1, b: 2 }; g[0] = 3; g[0] * 10 + g[1]",
+            "32",
+        ),
+        (
+            "let mut xs = [5i64, 6]; match xs[1..][0] { ref mut y => { y.* = 4; } } xs[1]",
+            "4",
+        ),
+    ] {
+        assert_eq!(
+            returns(&format!("{decls} proc main() -> i64 {{ {body} }}")),
+            expected,
+            "{body}"
+        );
+    }
+}

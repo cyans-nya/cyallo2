@@ -7,9 +7,11 @@ use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use cyallo_air::program::Program;
+use cyallo_air::types::TyKind;
+use cyallo_hir::hir::PointerKind;
 use cyallo_lexer::Span;
 
-use super::closures::Closures;
+use super::closures::{Captured, Closures};
 use super::gc;
 use super::liveness::drop_acts;
 use super::regions::{Regions, Var};
@@ -22,7 +24,6 @@ use crate::mir::{
     BlockId, Body, BodyId, BodyOwner, Callee, LocalId, LocalKind, LocalName, Operand, Place,
     Projection, Rvalue, StatementKind, TerminatorKind,
 };
-use crate::ty::steps_ty;
 
 /// A loan: what one `&` or `&mut` lends, and for how long (B2.1).
 struct Loan<A: MirAlloc> {
@@ -867,7 +868,16 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
     /// B2.5: a local not declared `mut` is set only once, and nothing is
     /// changed through a `&`.
     fn mutability(&mut self, at: &At<'_, A>, init: &State, flow: &Flow<A>) {
-        let At::Statement(stmt) = at else { return };
+        let stmt = match at {
+            At::Statement(stmt) => stmt,
+            At::Terminator(term) => {
+                // A call writes its result.
+                if let TerminatorKind::Call { dest, .. } = &term.kind {
+                    self.changed(dest, Change::Assign, Some((init, flow)), term.span);
+                }
+                return;
+            }
+        };
         let StatementKind::Assign(dest, value) = &stmt.kind else {
             return;
         };
@@ -892,24 +902,27 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
         span: Span,
     ) {
         let body = self.body;
-        let Some(name) = place_name(self.program, body, place) else {
-            return;
-        };
         if self.behind_shared(place) {
-            self.not_mutable(name, change, Immutable::Shared, span);
+            self.not_mutable(place, change, Immutable::Shared, span);
             return;
         }
         if place.has_deref() {
             return;
         }
         let local = body.local(place.local);
+        if local.mutable {
+            return;
+        }
         // Of the generated bindings, only a `|>`'s can be named by the
         // user, as `$`. A desugaring that changes its own declares it
         // `mut`.
-        let piped = matches!(local.name, Some(LocalName::Generated(_)));
-        if local.mutable || !(piped || matches!(local.name, Some(LocalName::Ident(_)))) {
-            return;
-        }
+        let why = match local.name {
+            Some(LocalName::Generated(_)) => Immutable::Piped,
+            Some(LocalName::Ident(name)) => Immutable::Local(self.program.name(name).into()),
+            // `self` by value counts as `mut`, and what has no name is
+            // MIR's own.
+            Some(LocalName::SelfValue) | None => return,
+        };
         if !matches!(local.kind, LocalKind::User | LocalKind::Arg) {
             return;
         }
@@ -930,49 +943,53 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                 return;
             }
         }
-        let why = if piped {
-            Immutable::Piped
-        } else {
-            let Some(base) = place_name(self.program, body, &body.place(place.local)) else {
-                return;
-            };
-            Immutable::Local(base.into())
-        };
-        self.not_mutable(name, change, why, span);
+        self.not_mutable(place, change, why, span);
     }
 
-    /// True if `place` goes through a `&`.
+    /// True if `place` goes through a `&`. A dereference of what isn't
+    /// known counts as one: that only rejects more.
     fn behind_shared(&self, place: &Place<A>) -> bool {
-        for (i, step) in place.projection.iter().enumerate() {
+        let (id, closures) = self.closure;
+        let types = self.facts.types;
+        place.projection.iter().enumerate().any(|(i, step)| {
             if *step != Projection::Deref {
-                continue;
+                return false;
             }
-            let ty = steps_ty(
-                self.facts.types,
-                self.body,
-                place.local,
-                &place.projection[..i],
-            );
-            let mutable = match self.facts.reference(ty) {
-                Some(m) => Some(m),
-                None if i == 0 => self.regions.locals[place.local.index()].reference,
-                None => None,
-            };
-            if mutable == Some(false) {
-                return true;
+            // A temporary MIR didn't type is a reference if a borrow set it.
+            if i == 0
+                && let Some(mutable) = self.regions.locals[place.local.index()].reference
+            {
+                return !mutable;
             }
-        }
-        false
+            // A closure's captures are typed where it is made.
+            let at = closures.place(types, id, self.body, place.local, &place.projection[..i]);
+            match at {
+                Some(Captured {
+                    by_ref: Some(mutable),
+                    ..
+                }) => !mutable,
+                Some(Captured { ty, by_ref: None }) => match types.kind(ty) {
+                    TyKind::Ref { mutable, .. } => !mutable,
+                    // AIR reports a write into a `frozen gc` object by its
+                    // type; one it missed is caught here.
+                    TyKind::Pointer { kind, .. } => *kind == PointerKind::FrozenGc,
+                    // Reported already.
+                    TyKind::Error => false,
+                    _ => true,
+                },
+                None => true,
+            }
+        })
     }
 
-    fn not_mutable(&mut self, name: String, change: Change, why: Immutable, span: Span) {
+    fn not_mutable(&mut self, place: &Place<A>, change: Change, why: Immutable, span: Span) {
         if !self.reported.insert((span.start, span.end)) {
             return;
         }
         self.found.push(MirError::NotMutable {
             file: self.body.file,
             span,
-            name: name.into(),
+            name: place_name(self.program, self.body, place).map(Into::into),
             change,
             why,
         });

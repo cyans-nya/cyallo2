@@ -107,7 +107,7 @@ impl Checker<'_, '_, '_> {
             match self.targets[i] {
                 Target::Place(target) => match self.unassignable(target) {
                     Some(why) => self.unassigned(self.span(target), why),
-                    None => self.check_frozen_write(target),
+                    None => self.changes(target),
                 },
                 // An enum's name takes no braces.
                 Target::Record(literal) => {

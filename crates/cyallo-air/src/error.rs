@@ -848,6 +848,16 @@ pub enum AirError {
         /// The type.
         ty: TyId,
     },
+    /// A change to `a[i]`, where `a`'s type has `Index` but no
+    /// `IndexMut`.
+    NoIndexMut {
+        /// The file.
+        file: FileId,
+        /// The indexing.
+        span: Span,
+        /// The type indexed.
+        ty: TyId,
+    },
     /// An operation on a value whose type nothing fixed by the end of the
     /// body, as Rust's E0282.
     TypeNeeded {

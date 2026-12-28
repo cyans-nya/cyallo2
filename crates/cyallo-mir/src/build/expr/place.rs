@@ -103,24 +103,33 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                     };
                     Access::Place(place.project(Projection::Index(local)))
                 } else {
-                    // `Index::index(&base, i)`, then what it refers to.
+                    // `Index::index(&base, i)`, then what it refers to; or
+                    // `IndexMut::index_mut(&mut base, i)` where that changes.
+                    let key = (self.cx.file, expr);
+                    let mutable = self.cx.analysis.types.index_muts.contains(&key);
+                    let operator = if mutable {
+                        Operator::IndexMut
+                    } else {
+                        Operator::Index
+                    };
                     let referent = self.place_ty(&place);
-                    let borrowed = self.borrow_temp(false, referent, span);
+                    let borrowed = self.borrow_temp(mutable, referent, span);
                     self.assign(
                         self.place(borrowed),
                         Rvalue::Ref {
-                            mutable: false,
+                            mutable,
                             place,
-                            two_phase: false,
+                            // The index may read the base (B2.6).
+                            two_phase: mutable,
                         },
                         span,
                     );
                     let at = self.as_operand(index);
-                    let result = self.borrow_temp(false, self.cx.ty(expr), span);
+                    let result = self.borrow_temp(mutable, self.cx.ty(expr), span);
                     let chosen = self.chosen_at(expr);
                     self.call_chosen(
                         self.place(result),
-                        Callee::Operator(Operator::Index),
+                        Callee::Operator(operator),
                         collect_in(
                             [Operand::Move(self.place(borrowed)), at],
                             self.alloc.clone(),

@@ -59,8 +59,11 @@ pub(super) enum Native {
 }
 
 /// The `#[cyallo::runtime]` members of `[]T`'s `impl`s, by name.
-const SLICE_NATIVES: &[(&str, Native)] =
-    &[("len", Native::SliceLen), ("index", Native::SliceIndex)];
+const SLICE_NATIVES: &[(&str, Native)] = &[
+    ("len", Native::SliceLen),
+    ("index", Native::SliceIndex),
+    ("index_mut", Native::SliceIndex),
+];
 
 /// The `#[cyallo::runtime]` members of `utf8`'s `impl`s, by name.
 const UTF8_NATIVES: &[(&str, Native)] = &[

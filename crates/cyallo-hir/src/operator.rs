@@ -80,11 +80,13 @@ pub enum Operator {
     ShrAssign,
     /// `Index::index`.
     Index,
+    /// `IndexMut::index_mut`: `a[i]` where it is changed.
+    IndexMut,
 }
 
 impl Operator {
     /// Every operator method.
-    pub const ALL: [Operator; 29] = [
+    pub const ALL: [Operator; 30] = [
         Self::Add,
         Self::Sub,
         Self::Mul,
@@ -114,6 +116,7 @@ impl Operator {
         Self::ShlAssign,
         Self::ShrAssign,
         Self::Index,
+        Self::IndexMut,
     ];
 
     /// The method an arithmetic, bit, shift or comparison operator calls.
@@ -213,6 +216,7 @@ impl Operator {
             Self::ShlAssign => LangDecl::ShlAssign,
             Self::ShrAssign => LangDecl::ShrAssign,
             Self::Index => LangDecl::Index,
+            Self::IndexMut => LangDecl::IndexMut,
         }
     }
 
@@ -248,6 +252,7 @@ impl Operator {
             Self::ShlAssign => "shl_assign",
             Self::ShrAssign => "shr_assign",
             Self::Index => "index",
+            Self::IndexMut => "index_mut",
         }
     }
 
@@ -282,7 +287,8 @@ impl Operator {
             | Self::BitXorAssign
             | Self::ShlAssign
             | Self::ShrAssign
-            | Self::Index => Receiver::Ref,
+            | Self::Index
+            | Self::IndexMut => Receiver::Ref,
         }
     }
 }

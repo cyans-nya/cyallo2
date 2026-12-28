@@ -422,12 +422,4 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
         args.iter()
             .any(|a| matches!(a, TyArg::Ty(t) if self.reaches_destructor(*t, seen)))
     }
-
-    /// True if `ty` is a reference: `Some(mutable)`.
-    pub fn reference(&self, ty: TyId) -> Option<bool> {
-        match self.types.kind(ty) {
-            TyKind::Ref { mutable, .. } => Some(*mutable),
-            _ => None,
-        }
-    }
 }

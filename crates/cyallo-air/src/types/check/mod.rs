@@ -64,6 +64,7 @@ mod trait_object;
 mod traits;
 mod unify;
 mod view;
+mod written_place;
 pub(super) use marker::{Marker, Marking};
 pub(super) use purity::Purity;
 
@@ -364,6 +365,9 @@ struct Checker<'c, 'b, 'a> {
     /// What the assignments being typed write to, innermost last: a
     /// field among them is written, not read.
     targets: Vec<assign::Target>,
+    /// The places the body changes, to index through `IndexMut` once
+    /// types are known.
+    changed: Vec<ExprId>,
     /// The bounds of generic routines used, to check once inference is
     /// done.
     bound_checks: Vec<BoundCheck>,
@@ -480,6 +484,9 @@ pub(in crate::types) struct Buffers {
     records: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
+    /// The places the body changes, to index through `IndexMut` once
+    /// types are known.
+    changed: Vec<ExprId>,
     obligations: Vec<obligation::Obligation>,
     awaited: Vec<Awaited>,
 }
@@ -510,6 +517,7 @@ impl Buffers {
         self.records.clear();
         self.pending_sites.clear();
         self.targets.clear();
+        self.changed.clear();
         self.obligations.clear();
         self.awaited.clear();
     }
@@ -543,6 +551,7 @@ impl Drop for Checker<'_, '_, '_> {
             records: std::mem::take(&mut self.records),
             pending_sites: std::mem::take(&mut self.pending_sites),
             targets: std::mem::take(&mut self.targets),
+            changed: std::mem::take(&mut self.changed),
             obligations: std::mem::take(&mut self.obligations),
             awaited: std::mem::take(&mut self.awaited),
         };
@@ -591,6 +600,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             chosen_member: None,
             ambiguous: buffers.ambiguous,
             targets: buffers.targets,
+            changed: buffers.changed,
             bound_checks: buffers.bound_checks,
             pure: None,
             param_pats: buffers.param_pats,

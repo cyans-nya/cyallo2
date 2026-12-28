@@ -134,6 +134,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// fixed.
     pub(super) fn finish(&mut self) {
         let needed = self.settle_waiting();
+        self.index_changed();
         self.check_bounds(needed);
         self.finish_purity();
         for (expr, ty) in std::mem::take(&mut self.exprs) {

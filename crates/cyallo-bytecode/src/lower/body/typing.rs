@@ -406,8 +406,6 @@ pub(in crate::lower) fn place_ty<A: MirAlloc>(
             (Projection::Deref, CTy::Pointer { kind, inner }) if derefs_as_address(kind) => {
                 (Arc::unwrap_or_clone(inner), true)
             }
-            // MIR's receiver adjustment `&xs.*` views an array as a slice.
-            (Projection::Deref, CTy::Array { elem, .. }) => (CTy::Slice(elem), false),
             // A field of a reference is a field of what it points to (see
             // `BodyLowerer::place`).
             (Projection::Field(name), CTy::Ref { inner, .. }) => {

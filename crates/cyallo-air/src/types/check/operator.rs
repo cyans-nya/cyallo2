@@ -111,7 +111,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 let inner = self.expr(operand, hint);
                 if op == UnaryOp::RefMut {
                     self.note_mut_ref(expr, operand, inner);
-                    self.check_frozen_write(operand);
+                    self.changes(operand);
                 }
                 // `&T` of a type is a type (S38).
                 let shown = self.shallow(inner);

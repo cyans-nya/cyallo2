@@ -372,6 +372,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             return self.reported();
         };
+        if self.takes_self_by_ref(found.def, true) {
+            self.changes_receiver(receiver, recv, derefs);
+        }
         let ret = self.check_args(expr, &params, args, ret, expected);
         let kind = self
             .b
@@ -903,7 +906,19 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let mut found = Vec::with_capacity(args.len());
         for i in 0..args.len() {
             let param = params.get(i).copied();
-            found.push(self.arg(args, i, param));
+            let ty = self.arg(args, i, param);
+            // A field that is a `&mut` is reborrowed, not moved.
+            let arg = args.expr(i);
+            let shallow = self.shallow(ty);
+            if matches!(self.kind(shallow), TyKind::Ref { mutable: true, .. })
+                && matches!(
+                    self.b.program.file(self.file).hir.expr(arg).kind,
+                    cyallo_hir::hir::ExprKind::Field { .. }
+                )
+            {
+                self.changes(arg);
+            }
+            found.push(ty);
         }
         self.arg_types = found;
         ret

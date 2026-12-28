@@ -415,14 +415,14 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
             // Set when the receiver is an array seen as a slice.
             let mut slice = false;
             for _ in 0..resolved.derefs {
-                place = place.project(Projection::Deref);
-                match self.cx.types.deref(ty) {
-                    Some(inner) => ty = inner,
-                    None => match self.cx.types.elem(ty) {
-                        Some(elem) => (ty, slice) = (elem, true),
-                        None => ty = TyId::NONE,
-                    },
+                // An array seen as a slice is the same place: only its
+                // reference differs.
+                if let Some(elem) = self.cx.types.elem(ty) {
+                    (ty, slice) = (elem, true);
+                    break;
                 }
+                place = place.project(Projection::Deref);
+                ty = self.cx.types.deref(ty).unwrap_or(TyId::NONE);
             }
             operands.push(match mode {
                 Receiver::Value => self.read(place, ty),
