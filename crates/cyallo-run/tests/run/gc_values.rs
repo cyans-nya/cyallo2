@@ -305,3 +305,73 @@ fn a_field_after_an_array_has_its_type() {
         "8",
     );
 }
+
+/// What a popped item owns is no longer the list's: the list dies, and the
+/// item is still whole.
+#[test]
+fn a_popped_item_outlives_its_list() {
+    both(
+        "const Item = record { node: gc Node, ints: Vec(i64) };
+        proc item(k: i64) -> Item {
+            let mut ints: Vec(i64) = Vec::new();
+            ints.push(k);
+            Item { node: gc Node { val: k }, ints: ints }
+        }
+        proc popped() -> Option(Item) {
+            let v: gc Vec(Item) = gc Vec::new();
+            v.push(item(3));
+            v.push(item(4));
+            v.pop()
+        }
+        proc main() -> i64 {
+            let last = popped();
+            churn();
+            let other = item(9);
+            match last {
+                Some(mut it) => {
+                    let n: i64 = match it.ints.pop() { Some(n) => n, None => 0 };
+                    it.node.val * 10 + n
+                },
+                None => 0,
+            }
+        }",
+        "44",
+    );
+}
+
+/// An argument passed by address is a copy in its caller's frame, which
+/// may hold the only pointer to what the callee put there.
+#[test]
+fn what_a_callee_puts_in_its_argument_is_kept() {
+    both(
+        "const Pair = record { nodes: [2]gc Node };
+        proc set(mut p: Pair) -> i64 {
+            let mut i: usize = 0;
+            let mut k: i64 = 5;
+            while i < 2 { p.nodes[i] = gc Node { val: k }; i += 1; k += 1; }
+            churn();
+            p.nodes[0].val * 10 + p.nodes[1].val
+        }
+        proc main() -> i64 {
+            let n = gc Node { val: 1 };
+            set(Pair { nodes: [n, n] })
+        }",
+        "56",
+    );
+}
+
+/// An object only read could stay in its frame, but for the buffer it
+/// owns, which only the sweep frees.
+#[test]
+fn an_object_that_owns_a_buffer_is_swept() {
+    both(
+        "const Bag = record { id: i64, ints: Vec(i64) };
+        proc main() -> i64 {
+            let mut ints: Vec(i64) = Vec::new();
+            ints.push(1);
+            let b = gc Bag { id: 6, ints: ints };
+            b.id
+        }",
+        "6",
+    );
+}

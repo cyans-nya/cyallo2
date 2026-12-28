@@ -102,6 +102,24 @@ pub enum Stmt {
     /// object out, the one [`Escape::nth`](super::escape::Escape::nth)
     /// gives for `which`. The checker must reject it.
     Escape { which: u16, from: Sel },
+    /// `let mut v: gc Vec(i64) = gc Vec::new();` with these items: a
+    /// buffer that is freed when a push outgrows it, whoever holds a
+    /// reference into it.
+    LetGcVec(Vec<i8>),
+    /// `let mut v: gc Vec(gc Pair) = gc Vec::new();` with this object, or
+    /// a new one, in it: a buffer that is itself collected.
+    LetGcPairs(Sel),
+    /// `v = w;`, two `gc Vec(i64)`s.
+    GcVecAssign { var: Sel, from: Sel },
+    /// `match v.get(0) { Some(r) => { .. } }`: a reference into a `Vec`'s
+    /// buffer, on the `gc` heap or not, in use while the body runs.
+    LendItem { vec: Sel, body: Vec<Stmt> },
+    /// `v.push(made(k));`: the item is made by a call, which may do
+    /// anything to `v`.
+    PushPair { vec: Sel, k: i8 },
+    /// `match v.pop() { Some(g) => { .. } }`: the object, held by nothing
+    /// but the variable.
+    PopPair { vec: Sel, body: Vec<Stmt> },
     /// `churn();`: allocates what nothing holds, so the collector runs.
     Churn,
 }
@@ -159,6 +177,10 @@ fn leaf() -> impl Strategy<Value = Stmt> {
         1 => sel().prop_map(Stmt::Upgrade),
         2 => sel().prop_map(Stmt::Change),
         1 => (any::<u16>(), sel()).prop_map(|(which, from)| Stmt::Escape { which, from }),
+        2 => prop::collection::vec(small(), 0..5).prop_map(Stmt::LetGcVec),
+        2 => sel().prop_map(Stmt::LetGcPairs),
+        1 => (sel(), sel()).prop_map(|(var, from)| Stmt::GcVecAssign { var, from }),
+        2 => (sel(), small()).prop_map(|(vec, k)| Stmt::PushPair { vec, k }),
         2 => Just(Stmt::Churn),
     ]
 }
@@ -176,6 +198,8 @@ fn stmt(depth: u32) -> BoxedStrategy<Stmt> {
         1 => (1u8..=3, body()).prop_map(|(n, b)| Stmt::Loop(n, b)),
         2 => (any::<bool>(), any::<bool>(), sel(), body())
             .prop_map(|(mutable, whole, from, body)| Stmt::Lend { mutable, whole, from, body }),
+        2 => (sel(), body()).prop_map(|(vec, body)| Stmt::LendItem { vec, body }),
+        1 => (sel(), body()).prop_map(|(vec, body)| Stmt::PopPair { vec, body }),
     ]
     .boxed()
 }

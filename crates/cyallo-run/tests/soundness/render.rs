@@ -45,6 +45,10 @@ enum Ty {
     Frozen,
     /// `weak gc Pair`.
     Weak,
+    /// `gc Vec(i64)`.
+    GcVec,
+    /// `gc Vec(gc Pair)`.
+    GcPairs,
 }
 
 #[derive(Debug)]
@@ -212,6 +216,7 @@ impl Env {
                     found.push(format!("{borrow}{name}.b"));
                 }
                 Ty::Gc if to == Pointee::Pair => found.push(format!("{borrow}{name}.*")),
+                Ty::GcVec if to == Pointee::Vec => found.push(format!("{borrow}{name}.*")),
                 Ty::Frozen if to == Pointee::Int && !mutable => found.push(format!("&{name}.a")),
                 Ty::Frozen if to == Pointee::Pair && !mutable => found.push(format!("&{name}.*")),
                 _ => {}
@@ -304,6 +309,7 @@ impl Env {
         for var in self.live() {
             match var.ty {
                 Ty::Own(p) if p == to => found.push(var.name.clone()),
+                Ty::GcVec if to == Pointee::Vec => found.push(var.name.clone()),
                 Ty::Ref { mutable: m, to: p } if p == to && (m || !mutable) => {
                     found.push(format!("{}.*", var.name));
                 }
@@ -610,6 +616,54 @@ impl Env {
                     );
                 }
             }
+            Stmt::LetGcVec(items) => {
+                let name = self.fresh();
+                let _ = writeln!(self.out, "let mut {name}: gc Vec(i64) = gc Vec::new();");
+                for item in items {
+                    let _ = writeln!(self.out, "{name}.push({item});");
+                }
+                self.declare(name, Ty::GcVec);
+            }
+            Stmt::LetGcPairs(from) => {
+                let name = self.fresh();
+                let first = pick(&self.of(Ty::Gc), *from)
+                    .cloned()
+                    .unwrap_or_else(|| "made(6)".to_owned());
+                let _ = writeln!(
+                    self.out,
+                    "let mut {name}: gc Vec(gc Pair) = gc Vec::new(); {name}.push({first});"
+                );
+                self.declare(name, Ty::GcPairs);
+            }
+            Stmt::GcVecAssign { var, from } => {
+                let vecs = self.of(Ty::GcVec);
+                if let (Some(dst), Some(src)) = (pick(&vecs, *var), pick(&vecs, *from)) {
+                    let _ = writeln!(self.out, "{dst} = {src};");
+                }
+            }
+            Stmt::LendItem { vec, body } => {
+                let Some(v) = pick(&self.vecs(Pointee::Vec, false), *vec).cloned() else {
+                    return;
+                };
+                let name = self.fresh();
+                let to = Ty::Ref {
+                    mutable: false,
+                    to: Pointee::Int,
+                };
+                self.arm(&format!("{v}.get(0usize)"), name, to, body);
+            }
+            Stmt::PushPair { vec, k } => {
+                if let Some(v) = pick(&self.of(Ty::GcPairs), *vec).cloned() {
+                    let _ = writeln!(self.out, "{v}.push(made({k}));");
+                }
+            }
+            Stmt::PopPair { vec, body } => {
+                let Some(v) = pick(&self.of(Ty::GcPairs), *vec).cloned() else {
+                    return;
+                };
+                let name = self.fresh();
+                self.arm(&format!("{v}.pop()"), name, Ty::Gc, body);
+            }
             Stmt::Churn => self.out.push_str("churn();\n"),
             Stmt::Loop(times, body) => {
                 let counter = self.fresh();
@@ -621,6 +675,20 @@ impl Env {
                 let _ = writeln!(self.out, "{counter} += 1;\n}}");
             }
         }
+    }
+
+    /// `match option { Some(name) => { .. }, None => {} }`, with `name`, of
+    /// type `ty`, in scope in the body alone.
+    fn arm(&mut self, option: &str, name: String, ty: Ty, body: &[Stmt]) {
+        let _ = writeln!(
+            self.out,
+            "match {option} {{ Option::None => {{}}, Option::Some({name}) => {{"
+        );
+        let mark = self.vars.len();
+        self.declare(name, ty);
+        self.scoped(body, false);
+        self.vars.truncate(mark);
+        self.out.push_str("} }\n");
     }
 
     /// `let w = x;`: a move of what isn't `Copy`, a copy of what is.

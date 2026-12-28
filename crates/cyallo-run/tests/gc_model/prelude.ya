@@ -1,0 +1,122 @@
+// What every program of the gc model fuzzer starts with. Each `print_*`
+// prints whole lines, so that what a weak pointer gives is a line of its own.
+use core::vec::Vec;
+use core::option::Option;
+use core::boxed::Box;
+use core::text::Utf8;
+
+const Counter = record { next: i64 };
+const Node = record {
+    id: i64,
+    next: Option(gc Node),
+    name: gc string,
+    kids: gc Vec(gc Node),
+    weaks: Vec(weak gc Node),
+    ints: Vec(i64),
+};
+const Bag = record { id: i64, ints: Vec(i64) };
+// The array has it passed and given back by address, not in registers.
+const Bundle = record {
+    nodes: [2]gc Node,
+    next: Option(gc Node),
+    name: gc string,
+    weak_next: weak gc Node,
+    ints: Vec(i64),
+};
+const Cell = record { node: weak gc Node, name: weak gc string };
+
+proc churn() {
+    let mut i: i64 = 0;
+    while i < 4 {
+        let v: gc Vec(gc string) = gc Vec::new();
+        v.push(string::from_utf8("garbage"));
+        v.push(string::from_utf8("more of it, in a larger block than the first"));
+        i += 1;
+    }
+}
+
+proc join(a: gc string, b: gc string) -> gc string {
+    let c = a + b;
+    if c.to_utf8().len() > 64 { a } else { c }
+}
+proc recode(s: gc string) -> gc string {
+    let t = s.to_utf16();
+    string::from_utf16(t.as_utf16())
+}
+fn ints(n: i64) -> Vec(i64) {
+    let mut v: Vec(i64) = Vec::new();
+    let mut i: i64 = 0;
+    while i < n { v.push(i); i += 1; }
+    v
+}
+proc weaks(n: gc Node, k: i64) -> Vec(weak gc Node) {
+    let mut v: Vec(weak gc Node) = Vec::new();
+    let mut i: i64 = 0;
+    while i < k { v.push(n); churn(); i += 1; }
+    v
+}
+fn sum(v: &Vec(i64)) -> i64 {
+    let mut total: i64 = 0;
+    let mut i: usize = 0;
+    while i < v.len() { total += match v.get(i) { Some(x) => x.*, None => 0 }; i += 1; }
+    total
+}
+proc node(c: gc Counter, name: gc string, next: Option(gc Node)) -> gc Node {
+    c.next = c.next + 1;
+    gc Node { id: c.next, next: next, name: name, kids: gc Vec::new(), weaks: Vec::new(), ints: ints(c.next % 3) }
+}
+proc grow(c: gc Counter, v: gc Vec(gc Node), name: gc string, k: i64) {
+    let mut last: Option(gc Node) = None;
+    let mut i: i64 = 0;
+    while i < k {
+        let n = node(c, name, last);
+        v.push(n);
+        last = Some(n);
+        i += 1;
+    }
+}
+proc grow_strings(v: gc Vec(gc string), s: gc string, k: i64) {
+    let mut all = s;
+    let mut i: i64 = 0;
+    while i < k { all = join(all, s); v.push(all); i += 1; }
+}
+
+proc bundle(c: gc Counter, n: gc Node, s: gc string) -> Bundle {
+    let b = Bundle { nodes: [node(c, s, Some(n)), n], next: Some(n), name: join(s, s), weak_next: n, ints: ints(5) };
+    churn();
+    b
+}
+// The callee's copy is in its caller's frame. The first item set in the loop
+// is held by nothing else, as the second takes its place in every register.
+proc print_bundle(mut b: Bundle, c: gc Counter) {
+    b.name = join(b.name, b.name);
+    print_node(b.nodes[0]);
+    let mut i: usize = 0;
+    while i < 2 { b.nodes[i] = node(c, b.name, None); i += 1; }
+    churn();
+    print_node(b.nodes[0]);
+    print_node(b.nodes[1]);
+    match b.next { Some(n) => print_weak(b.weak_next), None => debug::println("-") };
+    print_string(b.name);
+}
+
+proc print_int(n: i64) { debug::println(&n); }
+proc print_len(n: usize) { debug::println(&n); }
+proc print_bool(b: bool) { debug::println(&b); }
+proc print_string(s: gc string) { let t = s.to_utf8(); debug::println(t.as_utf8()); }
+proc print_node(n: gc Node) {
+    let id = n.id; debug::print(&id);
+    match n.next { Some(m) => { let k = m.id; debug::print(" "); debug::print(&k); }, None => debug::print(" -") };
+    debug::print(" "); let a = n.kids.len(); debug::print(&a);
+    debug::print(" "); let b = n.weaks.len(); debug::print(&b);
+    debug::print(" "); let d = n.ints.len(); debug::print(&d);
+    debug::print(" "); let e = sum(&n.ints); debug::print(&e);
+    debug::print(" ");
+    print_string(n.name);
+}
+proc print_weak(w: weak gc Node) {
+    match w.upgrade() { Some(n) => { churn(); print_node(n) }, None => debug::println("none") };
+}
+proc print_weak_string(w: weak gc string) {
+    match w.upgrade() { Some(s) => { churn(); print_string(s) }, None => debug::println("none") };
+}
