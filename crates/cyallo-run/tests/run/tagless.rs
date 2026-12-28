@@ -308,3 +308,124 @@ fn a_gc_list_ends_where_its_next_is_none() {
         "190",
     );
 }
+
+/// What a program gives whose `main` has `setup` and then runs `each`, on
+/// `i`, a hundred thousand times to add to `sum`: interpreted, and in
+/// native code, which a loop that long is still running when it is ready.
+fn natively(decls: &str, setup: &str, each: &str, expected: &str) {
+    let source = format!(
+        "{DECLS}{decls} proc main() -> u64 {{ \
+             let mut sum = 0u64; let mut i = 0u64; {setup} \
+             while i < 100000 {{ {each} i += 1; }} \
+             sum }}"
+    );
+    for jit in [false, true] {
+        let limits = Limits {
+            jit,
+            ..Limits::default()
+        };
+        let ran = run_with(&source, limits).unwrap_or_else(|e| panic!("{e:?}: {source}"));
+        assert_eq!(ran.result, value(expected), "jit: {jit}: {source}");
+        let has_back_end = cfg!(all(
+            unix,
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ));
+        if jit && has_back_end {
+            let stats = ran.jit.expect("this machine has a back end");
+            assert!(stats.entries > 0 && stats.failed == 0, "{stats}: {source}");
+            // It stayed there, but for a few rounds: a call leaves until
+            // the callee is translated too.
+            let left = stats.unsupported + stats.traps;
+            assert!(left < 10_000, "{stats}: {source}");
+        }
+    }
+}
+
+#[test]
+fn native_code_tells_small_values_from_none() {
+    natively(
+        "fn digit(x: Option(Digit)) -> u64 { match x { Some(d) => d as u64, None => 50 } } \
+         fn small(x: Option(Small)) -> u64 { match x { Some(-3) => 1, Some(_) => 2, None => 3 } } \
+         fn flag(x: Option(bool)) -> u64 { match x { Some(true) => 1, Some(false) => 2, None => 3 } } \
+         fn letter(x: Option(char)) -> u64 { match x { Some('a') => 1, Some(_) => 2, None => 3 } }",
+        "",
+        "let even = i % 2 == 0; \
+         sum += digit(if even { Some(9) } else { None }); \
+         sum += small(if even { Some(-3) } else { None }) * 100; \
+         sum += flag(if even { Some(i % 4 == 0) } else { None }) * 1000; \
+         sum += letter(if even { Some('a') } else { None }) * 10000;",
+        // Of four rounds: digits 118, small 8, flags 1 + 2 + 6, letters 8.
+        "2247950000",
+    );
+}
+
+#[test]
+fn native_code_tells_several_empty_variants_apart() {
+    natively(
+        "fn state(i: u64) -> State { \
+             if i % 4 == 0 { State::Off } else if i % 4 == 1 { State::On(7) } \
+             else if i % 4 == 2 { State::Broken } else { State::Lost } } \
+         fn code(s: State) -> u64 { match s { \
+             State::Off => 10, State::On(d) => d as u64, State::Broken => 100, State::Lost => 1000 } } \
+         fn nested(x: Option(Option(Digit))) -> u64 { match x { \
+             None => 10000, Some(None) => 20000, Some(Some(d)) => d as u64 } }",
+        "",
+        "sum += code(state(i)); \
+         sum += nested(if i % 4 == 0 { None } else if i % 4 == 1 { Some(None) } else { Some(Some(4)) });",
+        // Of four rounds: 1117 and 30008.
+        "778125000",
+    );
+}
+
+#[test]
+fn native_code_tells_pointers_from_none() {
+    // A debug build's native code leaves before it reads the heap, so most
+    // rounds only ask which variant it is.
+    natively(
+        "use core::boxed::Box; \
+         fn at(x: Option(&u64)) -> u64 { match x { Some(v) => v.*, None => 10 } } \
+         fn boxed(x: &Option(Box(u64))) -> u64 { match x { Some(_) => 2, None => 20 } } \
+         fn shared(x: &Option(rc u64)) -> u64 { match x { Some(_) => 3, None => 30 } } \
+         fn traced(x: Option(gc u64)) -> u64 { match x { Some(_) => 4, None => 40 } } \
+         proc read(x: &Option(Box(u64)), y: &Option(rc u64), z: Option(gc u64)) -> u64 { \
+             let a = match x { Some(ref b) => b.get().*, None => 0 }; \
+             let b = match y { Some(ref r) => r.*.*, None => 0 }; \
+             let c = match z { Some(g) => g.*, None => 0 }; \
+             a + b + c }",
+        "let n = 1u64; \
+         let full = Some(Box::new(5u64)); let empty: Option(Box(u64)) = None; \
+         let some = Some(rc 6u64); let none: Option(rc u64) = None; \
+         let node = gc 7u64;",
+        "let even = i % 2 == 0; \
+         sum += at(if even { Some(&n) } else { None }); \
+         sum += boxed(if even { &full } else { &empty }); \
+         sum += shared(if even { &some } else { &none }); \
+         sum += traced(if even { Some(node) } else { None }); \
+         if i % 1000 == 0 { sum += read(&full, &some, Some(node)); }",
+        // Of two rounds: 10 and 100. Of the hundred reads: 18 each.
+        "5501800",
+    );
+}
+
+#[test]
+fn native_code_reads_and_writes_a_variant_in_memory() {
+    natively(
+        "const Row = record { at: u64, id: Option(Id), state: State }; \
+         fn read(r: &Row) -> u64 { \
+             let id = match r.id { Some(n) => n as u64, None => 10 }; \
+             let state = match r.state { \
+                 State::Off => 100, State::On(d) => d as u64, State::Broken => 200, State::Lost => 300 }; \
+             r.at + id + state } \
+         proc turn(r: &mut Row) { \
+             r.id = match r.id { Some(_) => None, None => Some(3) }; \
+             r.state = match r.state { \
+                 State::Off => State::On(9), State::On(_) => State::Broken, \
+                 State::Broken => State::Lost, State::Lost => State::Off }; }",
+        "let mut rows: [2]Row = [Row { at: 1, id: None, state: State::Off }, \
+                                 Row { at: 2, id: Some(5), state: State::Lost }];",
+        "let k = if i % 2 == 0 { 0usize } else { 1usize }; \
+         turn(&mut rows[k]); sum += read(&rows[k]);",
+        // Of four turns of each row: 639 and 643.
+        "16025000",
+    );
+}

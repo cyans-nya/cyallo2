@@ -9,7 +9,7 @@ playground_build:
 [working-directory: 'playground/web']
 playground_deploy:
     vp build
-    vpx cf deploy ./dist
+    cf deploy ./dist
 
 # nextest skips doctests, so they run separately. The playground's crate is a
 # workspace of its own, so `--workspace` leaves it out.

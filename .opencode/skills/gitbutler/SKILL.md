@@ -1,6 +1,6 @@
 ---
 name: but
-version: 0.23.5
+version: 0.23.7
 description: "Commit, push, branch, and manage version control with GitButler. Use for commits, selective dirty-file or hunk commits, branches, diffs, PRs, history edits, squashes, amends, undo, merge, fetching, pulling and syncing a branch with its remote, apply, unapply, and linked worktrees. For selected dirty files or hunks, inspect with `but diff`; use compact `but status` for commit order, branch/stack placement, or conflict overview; use `but status -fv` when file IDs or per-commit file details matter. Replaces git write commands, including fetch and pull. Applies in every checkout of the repository, even when a plain branch is checked out, including linked worktrees such as `.claude/worktrees/*`, and to git writes made while testing or cleaning up (stash, checkout -- <file>, restore, reset)."
 author: GitButler Team
 ---
@@ -159,6 +159,8 @@ For more than two replacement commits, repeat `but split ... -m "<message>"` usi
 3. To collapse an entire branch into one commit, pass just the branch and no `-t`: `but squash <branch> -m "<new message>"`.
 4. Multiple independent groups may run in sequence off one status read (targets keep their change-ID refs); prefer newer/top groups first. Take fresh refs only when a ref is sha-based or `#N`-suffixed.
 5. Add `--status-after` to the final squash when you need to inspect the resulting history; do not re-verify with a separate status.
+
+A squash is refused, and changes nothing, when one of the commits is `{conflicted}`: resolve it first (Resolve conflicted commits below). It is also refused when the commits would conflict once next to each other: if the commits between them belong in the result, add those as sources too.
 
 ### Stack existing branches
 
