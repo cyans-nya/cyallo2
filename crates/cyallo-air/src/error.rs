@@ -506,6 +506,14 @@ pub enum AirError {
         /// The name.
         name: Symbol,
     },
+    /// An associated type whose value leads back to itself, or to ever
+    /// larger types: `const Item = <R as T>::Item;` in `impl T for R`.
+    EndlessAssociatedType {
+        /// The file.
+        file: FileId,
+        /// The path.
+        span: Span,
+    },
     /// `R::Item` where several traits give `R` an `Item`.
     AmbiguousAssociatedType {
         /// The file.
@@ -615,6 +623,15 @@ pub enum AirError {
         ty: TyId,
         /// What it keeps.
         inner: TyId,
+    },
+    /// A type that holds itself by value, and so has no size.
+    InfiniteType {
+        /// The file.
+        file: FileId,
+        /// The name of the type.
+        span: Span,
+        /// The type.
+        ty: TyId,
     },
     /// A type that isn't `Sized` given for a parameter that needs it: every
     /// generic parameter does unless its bound says `?Sized` (Q41.3).

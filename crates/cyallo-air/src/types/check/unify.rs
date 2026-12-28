@@ -244,6 +244,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
     /// Binds the variable in `slot`, noting it while a probe runs.
     pub(super) fn set_bound(&mut self, slot: usize, to: TyId) {
         self.vars[slot].bound = Some(to);
+        self.rebound += 1;
         if self.probing > 0 {
             self.trail.push(slot);
         }

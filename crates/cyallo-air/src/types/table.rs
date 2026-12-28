@@ -128,6 +128,8 @@ pub struct TypeTable {
     pub generic_args: HashMap<(FileId, ExprId), Arc<[TyId]>>,
     /// The trait each trait member is declared in.
     pub member_traits: HashMap<DefId, DefId>,
+    /// The `impl` each member of one is written in.
+    pub member_impls: HashMap<DefId, DefId>,
     /// Each use of a trait's member found through a generic parameter's
     /// bound: the parameter, by the item declaring it and its index. The
     /// borrow checker takes the trait's arguments from that bound.

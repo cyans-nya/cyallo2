@@ -84,7 +84,25 @@ impl Checker<'_, '_, '_> {
             _ => return None,
         };
         let to = self.resolve(to);
+        // No parameter is named, so an `impl` says what each associated
+        // type in it is, unless looking for one led back to itself.
+        if self.has_opaque(to) {
+            self.b.errors.push(AirError::EndlessAssociatedType {
+                file: self.file,
+                span: node.span,
+            });
+            return None;
+        }
         (!self.b.table.has_var(to)).then_some(to)
+    }
+
+    /// True if `ty` has an associated type in it whose own type names no
+    /// parameter, and so should have been found.
+    fn has_opaque(&self, ty: TyId) -> bool {
+        match self.b.table.kind(ty) {
+            TyKind::Projection { base, .. } => !self.names_parameters(*base),
+            kind => children(kind).any(|t| self.has_opaque(t)),
+        }
     }
 
     /// The type before the last name of the path at `at`, if it is one
@@ -202,7 +220,20 @@ impl Checker<'_, '_, '_> {
         trait_ty: TyId,
     ) -> Option<TyId> {
         let trait_def = self.trait_def_of(trait_ty)?;
-        let param = self.shallow(base);
+        let base = self.shallow(base);
+        self.projecting(base, name, Some(trait_def), |c| {
+            c.project_through(base, name, trait_ty, trait_def)
+        })
+    }
+
+    fn project_through(
+        &mut self,
+        base: TyId,
+        name: cyallo_lexer::Symbol,
+        trait_ty: TyId,
+        trait_def: DefId,
+    ) -> Option<TyId> {
+        let param = base;
         if matches!(
             self.kind(param),
             TyKind::Param { .. } | TyKind::ConstParam { .. }

@@ -451,6 +451,10 @@ impl Builder<'_> {
     /// is asked again (Q44.2). What stops it is reported at `at`, unless
     /// the run says where.
     pub(super) fn run(&mut self, target: Target<'_>, at: (FileId, Span)) -> Outcome {
+        // Running takes for granted that a type's parts end.
+        if self.infinite {
+            return Outcome::None;
+        }
         loop {
             let Some(evaluator) = self.evaluator.take() else {
                 return Outcome::None;
@@ -593,8 +597,9 @@ impl Builder<'_> {
         // Without an evaluator nothing runs, and that is no problem to
         // report; nor is the run of a body with its parameters as they are,
         // which `expand_all` makes to check it, and which has no arguments.
-        let can_run =
-            self.evaluator.is_some() && params.as_ref().is_some_and(|p| p.len() == args.len());
+        let can_run = self.evaluator.is_some()
+            && !self.infinite
+            && params.as_ref().is_some_and(|p| p.len() == args.len());
         let outcome = self.run(Target::TypeFn { def, args: &values }, at);
         if can_run && matches!(outcome, Outcome::None) && self.errors.len() == reported {
             let (file, span) = at;
@@ -647,7 +652,7 @@ impl Builder<'_> {
 
     /// Reports `error` unless the same one was reported already: a `const`
     /// used in many places panics once.
-    pub(super) fn report_once(&mut self, error: AirError) {
+    pub(in crate::types) fn report_once(&mut self, error: AirError) {
         let key = error.place().map(|(f, s)| (f, s.start, s.end));
         if let Some(key) = key
             && !self.eval_reported.insert(key)

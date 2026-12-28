@@ -8,6 +8,7 @@ use super::{
     Checker, DefId, ExprId, ExprKind, FileId, ImplEntry, Inst, ItemKind, SegmentName, Symbol, TyId,
     TyKind, TypeId, TypeKind, VarKind,
 };
+use crate::error::AirError;
 use crate::types::ParamSig;
 use crate::types::Region;
 use crate::types::TyArg;
@@ -21,6 +22,7 @@ impl Checker<'_, '_, '_> {
         let ok = f(self);
         self.probing -= 1;
         if !ok {
+            self.rebound += 1;
             // A variable is bound only once, so unbinding undoes it.
             for slot in self.trail.drain(mark..) {
                 if slot < len {
@@ -219,7 +221,9 @@ impl Checker<'_, '_, '_> {
         // `Self::Item` inside an `impl`: its own `const`.
         if matches!(first.name, SegmentName::SelfType)
             && let Some(index) = inst.impl_index
-            && let Some(t) = self.impl_const(index, name, inst)
+            && let Some(t) = self.projecting(base, name, self.b.impls.all[index].trait_def, |c| {
+                c.impl_const(index, name, inst)
+            })
         {
             return Some(t);
         }
@@ -350,13 +354,9 @@ impl Checker<'_, '_, '_> {
         let def = self.def;
         self.own_const_params(def, &mut inst);
         // The routine's generic parameters, and its `impl`'s.
-        inst.impl_index = self
-            .b
-            .impls
-            .all
-            .iter()
-            .position(|e| e.def.file == def.file && e.members.contains(&def.item));
-        let impl_def = inst.impl_index.map(|i| self.b.impls.all[i].def);
+        let impl_def = self.b.table.member_impls.get(&def).copied();
+        inst.impl_index =
+            impl_def.and_then(|imp| self.b.impls.all.iter().position(|e| e.def == imp));
         for owner in impl_def.into_iter().chain([def]) {
             for index in 0..self.generic_count(owner) {
                 if self.generic_name(owner, index).is_some() {
@@ -419,13 +419,29 @@ impl Checker<'_, '_, '_> {
         name: Symbol,
         trait_def: Option<DefId>,
     ) -> Option<TyId> {
-        // `Item = I::Item` in a blanket `impl` would look for itself.
         let base = self.shallow(base);
-        if self.projections.contains(&(base, name)) {
+        self.projecting(base, name, trait_def, |c| {
+            c.project_inner(base, name, trait_def)
+        })
+    }
+
+    /// Runs `look`, which looks for the associated `const` `name` of
+    /// `base`, meant through `trait_def` if given: `None` if that is being
+    /// looked for already, as `Item = I::Item` in a blanket `impl` would
+    /// look for itself.
+    pub(super) fn projecting(
+        &mut self,
+        base: TyId,
+        name: Symbol,
+        trait_def: Option<DefId>,
+        look: impl FnOnce(&mut Self) -> Option<TyId>,
+    ) -> Option<TyId> {
+        let sought = (base, name, trait_def);
+        if self.projections.contains(&sought) {
             return None;
         }
-        self.projections.push((base, name));
-        let found = self.project_inner(base, name, trait_def);
+        self.projections.push(sought);
+        let found = look(self);
         self.projections.pop();
         found
     }
@@ -514,6 +530,14 @@ impl Checker<'_, '_, '_> {
                 _ => None,
             }
         })?;
+        // Values that keep asking of bigger types name none. The error
+        // type is what stops it: nothing looks into that again.
+        if self.projections.len() >= crate::types::MAX_NESTING as usize {
+            let span = self.b.program.file(file).hir.expr(value).span;
+            self.b
+                .report_once(AirError::EndlessAssociatedType { file, span });
+            return Some(self.intern(TyKind::Error));
+        }
         let mut inst = inst.clone();
         inst.impl_index = Some(index);
         match self.b.expr_type(file, value) {

@@ -82,6 +82,9 @@ impl Builder<'_> {
             .map(|(&def, _)| def)
             .collect();
         defs.sort_by_key(|def| (def.file, def.item.index()));
+        // Those that run code wait until the others show that every type
+        // written out ends.
+        let runs: Vec<DefId> = defs.extract_if(.., |def| self.computes(*def)).collect();
         for def in defs {
             self.expand(def, &[]);
         }
@@ -100,6 +103,9 @@ impl Builder<'_> {
         // The map's order is arbitrary; expand in source order.
         work.sort_by_key(|&(id, file, span)| (std::cmp::Reverse((file, span.start)), id));
         self.expand_queue(work);
+        for def in runs {
+            self.expand(def, &[]);
+        }
     }
 
     /// Expands every call that checking made and nothing has looked into,
@@ -127,11 +133,32 @@ impl Builder<'_> {
     }
 
     /// Expands the calls in `work`, last first, each with where to report
-    /// what goes wrong with it, and then those their bodies contain.
+    /// what goes wrong with it, and then those their bodies contain. A call
+    /// that runs code waits until the others show that every type written
+    /// out ends.
     fn expand_queue(&mut self, mut work: Vec<(TyId, FileId, Span)>) {
         let mut fuel = FUEL;
         let mut depth = HashMap::default();
-        while let Some((ty, file, span)) = work.pop() {
+        let mut runs: Vec<(TyId, FileId, Span)> = Vec::new();
+        let mut checked = false;
+        loop {
+            let (ty, file, span) = if let Some(call) = work.pop() {
+                if let TyKind::Apply { def, .. } = self.table.kind(call.0)
+                    && self.computes(*def)
+                {
+                    runs.push(call);
+                    continue;
+                }
+                call
+            } else {
+                if !std::mem::replace(&mut checked, true) {
+                    self.check_finite();
+                }
+                match runs.pop() {
+                    Some(call) => call,
+                    None => break,
+                }
+            };
             if self.table.expansions.contains_key(&ty) {
                 continue;
             }
@@ -165,6 +192,8 @@ impl Builder<'_> {
                     inside,
                     &mut crate::sink::Map::new(&mut work, |call| (call, file, span)),
                 );
+                // A type that a run made may close a cycle.
+                checked = false;
             }
         }
     }

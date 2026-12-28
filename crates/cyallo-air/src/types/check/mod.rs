@@ -171,6 +171,9 @@ impl Builder<'_> {
                 if let ItemKind::Impl { self_ty, items, .. } = source.hir.item(item).kind {
                     for &member in source.hir.list(items) {
                         impl_self.insert((file, member), (file, self_ty));
+                        self.table
+                            .member_impls
+                            .insert(DefId { file, item: member }, DefId { file, item });
                     }
                 }
             }
@@ -352,7 +355,13 @@ struct Checker<'c, 'b, 'a> {
     /// True once the body's inference is over and its bounds are judged.
     closed: bool,
     /// How deeply associated `const`s are being looked up.
-    projections: Vec<(TyId, Symbol)>,
+    projections: Vec<(TyId, Symbol, Option<DefId>)>,
+    /// The associated types that nothing said more about, each with what
+    /// [`Self::rebound`] was then: asked again only once it changes, as
+    /// asking about `T::A::A` asks about `T::A` several times.
+    unresolved: HashMap<TyId, u64>,
+    /// How often a variable was bound or unbound.
+    rebound: u64,
     /// What the last conversion to a view found, to report.
     view_notes: Vec<view::ViewNote>,
     /// The traits in scope for the method or associated item being looked
@@ -478,7 +487,8 @@ pub(in crate::types) struct Buffers {
     purity_notes: Vec<purity::Note>,
     arg_types: Vec<TyId>,
     goals: Vec<(TyId, DefId)>,
-    projections: Vec<(TyId, Symbol)>,
+    projections: Vec<(TyId, Symbol, Option<DefId>)>,
+    unresolved: HashMap<TyId, u64>,
     inits: Vec<(ExprId, TyId)>,
     gc_values: Vec<ExprId>,
     records: Vec<(ExprId, TyId)>,
@@ -512,6 +522,7 @@ impl Buffers {
         self.arg_types.clear();
         self.goals.clear();
         self.projections.clear();
+        self.unresolved.clear();
         self.inits.clear();
         self.gc_values.clear();
         self.records.clear();
@@ -546,6 +557,7 @@ impl Drop for Checker<'_, '_, '_> {
             arg_types: std::mem::take(&mut self.arg_types),
             goals: std::mem::take(&mut self.goals),
             projections: std::mem::take(&mut self.projections),
+            unresolved: std::mem::take(&mut self.unresolved),
             inits: std::mem::take(&mut self.inits),
             gc_values: std::mem::take(&mut self.gc_values),
             records: std::mem::take(&mut self.records),
@@ -595,6 +607,8 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             renamed: None,
             closed: false,
             projections: buffers.projections,
+            unresolved: buffers.unresolved,
+            rebound: 0,
             view_notes: buffers.view_notes,
             scope: None,
             chosen_member: None,
@@ -679,10 +693,20 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 },
                 // What the base became may name the type now.
                 TyKind::Projection { base, name } => {
-                    let base = self.shallow(base);
+                    if self.unresolved.get(&ty) == Some(&self.rebound) {
+                        return ty;
+                    }
+                    let asked = self.rebound;
                     match self.project(base, name, None) {
                         Some(to) => ty = to,
-                        None => return ty,
+                        None => {
+                            // While another is being looked for, "none" may
+                            // only mean that this one leads back to it.
+                            if self.projections.is_empty() {
+                                self.unresolved.insert(ty, asked);
+                            }
+                            return ty;
+                        }
                     }
                 }
                 TyKind::Apply { .. } => {

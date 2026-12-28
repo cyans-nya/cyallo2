@@ -690,14 +690,7 @@ impl Checker<'_, '_, '_> {
 
     /// The `impl` the routine being checked is a member of, if it is one.
     fn enclosing_impl(&self) -> Option<DefId> {
-        let file = self.def.file;
-        let hir = &self.b.program.file(file).hir;
-        hir.item_ids().find_map(|item| match hir.item(item).kind {
-            ItemKind::Impl { items, .. } if hir.list(items).contains(&self.def.item) => {
-                Some(DefId { file, item })
-            }
-            _ => None,
-        })
+        self.b.table.member_impls.get(&self.def).copied()
     }
 
     /// For a callee that is a trait member, named by a lang item (as the

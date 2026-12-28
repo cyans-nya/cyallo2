@@ -36,6 +36,7 @@ mod check;
 pub mod comptime;
 mod eval;
 mod fields;
+mod infinite;
 pub mod ranged;
 mod show;
 mod table;
@@ -571,8 +572,9 @@ pub fn build<'a>(
         marker_cache: HashMap::default(),
         marking: check::Marking::default(),
         plain_gc_cache: HashMap::default(),
-        plain_gc_open: HashSet::default(),
+        plain_gc_seen: HashSet::default(),
         plain_gc_uses: Vec::new(),
+        infinite: false,
         purity: check::Purity::default(),
         checker_buffers: check::Buffers::default(),
         type_args: Vec::new(),
@@ -770,12 +772,14 @@ struct Builder<'a> {
     marking: check::Marking,
     /// Whether each type with no variable holds a plain `gc` pointer.
     plain_gc_cache: HashMap<TyId, bool>,
-    /// The types whose plain `gc` pointers are being looked for, for a
-    /// type that contains itself.
-    plain_gc_open: HashSet<TyId>,
+    /// The types that the search for a plain `gc` pointer now running has
+    /// looked into; empty when none runs.
+    plain_gc_seen: HashSet<TyId>,
     /// Expressions whose types keep a plain `gc` pointer in non-gc memory,
     /// reported after every body unless a written type says so first.
     plain_gc_uses: Vec<AirError>,
+    /// True once a type of infinite size is found: nothing runs then.
+    infinite: bool,
     /// What purity checking keeps between bodies.
     purity: check::Purity,
     /// Working lists that each body's checker borrows.

@@ -38,17 +38,26 @@ impl Checker<'_, '_, '_> {
         if cacheable && let Some(&known) = self.b.plain_gc_cache.get(&ty) {
             return known;
         }
-        // A type that contains itself holds a `gc` pointer only if
-        // something else in it does. A "no" that assumed so about a type
-        // around it may still turn out wrong, so only the outermost one
-        // is kept; a "yes" is always final.
-        if !self.b.plain_gc_open.insert(ty) {
+        // A search of everything the outermost type holds, each type once,
+        // as one may be a part many times over: one met before has shown
+        // no `gc` pointer yet, or is still being looked into. So a "yes"
+        // is final at once, and a "no" once the whole search ends.
+        let outermost = self.b.plain_gc_seen.is_empty();
+        if !self.b.plain_gc_seen.insert(ty) {
             return false;
         }
         let found = self.compute_plain_gc(ty);
-        self.b.plain_gc_open.remove(&ty);
-        if cacheable && (found || self.b.plain_gc_open.is_empty()) {
-            self.b.plain_gc_cache.insert(ty, found);
+        if cacheable && found {
+            self.b.plain_gc_cache.insert(ty, true);
+        }
+        if outermost {
+            let mut seen = std::mem::take(&mut self.b.plain_gc_seen);
+            for ty in seen.drain() {
+                if !found && !self.b.table.has_var(ty) {
+                    self.b.plain_gc_cache.insert(ty, false);
+                }
+            }
+            self.b.plain_gc_seen = seen;
         }
         found
     }
