@@ -971,11 +971,29 @@ fn an_enum_s_tag_is_in_its_payload_where_that_has_unused_values() {
         ("Option(bool)", "None", 1),
         ("Option(char)", "None", 4),
         ("Option((u32, bool, u16))", "None", 8),
+        ("Option(Box(u64))", "None", 8),
+        ("Option(Vec(u64))", "None", 24),
+        ("Option(rc u64)", "None", 8),
+        ("Option(gc u64)", "None", 8),
+        ("Option(frozen gc u64)", "None", 8),
+        ("Option(weak gc u64)", "None", 16),
+        ("Option(Option(Box(u64)))", "None", 16),
+        ("Option((gc u64, bool))", "None", 16),
         ("enum { A: i16 in 0.., B, C: () }", "Self::B", 2),
         ("enum { A: bool, B: bool }", "Self::B(true)", 16),
     ] {
+        // An enum's variants are named through a `const`, and a pointer
+        // type is one only where a type is expected.
+        let (decl, field) = if ty.starts_with("enum") {
+            (format!("const T = {ty};"), "T")
+        } else {
+            (String::new(), ty)
+        };
         let value = value.replace("Self", "T");
-        let source = format!("const T = {ty}; proc f() -> gc T {{ let x: T = {value}; gc x }}");
+        let source = format!(
+            "use core::boxed::Box; use core::vec::Vec; {decl} const Held = record {{ it: {field} }};
+             proc f() -> gc Held {{ gc Held {{ it: {value} }} }}"
+        );
         let (_, lowered) = lowered(&source);
         assert_eq!(lowered.errors, Vec::new(), "{source}");
         let sizes: Vec<_> = lowered.module.gc_types.iter().map(|t| t.size).collect();

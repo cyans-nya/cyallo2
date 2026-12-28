@@ -23,7 +23,7 @@ use super::body::{BodyLowerer, operand_ty};
 use super::cty::{CTy, Types};
 use super::layout::Scalar;
 use super::ops::to_u32;
-use super::owned::SOME;
+use super::owned::{NONE, SOME};
 use super::place::Regs;
 use super::unlowered::Built;
 use super::{Driver, Unlowered};
@@ -167,14 +167,13 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         let fat = self.operand(operand, &super::layout::FAT_REF)?;
         let want = self.scratch(1);
         self.asm.load(want, u64::from(vtable));
-        // `Some` is `Option`'s first variant, so the tag is whether the
-        // vtables differ.
+        let differ = self.scratch(1);
+        self.emit_binary(differ, BinaryOp::Ne, Scalar::U64, fat.first + 1, want)?;
         let tag = self.types.tag(ty).map_err(Unlowered::Type)?;
-        let tag = dest.first + tag.own_register()?;
-        self.emit_binary(tag, BinaryOp::Ne, Scalar::U64, fat.first + 1, want)?;
+        tag.set_registers(&mut self.asm, dest.first, SOME)?;
         let (at, _) = self.types.payload(ty, SOME).map_err(Unlowered::Type)?;
         self.copy(dest.first + to_u32(at), fat.first, 1);
-        Ok(())
+        tag.set_registers_if(&mut self.asm, dest.first, NONE, differ)
     }
 
     /// The type behind the reference `operand` is, and the trait object

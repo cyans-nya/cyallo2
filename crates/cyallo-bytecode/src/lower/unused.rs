@@ -1,9 +1,9 @@
 //! The values a type can't be, which an enum around it can use to say it
 //! is another variant (Q61.7): a `u8 in 0..=100` is never 101, a `bool`
-//! never 2. Pointers have none yet (Q61, step d).
+//! never 2, and an address never 0.
 
 use cyallo_air::prim::Prim;
-use cyallo_hir::hir::ShapeKind;
+use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
 use super::layout::{MAX_DEPTH, Mem, Scalar, Unlaid};
@@ -98,8 +98,17 @@ pub struct Unused {
 }
 
 impl Unused {
+    /// A value that starts with an address, which is never 0: every
+    /// block, frame and object is somewhere, and so is what an empty `Vec`
+    /// points to ([`super::owned::NO_BLOCK`]).
+    const ADDRESS: Self = Self::scalar(Used {
+        scalar: Scalar::Word,
+        low: 1,
+        high: u64::MAX as i128,
+    });
+
     /// A value that is one scalar.
-    fn scalar(used: Used) -> Self {
+    const fn scalar(used: Used) -> Self {
         Self {
             register: Some(0),
             offset: 0,
@@ -171,17 +180,24 @@ impl Types<'_> {
                 }))
             }
             CTy::Tuple(items) => self.unused_in(ty, items.iter(), depth)?,
-            // Any bits, or an address, which step (d) of Q61 is for.
-            CTy::Prim(_)
-            | CTy::Ref { .. }
-            | CTy::Pointer { .. }
-            | CTy::Routine { .. }
-            | CTy::Dyn(_)
-            | CTy::Slice(_)
-            | CTy::Unknown => None,
+            CTy::Ref { .. } => Some(Unused::ADDRESS),
+            CTy::Pointer { kind, .. } => match kind {
+                PointerKind::Rc
+                | PointerKind::Gc
+                | PointerKind::FrozenGc
+                | PointerKind::PinnedGc => Some(Unused::ADDRESS),
+                // The collector clears a weak one to 0 (Q60.5), and an
+                // `indirect gc` is the index of a root, from 0.
+                PointerKind::WeakGc | PointerKind::WeakRc | PointerKind::IndirectGc => None,
+            },
+            // Any bits, and for a routine value that captured nothing, no
+            // address.
+            CTy::Prim(_) | CTy::Routine { .. } | CTy::Dyn(_) | CTy::Slice(_) | CTy::Unknown => None,
             // An array has no registers, so its elements are left alone.
             CTy::Array { .. } => None,
-            _ if self.is_int(ty) || self.owned(ty).is_some() => None,
+            _ if self.is_int(ty) => None,
+            // Both start with their block's address.
+            _ if self.owned(ty).is_some() => Some(Unused::ADDRESS),
             CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => {
                 match self.expand(ty) {
                     Some(CTy::Shape(ShapeKind::Record, fields)) => {

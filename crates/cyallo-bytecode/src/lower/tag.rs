@@ -262,6 +262,25 @@ impl Tag {
         Ok(())
     }
 
+    /// Makes the value in registers from `first` variant `index` if `cond`
+    /// is true, and leaves it as it is if not: another variant, whose
+    /// payload is written.
+    pub(super) fn set_registers_if(
+        self,
+        asm: &mut Assembler,
+        first: u32,
+        index: u32,
+        cond: u32,
+    ) -> Result<(), Unlowered> {
+        let (set, end) = (asm.label(), asm.label());
+        asm.emit(Op::BrIf, &[Arg::Reg(cond), Arg::Target(set)]);
+        asm.emit(Op::Br, &[Arg::Target(end)]);
+        asm.bind(set);
+        self.set_registers(asm, first, index)?;
+        asm.bind(end);
+        Ok(())
+    }
+
     /// Makes the value in memory at `ptr + offset` variant `index`, with
     /// `temp` a free register. Its payload is written apart, as for
     /// [`Self::set_registers`].
@@ -288,6 +307,14 @@ impl Tag {
                 value: u64::from(index),
                 items,
             },
+            // An address of 0 points to nothing, so one that says which
+            // variant it is needs no case.
+            Held::InPayload { .. }
+                if let [Trace::Addr(at)] = items[..]
+                    && at == tag =>
+            {
+                Trace::Addr(at)
+            }
             // Only variant `full` has a payload to trace.
             Held::InPayload { used, .. } => {
                 let (low, span) = used.span();

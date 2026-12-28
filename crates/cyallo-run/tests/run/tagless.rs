@@ -205,3 +205,106 @@ fn the_collector_follows_only_a_full_variant() {
         "3060",
     );
 }
+
+#[test]
+fn an_option_of_a_pointer_says_which_it_is() {
+    every_way(
+        "use core::boxed::Box; \
+         fn at(x: Option(&u64)) -> u64 { match x { Some(v) => v.*, None => 100 } } \
+         fn boxed(x: Option(Box(u64))) -> u64 { match x { Some(b) => b.get().*, None => 200 } } \
+         proc shared(x: Option(rc u64)) -> u64 { match x { Some(r) => r.*, None => 300 } } \
+         fn text(x: Option(&utf8)) -> usize { match x { Some(t) => t.len(), None => 400 } } \
+         proc main() -> bool { \
+             let n = 5u64; \
+             at(Some(&n)) == 5 && at(None) == 100 \
+                 && boxed(Some(Box::new(6))) == 6 && boxed(None) == 200 \
+                 && shared(Some(rc 7u64)) == 7 && shared(None) == 300 \
+                 && text(Some(\"\")) == 0 && text(Some(\"four\")) == 4 && text(None) == 400 }",
+        "true",
+    );
+}
+
+#[test]
+fn a_reference_to_an_item_of_no_size_is_not_none() {
+    // An empty `Vec`, or one whose items take no bytes, has no block for
+    // an address to be in.
+    every_way(
+        "use core::vec::Vec; \
+         fn there[T](v: &Vec(T), at: usize) -> bool { match v.get(at) { Some(_) => true, None => false } } \
+         proc main() -> bool { \
+             let mut pushed: Vec(()) = Vec::new(); \
+             let before = there(&pushed, 0); \
+             pushed.push(()); \
+             let listed = Vec::[(), ()]; \
+             let empty: Option(Vec(u64)) = Some(Vec::new()); \
+             let held = match empty { Some(v) => v.len() == 0, None => false }; \
+             !before && there(&pushed, 0) && !there(&pushed, 1) && there(&listed, 1) && held }",
+        "true",
+    );
+}
+
+#[test]
+fn a_vec_grows_from_empty_and_from_full() {
+    every_way(
+        "use core::vec::Vec; \
+         proc main() -> u64 { \
+             let mut v: Vec(u64) = Vec::new(); \
+             for i in 0..100u64 { v.push(i); } \
+             let mut w = Vec::[1u64]; \
+             w.push(2); \
+             let mut sum = 0; \
+             while let Some(n) = v.pop() { sum += n; } \
+             while let Some(n) = w.pop() { sum += n; } \
+             sum }",
+        "4953",
+    );
+}
+
+#[test]
+fn an_option_of_a_reference_moves_with_the_frame_block() {
+    // The recursion outgrows the frame block, which is copied elsewhere.
+    every_way(
+        "fn down(x: Option(&u64), n: u64) -> u64 { \
+             let pad = [n; 64]; \
+             let here = pad[3]; \
+             if n == 0 { match x { Some(v) => v.*, None => 100 } } \
+             else { down(match x { Some(_) => Some(&here), None => None }, n - 1) + pad[7] - here } } \
+         proc main() -> bool { \
+             let first = 9u64; \
+             down(Some(&first), 0) == 9 && down(Some(&first), 300) == 1 && down(None, 300) == 100 }",
+        "true",
+    );
+}
+
+#[test]
+fn an_owned_pointer_is_dropped_once_or_not_at_all() {
+    let source = r#"
+        use core::boxed::Box;
+        const Noisy = record { id: u32 };
+        impl core::ops::Drop for Noisy {
+            proc drop(&mut self) { debug::print(&self.id); }
+        }
+        proc main() {
+            let mut a = Some(Box::new(Noisy { id: 1 }));
+            let none: Option(Box(Noisy)) = None;
+            let b = Some(rc Noisy { id: 2 });
+            let nothing: Option(rc Noisy) = None;
+            a = None;
+            debug::print("-");
+        }"#;
+    assert_eq!(printed(source), "1-2");
+}
+
+#[test]
+fn a_gc_list_ends_where_its_next_is_none() {
+    every_way(
+        "const Node = record { value: u64, next: Option(gc Node) }; \
+         proc main() -> u64 { \
+             let mut head: Option(gc Node) = None; \
+             for i in 0..20u64 { head = Some(gc Node { value: i, next: head }); } \
+             let mut sum = 0; \
+             while let Some(node) = head { sum += node.value; head = match node.next { Some(n) => Some(n), None => None }; } \
+             sum }",
+        "190",
+    );
+}

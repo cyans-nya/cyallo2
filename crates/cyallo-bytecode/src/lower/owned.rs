@@ -1,7 +1,8 @@
 //! `Vec(T)` and `Box(T)`, `core`'s owned memory (Q43.16).
 //!
 //! A `Vec(T)` is three words, as Rust's: the items' address, the length
-//! and the capacity, wherever it is held; an empty one allocates nothing.
+//! and the capacity, wherever it is held; an empty one allocates nothing,
+//! and its address is [`NO_BLOCK`].
 //! A `Box(T)` is the address of its heap block, and a length or a vtable's
 //! index beside it where `T` is unsized, as a reference to `T` has. Their
 //! blocks are on the heap, which never moves, so neither is traced.
@@ -46,6 +47,12 @@ pub(super) const VEC_PTR: i64 = 0;
 pub(super) const VEC_LEN: i64 = WORD;
 pub(super) const VEC_CAP: i64 = 2 * WORD;
 
+/// The items' address in a `Vec` with no block, as one that is empty or
+/// whose items take no bytes: what a slice of it starts at. It is not 0,
+/// which is no address (Q61.7), and is aligned for every item; nothing is
+/// read or written there. A `Vec`'s capacity says whether it has a block.
+const NO_BLOCK: u64 = 16;
+
 /// How many items a `Vec`'s first block holds.
 const FIRST_CAPACITY: u64 = 4;
 
@@ -54,7 +61,7 @@ const GROWTH: u64 = 2;
 
 /// `Option`'s variants, as `core/option.ya` writes them.
 pub(super) const SOME: u32 = 0;
-const NONE: u32 = 1;
+pub(super) const NONE: u32 = 1;
 
 /// One of `core`'s owned types, and what it holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -171,12 +178,8 @@ pub(super) fn lower_conversion<A: MirAlloc>(
         native.asm = asm;
         done.ok_or_else(not_number)?;
         if tag.full().is_some() {
-            let (missing, end) = (native.asm.label(), native.asm.label());
-            native.branch_if(none, missing);
-            native.asm.emit(Op::Br, &[Arg::Target(end)]);
-            native.asm.bind(missing);
-            tag.set_registers(&mut native.asm, 0, NONE).map_err(fail)?;
-            native.asm.bind(end);
+            let set = tag.set_registers_if(&mut native.asm, 0, NONE, none);
+            set.map_err(fail)?;
         }
     } else {
         // The low bits of a number may be outside a range, and `core`
@@ -408,8 +411,8 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
 
     /// `Vec::new()`: no block, nothing held, no room.
     fn vec_new(&mut self) -> Result<(), Unlowered> {
-        for r in 0..to_u32(VEC.len()) {
-            self.asm.load(r, 0);
+        for (r, word) in (0u32..).zip([NO_BLOCK, 0, 0]) {
+            self.asm.load(r, word);
         }
         Ok(())
     }
@@ -462,6 +465,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         let (first, done) = (self.asm.label(), self.asm.label());
         let (factor, bytes, ptr) = (self.temp(), self.temp(), self.temp());
         self.branch_if_zero(cap, first);
+        self.load_word(ptr, vec, VEC_PTR);
         self.asm.load(factor, GROWTH);
         self.asm.emit(
             Op::MathMulU64,
@@ -469,6 +473,8 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         );
         self.asm.emit(Op::Br, &[Arg::Target(done)]);
         self.asm.bind(first);
+        // Zero is no block to `heap.resize`, which then only allocates.
+        self.asm.load(ptr, 0);
         self.asm.load(cap, FIRST_CAPACITY);
         self.asm.bind(done);
         let stride = u64::try_from(stride).map_err(|_| Unlowered::TooLarge)?;
@@ -477,7 +483,6 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
             Op::MathMulU64,
             &[Arg::Reg(bytes), Arg::Reg(cap), Arg::Reg(factor)],
         );
-        self.load_word(ptr, vec, VEC_PTR);
         self.asm.emit(
             Op::HeapResize,
             &[Arg::Reg(ptr), Arg::Reg(ptr), Arg::Reg(bytes)],
@@ -558,10 +563,13 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
     fn weak_upgrade(&mut self) -> Result<(), Unlowered> {
         let weak = self.param(0)?;
         let end = self.asm.label();
-        let (pointer, temp) = (self.some_register()?, self.temp());
+        let held = self.some_register()?;
+        let (pointer, temp) = (self.temp(), self.temp());
         self.load_word(pointer, weak, 0);
         self.set_variant(NONE, temp)?;
         self.branch_if_zero(pointer, end);
+        self.asm
+            .emit(Op::MoveReg, &[Arg::Reg(held), Arg::Reg(pointer)]);
         self.set_variant(SOME, temp)?;
         self.asm.bind(end);
         Ok(())
@@ -670,7 +678,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         let bytes = len.checked_mul(stride).ok_or(Unlowered::TooLarge)?;
         let [ptr, length, cap] = [0, 1, 2];
         if bytes == 0 {
-            self.asm.load(ptr, 0);
+            self.asm.load(ptr, NO_BLOCK);
         } else {
             let bytes = i64::try_from(bytes).map_err(|_| Unlowered::TooLarge)?;
             self.asm
