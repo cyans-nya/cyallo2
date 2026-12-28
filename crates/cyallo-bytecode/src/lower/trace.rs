@@ -75,18 +75,20 @@ impl Types<'_> {
         }
     }
 
-    /// As [`Self::traced_at`], for a type that may contain itself, each
-    /// worked out once. One that does is traced only if something else in
-    /// it is; a "no" that took this for granted about a type around it may
-    /// still turn out wrong, so only the outermost one is kept. So is a
-    /// "yes" the depth limit gave: a type inside asked by itself may say
-    /// no, and one around it that said no must not hold one that says yes.
+    /// As [`Self::traced_at`], for a type that may contain itself, or be a
+    /// part many times over: a search of everything the outermost type
+    /// holds, each type once. One met before has shown nothing traced yet,
+    /// or is still being looked into, so a "no" is final once the whole
+    /// search ends, for every type in it. A "yes" is final at once, but
+    /// for one the depth limit gave, which is only the outermost type's: a
+    /// type inside asked by itself may say no.
     fn traced_named(&self, ty: &CTy, depth: u32) -> bool {
         let traced = &self.layouts.traced;
         if let Some(&known) = traced.known.borrow().get(ty) {
             return known;
         }
-        if !traced.open.borrow_mut().insert(ty.clone()) {
+        let outermost = traced.seen.borrow().is_empty();
+        if !traced.seen.borrow_mut().insert(ty.clone()) {
             return false;
         }
         let inner = |t: &CTy| self.traced_at(t, depth + 1);
@@ -102,13 +104,13 @@ impl Types<'_> {
                 None => inner(ty),
             },
         };
-        let mut open = traced.open.borrow_mut();
-        open.remove(ty);
-        let outermost = open.is_empty();
-        if outermost || found && !traced.cut.get() {
-            traced.known.borrow_mut().insert(ty.clone(), found);
+        let mut known = traced.known.borrow_mut();
+        if found && (outermost || !traced.cut.get()) {
+            known.insert(ty.clone(), true);
         }
         if outermost {
+            let mut seen = traced.seen.borrow_mut();
+            known.extend(seen.drain().filter(|_| !found).map(|ty| (ty, false)));
             traced.cut.set(false);
         }
         found
@@ -206,7 +208,13 @@ impl Types<'_> {
         offset: u64,
         out: &mut impl Extend<Trace>,
     ) -> Result<(), Unlaid> {
-        self.walk_mem(ty, offset, out, 0, &mut |ty, at| self.reference(ty, at))
+        self.walk_mem(ty, offset, out, 0, &mut |ty, at| {
+            match self.reference(ty, at)? {
+                // Not gone into, as it may be a part many times over.
+                Leaf::Parts if !self.refers(ty, 0) => Ok(Leaf::Is(None)),
+                leaf => Ok(leaf),
+            }
+        })
     }
 
     /// What a value of type `ty` in memory at `at` is traced as.
@@ -230,6 +238,36 @@ impl Types<'_> {
                 None => return Ok(Leaf::Parts),
             },
         }))
+    }
+
+    /// True if a value of type `ty` holds something [`Self::reference`]
+    /// traces, or may: past the depth limit, or in a type not known.
+    fn refers(&self, ty: &CTy, depth: u32) -> bool {
+        if depth > MAX_DEPTH {
+            return true;
+        }
+        match self.reference(ty, 0) {
+            Ok(Leaf::Is(trace)) => return trace.is_some(),
+            Ok(Leaf::Parts) => {}
+            Err(_) => return true,
+        }
+        if let Some(&known) = self.layouts.refers.borrow().get(ty) {
+            return known;
+        }
+        let inner = |t: &CTy| self.refers(t, depth + 1);
+        let found = match ty {
+            CTy::Tuple(items) => items.iter().any(inner),
+            CTy::Array { elem, .. } => inner(elem),
+            _ => match self.expand(ty) {
+                Some(CTy::Shape(ShapeKind::Record, fields)) => fields.iter().any(|(_, t)| inner(t)),
+                Some(CTy::Enum(variants)) => {
+                    variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
+                }
+                _ => true,
+            },
+        };
+        self.layouts.refers.borrow_mut().insert(ty.clone(), found);
+        found
     }
 
     /// Adds to `out` what `leaf` says of a value of type `ty` in memory

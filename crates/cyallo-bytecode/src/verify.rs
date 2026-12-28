@@ -199,6 +199,12 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
         for (slot, &kind) in insn.op.operands().iter().enumerate() {
             let value = insn.operand(slot);
             let ok = match kind {
+                // Where a callee's frame starts, which is the end of this
+                // one if the callee takes and gives nothing. That it fits
+                // is checked below.
+                OperandKind::Reg if call_window(insn) == Some(value) => {
+                    value <= i64::from(function.registers)
+                }
                 OperandKind::Reg => value < i64::from(function.registers),
                 OperandKind::Imm => true,
                 OperandKind::Const => value < len(function.constants.len()),
@@ -326,11 +332,7 @@ fn verify_stack_maps(function: &Function, insns: &[Insn]) -> Result<(), usize> {
     };
     let window = insns
         .iter()
-        .filter_map(|insn| match insn.op {
-            Op::BrCall => Some(insn.operand(1)),
-            Op::BrCallDyn => Some(insn.operand(2)),
-            _ => None,
-        })
+        .filter_map(call_window)
         .min()
         .and_then(|w| u32::try_from(w).ok())
         .unwrap_or(function.registers);
@@ -353,6 +355,15 @@ fn verify_stack_maps(function: &Function, insns: &[Insn]) -> Result<(), usize> {
         last = Some(map.offset);
     }
     Ok(())
+}
+
+/// The register the callee's frame starts at, for a call.
+fn call_window(insn: &Insn) -> Option<i64> {
+    match insn.op {
+        Op::BrCall => Some(insn.operand(1)),
+        Op::BrCallDyn => Some(insn.operand(2)),
+        _ => None,
+    }
 }
 
 /// A length as the `i64` operands are compared with.

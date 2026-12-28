@@ -455,3 +455,35 @@ fn an_element_is_changed_in_place() {
         );
     }
 }
+
+#[test]
+fn a_call_that_passes_nothing_from_a_body_that_holds_nothing() {
+    // The callee's frame starts where the caller's ends.
+    for source in [
+        "fn f() {} proc main() { f(); }",
+        "fn f(const N: u8) {} proc main() { f(100 + 100); }",
+        "fn f() {} proc idle() { let x = 1; f(); x; } proc main() { idle(); }",
+        "fn f() -> f64 { g() } fn g() -> f64 { 1.0 } fn idle() { h() } fn h() {} proc main() {}",
+    ] {
+        let ran = accepted(source);
+        assert!(ran.is_ok(), "{source}: {ran:?}");
+    }
+}
+
+#[test]
+fn a_type_far_too_big_is_refused_at_once() {
+    let nest =
+        |depth: usize, leaf: &str| format!("{}{leaf}{}", "Twice(".repeat(depth), ")".repeat(depth));
+    // The deepest is past any machine's memory, and what looks into each
+    // part of each part never ends.
+    for (depth, leaf, runs) in [(3, "i64", true), (3, "gc i64", true), (40, "i64", false)] {
+        let ty = nest(depth, leaf);
+        let ran = accepted(&format!(
+            "use core::option::Option;
+             fn Twice(const T: type) -> type {{ record {{ a: (T, T), b: Option(T) }} }}
+             proc f(v: &Option({ty})) {{}}
+             proc main() {{ let n: Option({ty}) = Option::None; f(&n); }}"
+        ));
+        assert_eq!(ran.is_ok(), runs, "{depth} {leaf}: {ran:?}");
+    }
+}

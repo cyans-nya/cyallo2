@@ -84,13 +84,25 @@ fn needs_drop_at(types: Types<'_>, index: &Index, ty: &CTy, depth: u32) -> bool 
         CTy::Routine { .. } => true,
         // Reported where the type is laid out.
         CTy::Unknown => false,
-        CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => match types.expand(ty) {
-            Some(CTy::Shape(_, fields)) => fields.iter().any(|(_, t)| inner(t)),
-            Some(CTy::Enum(variants)) => {
-                variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
+        CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => {
+            // Once per distinct type, which may be a part many times over.
+            if let Some(&known) = types.layouts.needs_drop.borrow().get(ty) {
+                return known;
             }
-            _ => false,
-        },
+            let found = match types.expand(ty) {
+                Some(CTy::Shape(_, fields)) => fields.iter().any(|(_, t)| inner(t)),
+                Some(CTy::Enum(variants)) => {
+                    variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
+                }
+                _ => false,
+            };
+            types
+                .layouts
+                .needs_drop
+                .borrow_mut()
+                .insert(ty.clone(), found);
+            found
+        }
     }
 }
 

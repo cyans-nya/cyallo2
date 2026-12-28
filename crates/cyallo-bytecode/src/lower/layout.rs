@@ -28,6 +28,7 @@ use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
 use super::tag::Tags;
+use super::unused::Unused;
 
 /// A value's registers, shared: each distinct list is made once per
 /// lowering, by [`Layouts`].
@@ -39,11 +40,20 @@ pub type Scalars = Arc<[Scalar]>;
 #[derive(Default)]
 pub struct Layouts {
     by_type: RefCell<HashMap<CTy, Scalars>>,
+    /// How each type with parts lies in memory.
+    in_memory: RefCell<HashMap<CTy, Mem>>,
     lists: RefCell<HashSet<Scalars>>,
     /// Where each enum says which variant it is.
     pub(super) tags: Tags,
     /// Which types make the memory that holds them traced.
     pub(super) traced: Traced,
+    /// Whether a value of each type with parts holds what a stack map
+    /// traces.
+    pub(super) refers: RefCell<HashMap<CTy, bool>>,
+    /// The unused values of each named or built type.
+    pub(super) unused: RefCell<HashMap<CTy, Option<Unused>>>,
+    /// Whether dropping each named or built type does anything.
+    pub(super) needs_drop: RefCell<HashMap<CTy, bool>>,
     /// The associated `const`s being worked out, each by the `impl` it is
     /// read from, so one whose value asks for itself is passed over.
     pub projecting: RefCell<Vec<(cyallo_air::DefId, CTy, Symbol)>>,
@@ -53,8 +63,9 @@ pub struct Layouts {
 #[derive(Default)]
 pub(super) struct Traced {
     pub(super) known: RefCell<HashMap<CTy, bool>>,
-    /// The types being worked out.
-    pub(super) open: RefCell<HashSet<CTy>>,
+    /// The types the search now running has looked into; empty when none
+    /// runs.
+    pub(super) seen: RefCell<HashSet<CTy>>,
     /// True once the depth limit answered for one of those.
     pub(super) cut: Cell<bool>,
 }
@@ -179,6 +190,15 @@ impl fmt::Display for Unlaid {
 /// How deeply types nest before the layout gives up.
 pub(super) const MAX_DEPTH: u32 = 64;
 
+/// The biggest value, in bytes, that lowering lays out. A type can hold
+/// another many times over, at each of its levels, so its size may be far
+/// past what any machine has.
+const MAX_VALUE_BYTES: u64 = 1 << 32;
+
+/// The biggest value, in bytes, that is held in registers. A bigger one
+/// lives in the frame's area.
+const MAX_REGISTER_VALUE_BYTES: u64 = 1 << 16;
+
 /// The register an enum's tag takes. Where it is, [`super::tag`] says.
 pub(super) const TAG: Scalar = Scalar::U64;
 
@@ -275,7 +295,11 @@ impl Types<'_> {
         out: &mut impl Extend<Scalar>,
         depth: u32,
     ) -> Result<(), Unlaid> {
-        if depth > MAX_DEPTH {
+        if depth > MAX_DEPTH
+            || self
+                .mem_at(ty, depth)
+                .is_ok_and(|mem| mem.size > MAX_REGISTER_VALUE_BYTES)
+        {
             return Err(self.unlaid(ty));
         }
         match ty {
@@ -404,6 +428,22 @@ impl Types<'_> {
         if depth > MAX_DEPTH {
             return Err(self.unlaid(ty));
         }
+        // Once per distinct type, for one with parts.
+        let has_parts = !matches!(ty, CTy::Prim(_) | CTy::Ranged(_) | CTy::Ref { .. });
+        if has_parts && let Some(&known) = self.layouts.in_memory.borrow().get(ty) {
+            return Ok(known);
+        }
+        let mem = self.find_mem(ty, depth)?;
+        if mem.size > MAX_VALUE_BYTES {
+            return Err(self.unlaid(ty));
+        }
+        if has_parts {
+            self.layouts.in_memory.borrow_mut().insert(ty.clone(), mem);
+        }
+        Ok(mem)
+    }
+
+    fn find_mem(&self, ty: &CTy, depth: u32) -> Result<Mem, Unlaid> {
         let unlaid = || self.unlaid(ty);
         Ok(match ty {
             CTy::Prim(Prim::Never) => Mem::EMPTY,

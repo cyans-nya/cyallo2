@@ -134,17 +134,6 @@ impl Unused {
     }
 }
 
-/// Counts the registers a layout gives.
-struct Count(u32);
-
-impl Extend<Scalar> for Count {
-    fn extend<I: IntoIterator<Item = Scalar>>(&mut self, scalars: I) {
-        for _ in scalars {
-            self.0 += 1;
-        }
-    }
-}
-
 impl Types<'_> {
     /// The part of a value of type `ty` with the most unused values, if
     /// one has any; the first of several with as many.
@@ -199,13 +188,20 @@ impl Types<'_> {
             // Both start with their block's address.
             _ if self.owned(ty).is_some() => Some(Unused::ADDRESS),
             CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => {
-                match self.expand(ty) {
+                // Once per distinct type, which may be a part many times
+                // over.
+                if let Some(&known) = self.layouts.unused.borrow().get(ty) {
+                    return Ok(known);
+                }
+                let found = match self.expand(ty) {
                     Some(CTy::Shape(ShapeKind::Record, fields)) => {
                         self.unused_in(ty, fields.iter().map(|(_, field)| field), depth)?
                     }
                     Some(CTy::Enum(_)) => self.tag_at(ty, depth)?.left(),
                     _ => None,
-                }
+                };
+                self.layouts.unused.borrow_mut().insert(ty.clone(), found);
+                found
             }
         })
     }
@@ -231,12 +227,11 @@ impl Types<'_> {
             {
                 best = Some(found.within(register, offset));
             }
-            let mut count = Count(0);
-            // Only an array has a layout in memory and no registers.
-            register = match self.lay(field, &mut count, depth + 1) {
-                Ok(()) => register.map(|r| r + count.0),
-                Err(_) => None,
-            };
+            // An array, or a value too big for registers, has a layout in
+            // memory only.
+            register = register
+                .zip(self.layout(field).ok())
+                .and_then(|(r, scalars)| r.checked_add(u32::try_from(scalars.len()).ok()?));
             before.size = offset
                 .checked_add(mem.size)
                 .ok_or_else(|| self.unlaid(ty))?;
