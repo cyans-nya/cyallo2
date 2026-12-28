@@ -183,8 +183,7 @@ impl<A: MirAlloc> Driver<'_, A> {
         body: usize,
         subst: Subst,
     ) -> Result<u32, Unlowered> {
-        let mut key = super::key(owner, &subst);
-        key.5 = Some(body);
+        let key = super::key(owner, &subst, Some(body));
         if let Some(error) = self.bad.get(&key) {
             return Err(Unlowered::Call(error.routine.clone()));
         }

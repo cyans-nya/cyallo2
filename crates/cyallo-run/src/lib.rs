@@ -344,14 +344,14 @@ impl Runtime for DebugOutput<'_> {
 /// The errors from `routine` down to what stopped it: an instance that
 /// isn't lowered because one it calls isn't is followed to that one.
 fn why_not_lowered(errors: &[LowerError], routine: &str) -> Vec<LowerError> {
-    let mut chain = Vec::new();
+    let mut chain: Vec<LowerError> = Vec::new();
     let mut name = routine;
-    // An instance is reported once, so the chain ends; the bound guards
-    // against a cycle all the same.
-    while chain.len() < errors.len() {
-        let Some(error) = errors.iter().find(|e| e.routine == name) else {
-            break;
-        };
+    // The closures of one routine share a name, so one in the chain
+    // already, told apart by its place, isn't the one called.
+    while let Some(error) = errors.iter().find(|e| {
+        let same = |c: &LowerError| (c.file, c.span) == (e.file, e.span);
+        e.routine == name && !chain.iter().any(|c| c.routine == name && same(c))
+    }) {
         chain.push(error.clone());
         match &error.what {
             Unlowered::Call(callee) => name = callee,

@@ -1,6 +1,8 @@
 //! Routine values run: closures with and without captures, routines named
 //! as values, and what they own is freed once.
 
+use cyallo_bytecode::lower::Unlowered;
+
 use super::*;
 
 /// What `main` returns, and how many heap blocks were left: a closure's
@@ -84,4 +86,41 @@ fn a_closure_that_borrows_changes_what_it_borrowed() {
          }",
     );
     assert_eq!((result, live), (value("22"), 0));
+}
+
+/// A helper lowering makes that can't be lowered is refused once, as a
+/// routine is: asking for it again in every pass went on forever.
+#[test]
+fn a_helper_that_is_not_lowered_is_refused() {
+    let ran = run_with(
+        "const Big = record { a: [40]i64 };
+         proc big() -> Big { Big { a: [1; 40] } }
+         proc first(f: proc() -> Big) -> i64 { let b = f(); b.a[0] }
+         proc main() -> i64 { first(big) }",
+        Limits::default(),
+    );
+    let Err(RunError::NotLowered(why)) = ran else {
+        panic!("a result in memory isn't passed yet: {ran:?}");
+    };
+    assert!(why.iter().any(|e| e.routine == "thunk[big]"), "{why:?}");
+}
+
+/// Closures of one routine share a name, so why one isn't lowered is
+/// followed from one to the next, not to the first again and again.
+#[test]
+fn why_an_inner_closure_is_not_lowered_is_told_once() {
+    let ran = run_with(
+        "const N = record { a: i64 };
+         proc run(f: proc() -> i64) -> i64 { f() }
+         proc main() -> i64 {
+             let k = 2i64;
+             run(proc [k] || run(proc [k] || { let n = gc N { a: k }; run(proc [n] || n.a) }))
+         }",
+        Limits::default(),
+    );
+    let Err(RunError::NotLowered(why)) = ran else {
+        panic!("a `gc` pointer isn't captured yet: {ran:?}");
+    };
+    assert_eq!(why.len(), 3, "{why:?}");
+    assert!(matches!(why[2].what, Unlowered::GcOutsideGc(_)), "{why:?}");
 }

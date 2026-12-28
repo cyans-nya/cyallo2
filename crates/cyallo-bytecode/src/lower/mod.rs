@@ -243,21 +243,34 @@ impl fmt::Display for LowerError {
     }
 }
 
-/// What tells two instances apart: the routine and what fills its
-/// parameters.
-type Key = (
-    DefId,
-    Vec<((DefId, u32), CTy)>,
-    Option<CTy>,
-    Vec<((DefId, u32), CArg)>,
-    Vec<((DefId, u32), u64)>,
-    // The MIR body, for a root that is a body of no routine's.
-    Option<usize>,
-    // The record of captures of a closure's body.
-    Option<CTy>,
-);
+/// What tells two instances apart, in every pass of [`lower_from`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Key {
+    Routine(RoutineKey),
+    /// A helper that isn't a thunk.
+    Helper(Helper),
+    /// The thunk of the instance with this key: its callee's index, which
+    /// [`Helper::Thunk`] has, is another function's in another pass.
+    Thunk(Box<Key>),
+}
 
-fn key(def: DefId, subst: &Subst) -> Key {
+/// A routine, or a body written in it, and what fills its parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct RoutineKey {
+    def: DefId,
+    params: Vec<((DefId, u32), CTy)>,
+    self_ty: Option<CTy>,
+    consts: Vec<((DefId, u32), CArg)>,
+    values: Vec<((DefId, u32), u64)>,
+    /// The MIR body, if it is not the routine's own.
+    body: Option<usize>,
+    /// The record of captures of a closure's body.
+    closure_env: Option<CTy>,
+}
+
+/// The key of `def`'s instance for `subst`, or of the MIR body `body`
+/// written in it.
+fn key(def: DefId, subst: &Subst, body: Option<usize>) -> Key {
     let order = |&(d, i): &(DefId, u32)| (d.file.0, d.item.index(), i);
     let mut params: Vec<_> = subst.params.iter().map(|(k, v)| (*k, v.clone())).collect();
     params.sort_by_key(|(k, _)| order(k));
@@ -265,15 +278,15 @@ fn key(def: DefId, subst: &Subst) -> Key {
     consts.sort_by_key(|(k, _)| order(k));
     let mut values: Vec<_> = subst.values.iter().map(|(k, v)| (*k, *v)).collect();
     values.sort_by_key(|(k, _)| order(k));
-    (
+    Key::Routine(RoutineKey {
         def,
         params,
-        subst.self_ty.clone(),
+        self_ty: subst.self_ty.clone(),
         consts,
         values,
-        None,
-        subst.closure_env.clone(),
-    )
+        body,
+        closure_env: subst.closure_env.clone(),
+    })
 }
 
 /// One instance to lower.
@@ -414,6 +427,17 @@ impl<A: MirAlloc> Driver<'_, A> {
         if let Some(&index) = self.helpers.get(&helper) {
             return Ok(index);
         }
+        let key = match &helper {
+            Helper::Thunk { callee, .. } => {
+                Key::Thunk(Box::new(self.instances[*callee as usize].key.clone()))
+            }
+            Helper::Intrinsic(_) | Helper::Drop(_) | Helper::EnvDrop(_) => {
+                Key::Helper(helper.clone())
+            }
+        };
+        if let Some(error) = self.bad.get(&key) {
+            return Err(Unlowered::Call(error.routine.clone()));
+        }
         let def = self
             .types
             .int_def()
@@ -421,7 +445,9 @@ impl<A: MirAlloc> Driver<'_, A> {
         let name = match &helper {
             Helper::Intrinsic(stub) => stub.path.to_owned(),
             Helper::Drop(ty) => format!("drop[{}]", self.types.show(ty)),
-            Helper::Thunk { callee, .. } => format!("thunk[{callee}]"),
+            Helper::Thunk { callee, .. } => {
+                format!("thunk[{}]", self.instances[*callee as usize].name)
+            }
             Helper::EnvDrop(env) => match env {
                 Some(env) => format!("drop_env[{}]", self.types.show(env)),
                 None => "drop_env".to_owned(),
@@ -435,7 +461,7 @@ impl<A: MirAlloc> Driver<'_, A> {
             body: None,
             helper: Some(helper),
             name,
-            key: key(def, &Subst::default()),
+            key,
         });
         Ok(index)
     }
@@ -443,8 +469,7 @@ impl<A: MirAlloc> Driver<'_, A> {
     /// The function of the MIR body `body`, written in `owner`, found or
     /// added.
     fn request_body(&mut self, owner: DefId, body: usize, subst: Subst) -> Option<u32> {
-        let mut key = key(owner, &subst);
-        key.5 = Some(body);
+        let key = key(owner, &subst, Some(body));
         if self.bad.contains_key(&key) {
             return None;
         }
@@ -467,7 +492,7 @@ impl<A: MirAlloc> Driver<'_, A> {
 
     /// The function of `def`'s instance for `subst`, found or added.
     fn request(&mut self, def: DefId, subst: Subst) -> Result<u32, Unlowered> {
-        let key = key(def, &subst);
+        let key = key(def, &subst, None);
         if let Some(error) = self.bad.get(&key) {
             return Err(Unlowered::Call(error.routine.clone()));
         }
@@ -601,7 +626,7 @@ impl<A: MirAlloc> Driver<'_, A> {
             (Some(Helper::Intrinsic(_)), _) => instance.name.clone(),
             (Some(Helper::Drop(ty)), _) => format!("drop[{}]", self.types.show_qualified(ty)),
             // A body of its own, in a routine: see `request_body`.
-            _ if instance.key.5.is_some() => {
+            _ if matches!(&instance.key, Key::Routine(key) if key.body.is_some()) => {
                 format!("{}::{{anon}}", self.types.path(instance.def))
             }
             _ => self.instance_name(instance.def, &instance.subst, true),
