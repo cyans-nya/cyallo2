@@ -58,6 +58,8 @@ pub(crate) const LIVE: u8 = 1;
 pub(crate) const GC: u8 = 1 << 1;
 /// ...that the collector reached in this cycle.
 const MARKED: u8 = 1 << 2;
+/// ...or that it didn't, and is about to free.
+const DEAD: u8 = 1 << 3;
 
 /// The most bytes the heap takes by default: 64 MiB.
 pub const DEFAULT_HEAP_BYTES: usize = 64 << 20;
@@ -170,6 +172,15 @@ impl Drop for Page {
     }
 }
 
+/// How many bytes of blocks a cycle found in use.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Kept {
+    /// In `gc` blocks it marked.
+    pub(crate) gc: usize,
+    /// In other blocks, those of what dead objects own included.
+    pub(crate) other: usize,
+}
+
 /// Where the next block of each class comes from.
 #[derive(Default)]
 pub(crate) struct Heads {
@@ -190,8 +201,9 @@ pub(crate) struct Heap {
     bytes: usize,
     /// How many bytes they may take.
     limit: usize,
-    /// The `gc` blocks a sweep frees, gathered first since freeing a large
-    /// one removes its page; kept to be refilled.
+    /// The `gc` blocks the cycle didn't reach, gathered first since what
+    /// they own is freed before them, and freeing a large one removes its
+    /// page; kept to be refilled.
     dead: Vec<usize>,
 }
 
@@ -233,6 +245,11 @@ impl Heap {
     /// How many more bytes its pages may take.
     pub(crate) fn room(&self) -> usize {
         self.limit.saturating_sub(self.bytes)
+    }
+
+    /// How many bytes its pages may take.
+    pub(crate) fn limit(&self) -> usize {
+        self.limit
     }
 
     /// The address of `size` new bytes, all zero, aligned as a frame area
@@ -351,7 +368,7 @@ impl Heap {
     }
 
     /// How many bytes the live block starting at `address` has.
-    fn block_len(&self, address: u64) -> Option<usize> {
+    pub(crate) fn block_len(&self, address: u64) -> Option<usize> {
         let at = usize::try_from(address).ok()?;
         let (start, block) = self.find(at)?;
         let page = self.pages.get(&start)?;
@@ -430,36 +447,55 @@ impl Heap {
             .unwrap_or(false)
     }
 
-    /// Frees every `gc` block not marked, handing each one's start to
-    /// `freed`, and unmarks the rest; gives how many bytes the kept ones
-    /// take.
-    pub(crate) fn sweep(&mut self, freed: &mut impl Extend<usize>) -> usize {
-        let mut kept = 0;
+    /// Gathers every `gc` block not marked, for [`Self::dead`] and then
+    /// [`Self::free_dead`], and unmarks the rest.
+    pub(crate) fn find_dead(&mut self) -> Kept {
+        let mut kept = Kept::default();
         self.dead.clear();
         for (&start, page) in &mut self.pages {
             let size = page.block();
             for block in 0..page.blocks() {
                 let state = page.state(block);
                 if state & GC == 0 {
+                    if state & LIVE != 0 {
+                        kept.other += size;
+                    }
                     continue;
                 }
                 if state & MARKED != 0 {
-                    kept += size;
+                    kept.gc += size;
                     page.set_state(block, state & !MARKED);
                 } else {
+                    page.set_state(block, state | DEAD);
                     self.dead.push(start + block * size);
                 }
             }
         }
+        kept
+    }
+
+    /// The starts of the blocks [`Self::find_dead`] gathered.
+    pub(crate) fn dead(&self) -> &[usize] {
+        &self.dead
+    }
+
+    /// True if the `gc` block starting at `start` is one of those.
+    pub(crate) fn is_dead(&self, start: usize) -> bool {
+        self.find(start)
+            .and_then(|(page, block)| Some(self.pages.get(&page)?.state(block) & DEAD != 0))
+            .unwrap_or(false)
+    }
+
+    /// Frees those, handing each one's start to `freed`.
+    pub(crate) fn free_dead(&mut self, freed: &mut impl Extend<usize>) {
         let mut dead = std::mem::take(&mut self.dead);
         freed.extend(dead.iter().copied());
         for &at in &dead {
             let freed = self.free(at as u64);
-            debug_assert!(freed.is_ok(), "a swept block is the start of a live one");
+            debug_assert!(freed.is_ok(), "a dead block is the start of a live one");
         }
         dead.clear();
         self.dead = dead;
-        kept
     }
 
     /// How many blocks are live: what a test counts to find a leak.
@@ -633,9 +669,12 @@ mod tests {
             gc_types: sizes
                 .map(|size| GcType {
                     size,
+                    run: false,
                     traces: Box::new([]),
+                    owned: 0,
                 })
                 .into(),
+            owned: Box::new([Box::default()]),
             ..Module::default()
         };
         assert_eq!(GC_HEADER as usize, CHUNK);

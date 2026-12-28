@@ -71,6 +71,7 @@ mod ops;
 mod owned;
 mod place;
 mod shadow;
+mod string;
 mod stub;
 mod tag;
 mod trace;
@@ -97,7 +98,7 @@ use cyallo_mir::mir::BodyOwner;
 pub use cty::{CArg, CTy, Subst, Types};
 pub use gate::{Rejected, gate, gate_earlier};
 pub use layout::{Layouts, Scalar, Scalars, Unlaid};
-pub use owned::Owned;
+pub use owned::{NO_BLOCK, Owned, VEC_WORDS};
 pub use tag::Tag;
 pub use unused::{Unused, Used};
 
@@ -196,9 +197,8 @@ pub enum Unlowered {
     Encode(EncodeError),
     /// Its frame area would be too large to address.
     TooLarge,
-    /// A value of this type, which holds a plain `gc` pointer, would be
-    /// put where the collector doesn't look: in an `rc` value, a `Vec`, a
-    /// `Box`, or what a closure captured (Q60.8).
+    /// A closure would capture a `gc` pointer: its captures, a record of
+    /// this type, are where the collector doesn't look (Q60.8).
     GcOutsideGc(String),
 }
 
@@ -822,8 +822,8 @@ fn lower_from<A: MirAlloc>(
             let data = std::mem::take(&mut driver.data).into_boxed_slice();
             let intrinsics = std::mem::take(&mut driver.intrinsics.paths).into_boxed_slice();
             let runtime = std::mem::take(&mut driver.runtime.paths).into_boxed_slice();
-            let vtables = std::mem::take(&mut driver.vtables).into_module();
-            let gc_types = std::mem::take(&mut driver.gc_types).into_module();
+            let (vtables, captures) = std::mem::take(&mut driver.vtables).into_module();
+            let (gc_types, owned) = std::mem::take(&mut driver.gc_types).into_module();
             for (function, instance) in functions.iter_mut().zip(&driver.instances) {
                 function.name = driver.function_name(instance);
             }
@@ -840,6 +840,8 @@ fn lower_from<A: MirAlloc>(
                     runtime,
                     vtables,
                     gc_types,
+                    owned,
+                    captures,
                 },
                 errors,
                 routines,

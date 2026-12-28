@@ -58,6 +58,7 @@ mod heap;
 mod int;
 mod intrinsic;
 mod jit;
+mod release;
 mod relocate;
 mod runtime;
 mod shadow;
@@ -350,6 +351,7 @@ impl<'m> Vm<'m> {
     /// allocation traps with [`Trap::OutOfMemory`].
     pub fn with_heap_limit(mut self, bytes: usize) -> Self {
         self.parts.heap.set_limit(bytes);
+        self.parts.collector.fit(bytes);
         self
     }
 
@@ -363,6 +365,35 @@ impl<'m> Vm<'m> {
     /// How many times the collector has run.
     pub fn gc_cycles(&self) -> u64 {
         self.parts.collector.cycles
+    }
+
+    /// Collects between calls, when no frame holds anything, until nothing
+    /// more is freed, as what a dead object had pinned dies a cycle later.
+    /// What is left is held by a pin or a root, or leaked. The results of
+    /// the last call are gone.
+    pub fn collect_garbage(&mut self) {
+        // Any function will do: none runs.
+        if self.module.functions.is_empty() {
+            return;
+        }
+        let parts = std::mem::take(&mut self.parts);
+        let calls = Calls {
+            intrinsics: &self.intrinsics,
+            runtime: None,
+            runtime_routines: &self.runtime_routines,
+            jit: None,
+        };
+        let mut cx = Cx::new(self.module, calls, 0, parts, self.limits);
+        let mut live = cx.heap.live_blocks();
+        loop {
+            cx.collect(None);
+            let left = cx.heap.live_blocks();
+            if left == live {
+                break;
+            }
+            live = left;
+        }
+        self.parts = cx.into_parts();
     }
 
     /// How many blocks on the heap are live: what is left once a run

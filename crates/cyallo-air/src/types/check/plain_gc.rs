@@ -8,13 +8,13 @@
 //! container itself must live on the `gc` heap (`gc Vec(gc Node)`).
 //! See the design note's "`gc` pointers in non-gc memory".
 //!
-//! A `weak gc T` counts too. The collector clears a weak slot it finds
-//! through a stack map or a trace map; one in non-gc memory would have to
-//! be registered as a weak root, which isn't built, so it would dangle
-//! after a sweep. Lowering refuses it as well (`holds_gc` in
-//! `cyallo-bytecode`'s `lower/gc.rs`).
+//! A `weak gc T` may go there: it keeps nothing alive, so the program
+//! can't rely on it to. The collector still has to clear it, so lowering
+//! puts what holds one in a block the collector traces (`lower/trace.rs`
+//! in `cyallo-bytecode`), as it does for `gc Vec(gc Node)`'s items.
 //!
-//! A generic parameter isn't checked here: lowering checks each instance.
+//! A generic parameter isn't checked here. An instance that puts a plain
+//! `gc` pointer in a `Vec` is sound, as its buffer is traced then.
 
 use cyallo_hir::ExprId;
 use cyallo_hir::LangDecl;
@@ -28,11 +28,10 @@ use crate::program::FileId;
 use crate::types::{Builder, Expansion, PointerKind, TyArg, TyId, TyKind};
 
 impl Checker<'_, '_, '_> {
-    /// True if `ty` holds a `gc`, `frozen gc` or `weak gc` pointer at any
-    /// depth: directly, or in a field, item, element or payload. A
-    /// registered root (`pinned`, `indirect`), an `rc` pointer and a
-    /// container that owns non-gc memory (`Box`, `Vec`) don't count: the
-    /// first two need no tracing, the last is checked where it is written.
+    /// True if `ty` holds a `gc` or `frozen gc` pointer at any depth: directly, or in a field, item, element or payload. A
+    /// registered root (`pinned`, `indirect`), a weak pointer, an `rc`
+    /// pointer and a container that owns non-gc memory (`Box`, `Vec`) don't
+    /// count: the last two are checked where they are written.
     pub(in crate::types) fn contains_plain_gc(&mut self, ty: TyId) -> bool {
         let ty = self.shallow(ty);
         let cacheable = !self.b.table.has_var(ty);
@@ -57,11 +56,11 @@ impl Checker<'_, '_, '_> {
     fn compute_plain_gc(&mut self, ty: TyId) -> bool {
         match self.kind(ty) {
             TyKind::Pointer { kind, .. } => match kind {
-                // A weak one too: no weak root is built yet.
-                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc => true,
-                // Registered roots, and `rc` blocks, which are checked
-                // where they are written.
-                PointerKind::PinnedGc
+                PointerKind::Gc | PointerKind::FrozenGc => true,
+                // Keeps nothing alive; registered roots; and `rc` blocks,
+                // which are checked where they are written.
+                PointerKind::WeakGc
+                | PointerKind::PinnedGc
                 | PointerKind::IndirectGc
                 | PointerKind::Rc
                 | PointerKind::WeakRc => false,

@@ -407,6 +407,8 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                 _ => None,
             });
         let mut operands = Vec::new_in(self.alloc.clone());
+        // A receiver borrowed once the arguments are evaluated.
+        let mut late = None;
         if let Some(mode) = mode {
             let mut place = self.as_place_value(receiver);
             let mut ty = self.cx.ty(receiver);
@@ -430,20 +432,23 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                     let temp = self.reference_temp(borrow, ty, span);
                     // The automatic `&mut self` is two-phase (B2.6).
                     let two_phase = mutable;
-                    self.assign(
-                        self.place(temp),
-                        Rvalue::Ref {
-                            mutable,
-                            place,
-                            two_phase,
-                        },
-                        span,
-                    );
+                    let borrowed = |place| Rvalue::Ref {
+                        mutable,
+                        place,
+                        two_phase,
+                    };
+                    match self.held_first(place, span) {
+                        Ok(held) => late = Some((temp, borrowed(held))),
+                        Err(place) => self.assign(self.place(temp), borrowed(place), span),
+                    }
                     Operand::Move(self.place(temp))
                 }
             });
         }
         operands.extend(self.arguments(args));
+        if let Some((temp, borrowed)) = late {
+            self.assign(self.place(temp), borrowed, span);
+        }
         let chosen = self.chosen_at(expr);
         let via = self.bound_at(expr, expr);
         let callee = Callee::Routine(resolved.def);

@@ -619,6 +619,7 @@ impl<'a> Builder<'a> {
             ExprKind::Path(_)
             | ExprKind::Call { .. }
             | ExprKind::Tuple(_)
+            | ExprKind::Alloc { .. }
             | ExprKind::Unary { .. } => self.expr_type(file, value).map(ConstClass::Alias),
             _ => None,
         }
@@ -640,6 +641,12 @@ impl<'a> Builder<'a> {
                     mutable: op == cyallo_hir::hir::UnaryOp::RefMut,
                     inner,
                 }))
+            }
+            // So are `gc T`, `frozen gc T` and `rc T` pointer types.
+            ExprKind::Alloc { kind, value } => {
+                let inner = self.expr_type(file, value)?;
+                let kind = kind.pointer();
+                Some(self.table.intern(TyKind::Pointer { kind, inner }))
             }
             ExprKind::Path(_) => {
                 let res = *self.resolution.exprs.get(&(file, expr))?;

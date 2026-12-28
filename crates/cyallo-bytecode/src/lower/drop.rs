@@ -23,6 +23,7 @@ use cyallo_mir::mir::{LocalId, Operand, Place, Projection};
 
 use super::body::{BodyLowerer, Failure, place_ty};
 use super::cty::{CTy, Subst, Types};
+use super::gc::Block;
 use super::instance::Index;
 use super::layout::is_run;
 use super::ops::to_u32;
@@ -38,7 +39,7 @@ use crate::op::Op;
 const MAX_DROP_DEPTH: u32 = 64;
 
 /// The bytes before an `rc` value's own: its strong and weak counts.
-const RC_HEADER: i64 = 2 * size_of::<u64>() as i64;
+pub(super) const RC_HEADER: i64 = 2 * size_of::<u64>() as i64;
 
 /// The glue's registers: the pointer to the value, three to work in, and
 /// the window its calls take, whose first register is their one parameter.
@@ -115,18 +116,27 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             return Err(Unlowered::Rvalue(Built::RcOfType));
         };
         let types = self.types;
-        super::gc::not_in_heap(types, inner)?;
         let mem = types.mem(inner).map_err(Unlowered::Type)?;
+        let block = self.scratch(1);
+        // Before the operand is read, as for a `gc` object: allocating it
+        // may collect.
+        let traced = types.traced(inner);
+        if traced {
+            let index = self.driver.gc_types.index(types, Block::Rc, inner)?;
+            self.asm
+                .emit(Op::GcAlloc, &[Arg::Reg(block), Arg::Imm(i64::from(index))]);
+        }
         let scalars = types.layout(inner).map_err(Unlowered::Type)?;
         let value = Regs {
             first: self.scratch(scalars.len()),
             scalars,
         };
         self.assign(&value, operand)?;
-        let block = self.scratch(1);
-        let size = RC_HEADER + i64::try_from(mem.size).map_err(|_| Unlowered::TooLarge)?;
-        self.asm
-            .emit(Op::HeapAlloc, &[Arg::Reg(block), Arg::Imm(size)]);
+        if !traced {
+            let size = RC_HEADER + i64::try_from(mem.size).map_err(|_| Unlowered::TooLarge)?;
+            self.asm
+                .emit(Op::HeapAlloc, &[Arg::Reg(block), Arg::Imm(size)]);
+        }
         let one = self.scratch(1);
         self.asm.load(one, 1);
         self.asm.emit(
@@ -140,6 +150,12 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         self.transfer(Dir::Store, value.first, block, 0, inner)?;
         self.copy(dest.first, block, 1);
         Ok(())
+    }
+
+    /// True if the object behind `ty`, a pointer, owns memory: only the
+    /// collector frees that, so the object can't stay in the frame.
+    pub(super) fn owns_memory(&self, ty: &CTy) -> bool {
+        matches!(ty, CTy::Pointer { inner, .. } if needs_drop(self.types, self.driver.index, inner))
     }
 
     /// Drops the value at `place`, if its type needs it; true if it ran
@@ -366,9 +382,19 @@ impl<'a, A: MirAlloc> Glue<'_, 'a, A> {
             Op::AddrOffset,
             &[Arg::Reg(T3), Arg::Reg(T1), Arg::Imm(-RC_HEADER)],
         );
-        self.asm.emit(Op::HeapFree, &[Arg::Reg(T3)]);
+        self.free(T3, inner);
         self.asm.bind(end);
         Ok(())
+    }
+
+    /// Frees the block of its own at `ptr`, which held a `held`.
+    fn free(&mut self, ptr: u32, held: &CTy) {
+        let op = if self.types().traced(held) {
+            Op::GcFree
+        } else {
+            Op::HeapFree
+        };
+        self.asm.emit(op, &[Arg::Reg(ptr)]);
     }
 
     /// Drops a routine value: calls the drop slot of its vtable on the
@@ -407,7 +433,7 @@ impl<'a, A: MirAlloc> Glue<'_, 'a, A> {
                         .emit(Op::MoveReg, &[Arg::Reg(WINDOW), Arg::Reg(T1)]);
                     self.call(f);
                 }
-                self.asm.emit(Op::HeapFree, &[Arg::Reg(T1)]);
+                self.free(T1, held);
             }
             Owned::Vec(item) => {
                 if let Some(f) = self.part(item)? {
@@ -420,7 +446,7 @@ impl<'a, A: MirAlloc> Glue<'_, 'a, A> {
                 self.asm.emit(Op::Br, &[Arg::Target(done)]);
                 self.asm.bind(free);
                 self.load_word(T3, VEC_PTR);
-                self.asm.emit(Op::HeapFree, &[Arg::Reg(T3)]);
+                self.free(T3, item);
                 self.asm.bind(done);
             }
         }

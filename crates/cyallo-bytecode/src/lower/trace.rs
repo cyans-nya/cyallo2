@@ -6,12 +6,23 @@
 //! gives. An enum's payload is traced under its tag's value, one case for
 //! each variant whose payload holds a reference, and an array's elements
 //! by a count and a stride, so an array of plain bytes costs nothing.
+//!
+//! The same walk over a layout in memory finds what a value owns outside
+//! the `gc` heap ([`super::gc::GcTypes`]).
+//!
+//! **Which memory is traced** ([`Types::traced`]) follows from what it
+//! holds: a `Vec`'s buffer, a `Box`'s block or an `rc` value's is a `gc`
+//! block exactly when a value in it holds a `gc` or `weak gc` pointer, or
+//! memory that is itself traced. The pointer to it is then traced as one to
+//! a `gc` object is, wherever it is kept, so whatever it leads to is found
+//! (Q60.9).
 
 use cyallo_hir::hir::{PointerKind, ShapeKind};
 
 use super::cty::{CTy, Types};
 use super::layout::{FAT_REF, MAX_DEPTH, TAG, Unlaid, is_fat_ref, sequence};
 use super::ops::to_u32;
+use super::owned::Owned;
 use super::tag::Tag;
 use crate::module::Trace;
 
@@ -19,7 +30,90 @@ use crate::module::Trace;
 /// its length.
 const FAT_REF_WORDS: u32 = FAT_REF.len() as u32;
 
+/// What a walk over a layout does at a value.
+pub(super) enum Leaf {
+    /// Goes into its parts.
+    Parts,
+    /// Stops there, with what it is traced as, if anything.
+    Is(Option<Trace>),
+}
+
 impl Types<'_> {
+    /// True if memory of its own holding a value of type `held` is a `gc`
+    /// block, which the collector traces: `held` holds, itself or in owned
+    /// memory it points to, a `gc`, `frozen gc` or `weak gc` pointer.
+    pub(super) fn traced(&self, held: &CTy) -> bool {
+        self.traced_at(held, 0)
+    }
+
+    fn traced_at(&self, ty: &CTy, depth: u32) -> bool {
+        // Tracing what needs none is safe, so past the limit it is.
+        if depth > MAX_DEPTH {
+            self.layouts.traced.cut.set(true);
+            return true;
+        }
+        let inner = |t: &CTy| self.traced_at(t, depth + 1);
+        match ty {
+            CTy::Pointer { kind, inner: held } => match kind {
+                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc => true,
+                // Roots, registered apart.
+                PointerKind::PinnedGc | PointerKind::IndirectGc => false,
+                PointerKind::Rc | PointerKind::WeakRc => self.traced_named(held, depth),
+            },
+            CTy::Tuple(items) => items.iter().any(inner),
+            CTy::Array { elem, .. } | CTy::Slice(elem) => inner(elem),
+            // What a reference refers to has an owner that keeps it, and
+            // what a closure captured is never traced: one that captures a
+            // `gc` pointer isn't lowered.
+            CTy::Prim(_) | CTy::Ranged(_) | CTy::Ref { .. } | CTy::Routine { .. } => false,
+            // No owned value becomes a trait object, and a type not known
+            // is reported where it is laid out.
+            CTy::Dyn(_) | CTy::Unknown => false,
+            CTy::Named(_) | CTy::Apply(..) | CTy::Shape(..) | CTy::Enum(_) => {
+                self.traced_named(ty, depth)
+            }
+        }
+    }
+
+    /// As [`Self::traced_at`], for a type that may contain itself, each
+    /// worked out once. One that does is traced only if something else in
+    /// it is; a "no" that took this for granted about a type around it may
+    /// still turn out wrong, so only the outermost one is kept. So is a
+    /// "yes" the depth limit gave: a type inside asked by itself may say
+    /// no, and one around it that said no must not hold one that says yes.
+    fn traced_named(&self, ty: &CTy, depth: u32) -> bool {
+        let traced = &self.layouts.traced;
+        if let Some(&known) = traced.known.borrow().get(ty) {
+            return known;
+        }
+        if !traced.open.borrow_mut().insert(ty.clone()) {
+            return false;
+        }
+        let inner = |t: &CTy| self.traced_at(t, depth + 1);
+        let found = match self.owned(ty) {
+            Some(Owned::Vec(held) | Owned::Box(held)) => inner(&held),
+            None => match self.expand(ty) {
+                Some(CTy::Shape(_, fields)) => fields.iter().any(|(_, t)| inner(t)),
+                Some(CTy::Enum(variants)) => {
+                    variants.iter().any(|(_, p)| p.as_ref().is_some_and(inner))
+                }
+                Some(other) => inner(&other),
+                None if matches!(ty, CTy::Named(_) | CTy::Apply(..)) => true,
+                None => inner(ty),
+            },
+        };
+        let mut open = traced.open.borrow_mut();
+        open.remove(ty);
+        let outermost = open.is_empty();
+        if outermost || found && !traced.cut.get() {
+            traced.known.borrow_mut().insert(ty.clone(), found);
+        }
+        if outermost {
+            traced.cut.set(false);
+        }
+        found
+    }
+
     /// Adds to `out` where a value of type `ty`, in registers from
     /// `first`, holds references.
     pub fn trace_regs(
@@ -56,14 +150,19 @@ impl Types<'_> {
                 out.extend([Trace::Addr(*at)]);
                 *at += FAT_REF_WORDS;
             }
-            // A `Vec` and a `Box` are on the heap, which never moves, and so
-            // is what a routine value captured.
-            _ if self.owned(ty).is_some() => *at += self.width(ty)?,
+            // What a routine value captured is on the heap, which never
+            // moves, and is never traced.
+            _ if let Some(Owned::Vec(held) | Owned::Box(held)) = self.owned(ty) => {
+                if self.traced(&held) {
+                    out.extend([Trace::Addr(*at)]);
+                }
+                *at += self.width(ty)?;
+            }
             CTy::Routine { .. } => *at += self.width(ty)?,
             CTy::Prim(_) | CTy::Ranged(_) => *at += self.width(ty)?,
-            CTy::Pointer { kind, .. } => {
+            CTy::Pointer { kind, inner } => {
                 let width = self.width(ty)?;
-                out.extend(pointer_trace(*kind, *at));
+                out.extend(self.pointer_trace(*kind, inner, *at));
                 *at += width;
             }
             _ => match self.expand(ty) {
@@ -107,39 +206,58 @@ impl Types<'_> {
         offset: u64,
         out: &mut impl Extend<Trace>,
     ) -> Result<(), Unlaid> {
-        self.mem_trace_at(ty, offset, out, 0)
+        self.walk_mem(ty, offset, out, 0, &mut |ty, at| self.reference(ty, at))
     }
 
-    fn mem_trace_at(
+    /// What a value of type `ty` in memory at `at` is traced as.
+    fn reference(&self, ty: &CTy, at: u32) -> Result<Leaf, Unlaid> {
+        Ok(Leaf::Is(match ty {
+            // A fat one's address comes first, at the value's own offset.
+            CTy::Ref { .. } => {
+                self.mem(ty)?;
+                Some(Trace::Addr(at))
+            }
+            CTy::Pointer { kind, inner } => {
+                // Laid out first, so a kind not lowered yet is reported.
+                self.mem(ty)?;
+                self.pointer_trace(*kind, inner, at)
+            }
+            CTy::Prim(_) | CTy::Ranged(_) | CTy::Routine { .. } => None,
+            _ => match self.owned(ty) {
+                Some(Owned::Vec(held) | Owned::Box(held)) => {
+                    self.traced(&held).then_some(Trace::Addr(at))
+                }
+                None => return Ok(Leaf::Parts),
+            },
+        }))
+    }
+
+    /// Adds to `out` what `leaf` says of a value of type `ty` in memory
+    /// from byte `at`, and of its parts where it says to go into them.
+    pub(super) fn walk_mem(
         &self,
         ty: &CTy,
         at: u64,
         out: &mut impl Extend<Trace>,
         depth: u32,
+        leaf: &mut dyn FnMut(&CTy, u32) -> Result<Leaf, Unlaid>,
     ) -> Result<(), Unlaid> {
         if depth > MAX_DEPTH {
             return Err(self.unlaid(ty));
         }
         let slot = |at: u64| u32::try_from(at).map_err(|_| self.unlaid(ty));
+        if let Leaf::Is(trace) = leaf(ty, slot(at)?)? {
+            out.extend(trace);
+            return Ok(());
+        }
         match ty {
-            CTy::Ref { sized: true, .. } => out.extend([Trace::Addr(slot(at)?)]),
-            // The address comes first, at the value's own offset.
-            _ if is_fat_ref(ty) => out.extend([Trace::Addr(slot(at)?)]),
-            CTy::Prim(_) | CTy::Ranged(_) => {}
-            CTy::Pointer { kind, .. } => {
-                // Laid out first, so a kind not lowered yet is reported.
-                self.mem(ty)?;
-                out.extend(pointer_trace(*kind, slot(at)?));
-            }
-            _ if self.owned(ty).is_some() => {}
-            CTy::Routine { .. } => {}
-            CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth)?,
+            CTy::Tuple(items) => self.fields_at(ty, items.iter(), at, out, depth, leaf)?,
             CTy::Array {
                 elem,
                 len: Some(len),
             } => {
                 let mut items = Vec::new();
-                self.mem_trace_at(elem, at, &mut items, depth + 1)?;
+                self.walk_mem(elem, at, &mut items, depth + 1, leaf)?;
                 if !items.is_empty() {
                     out.extend([Trace::Repeat {
                         count: u32::try_from(*len).map_err(|_| self.unlaid(ty))?,
@@ -150,7 +268,7 @@ impl Types<'_> {
             }
             _ => match self.expand(ty) {
                 Some(CTy::Shape(ShapeKind::Record, fields)) => {
-                    self.fields_at(ty, fields.iter().map(|(_, f)| f), at, out, depth)?;
+                    self.fields_at(ty, fields.iter().map(|(_, f)| f), at, out, depth, leaf)?;
                 }
                 Some(CTy::Enum(variants)) => {
                     let tag = self.tag(ty)?;
@@ -160,7 +278,7 @@ impl Types<'_> {
                         let index = u32::try_from(value).map_err(|_| self.unlaid(ty))?;
                         let (offset, _) = self.mem_payload(ty, index)?;
                         let mut items = Vec::new();
-                        self.mem_trace_at(payload, at + offset, &mut items, depth + 1)?;
+                        self.walk_mem(payload, at + offset, &mut items, depth + 1, leaf)?;
                         push_case(out, tag, (from, index), items);
                     }
                 }
@@ -178,6 +296,7 @@ impl Types<'_> {
         at: u64,
         out: &mut impl Extend<Trace>,
         depth: u32,
+        leaf: &mut dyn FnMut(&CTy, u32) -> Result<Leaf, Unlaid>,
     ) -> Result<(), Unlaid> {
         let mut mems = Vec::new();
         for field in fields.clone() {
@@ -186,23 +305,26 @@ impl Types<'_> {
         let mut offsets = Vec::with_capacity(mems.len());
         sequence(mems, &mut offsets).ok_or_else(|| self.unlaid(ty))?;
         for (field, offset) in fields.zip(offsets) {
-            self.mem_trace_at(field, at + offset, out, depth + 1)?;
+            self.walk_mem(field, at + offset, out, depth + 1, leaf)?;
         }
         Ok(())
     }
-}
 
-/// How a pointer of kind `kind` in slot `at` is traced: a `gc` object's
-/// address is a root, and a `weak gc` one is cleared once its object is
-/// gone (Q60.4, Q60.5). An `rc` value is on the heap, which never moves,
-/// and holds no plain `gc` pointer (Q60.8); a `pinned gc` object is a
-/// root already, but tracing it costs nothing and needs no case; an
-/// `indirect gc` is the index of a root, not an address.
-fn pointer_trace(kind: PointerKind, at: u32) -> Option<Trace> {
-    match kind {
-        PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => Some(Trace::Addr(at)),
-        PointerKind::WeakGc => Some(Trace::Weak(at)),
-        PointerKind::Rc | PointerKind::WeakRc | PointerKind::IndirectGc => None,
+    /// How a pointer of kind `kind` to a `held` in slot `at` is traced: a
+    /// `gc` object's address is a root, and a `weak gc` one is cleared once
+    /// its object is gone (Q60.4, Q60.5). An `rc` value's is one if its
+    /// block is traced; a `pinned gc` object is a root already, but tracing
+    /// it costs nothing and needs no case; an `indirect gc` is the index of
+    /// a root, not an address.
+    fn pointer_trace(&self, kind: PointerKind, held: &CTy, at: u32) -> Option<Trace> {
+        match kind {
+            PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => {
+                Some(Trace::Addr(at))
+            }
+            PointerKind::WeakGc => Some(Trace::Weak(at)),
+            PointerKind::Rc | PointerKind::WeakRc => self.traced(held).then_some(Trace::Addr(at)),
+            PointerKind::IndirectGc => None,
+        }
     }
 }
 

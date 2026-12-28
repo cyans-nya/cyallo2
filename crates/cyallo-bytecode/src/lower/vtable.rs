@@ -21,6 +21,7 @@ use cyallo_mir::mir::Operand;
 
 use super::body::{BodyLowerer, operand_ty};
 use super::cty::{CTy, Types};
+use super::gc::OWNS_NOTHING;
 use super::layout::Scalar;
 use super::ops::to_u32;
 use super::owned::{NONE, SOME};
@@ -31,10 +32,16 @@ use super::{Driver, Unlowered};
 /// How deep supertraits are followed.
 const MAX_SUPERTRAITS: usize = 256;
 
+/// The vtables, as the module has them: the functions of each.
+type Tables = Box<[Box<[u32]>]>;
+
 /// The vtables built so far.
 #[derive(Default)]
 pub(super) struct Vtables {
     tables: Vec<Box<[u32]>>,
+    /// For each table, the list of what the routine value's record of
+    /// captures owns; empty for a trait object's.
+    captures: Vec<u32>,
     index: HashMap<(CTy, CTy), u32>,
     /// The vtables of routine values, by the function that is their code
     /// and the record of captures they own.
@@ -42,9 +49,12 @@ pub(super) struct Vtables {
 }
 
 impl Vtables {
-    /// The tables, for the module.
-    pub(super) fn into_module(self) -> Box<[Box<[u32]>]> {
-        self.tables.into_boxed_slice()
+    /// The tables, and each one's captures, for the module.
+    pub(super) fn into_module(self) -> (Tables, Box<[u32]>) {
+        (
+            self.tables.into_boxed_slice(),
+            self.captures.into_boxed_slice(),
+        )
     }
 }
 
@@ -101,7 +111,15 @@ impl<A: MirAlloc> Driver<'_, A> {
             return Ok(at);
         }
         let drop = self.helper(super::Helper::EnvDrop(env.cloned()))?;
+        let owned = match env {
+            Some(env) => self
+                .gc_types
+                .owned(self.types, env)
+                .map_err(Unlowered::Type)?,
+            None => OWNS_NOTHING,
+        };
         let at = to_u32(self.vtables.tables.len());
+        self.vtables.captures.push(owned);
         self.vtables.tables.push(Box::new([call, drop]));
         self.vtables.routines.insert(key, at);
         Ok(at)
@@ -123,6 +141,7 @@ impl<A: MirAlloc> Driver<'_, A> {
             table.push(self.request(def, subst)?);
         }
         let at = to_u32(self.vtables.tables.len());
+        self.vtables.captures.push(OWNS_NOTHING);
         self.vtables.tables.push(table.into_boxed_slice());
         self.vtables.index.insert(key, at);
         Ok(at)

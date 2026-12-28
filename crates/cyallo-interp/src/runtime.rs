@@ -57,8 +57,12 @@ impl<'a> Memory<'a> {
 
     /// The `len` bytes at `address`, or [`Trap::BadAddress`] if they
     /// aren't all in the frame areas in use, all in the data or all in
-    /// one live heap block.
+    /// one live heap block. No bytes may be anywhere: an empty `Vec` has
+    /// no block.
     pub fn bytes(&self, address: u64, len: u64) -> Result<&'a [u8], Trap> {
+        if len == 0 {
+            return Ok(&[]);
+        }
         let address = usize::try_from(address).map_err(|_| Trap::BadAddress)?;
         let len = usize::try_from(len).map_err(|_| Trap::BadAddress)?;
         [self.frames, self.data]

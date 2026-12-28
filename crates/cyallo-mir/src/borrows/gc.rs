@@ -151,7 +151,9 @@ pub(super) fn effect<A: MirAlloc>(
                 chosen,
                 ..
             } => {
-                if call_may_be_proc(types, body, callee, chosen) {
+                if touches_only_arguments(types, callee) {
+                    through_gc(types, closure, body, locals, dest).then_some(GcEffect::Write)
+                } else if call_may_be_proc(types, body, callee, chosen) {
                     Some(GcEffect::Call)
                 } else if args.iter().any(|arg| makes_impure(facts, body, arg)) {
                     Some(GcEffect::ImpureCall)
@@ -205,6 +207,48 @@ fn makes_impure<A: MirAlloc>(
             .is_none_or(|sig| sig.kind != RoutineKind::Fn),
         Operand::Constant(_) => false,
     }
+}
+
+/// B5.5: true if `place` is itself a `gc T` or `frozen gc T`, whose object
+/// a copy of it leaves alone.
+pub(super) fn is_pointer<A: MirAlloc>(
+    types: Types<'_>,
+    (id, closures): (BodyId, &Closures<A>),
+    body: &Body<A>,
+    place: &Place<A>,
+) -> bool {
+    let ty = match closures.place(types, id, body, place.local, &place.projection) {
+        Some(captured) if captured.by_ref.is_some() => return false,
+        Some(captured) => captured.ty,
+        None => steps_ty(types, body, place.local, &place.projection),
+    };
+    types.is_collected(ty)
+}
+
+/// B5.1: true if the call is to a native routine of `core` that is given
+/// no routine to call, as `Vec::push` or `weak gc T::upgrade`. It is no
+/// effect of its own: a `&mut` it is given into an object was one where it
+/// was taken.
+fn touches_only_arguments<A: MirAlloc>(types: Types<'_>, callee: &Callee<A>) -> bool {
+    let def = match callee {
+        Callee::Routine(def) => *def,
+        Callee::Path(file, expr) => match types.table.resolved.get(&(*file, *expr)) {
+            Some(found) => found.def,
+            None => return false,
+        },
+        Callee::Value(_) | Callee::Prop { .. } | Callee::Operator(_) | Callee::Init { .. } => {
+            return false;
+        }
+    };
+    let runs_none = types.table.routines.get(&def).is_some_and(|sig| {
+        sig.params.iter().all(|param| match param {
+            ParamSig::Value(ty) | ParamSig::SelfTyped(ty) => {
+                !matches!(types.kind(*ty), TyKind::Routine { .. })
+            }
+            ParamSig::Const { .. } | ParamSig::SelfShort(_) | ParamSig::Lifetime(_) => true,
+        })
+    });
+    runs_none && cyallo_air::native::is_core_native(types.program, def)
 }
 
 /// B5.1: true unless the call is known to call a `fn`.

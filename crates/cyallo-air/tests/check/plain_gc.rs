@@ -18,7 +18,6 @@ fn rc_box_and_vec_reject_a_plain_gc_pointer_at_any_depth() {
          const Holder = record { id: i32, node: gc Node };
          const Outer = record { inner: Holder };
          const Frozen = record { node: frozen gc Node };
-         const Weak = record { node: weak gc Node, n: Vec(i32) };
          const Maybe = enum { Empty, Full: Outer };
          fn Pair(const T: type) -> type { record { a: T, node: gc Node } }
          fn vec(v: Vec(gc Node)) {}
@@ -29,7 +28,6 @@ fn rc_box_and_vec_reject_a_plain_gc_pointer_at_any_depth() {
          fn items(v: Vec((i32, [2]gc Node))) {}
          fn nested(v: Vec(Vec(gc Node))) {}
          fn built[T](v: Vec(Pair(T))) {}
-         fn weak(v: Vec(weak gc Node), r: rc Weak) {}
          proc main() {}",
     );
     let expected = [
@@ -43,9 +41,6 @@ fn rc_box_and_vec_reject_a_plain_gc_pointer_at_any_depth() {
         // `gc` pointer.
         ("Vec(gc Node)", "gc Node"),
         ("Vec(Pair(T))", "Pair(T)"),
-        // No weak root is built yet.
-        ("Vec(weak gc Node)", "weak gc Node"),
-        ("rc Weak", "Weak"),
     ]
     .map(|(ty, inner)| format!("`{ty}`: {}", kept(ty, inner)));
     assert_eq!(errors(&program, &analysis), expected);
@@ -65,6 +60,8 @@ fn registered_roots_and_the_gc_heap_are_accepted() {
          fn records(a: rc Pinned, b: Box(Indirect), c: Vec(Shared), d: Vec(Kinds)) {}
          fn others(a: Vec(rc Node), b: Box(Shared), c: rc Vec(i32), d: Box(Box(i32))) {}
          fn on_gc_heap(a: gc Vec(gc Node), b: frozen gc Box(gc Node)) {}
+         const Weak = record { node: weak gc Node, n: Vec(i32) };
+         fn weak(a: Vec(weak gc Node), b: rc Weak, c: Box(Weak), d: gc Vec(weak gc Node)) {}
          fn generic[T](v: Vec(T), r: rc T, b: Box(T)) {}
          proc main() {
              let v: gc Vec(gc Node) = gc Vec::new();

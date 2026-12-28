@@ -181,7 +181,7 @@ The heap is shared between tasks ([Concurrency](#concurrency)), but a mutable `g
 
 #### `gc` pointers in non-gc memory
 
-No stack map or trace map describes non-gc heap memory (inside an `rc`, a `Vec` buffer, and so on). A plain `gc T` is not allowed there. The compiler rejects storing a type that contains a plain `gc T` into such memory. Instead there are two kinds of **registered root**. Each is registered when created and unregistered when dropped:
+A plain `gc T` is not allowed in non-gc heap memory (inside an `rc`, a `Vec` buffer, and so on), whose owner the program frees by itself. A `weak gc T` is: it keeps nothing alive, and the collector traces such memory where it holds one, to clear it ([Q60](./open_questions.md#q60-the-interpreters-collector), item 9). The compiler rejects storing a type that contains a plain `gc T` into such memory. Instead there are two kinds of **registered root**. Each is registered when created and unregistered when dropped:
 
 | | `pinned gc T` | `indirect gc T` |
 | --- | --- | --- |

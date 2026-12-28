@@ -3,7 +3,7 @@
 //! the frame block shifts them (`relocate.rs`); the collector marks
 //! through them and clears the weak ones (`collect.rs`).
 
-use cyallo_bytecode::{SLOT_BYTES, Trace};
+use cyallo_bytecode::{Owned, SLOT_BYTES, Trace};
 
 /// Slots a trace names: registers, or bytes of memory.
 pub(crate) trait Slots {
@@ -53,13 +53,16 @@ impl Slots for [u8] {
     }
 }
 
-/// Whether a traced slot keeps what it points to alive.
+/// How a traced slot holds what it points to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Strength {
     /// A reference or a `gc` pointer.
     Strong,
     /// A `weak gc` pointer.
     Weak,
+    /// Memory outside the `gc` heap the value owns. Only the lists the
+    /// collector frees dead objects' memory by have these.
+    Owned(Owned),
 }
 
 /// Calls `f` with each slot `traces` names from slot `at`, and how
@@ -74,6 +77,7 @@ pub(crate) fn walk<S: Slots + ?Sized>(
         match trace {
             Trace::Addr(slot) => f(slots, at + *slot as usize, Strength::Strong),
             Trace::Weak(slot) => f(slots, at + *slot as usize, Strength::Weak),
+            Trace::Owned(slot, owned) => f(slots, at + *slot as usize, Strength::Owned(*owned)),
             Trace::Case { tag, value, items } => {
                 if slots.get(at + *tag as usize) == Some(*value) {
                     walk(items, at, slots, f);

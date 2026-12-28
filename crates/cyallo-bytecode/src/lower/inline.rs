@@ -296,6 +296,7 @@ fn shifted(trace: &Trace, by: u32) -> Trace {
     match trace {
         Trace::Addr(at) => Trace::Addr(at + by),
         Trace::Weak(at) => Trace::Weak(at + by),
+        Trace::Owned(at, owned) => Trace::Owned(at + by, *owned),
         Trace::Case { tag, value, items } => Trace::Case {
             tag: tag + by,
             value: *value,

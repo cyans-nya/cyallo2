@@ -84,7 +84,9 @@ pub struct Ran {
     /// How many times a budget ran out: a measure of the work done.
     pub interrupts: u64,
     /// How many heap blocks were still live when `main` returned: what it
-    /// leaked, as dropping everything it owned frees every block.
+    /// leaked, as dropping everything it owned frees every block. With
+    /// [`Limits::gc_stress`], garbage is collected first; without it, `gc`
+    /// objects count until a cycle frees them.
     pub live_blocks: usize,
     /// How many times the collector ran.
     pub gc_cycles: u64,
@@ -292,11 +294,15 @@ fn run_in(
         },
         _ => unshown(program, analysis, sig.ret),
     };
+    let gc_cycles = vm.gc_cycles();
+    if limits.gc_stress {
+        vm.collect_garbage();
+    }
     Ok(Ran {
         result,
         interrupts: vm.stats.interrupts,
         live_blocks: vm.live_blocks(),
-        gc_cycles: vm.gc_cycles(),
+        gc_cycles,
         jit: vm.jit_stats(),
     })
 }

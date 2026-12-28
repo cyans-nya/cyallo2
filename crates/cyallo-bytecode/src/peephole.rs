@@ -80,7 +80,7 @@ fn is_resume(op: Op) -> bool {
     let name = op.mnemonic();
     name.starts_with("br.call")
         || name == "br.loop"
-        || name == "gc.alloc"
+        || matches!(op, Op::GcAlloc | Op::GcResize | Op::GcFree | Op::MemCopyN)
         || name.starts_with("mem.store")
         || name == "mem.copy"
         || name == "mem.fill"
@@ -159,14 +159,16 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
         | Op::AddrFrame
         | Op::AddrData
         | Op::AddrOffset => def_uses(true),
-        // `gc.alloc` is never dropped: it may collect, and the stack maps
-        // say what it sees there.
+        // `gc.alloc` and `gc.resize` are never dropped: they may collect, and
+        // the stack maps say what they see there.
         // The root table changes, so reading it is not pure either.
         Op::AddrElemN
         | Op::AddrElem
         | Op::AddrStep
         | Op::HeapAlloc
         | Op::GcAlloc
+        | Op::GcResize
+        | Op::MemEq
         | Op::GcRootNew
         | Op::GcRootGet => def_uses(false),
         Op::MemCopy => Effect {
@@ -175,6 +177,7 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
         },
         Op::MemFill
         | Op::HeapFree
+        | Op::GcFree
         | Op::GcBarrier
         | Op::GcPin
         | Op::GcUnpin
@@ -184,7 +187,7 @@ fn effect(op: Op, args: &[Arg], returns: u32) -> Effect {
             uses: Operands::one(0),
             ..Effect::default()
         },
-        Op::TrapRange | Op::TrapChar => Effect {
+        Op::TrapRange | Op::TrapChar | Op::MemCopyN => Effect {
             uses: reg_args(0..3),
             ..Effect::default()
         },

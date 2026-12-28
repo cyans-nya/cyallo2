@@ -90,6 +90,8 @@ pub(crate) struct Cx<'m> {
     pub(crate) heap: Heap,
     /// What the collector keeps between cycles (Q60).
     pub(crate) collector: Collector,
+    /// Text being changed to another encoding, refilled for each.
+    pub(crate) text: String,
     /// How many bytes the frame areas may take.
     area_limit: usize,
     /// How much work the run may do, in bytes of code, as budgets count.
@@ -217,6 +219,7 @@ impl<'m> Cx<'m> {
             area_base: 0,
             heap,
             collector,
+            text: String::new(),
             area_limit: limits.area,
             work_limit: limits.work,
             interrupts: 0,
@@ -425,7 +428,11 @@ impl<'m> Cx<'m> {
     }
 
     /// The `len` bytes at `pointer`, checked as [`Self::address`] checks.
+    /// No bytes may be anywhere: an empty `Vec` has no block.
     pub(crate) fn bytes(&self, pointer: u64, len: u64) -> Result<&[u8], Trap> {
+        if len == 0 {
+            return Ok(&[]);
+        }
         let len = usize::try_from(len).map_err(|_| Trap::BadAddress)?;
         let at = self.address(pointer, 0, len).ok_or(Trap::BadAddress)?;
         // SAFETY: as for `read`; nothing writes there while the slice
@@ -457,8 +464,12 @@ impl<'m> Cx<'m> {
     }
 
     /// Copies `size` bytes from `src` to `dst`, checked as [`Self::address`]
-    /// and [`Self::address_mut`] check; the two may overlap.
+    /// and [`Self::address_mut`] check; the two may overlap. No bytes may
+    /// be anywhere.
     pub(crate) fn copy(&mut self, dst: u64, src: u64, size: usize) -> Result<(), Trap> {
+        if size == 0 {
+            return Ok(());
+        }
         let from = self.address(src, 0, size).ok_or(Trap::BadAddress)?;
         let to = self.address_mut(dst, 0, size).ok_or(Trap::BadAddress)?;
         // SAFETY: both were given for `size` bytes, as for `read` and

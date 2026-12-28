@@ -1,0 +1,56 @@
+//! The everyday string (`docs/design_note.md`, "Strings"): immutable text
+//! that lives only under `gc`. The runtime chooses how it is kept, so no
+//! reference into one is given out: text goes in and comes out by copying.
+//! Everything here allocates or reads through `gc`, so it is all `proc`s.
+
+use crate::cmp::{Eq, PartialEq};
+use crate::ops::Add;
+use crate::text::{Utf16, Utf8};
+
+impl string {
+    /// A string holding a copy of `text`.
+    #[cyallo::runtime]
+    pub proc from_utf8(text: &utf8) -> gc string;
+
+    /// A string holding `text`.
+    pub proc from_utf16(text: &utf16) -> gc string {
+        let owned = Utf8::from_utf16(text);
+        string::from_utf8(owned.as_utf8())
+    }
+}
+
+impl gc string {
+    /// A copy of the text, as UTF-8.
+    #[cyallo::runtime]
+    pub proc to_utf8(self) -> Utf8;
+
+    /// A copy of the text, as UTF-16.
+    pub proc to_utf16(self) -> Utf16 {
+        let owned = self.to_utf8();
+        Utf16::from_utf8(owned.as_utf8())
+    }
+
+    /// True if it holds no text.
+    #[cyallo::runtime]
+    pub proc is_empty(self) -> bool;
+}
+
+/// `a + b`: a new string, `a`'s text then `b`'s.
+impl Add(gc string) for gc string {
+    const Output = gc string;
+
+    #[cyallo::runtime]
+    proc add(self, rhs: gc string) -> gc string;
+}
+
+/// Two strings are equal when their text is, whichever objects they are.
+impl PartialEq for gc string {
+    #[cyallo::runtime]
+    proc eq(&self, other: &Self) -> bool;
+
+    proc ne(&self, other: &Self) -> bool {
+        !self.eq(other)
+    }
+}
+
+impl Eq for gc string {}

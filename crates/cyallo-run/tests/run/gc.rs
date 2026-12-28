@@ -9,7 +9,7 @@ use super::{run_with, value};
 /// shadow mode too, where using an object the collector freed traps, and
 /// with the baseline JIT, plainly and collecting at every allocation; and
 /// checks that each gives `expected`.
-fn both_ways(source: &str, expected: &str) {
+pub(super) fn both_ways(source: &str, expected: &str) {
     let modes = [
         (false, false, false),
         (true, false, false),
@@ -30,6 +30,7 @@ fn both_ways(source: &str, expected: &str) {
             value(expected),
             "gc_stress: {gc_stress}, shadow: {shadow}, jit: {jit}"
         );
+        assert!(!gc_stress || ran.live_blocks == 0, "a leak: {ran:?}");
         // Only in shadow mode is every object allocated: elsewhere one that
         // stays in its frame isn't.
         assert!(!shadow || ran.gc_cycles > 0, "{ran:?}");

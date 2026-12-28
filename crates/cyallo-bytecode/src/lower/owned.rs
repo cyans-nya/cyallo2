@@ -5,11 +5,12 @@
 //! and its address is [`NO_BLOCK`].
 //! A `Box(T)` is the address of its heap block, and a length or a vtable's
 //! index beside it where `T` is unsized, as a reference to `T` has. Their
-//! blocks are on the heap, which never moves, so neither is traced.
+//! blocks are on the heap, which never moves; where what they hold must be
+//! traced they are `gc` blocks ([`super::trace`]), and freed as such.
 //!
 //! The native methods of `gc` pointers are lowered here too, as theirs:
 //! `weak gc T::upgrade` (Q60.5), and `pin`, `indirect` and `get`, which
-//! register and read roots (Q60.6).
+//! register and read roots (Q60.6). `string`'s are in [`super::string`].
 //!
 //! Their `#[cyallo::runtime]` methods are lowered per instance, as code lowering
 //! writes itself for the instance's item layout: items move by the same
@@ -23,9 +24,11 @@ use cyallo_mir::MirAlloc;
 
 use super::body::Failure;
 use super::cty::{CArg, CTy, Types};
+use super::gc::Block;
 use super::layout::{FAT_REF, Scalar, is_run};
 use super::ops::to_u32;
 use super::place::{Dir, Slot, imm, transfer};
+use super::string::is_string;
 use super::stub::native_signature;
 use super::unlowered::CallKind;
 use super::{Driver, Instance, Unlowered};
@@ -35,6 +38,9 @@ use crate::op::Op;
 
 /// A `Vec`'s words: the items' address, the length, the capacity.
 pub const VEC: [Scalar; 3] = [Scalar::Word, Scalar::U64, Scalar::U64];
+
+/// How many registers a `Vec` takes.
+pub const VEC_WORDS: u32 = VEC.len() as u32;
 
 /// A `Box` of a sized value: its address.
 const BOX: [Scalar; 1] = [Scalar::Word];
@@ -51,7 +57,7 @@ pub(super) const VEC_CAP: i64 = 2 * WORD;
 /// whose items take no bytes: what a slice of it starts at. It is not 0,
 /// which is no address (Q61.7), and is aligned for every item; nothing is
 /// read or written there. A `Vec`'s capacity says whether it has a block.
-const NO_BLOCK: u64 = 16;
+pub const NO_BLOCK: u64 = 16;
 
 /// How many items a `Vec`'s first block holds.
 const FIRST_CAPACITY: u64 = 4;
@@ -193,10 +199,12 @@ pub(super) fn lower_conversion<A: MirAlloc>(
 }
 
 /// True if `instance` is a `#[cyallo::runtime]` method of `Vec` or `Box`, or
-/// `Vec`'s `from_list`, which lowering writes itself.
+/// `Vec`'s `from_list`, or a `gc` pointer's or `string`'s, which lowering
+/// writes itself.
 pub(super) fn is_owned_native(types: Types<'_>, def: DefId, self_ty: Option<&CTy>) -> bool {
     cyallo_air::native::is_native(types.program, def)
-        && self_ty.is_some_and(|t| types.owned(t).is_some() || gc_pointer(t).is_some())
+        && self_ty
+            .is_some_and(|t| types.owned(t).is_some() || gc_pointer(t).is_some() || is_string(t))
 }
 
 /// The kind of `ty` if it is a `gc` pointer with native methods.
@@ -224,9 +232,9 @@ enum Pass {
 
 /// A native method being written: its signature's registers, the code,
 /// and the registers past them to work in.
-struct Native<'d, 'a, A: MirAlloc> {
-    driver: &'d mut Driver<'a, A>,
-    asm: Assembler,
+pub(super) struct Native<'d, 'a, A: MirAlloc> {
+    pub(super) driver: &'d mut Driver<'a, A>,
+    pub(super) asm: Assembler,
     /// The result's type and how it is passed, then each parameter's.
     sig: Vec<(CTy, Pass)>,
     /// The first register past the signature's.
@@ -248,7 +256,18 @@ pub(super) fn lower_native<A: MirAlloc>(
         .item(instance.def.item)
         .span;
     let fail = |what| (span, what);
-    if let Some(kind) = instance.subst.self_ty.as_ref().and_then(gc_pointer) {
+    let self_ty = instance.subst.self_ty.as_ref();
+    if self_ty.is_some_and(is_string) {
+        let mut native = Native::new(driver, instance).map_err(fail)?;
+        match types.name(instance.def).as_str() {
+            "from_utf8" => native.string_from_utf8(),
+            _ => Err(Unlowered::NoBody(instance.name.clone())),
+        }
+        .map_err(fail)?;
+        return native.finish(&instance.name).map_err(fail);
+    }
+    if let Some(kind) = self_ty.and_then(gc_pointer) {
+        let to_string = matches!(self_ty, Some(CTy::Pointer { inner, .. }) if is_string(inner));
         let mut native = Native::new(driver, instance).map_err(fail)?;
         match (kind, types.name(instance.def).as_str()) {
             (PointerKind::WeakGc, "upgrade") => native.weak_upgrade(),
@@ -256,6 +275,10 @@ pub(super) fn lower_native<A: MirAlloc>(
             (PointerKind::Gc, "indirect") => native.gc_indirect(),
             (PointerKind::PinnedGc, "get") => native.pinned_get(),
             (PointerKind::IndirectGc, "get") => native.indirect_get(),
+            (PointerKind::Gc, "to_utf8") if to_string => native.string_to_utf8(),
+            (PointerKind::Gc, "is_empty") if to_string => native.string_is_empty(),
+            (PointerKind::Gc, "add") if to_string => native.string_add(),
+            (PointerKind::Gc, "eq") if to_string => native.string_eq(),
             _ => Err(Unlowered::NoBody(instance.name.clone())),
         }
         .map_err(fail)?;
@@ -267,8 +290,6 @@ pub(super) fn lower_native<A: MirAlloc>(
         .as_ref()
         .and_then(|t| types.owned(t))
         .ok_or_else(|| fail(Unlowered::NoBody(instance.name.clone())))?;
-    let (Owned::Vec(held) | Owned::Box(held)) = &owned;
-    super::gc::not_in_heap(types, held).map_err(fail)?;
     let mut native = Native::new(driver, instance).map_err(fail)?;
     let name = types.name(instance.def);
     match (&owned, name.as_str()) {
@@ -314,12 +335,12 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         })
     }
 
-    fn types(&self) -> Types<'a> {
+    pub(super) fn types(&self) -> Types<'a> {
         self.driver.types
     }
 
     /// A register past the signature's to work in, fresh for this method.
-    fn temp(&mut self) -> u32 {
+    pub(super) fn temp(&mut self) -> u32 {
         let r = self.next;
         self.next += 1;
         self.registers = self.registers.max(self.next);
@@ -327,7 +348,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
     }
 
     /// The register the parameter `index` arrives in (its first).
-    fn param(&self, index: usize) -> Result<u32, Unlowered> {
+    pub(super) fn param(&self, index: usize) -> Result<u32, Unlowered> {
         match self.sig.get(index + 1) {
             Some((_, Pass::Regs(r) | Pass::Addr(r))) => Ok(*r),
             None => Err(Unlowered::Callee(CallKind::NativeMethodShape)),
@@ -364,7 +385,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
     }
 
     /// `dst = memory[ptr + offset]`, a word.
-    fn load_word(&mut self, dst: u32, ptr: u32, offset: i64) {
+    pub(super) fn load_word(&mut self, dst: u32, ptr: u32, offset: i64) {
         self.asm.emit(
             Op::MemLoadI64,
             &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Imm(offset)],
@@ -386,10 +407,15 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
 
     /// `Box::new(value)`: a block of the value's size, the value moved in.
     fn box_new(&mut self, held: &CTy) -> Result<(), Unlowered> {
-        let size = self.size(held)?;
         let block = self.temp();
-        self.asm
-            .emit(Op::HeapAlloc, &[Arg::Reg(block), Arg::Imm(size)]);
+        let types = self.types();
+        let (op, what) = if types.traced(held) {
+            let ty = self.driver.gc_types.index(types, Block::One, held)?;
+            (Op::GcAlloc, i64::from(ty))
+        } else {
+            (Op::HeapAlloc, self.size(held)?)
+        };
+        self.asm.emit(op, &[Arg::Reg(block), Arg::Imm(what)]);
         self.store_value(0, held, block)?;
         self.asm.emit(Op::MoveReg, &[Arg::Reg(0), Arg::Reg(block)]);
         Ok(())
@@ -440,7 +466,7 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
                 &[Arg::Reg(scratch), Arg::Reg(len), Arg::Reg(cap)],
             );
             self.branch_if(scratch, room);
-            self.grow(vec, cap, stride)?;
+            self.grow(vec, cap, item)?;
             self.asm.bind(room);
             self.load_word(at, vec, VEC_PTR);
             self.asm.emit(
@@ -461,9 +487,9 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
     /// Makes room in the full `Vec` at `vec`, whose capacity `cap` holds:
     /// [`FIRST_CAPACITY`] items, or [`GROWTH`] times as many, moving the
     /// items to a block that size.
-    fn grow(&mut self, vec: u32, cap: u32, stride: i64) -> Result<(), Unlowered> {
+    fn grow(&mut self, vec: u32, cap: u32, item: &CTy) -> Result<(), Unlowered> {
         let (first, done) = (self.asm.label(), self.asm.label());
-        let (factor, bytes, ptr) = (self.temp(), self.temp(), self.temp());
+        let (factor, ptr) = (self.temp(), self.temp());
         self.branch_if_zero(cap, first);
         self.load_word(ptr, vec, VEC_PTR);
         self.asm.load(factor, GROWTH);
@@ -473,27 +499,65 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         );
         self.asm.emit(Op::Br, &[Arg::Target(done)]);
         self.asm.bind(first);
-        // Zero is no block to `heap.resize`, which then only allocates.
+        // Zero is no block to resize, which then only allocates.
         self.asm.load(ptr, 0);
         self.asm.load(cap, FIRST_CAPACITY);
         self.asm.bind(done);
-        let stride = u64::try_from(stride).map_err(|_| Unlowered::TooLarge)?;
-        self.asm.load(factor, stride);
-        self.asm.emit(
-            Op::MathMulU64,
-            &[Arg::Reg(bytes), Arg::Reg(cap), Arg::Reg(factor)],
-        );
-        self.asm.emit(
-            Op::HeapResize,
-            &[Arg::Reg(ptr), Arg::Reg(ptr), Arg::Reg(bytes)],
-        );
+        self.resize(ptr, ptr, cap, item)?;
         self.store_word(ptr, vec, VEC_PTR);
         self.store_word(cap, vec, VEC_CAP);
         Ok(())
     }
 
+    /// `dst` = a block for `count` items holding what the block at `ptr`
+    /// held, which is freed; a `ptr` of zero is none. Where items are
+    /// traced it may collect, so `ptr` must be reached from a parameter.
+    fn resize(&mut self, dst: u32, ptr: u32, count: u32, item: &CTy) -> Result<(), Unlowered> {
+        let types = self.types();
+        if types.traced(item) {
+            let ty = self.driver.gc_types.index(types, Block::Run, item)?;
+            self.asm.emit(
+                Op::GcResize,
+                &[
+                    Arg::Reg(dst),
+                    Arg::Reg(ptr),
+                    Arg::Imm(i64::from(ty)),
+                    Arg::Reg(count),
+                ],
+            );
+            return Ok(());
+        }
+        let stride = u64::try_from(self.size(item)?).map_err(|_| Unlowered::TooLarge)?;
+        let bytes = self.temp();
+        self.asm.load(bytes, stride);
+        self.asm.emit(
+            Op::MathMulU64,
+            &[Arg::Reg(bytes), Arg::Reg(count), Arg::Reg(bytes)],
+        );
+        self.asm.emit(
+            Op::HeapResize,
+            &[Arg::Reg(dst), Arg::Reg(ptr), Arg::Reg(bytes)],
+        );
+        Ok(())
+    }
+
+    /// Clears the item at `at` of a traced block, once it is moved out:
+    /// the collector reads the whole block, and would keep what the item
+    /// holds alive, or free what it owned.
+    fn clear(&mut self, at: u32, item: &CTy) -> Result<(), Unlowered> {
+        let size = self.size(item)?;
+        let zero = self.temp();
+        self.asm.load(zero, 0);
+        self.store_word(zero, at, 0);
+        self.asm.emit(
+            Op::MemFill,
+            &[Arg::Reg(at), Arg::Imm(WORD), Arg::Imm(size / WORD)],
+        );
+        Ok(())
+    }
+
     /// Jumps to `to` if `value` is zero.
-    fn branch_if_zero(&mut self, value: u32, to: Label) {
+    pub(super) fn branch_if_zero(&mut self, value: u32, to: Label) {
         let (zero, cond) = (self.temp(), self.temp());
         self.asm.load(zero, 0);
         self.asm.emit(
@@ -552,6 +616,9 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
                 self.asm
                     .emit(Op::MemCopy, &[Arg::Reg(to), Arg::Reg(at), Arg::Imm(stride)]);
             }
+        }
+        if types.traced(item) {
+            self.clear(at, item)?;
         }
         self.asm.bind(end);
         Ok(())
@@ -681,8 +748,9 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
             self.asm.load(ptr, NO_BLOCK);
         } else {
             let bytes = i64::try_from(bytes).map_err(|_| Unlowered::TooLarge)?;
-            self.asm
-                .emit(Op::HeapAlloc, &[Arg::Reg(ptr), Arg::Imm(bytes)]);
+            self.asm.load(length, 0);
+            self.asm.load(cap, len);
+            self.resize(ptr, length, cap, item)?;
             self.asm.emit(
                 Op::MemCopy,
                 &[Arg::Reg(ptr), Arg::Reg(array), Arg::Imm(bytes)],

@@ -16,7 +16,7 @@
 //! What doesn't lay out yet (slices, pointers, routine values) is reported
 //! as not lowered. Where a layout holds references is in [`super::trace`].
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -42,9 +42,21 @@ pub struct Layouts {
     lists: RefCell<HashSet<Scalars>>,
     /// Where each enum says which variant it is.
     pub(super) tags: Tags,
+    /// Which types make the memory that holds them traced.
+    pub(super) traced: Traced,
     /// The associated `const`s being worked out, each by the `impl` it is
     /// read from, so one whose value asks for itself is passed over.
     pub projecting: RefCell<Vec<(cyallo_air::DefId, CTy, Symbol)>>,
+}
+
+/// The answers of [`Types::traced`] so far.
+#[derive(Default)]
+pub(super) struct Traced {
+    pub(super) known: RefCell<HashMap<CTy, bool>>,
+    /// The types being worked out.
+    pub(super) open: RefCell<HashSet<CTy>>,
+    /// True once the depth limit answered for one of those.
+    pub(super) cut: Cell<bool>,
 }
 
 impl Layouts {
@@ -522,7 +534,8 @@ impl Types<'_> {
 
 /// True if `ty` is a pointer laid out as one word: an `rc` value's or a
 /// `gc` object's address, or for `indirect gc` the index of its root
-/// (Q60). One to an unsized value, as `gc string`, isn't lowered yet.
+/// (Q60). A `string`'s units come after their count, so one to it is a
+/// word too (Q60.11). One to another unsized value isn't lowered yet.
 pub(super) fn is_word_pointer(ty: &CTy) -> bool {
     let CTy::Pointer { kind, inner } = ty else {
         return false;
@@ -530,11 +543,12 @@ pub(super) fn is_word_pointer(ty: &CTy) -> bool {
     let unsized_target = is_run(inner)
         || matches!(
             **inner,
-            CTy::Dyn(_)
-                | CTy::Prim(Prim::String)
-                | CTy::Shape(ShapeKind::Object | ShapeKind::Dynamic, _)
+            CTy::Dyn(_) | CTy::Shape(ShapeKind::Object | ShapeKind::Dynamic, _)
         );
-    word_pointer(*kind) && !unsized_target
+    // A `string` lives only under `gc`.
+    let counted = matches!(kind, PointerKind::Rc | PointerKind::WeakRc);
+    let string = matches!(**inner, CTy::Prim(Prim::String));
+    word_pointer(*kind) && !unsized_target && !(counted && string)
 }
 
 fn word_pointer(kind: PointerKind) -> bool {

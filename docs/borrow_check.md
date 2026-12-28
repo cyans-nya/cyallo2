@@ -96,6 +96,7 @@ Overwriting a local `p` ends the loans whose place goes through `p.*` (`p = &y` 
 A **deep** access touches everything reachable from the place: what its references point to, not only the place itself. Shallow accesses are:
 
 - an assignment to the place;
+- a copy of a `gc` pointer, whose object isn't part of it: `t.kids.push(t)` borrows `t.kids`'s object and only copies `t`;
 - a storage end of a local holding only references, whose targets live on.
 
 **B2.3. Conflicts.** An access to place `A` conflicts with a loan in scope of place `L` when the two places overlap (B2.4), and the pair is one of these:
@@ -285,6 +286,8 @@ Step 3 (Q45.1), with Q34.1's rule as decided.
 
 Any other call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
 
+A call to a **native routine of `core`** is none either, `fn` or `proc`, unless it takes a routine to call, as `catch` does. It runs no code of the program's and writes only what its arguments refer to, and a `&mut` it is given into an object was a gc effect where it was borrowed. So `v.push(gc Node{ .. })` on a `gc Vec(gc Node)` and `w.upgrade()` end no other loan. A native routine that dropped a value of the program's would run its `Drop`, so `core` has none.
+
 **B5.2.** A gc effect is a deep write to every gc loan in scope: it conflicts with each one whose region contains the effect's point. This covers passing such a reference to a `proc`, since the argument's region contains the call. It is the same machinery as B2.3, with one more kind of access (Q37.2).
 
 **B5.3.** References into a `frozen gc` object are not gc loans: its fields never change (Q34.2), so no gc effect ends one. The object may still be freed, so B5.5 applies.
@@ -293,10 +296,12 @@ Any other call to a `fn` is not a gc effect: a `fn` can't read `gc` (Q17).
 
 **B5.5. A reference into a `gc` object is a loan for one statement, which holds the object** (Q34.1, revised). `&g.x`, with `g: gc T` or `frozen gc T`, copies the pointer into a local of its own and borrows through that: `_h = copy g; _r = &_h.*.x`. The **hold** `_h` lives as a temporary does, to the end of the statement, and keeps the object alive until then, whatever `g` is set to and whenever the collector runs. A loan still in scope where its hold ends is an error.
 
-- **Why it is held.** The collector doesn't look inside a `Vec`'s buffer or a `Box`, so a reference kept there doesn't keep its object alive. A short life alone isn't enough: in `f(Box::new(&make().x), gc P{ .. })` the second argument may run the collector while only the `Box` has the reference.
+- **Why it is held.** The collector looks inside a `Vec`'s buffer or a `Box` only for `gc` pointers, so a reference kept there doesn't keep its object alive. A short life alone isn't enough: in `f(Box::new(&make().x), gc P{ .. })` the second argument may run the collector while only the `Box` has the reference.
 - **Why one statement.** A borrow has one hold, so it may not be made again while an earlier reference from it is in use, as in a loop that pushes `&g.x` to a `Vec`. A statement doesn't run twice before its temporaries end.
 - **What is one statement.** As for temporaries: a `match` is one, arms included, so `match g.items.get(0) { Some(p) => .. }` works. What a desugaring binds (`for`'s iterator, `|>`'s `$`) holds as long as its binding, since the user wrote one expression.
 - **An undeclared property** (`o.foo` on a `gc object`) is read as a reference into the object, so it follows the same rule.
+
+**B5.6. A receiver in a `gc` object is borrowed after the arguments.** In `v.push(make())`, with `v: gc Vec(T)`, the hold is made first, then the arguments are evaluated, then `&mut _h.*` is taken. So an argument may be a gc effect, though it could change the very object: nothing is borrowed yet, and the hold says which object the method gets. This applies to an automatic `&self` or `&mut self` of an object or a field in one; a receiver behind something the object owns, which an argument could replace, is borrowed first as any other is (B2.6).
 
 *Built* (`borrows/gc.rs`, holds in `build/hold.rs`), with these choices:
 

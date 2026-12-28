@@ -17,6 +17,9 @@ use crate::program::{FileId, Program, to_index};
 /// The path of the attribute that marks a native routine.
 const NATIVE: [&str; 2] = ["cyallo", "runtime"];
 
+/// The built-in component whose natives the VM itself provides.
+pub const CORE: &str = "core";
+
 /// True if `attr` is `#[cyallo::runtime]` or `#[cyallo::runtime(..)]`.
 fn is_runtime_attr(
     hir: &cyallo_hir::Hir,
@@ -60,6 +63,19 @@ pub fn is_native(program: &Program, def: DefId) -> bool {
     hir.list(hir.item(def.item).attrs)
         .iter()
         .any(|attr| is_runtime_attr(hir, attr, program))
+}
+
+/// True if `def` is a native routine of `core`. One runs no code but its
+/// own, save what it is given to call (`catch`'s `f`), and writes only what
+/// its arguments refer to. A new one that drops a value of the program's,
+/// so may run a `Drop`, must not be declared native.
+pub fn is_core_native(program: &Program, def: DefId) -> bool {
+    is_native(program, def)
+        && program
+            .modules
+            .iter()
+            .find(|m| m.file == def.file)
+            .is_some_and(|m| program.builtin_name(m.component) == Some(CORE))
 }
 
 /// The built-in component `file` is in, by name, and the path of the

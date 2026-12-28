@@ -26,6 +26,10 @@ impl Utf8 {
     #[cyallo::runtime]
     pub fn from_bytes(bytes: Vec(u8)) -> Result(Self, EncodingError);
 
+    /// The same text as `text`, which is UTF-16.
+    #[cyallo::runtime]
+    pub fn from_utf16(text: &utf16) -> Self;
+
     /// A view of the text.
     #[cyallo::runtime]
     pub fn as_utf8(&self) -> &utf8;
@@ -49,6 +53,10 @@ impl Utf16 {
     /// Keeps `units` as text, if they are well-formed UTF-16.
     #[cyallo::runtime]
     pub fn from_units(units: Vec(u16)) -> Result(Self, EncodingError);
+
+    /// The same text as `text`, which is UTF-8.
+    #[cyallo::runtime]
+    pub fn from_utf8(text: &utf8) -> Self;
 
     /// A view of the text.
     #[cyallo::runtime]

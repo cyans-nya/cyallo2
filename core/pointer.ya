@@ -9,9 +9,10 @@
 //! T` the index of a slot holding it. Both are move-only, and dropping one
 //! takes its registration back. `get` gives the plain pointer again.
 
+use crate::marker::Sized;
 use crate::option::Option;
 
-impl[T] weak gc T {
+impl[T: ?Sized] weak gc T {
     /// The target, if it is still alive. During marking, this marks it.
     #[cyallo::runtime]
     pub proc upgrade(&self) -> Option(gc T);
@@ -23,7 +24,7 @@ impl[T] weak rc T {
     pub proc upgrade(&self) -> Option(rc T);
 }
 
-impl[T] gc T {
+impl[T: ?Sized] gc T {
     /// Registers the object as a root, held by its address.
     #[cyallo::runtime]
     pub proc pin(self) -> pinned gc T;
@@ -34,14 +35,14 @@ impl[T] gc T {
     pub proc indirect(self) -> indirect gc T;
 }
 
-impl[T] pinned gc T {
+impl[T: ?Sized] pinned gc T {
     /// The object, as a plain pointer. A `fn`: while the root is held it
     /// always gives the same pointer, and reads nothing through it.
     #[cyallo::runtime]
     pub fn get(&self) -> gc T;
 }
 
-impl[T] indirect gc T {
+impl[T: ?Sized] indirect gc T {
     /// The object, as a plain pointer. A `fn`, as `pinned gc T::get` is.
     #[cyallo::runtime]
     pub fn get(&self) -> gc T;

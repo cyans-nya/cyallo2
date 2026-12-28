@@ -128,6 +128,11 @@ opcodes! { $
     /// `memory[dst..dst + size] = memory[src..src + size]`; the two may
     /// overlap.
     MemCopy = "mem.copy" (Reg, Reg, Imm);
+    /// `memory[dst..dst + len] = memory[src..src + len]`, as `mem.copy`
+    /// with the length in a register.
+    MemCopyN = "mem.copy.n" (Reg, Reg, Reg);
+    /// `dst = the `len` bytes at `a` equal those at `b``.
+    MemEq = "mem.eq" (Reg, Reg, Reg, Reg);
     /// Repeats the first `size` bytes at `ptr` until `count` copies of
     /// them lie in a row: `[x; count]` once `x` is written.
     MemFill = "mem.fill" (Reg, Imm, Imm);
@@ -146,6 +151,16 @@ opcodes! { $
     /// It may collect first, so it is a stack-map site as a call is: the
     /// running frame's registers and area hold what their maps say.
     GcAlloc = "gc.alloc" (Reg, Imm);
+    /// `dst = the address of the first item of a new run of `count` items`
+    /// of the module's `gc` type `type`, holding what the run `ptr` held,
+    /// as many items as fit, the rest zero; that run is freed. A `ptr` of
+    /// zero is no run: then it only allocates. It may collect first, as
+    /// `gc.alloc` may (Q60.9).
+    GcResize = "gc.resize" (Reg, Reg, Imm, Reg);
+    /// Frees the `gc` block whose payload starts at `ptr`, once what it
+    /// owned is dropped: a `Vec`'s, a `Box`'s or an `rc` value's, whose one
+    /// owner is gone.
+    GcFree = "gc.free" (Reg);
     /// Follows a store through the `gc` pointer `ptr`: where a write
     /// barrier goes once marking runs beside the program; nothing yet
     /// (Q60.7).

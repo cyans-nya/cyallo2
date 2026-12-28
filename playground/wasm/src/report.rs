@@ -534,7 +534,7 @@ mod tests {
               fn listed(xs: [2]i32) -> i32 { xs[1] }
               fn sliced(xs: &[]i32) -> i32 { xs[xs.len() - 1] }
               fn texted(s: &utf8) -> &utf8 { &s[1..] }
-              fn collected(s: gc string) -> gc string { s }",
+              fn collected(s: rc string) -> rc string { s }",
             Entry::File,
         );
         assert!(report.contains("math.neg.i64"), "{report}");
@@ -542,8 +542,8 @@ mod tests {
         assert!(report.contains("br.case"), "{report}");
         assert!(report.contains(r#""name":"top[i64]""#), "{report}");
         // An array is indexed in the frame area, a slice by its length,
-        // and text is cut on a character's boundary; a `gc` value isn't
-        // lowered yet.
+        // and text is cut on a character's boundary; an `rc` string
+        // isn't lowered yet.
         assert!(report.contains("addr.elem.n"), "{report}");
         assert!(report.contains("addr.elem "), "{report}");
         assert!(report.contains("trap.char"), "{report}");

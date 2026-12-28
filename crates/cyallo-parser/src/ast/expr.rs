@@ -2,6 +2,7 @@
 
 use cyallo_lexer::{Span, Symbol};
 
+use super::PointerKind;
 use super::{
     ConstArg, ExprId, Ident, Label, List, LitKind, PatId, Path, RangeKind, StmtId, TypeId,
 };
@@ -313,6 +314,17 @@ pub enum AllocKind {
     Rc,
     /// `frozen gc e`: the traced heap, frozen from the start (Q34).
     FrozenGc,
+}
+
+impl AllocKind {
+    /// The kind of pointer the allocation gives.
+    pub fn pointer(self) -> PointerKind {
+        match self {
+            Self::Gc => PointerKind::Gc,
+            Self::Rc => PointerKind::Rc,
+            Self::FrozenGc => PointerKind::FrozenGc,
+        }
+    }
 }
 
 /// A binary operator other than assignment.

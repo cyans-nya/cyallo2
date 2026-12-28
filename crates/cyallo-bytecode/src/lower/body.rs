@@ -381,7 +381,8 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             match rvalue {
                 Rvalue::Alloc(AllocKind::Gc | AllocKind::FrozenGc, operand)
                     if place.projection.is_empty()
-                        && self.stays.get(place.local.index()) == Some(&true) =>
+                        && self.stays.get(place.local.index()) == Some(&true)
+                        && !self.owns_memory(&at.ty) =>
                 {
                     self.gc_in_frame(&dest, &at.ty, operand)?;
                 }

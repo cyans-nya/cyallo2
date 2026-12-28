@@ -5,8 +5,8 @@ use super::field::LiteralPath;
 use super::known::Known;
 use super::obligation::Wait;
 use super::{
-    AllocKind, Arc, CastKind, Checker, ExprId, ExprKind, LitKind, LoopTy, PatId, PatKind,
-    PointerKind, Prim, Region, Span, StmtKind, TyId, TyKind, VarKind, literal_text, suffix,
+    Arc, CastKind, Checker, ExprId, ExprKind, LitKind, LoopTy, PatId, PatKind, PointerKind, Prim,
+    Region, Span, StmtKind, TyId, TyKind, VarKind, literal_text, suffix,
 };
 use cyallo_hir::LangDecl;
 
@@ -148,17 +148,18 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             }
             ExprKind::Unary { op, operand } => self.unary(expr, op, operand, expected),
             ExprKind::Alloc { kind, value } => {
-                self.note_alloc(expr);
                 let hint = match expected.map(|e| self.shallow(e)).map(|e| self.kind(e)) {
                     Some(TyKind::Pointer { inner, .. }) => Some(inner),
                     _ => None,
                 };
                 let inner = self.expr(value, hint);
-                let kind = match kind {
-                    AllocKind::Gc => PointerKind::Gc,
-                    AllocKind::Rc => PointerKind::Rc,
-                    AllocKind::FrozenGc => PointerKind::FrozenGc,
-                };
+                // `gc T` of a type is a type, as `&T` is (S38).
+                let shown = self.shallow(inner);
+                if self.b.table.kind(shown) == &TyKind::Prim(Prim::Type) {
+                    return inner;
+                }
+                self.note_alloc(expr);
+                let kind = kind.pointer();
                 if kind != PointerKind::Rc {
                     self.gc_values.push(value);
                 }

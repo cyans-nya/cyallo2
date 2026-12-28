@@ -7,7 +7,7 @@
 //! runtime routine, called by `br.call.rt k`. Each is found
 //! by the routine's path when the module is loaded.
 
-use cyallo_air::native::builtin_module_path;
+use cyallo_air::native::{CORE, builtin_module_path};
 use cyallo_mir::MirAlloc;
 
 use cyallo_air::DefId;
@@ -22,9 +22,6 @@ use super::{Driver, Instance, IntrinsicStub, Unlowered};
 use crate::encode::{Arg, Assembler};
 use crate::module::{Function, StackMaps};
 use crate::op::Op;
-
-/// The built-in component whose natives the VM itself provides.
-const CORE: &str = "core";
 
 /// A native routine's result type, then its parameters' types, from its
 /// signature: it has no body to read them from.

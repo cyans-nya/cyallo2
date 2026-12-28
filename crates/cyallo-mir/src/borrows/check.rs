@@ -517,10 +517,16 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                     Operand::Copy(_) | Operand::Constant(_) => (Kind::Read, Access::Use),
                 };
                 self.index_reads(place, out);
+                // B2.2: what a `gc` pointer points to isn't part of it.
+                let depth = if gc::is_pointer(self.facts.types, self.closure, self.body, place) {
+                    Depth::Shallow
+                } else {
+                    Depth::Deep
+                };
                 out.extend([Touch {
                     place: Cow::Borrowed(place),
                     kind,
-                    depth: Depth::Deep,
+                    depth,
                     access,
                     activates: None,
                 }]);

@@ -374,6 +374,10 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             Op::HeapAlloc
             | Op::HeapFree
             | Op::HeapResize
+            | Op::GcResize
+            | Op::GcFree
+            | Op::MemCopyN
+            | Op::MemEq
             | Op::GcPin
             | Op::GcUnpin
             | Op::GcRootNew

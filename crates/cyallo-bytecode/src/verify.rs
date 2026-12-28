@@ -8,7 +8,7 @@
 use std::fmt;
 
 use crate::decode::{DecodeError, Insn, instructions};
-use crate::module::{Function, Module, SLOT_BYTES, Trace, TrapCode};
+use crate::module::{Function, Module, Owned, SLOT_BYTES, Trace, TrapCode};
 use crate::op::{BorrowMode, Op, OperandKind};
 
 /// A problem the verifier found.
@@ -64,8 +64,11 @@ pub enum VerifyErrorKind {
     /// A shadow instruction naming a mode that doesn't exist, or registers
     /// beyond the frame.
     Shadow,
-    /// A `gc.alloc` naming a `gc` type beyond the module's, or a `gc` type
-    /// tracing a slot beyond its payload; for the latter, `function` is
+    /// A list of owned memory naming one beyond the module's, or a vtable
+    /// with none for its captures.
+    Owned,
+    /// A `gc.alloc` or `gc.resize` naming a `gc` type beyond the module's,
+    /// or one that is, or isn't, a run; or a `gc` type tracing a slot beyond its payload; for the latter, `function` is
     /// the type's index.
     GcType,
 }
@@ -102,6 +105,7 @@ impl fmt::Display for VerifyError {
             VerifyErrorKind::Shadow => {
                 f.write_str("a shadow instruction with a bad mode, size or registers")
             }
+            VerifyErrorKind::Owned => f.write_str("a list of owned memory that doesn't exist"),
             VerifyErrorKind::GcType => {
                 f.write_str("a `gc` type beyond the module's, or tracing beyond its payload")
             }
@@ -120,8 +124,27 @@ pub fn verify(module: &Module) -> Result<(), VerifyError> {
             });
         }
     }
+    let list = |at: u32| module.owned.get(at as usize);
+    let lists_exist = module.captures.iter().all(|&at| list(at).is_some())
+        && module.owned.iter().all(|traces| {
+            let mut ok = true;
+            each_owned(traces, &mut |owned| {
+                ok &= owned.list().is_none_or(|at| list(at).is_some())
+            });
+            ok
+        });
+    if !lists_exist || module.captures.len() != module.vtables.len() {
+        return Err(VerifyError {
+            function: 0,
+            offset: 0,
+            kind: VerifyErrorKind::Owned,
+        });
+    }
     for (index, ty) in module.gc_types.iter().enumerate() {
-        if !Trace::span(&ty.traces, SLOT_BYTES).is_some_and(|end| end <= u64::from(ty.size)) {
+        let within = |traces: &[Trace]| {
+            Trace::span(traces, SLOT_BYTES).is_some_and(|end| end <= u64::from(ty.size))
+        };
+        if !within(&ty.traces) || !list(ty.owned).is_some_and(|owned| within(owned)) {
             return Err(VerifyError {
                 function: cyallo_lexer::error::to_offset(index),
                 offset: 0,
@@ -134,6 +157,19 @@ pub fn verify(module: &Module) -> Result<(), VerifyError> {
         verify_function(module, index, function)?;
     }
     Ok(())
+}
+
+/// Hands `f` each thing `traces` say is owned.
+fn each_owned(traces: &[Trace], f: &mut impl FnMut(Owned)) {
+    for trace in traces {
+        match trace {
+            Trace::Owned(_, owned) => f(*owned),
+            Trace::Addr(_) | Trace::Weak(_) => {}
+            Trace::Case { items, .. }
+            | Trace::Within { items, .. }
+            | Trace::Repeat { items, .. } => each_owned(items, f),
+        }
+    }
 }
 
 fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(), VerifyError> {
@@ -193,8 +229,13 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
             Op::AddrData if !(0..=len(module.data.len())).contains(&insn.operand(1)) => {
                 return Err(fail(insn.offset, VerifyErrorKind::Data));
             }
-            Op::GcAlloc if !(0..len(module.gc_types.len())).contains(&insn.operand(1)) => {
-                return Err(fail(insn.offset, VerifyErrorKind::GcType));
+            Op::GcAlloc | Op::GcResize => {
+                let run = insn.op == Op::GcResize;
+                let ty = usize::try_from(insn.operand(if run { 2 } else { 1 }));
+                let ty = ty.ok().and_then(|ty| module.gc_types.get(ty));
+                if ty.is_none_or(|ty| ty.run != run) {
+                    return Err(fail(insn.offset, VerifyErrorKind::GcType));
+                }
             }
             Op::BrLoop if insn.operand(0) > 0 => {
                 return Err(fail(insn.offset, VerifyErrorKind::LoopForward));

@@ -29,23 +29,40 @@ pub struct Module {
     /// The types of `gc` objects, by the index `gc.alloc` names and an
     /// object's header holds (Q60.2).
     pub gc_types: Box<[GcType]>,
+    /// Lists of [`Trace::Owned`]: what a value of some type in memory owns
+    /// outside the `gc` heap, by offset from its start, for the collector
+    /// to free with a dead object (Q60.10). [`GcType::owned`] and
+    /// [`Owned`] name them by index.
+    pub owned: Box<[Box<[Trace]>]>,
+    /// For each vtable, the list in `owned` of what a routine value called
+    /// through it captured; an empty list's for a trait object's.
+    pub captures: Box<[u32]>,
 }
 
 /// A type of `gc` object: what the collector reads through an object's
 /// header (Q60.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GcType {
-    /// How many bytes its payload has.
+    /// How many bytes its payload has, or one item of it if it is a run.
     pub size: u32,
+    /// True for a run of items of this type: a `Vec`'s buffer, or a
+    /// `string`'s units. The object's header says how many.
+    pub run: bool,
     /// Where the payload holds `gc` pointers, strong and weak, by offset
-    /// from its start.
+    /// from its start; in each item, for a run.
     pub traces: Box<[Trace]>,
+    /// The list in [`Module::owned`] of what the payload, or each item,
+    /// owns outside the `gc` heap.
+    pub owned: u32,
 }
 
 /// How many bytes come before a `gc` object's payload: the index of its
-/// [`GcType`], then a word kept free, so the payload is aligned as a
-/// frame area is (Q60.2).
+/// [`GcType`], then how many items a run has, so the payload is aligned as
+/// a frame area is (Q60.2).
 pub const GC_HEADER: u32 = 16;
+
+/// Where in the header, from the payload's start, a run's count is.
+pub const GC_COUNT: i64 = -(size_of::<u64>() as i64);
 
 impl Module {
     /// The function named `name`, if one is.
@@ -206,6 +223,10 @@ pub enum Trace {
     /// A `weak gc` pointer: the collector sets it to zero once what it
     /// points to is gone (Q60.5). It never points into the frame block.
     Weak(u32),
+    /// Memory outside the `gc` heap that the value owns through this slot.
+    /// Only the lists of [`Module::owned`] have it, and they have no
+    /// address of their own.
+    Owned(u32, Owned),
     /// What `items` trace, where the enum tag in slot `tag` is `value`:
     /// the payload of that variant. A tag in memory takes 8 bytes.
     Case {
@@ -234,6 +255,50 @@ pub enum Trace {
     },
 }
 
+/// What a value owns outside the `gc` heap through a slot. A slot of zero
+/// owns nothing: an item moved out of a `Vec`. A list is one of
+/// [`Module::owned`], by index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owned {
+    /// A `core::Int`: one count of a big one.
+    Int,
+    /// A `Box`'s block, holding what the list says.
+    Box { held: u32 },
+    /// A `Vec`'s block, if its capacity isn't zero; the length and the
+    /// capacity are the two words after. Each item, `stride` bytes from the
+    /// last, holds what the list says.
+    Vec { stride: u32, items: u32 },
+    /// One count of an `rc` value, holding what the list says. If `traced`,
+    /// its block is a `gc` one, which the collector frees by itself.
+    Rc { held: u32, traced: bool },
+    /// One registration of a `pinned gc` object.
+    Pin,
+    /// An `indirect gc`'s slot of the root table.
+    Root,
+    /// What a routine value captured; its vtable is the word after.
+    Routine,
+}
+
+impl Owned {
+    /// How many words from its slot it reads.
+    fn words(self) -> u32 {
+        match self {
+            Self::Int | Self::Box { .. } | Self::Rc { .. } | Self::Pin | Self::Root => 1,
+            Self::Routine => 2,
+            Self::Vec { .. } => 3,
+        }
+    }
+
+    /// The list it names, if it names one.
+    pub(crate) fn list(self) -> Option<u32> {
+        match self {
+            Self::Box { held } | Self::Rc { held, .. } => Some(held),
+            Self::Vec { items, .. } => Some(items),
+            Self::Int | Self::Pin | Self::Root | Self::Routine => None,
+        }
+    }
+}
+
 /// How many bytes an address or an enum's tag takes in memory.
 pub const SLOT_BYTES: u32 = 8;
 
@@ -243,6 +308,10 @@ impl Trace {
     pub fn end(&self, slot: u32) -> Option<u64> {
         match self {
             Self::Addr(at) | Self::Weak(at) => u64::from(*at).checked_add(u64::from(slot)),
+            Self::Owned(at, owned) => {
+                let words = u64::from(owned.words()) * u64::from(slot);
+                u64::from(*at).checked_add(words)
+            }
             Self::Case { tag, items, .. } => {
                 let tag_end = u64::from(*tag).checked_add(u64::from(slot))?;
                 Some(tag_end.max(Self::span(items, slot)?))

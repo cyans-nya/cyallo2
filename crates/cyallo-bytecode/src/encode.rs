@@ -275,7 +275,7 @@ impl Assembler {
     /// write any.
     fn forget(&mut self, op: Op, args: &[Arg]) {
         let name = op.mnemonic();
-        if name.starts_with("mem.store") || matches!(op, Op::MemCopy | Op::MemFill) {
+        if name.starts_with("mem.store") || matches!(op, Op::MemCopy | Op::MemCopyN | Op::MemFill) {
             return;
         }
         let computes = (["math.", "cmp.", "bits."]

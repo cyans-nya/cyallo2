@@ -46,6 +46,28 @@ impl<A: MirAlloc> Builder<'_, '_, A> {
         }
     }
 
+    /// B5.6: `place`, a method's receiver, reached through a hold made now,
+    /// to be borrowed once the arguments are evaluated: `Ok` if it is a
+    /// `gc` object or a field in one, which is there however the arguments
+    /// change the object. Any other place as it is, to be borrowed now.
+    pub(super) fn held_first(&mut self, place: Place<A>, span: Span) -> Result<Place<A>, Place<A>> {
+        let last = place
+            .projection
+            .iter()
+            .rposition(|step| *step == Projection::Deref);
+        let fits = last.is_some_and(|at| {
+            place.projection[at + 1..]
+                .iter()
+                .all(|step| matches!(step, Projection::Field(_) | Projection::TupleField(_)))
+                && self.cx.types.is_collected(self.prefix_ty(&place, at))
+        });
+        if fits {
+            Ok(self.held(place, span))
+        } else {
+            Err(place)
+        }
+    }
+
     /// `place`, reached through a hold of the last `gc` object it goes
     /// into; `place` itself if it goes into none.
     fn held(&mut self, mut place: Place<A>, span: Span) -> Place<A> {

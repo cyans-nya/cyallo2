@@ -25,8 +25,8 @@ use crate::types::Value;
 use crate::types::comptime::ArgValue;
 use cyallo_hir::LangDecl;
 use cyallo_hir::hir::{
-    AllocKind, BinaryOp, BindingName, CastKind, ExprKind, FieldName, ItemKind, LitKind, ParamKind,
-    PatKind, PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
+    BinaryOp, BindingName, CastKind, ExprKind, FieldName, ItemKind, LitKind, ParamKind, PatKind,
+    PathRef, PointerKind, RoutineKind, SelfMode, StmtKind, UnaryOp,
 };
 use cyallo_hir::{ExprId, Operator, PatId};
 use cyallo_lexer::number::{IntLiteral, split_suffix};

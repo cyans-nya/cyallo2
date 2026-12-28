@@ -189,6 +189,10 @@ pub(crate) fn step(cx: &mut Cx<'_>, at: Ip, fp: Fp) -> Option<Step> {
         | Op::HeapFree
         | Op::HeapResize
         | Op::GcAlloc
+        | Op::GcResize
+        | Op::GcFree
+        | Op::MemCopyN
+        | Op::MemEq
         | Op::GcBarrier
         | Op::GcPin
         | Op::GcUnpin
@@ -343,6 +347,22 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         Op::MemCopy => {
             let (dst, src) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
             try_trap!(cx.copy(dst, src, operand!(2)));
+        }
+        Op::MemCopyN => {
+            let (dst, src) = (get(cx, fp, operand!(0)), get(cx, fp, operand!(1)));
+            let len = usize::try_from(get(cx, fp, operand!(2))).map_err(|_| Trap::BadAddress);
+            try_trap!(len.and_then(|len| cx.copy(dst, src, len)));
+        }
+        Op::MemEq => {
+            let (a, b) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
+            let len = get(cx, fp, operand!(3));
+            match (cx.bytes(a, len), cx.bytes(b, len)) {
+                (Ok(a), Ok(b)) => {
+                    let same = a == b;
+                    set(cx, fp, operand!(0), u64::from(same));
+                }
+                (Err(trap), _) | (_, Err(trap)) => trap!(trap),
+            }
         }
         Op::MemFill => {
             let pointer = get(cx, fp, operand!(0));
@@ -542,7 +562,7 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             };
             return Step::Go(cx.function.code.as_ptr().wrapping_add(to as usize), fp);
         }
-        Op::HeapAlloc => match cx.heap.alloc(operand!(1)) {
+        Op::HeapAlloc => match cx.heap_resize(0, operand!(1)) {
             Ok(at) => set(cx, fp, operand!(0), at),
             Err(trap) => trap!(trap),
         },
@@ -552,6 +572,18 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
                 Ok(at) => set(cx, fp, operand!(0), at),
                 Err(trap) => trap!(trap),
             }
+        }
+        Op::GcResize => {
+            let base = cx.index_of(fp);
+            let (pointer, count) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(3)));
+            match cx.gc_resize(pointer, operand!(2), count, base) {
+                Ok(at) => set(cx, fp, operand!(0), at),
+                Err(trap) => trap!(trap),
+            }
+        }
+        Op::GcFree => {
+            let pointer = get(cx, fp, operand!(0));
+            try_trap!(cx.gc_free(pointer));
         }
         // No barrier while marking stops the task (Q60.7).
         Op::GcBarrier => {}
@@ -583,12 +615,12 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
         }
         Op::HeapFree => {
             let pointer = get(cx, fp, operand!(0));
-            try_trap!(cx.heap.free(pointer));
+            try_trap!(cx.heap_free(pointer));
         }
         Op::HeapResize => {
             let (pointer, size) = (get(cx, fp, operand!(1)), get(cx, fp, operand!(2)));
             let size = usize::try_from(size).map_err(|_| Trap::OutOfMemory);
-            match size.and_then(|size| cx.heap.resize(pointer, size)) {
+            match size.and_then(|size| cx.heap_resize(pointer, size)) {
                 Ok(at) => set(cx, fp, operand!(0), at),
                 Err(trap) => trap!(trap),
             }

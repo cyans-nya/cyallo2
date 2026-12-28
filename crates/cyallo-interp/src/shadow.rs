@@ -27,6 +27,7 @@ use cyallo_bytecode::{BorrowMode, GC_HEADER, Op};
 use crate::Trap;
 use crate::cx::{Cx, Fp, Ip, Step};
 use crate::exec::exec;
+use crate::intrinsic::{OK, UNIT};
 use state::{Borrow, Kind, Liveness, Memory, Region, Tag, Tags, access, borrow};
 
 /// What the shadow state found a program to do wrong.
@@ -123,12 +124,27 @@ enum Effect {
     /// Writes text to the buffer its second parameter points to, as many
     /// bytes as its result says.
     WritesText,
+    /// Takes a `Vec` of units this many bytes long, which it gives back
+    /// or frees.
+    ChecksVec(usize),
+    /// Reads the units of its first number of bytes at its first
+    /// parameter, as many as the second says, and gives a new `Vec` of
+    /// units of the second number.
+    Transcodes(usize, usize),
+    /// Reads the address and the length of the `Vec` its parameter points
+    /// to.
+    ReadsVec,
 }
 
 /// What shadow mode follows of the intrinsic at `path`.
 fn effect(path: &str) -> Option<Effect> {
     Some(match path {
         "core::utf8::utf8::from_bytes" | "core::int::from_bytes" => Effect::ReadsBytes,
+        "core::text::Utf8::from_bytes" => Effect::ChecksVec(1),
+        "core::text::Utf16::from_units" => Effect::ChecksVec(UNIT),
+        "core::text::Utf8::from_utf16" => Effect::Transcodes(UNIT, 1),
+        "core::text::Utf16::from_utf8" => Effect::Transcodes(1, UNIT),
+        "core::text::Utf8::as_utf8" | "core::text::Utf16::as_utf16" => Effect::ReadsVec,
         "core::fmt::format_f64" | "core::fmt::format_f32" => Effect::WritesText,
         "core::int::Int::add"
         | "core::int::Int::sub"
@@ -411,7 +427,24 @@ impl Shadow {
             Op::MemStoreI16 => self.store(cx, base, insn, 2)?,
             Op::MemStoreI32 => self.store(cx, base, insn, 4)?,
             Op::MemStoreI64 => self.store(cx, base, insn, WORD)?,
-            Op::MemCopy => self.copy(cx, base, insn)?,
+            Op::MemCopy => self.copy(cx, base, insn, imm(2) as usize)?,
+            Op::MemCopyN => {
+                self.used(at(2))?;
+                let len = usize::try_from(cx.stack[at(2)]).unwrap_or(usize::MAX);
+                self.copy(cx, base, insn, len)?;
+            }
+            Op::MemEq => {
+                self.used(at(3))?;
+                let len = usize::try_from(cx.stack[at(3)]).unwrap_or(usize::MAX);
+                for ptr in [at(1), at(2)] {
+                    self.used(ptr)?;
+                    let via = self.reg(ptr).tag;
+                    if let Some((cells, region)) = span(&mut self.mem, cx, cx.stack[ptr], len) {
+                        access(cells, region, Kind::Read, via)?;
+                    }
+                }
+                self.set(at(0), None);
+            }
             Op::MemFill => {
                 let ptr = at(0);
                 self.used(ptr)?;
@@ -435,35 +468,15 @@ impl Shadow {
                 self.used(at(1))?;
                 self.set(at(0), None);
             }
-            Op::HeapFree => {
-                let ptr = at(0);
-                self.used(ptr)?;
-                let via = self.reg(ptr).tag;
-                let address = cx.stack[ptr];
-                if let Some((live, cells)) = self.mem.block(address) {
-                    if !live {
-                        return Err(Unsound::UseAfterFree);
-                    }
-                    // Freeing writes the whole block.
-                    access(cells, Region::Heap, Kind::Write, via)?;
-                    self.mem.free(address);
-                }
-            }
+            Op::HeapFree => self.free(cx, at(0), 0)?,
+            Op::GcFree => self.free(cx, at(0), u64::from(GC_HEADER))?,
             Op::HeapResize => {
-                let (ptr, size) = (at(1), at(2));
-                self.used(ptr)?;
-                self.used(size)?;
-                let via = self.reg(ptr).tag;
-                let address = cx.stack[ptr];
-                self.bytes.clear();
-                if let Some((live, cells)) = self.mem.block(address) {
-                    if !live {
-                        return Err(Unsound::UseAfterFree);
-                    }
-                    access(cells, Region::Heap, Kind::Write, via)?;
-                    self.bytes.extend(cells.iter().map(|c| (c.state, c.tag)));
-                    self.mem.free(address);
-                }
+                self.used(at(2))?;
+                self.free(cx, at(1), 0)?;
+            }
+            Op::GcResize => {
+                self.used(at(3))?;
+                self.free(cx, at(1), u64::from(GC_HEADER))?;
             }
             Op::RcRetain | Op::RcRelease => {
                 let ptr = if insn.op == Op::RcRetain {
@@ -542,14 +555,32 @@ impl Shadow {
         match insn.op {
             Op::BrCallIntr => {
                 let intrinsic = cx.intrinsics[insn.operand(0) as usize];
-                if let Some(Effect::WritesText) = effect(intrinsic.path) {
-                    let buffer = base + intrinsic.returns as usize + 1;
-                    let len = usize::try_from(cx.stack[base]).unwrap_or(usize::MAX);
-                    let via = self.reg(buffer).tag;
-                    if let Some((cells, region)) = span(&mut self.mem, cx, cx.stack[buffer], len) {
-                        access(cells, region, Kind::Write, via)?;
-                        cells.iter_mut().for_each(|c| c.reset(Liveness::Live));
+                let args = base + intrinsic.returns as usize;
+                match effect(intrinsic.path) {
+                    Some(Effect::WritesText) => {
+                        let buffer = args + 1;
+                        let len = usize::try_from(cx.stack[base]).unwrap_or(usize::MAX);
+                        let via = self.reg(buffer).tag;
+                        if let Some((cells, region)) =
+                            span(&mut self.mem, cx, cx.stack[buffer], len)
+                        {
+                            access(cells, region, Kind::Write, via)?;
+                            cells.iter_mut().for_each(|c| c.reset(Liveness::Live));
+                        }
                     }
+                    Some(Effect::ChecksVec(_)) => {
+                        // It freed the block of a `Vec` it didn't accept.
+                        if cx.stack[base] != OK && cx.stack[args + 2] != 0 {
+                            self.mem.free(cx.stack[args]);
+                        }
+                    }
+                    Some(Effect::Transcodes(_, unit)) => {
+                        let (block, len) = (cx.stack[base], cx.stack[base + 1]);
+                        if len != 0 {
+                            self.mem.alloc(block, len as usize * unit, &[]);
+                        }
+                    }
+                    Some(Effect::Values | Effect::ReadsBytes | Effect::ReadsVec) | None => {}
                 }
             }
             Op::HeapAlloc => {
@@ -557,11 +588,7 @@ impl Shadow {
                 self.mem.alloc(address, insn.operand(1) as usize, &[]);
             }
             Op::GcAlloc => {
-                // What the collector freed is dead: a reference into it
-                // used again would be the collector's bug.
-                for &start in &cx.collector.swept {
-                    self.mem.free(start as u64);
-                }
+                self.swept(cx);
                 // The block is followed from its start, header and all, as
                 // the heap hands it out: a block that later takes its place
                 // replaces it.
@@ -571,6 +598,18 @@ impl Shadow {
                     payload - u64::from(GC_HEADER),
                     (GC_HEADER + size) as usize,
                     &[],
+                );
+            }
+            Op::GcResize => {
+                self.swept(cx);
+                let payload = cx.stack[base + insn.operand(0) as usize];
+                let stride = cx.module().gc_types[insn.operand(2) as usize].size as usize;
+                let count = cx.stack[base + insn.operand(3) as usize] as usize;
+                self.bytes.truncate(GC_HEADER as usize + count * stride);
+                self.mem.alloc(
+                    payload - u64::from(GC_HEADER),
+                    GC_HEADER as usize + count * stride,
+                    &self.bytes,
                 );
             }
             Op::HeapResize => {
@@ -591,6 +630,33 @@ impl Shadow {
                     .reset_area(cx.area_base, callee.area as usize, Liveness::Live);
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// Marks what the collector freed as dead: a reference into it used
+    /// again would be the collector's bug.
+    fn swept(&mut self, cx: &Cx<'_>) {
+        for &start in &cx.collector.swept {
+            self.mem.free(start as u64);
+        }
+    }
+
+    /// The block whose contents start `header` bytes into it, where the
+    /// register `ptr` points, is freed: a write to all of it. What its
+    /// bytes were is kept in `bytes`, for the block that takes its place.
+    fn free(&mut self, cx: &Cx<'_>, ptr: usize, header: u64) -> Result<(), Unsound> {
+        self.used(ptr)?;
+        let via = self.reg(ptr).tag;
+        let address = cx.stack[ptr].wrapping_sub(header);
+        self.bytes.clear();
+        if let Some((live, cells)) = self.mem.block(address) {
+            if !live {
+                return Err(Unsound::UseAfterFree);
+            }
+            access(cells, Region::Heap, Kind::Write, via)?;
+            self.bytes.extend(cells.iter().map(|c| (c.state, c.tag)));
+            self.mem.free(address);
         }
         Ok(())
     }
@@ -643,7 +709,7 @@ impl Shadow {
     }
 
     /// `memory[dst..dst + size] = memory[src..src + size]`.
-    fn copy(&mut self, cx: &Cx<'_>, base: usize, insn: &Insn) -> Result<(), Unsound> {
+    fn copy(&mut self, cx: &Cx<'_>, base: usize, insn: &Insn, size: usize) -> Result<(), Unsound> {
         let (dst, src) = (
             base + insn.operand(0) as usize,
             base + insn.operand(1) as usize,
@@ -651,7 +717,6 @@ impl Shadow {
         self.used(dst)?;
         self.used(src)?;
         let (to, from) = (self.reg(dst).tag, self.reg(src).tag);
-        let size = insn.operand(2) as usize;
         self.bytes.clear();
         if let Some((cells, region)) = span(&mut self.mem, cx, cx.stack[src], size) {
             access(cells, region, Kind::Read, from)?;
@@ -725,6 +790,21 @@ impl Shadow {
                 if returns > 1 && intrinsic.path.starts_with("core::utf8") {
                     self.reg(base + 1).tag = tag;
                 }
+            }
+            Effect::ChecksVec(unit) | Effect::Transcodes(unit, _) => {
+                let len = usize::try_from(cx.stack[first + 1]).unwrap_or(usize::MAX);
+                let bytes = len.saturating_mul(unit);
+                if let Some((cells, region)) = span(&mut self.mem, cx, cx.stack[first], bytes) {
+                    access(cells, region, Kind::Read, tag)?;
+                }
+                self.mark_regs(base, returns, Liveness::Live);
+            }
+            Effect::ReadsVec => {
+                let words = returns * WORD;
+                if let Some((cells, region)) = span(&mut self.mem, cx, cx.stack[first], words) {
+                    access(cells, region, Kind::Read, tag)?;
+                }
+                self.mark_regs(base, returns, Liveness::Live);
             }
             // Written once it has run, and its length is known.
             Effect::WritesText => self.mark_regs(base, returns, Liveness::Live),

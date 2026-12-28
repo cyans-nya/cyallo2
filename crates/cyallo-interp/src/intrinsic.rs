@@ -38,6 +38,42 @@ pub(crate) const INTRINSICS: &[Intrinsic] = &[
         run: utf8_from_bytes,
     },
     Intrinsic {
+        path: "core::text::Utf8::from_bytes",
+        params: VEC,
+        returns: 1 + VEC,
+        run: owned_utf8_from_bytes,
+    },
+    Intrinsic {
+        path: "core::text::Utf8::from_utf16",
+        params: 2,
+        returns: VEC,
+        run: utf8_from_utf16,
+    },
+    Intrinsic {
+        path: "core::text::Utf8::as_utf8",
+        params: 1,
+        returns: 2,
+        run: vec_as_text,
+    },
+    Intrinsic {
+        path: "core::text::Utf16::from_units",
+        params: VEC,
+        returns: 1 + VEC,
+        run: owned_utf16_from_units,
+    },
+    Intrinsic {
+        path: "core::text::Utf16::from_utf8",
+        params: 2,
+        returns: VEC,
+        run: utf16_from_utf8,
+    },
+    Intrinsic {
+        path: "core::text::Utf16::as_utf16",
+        params: 1,
+        returns: 2,
+        run: vec_as_text,
+    },
+    Intrinsic {
         path: "core::fmt::format_f64",
         params: 2,
         returns: 1,
@@ -172,8 +208,15 @@ pub(crate) fn find(path: &str) -> Option<&'static Intrinsic> {
     INTRINSICS.iter().find(|i| i.path == path)
 }
 
+/// How many registers a `Vec` takes: its items' address, its length and
+/// its capacity.
+const VEC: u32 = cyallo_bytecode::lower::VEC_WORDS;
+
+/// The bytes of a UTF-16 unit.
+pub(crate) const UNIT: usize = size_of::<u16>();
+
 /// The tag of `Result::Ok`, its first variant.
-const OK: u64 = 0;
+pub(crate) const OK: u64 = 0;
 
 /// The tag of `Result::Err`, its second variant.
 const ERR: u64 = 1;
@@ -186,6 +229,137 @@ fn utf8_from_bytes(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(),
     match std::str::from_utf8(cx.bytes(ptr, len)?) {
         Ok(_) => out[..3].copy_from_slice(&[OK, ptr, len]),
         Err(e) => out[..2].copy_from_slice(&[ERR, e.valid_up_to() as u64]),
+    }
+    Ok(())
+}
+
+/// `Utf8::from_bytes(bytes: Vec(u8)) -> Result(Self, EncodingError)`: the
+/// same `Vec`, or how far it is well-formed, the `Vec` given up.
+fn owned_utf8_from_bytes(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(), Trap> {
+    let [ptr, len, _] = [args[0], args[1], args[2]];
+    let valid = std::str::from_utf8(cx.bytes(ptr, len)?)
+        .map(|_| ())
+        .map_err(|e| e.valid_up_to());
+    checked_text(cx, valid, args, out)
+}
+
+/// `Utf16::from_units(units: Vec(u16)) -> Result(Self, EncodingError)`, as
+/// `Utf8::from_bytes`.
+fn owned_utf16_from_units(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(), Trap> {
+    let mut valid = Ok(());
+    let mut at = 0;
+    for c in char::decode_utf16(units(cx, args[0], args[1])?) {
+        match c {
+            Ok(c) => at += c.len_utf16(),
+            Err(_) => {
+                valid = Err(at);
+                break;
+            }
+        }
+    }
+    checked_text(cx, valid, args, out)
+}
+
+/// The `Vec` `args` holds as `Ok`, or `Err` of how far it was `valid`, its
+/// block freed.
+fn checked_text(
+    cx: &mut Cx<'_>,
+    valid: Result<(), usize>,
+    args: &[u64],
+    out: &mut [u64],
+) -> Result<(), Trap> {
+    match valid {
+        Ok(()) => {
+            out[0] = OK;
+            out[1..].copy_from_slice(args);
+        }
+        Err(up_to) => {
+            if args[2] != 0 {
+                cx.heap_free(args[0])?;
+            }
+            out[..2].copy_from_slice(&[ERR, up_to as u64]);
+        }
+    }
+    Ok(())
+}
+
+/// The `len` UTF-16 units at `ptr`.
+fn units<'c>(
+    cx: &'c Cx<'_>,
+    ptr: u64,
+    len: u64,
+) -> Result<impl Iterator<Item = u16> + Clone + use<'c>, Trap> {
+    let bytes = cx.bytes(ptr, len.checked_mul(UNIT as u64).ok_or(Trap::BadAddress)?)?;
+    let (units, _) = bytes.as_chunks::<UNIT>();
+    Ok(units.iter().map(|unit| u16::from_le_bytes(*unit)))
+}
+
+/// `Utf8::from_utf16(text: &utf16) -> Self`.
+fn utf8_from_utf16(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(), Trap> {
+    let [ptr, len] = [args[0], args[1]];
+    let chars = |cx: &Cx<'_>, at: &mut dyn FnMut(char)| -> Result<(), Trap> {
+        for c in char::decode_utf16(units(cx, ptr, len)?) {
+            // `&utf16` is always well-formed.
+            at(c.map_err(|_| Trap::BadAddress)?);
+        }
+        Ok(())
+    };
+    let mut size = 0;
+    chars(cx, &mut |c| size += c.len_utf8())?;
+    let block = new_text(cx, size, 1, out)?;
+    if let Some(block) = block {
+        let mut text = std::mem::take(&mut cx.text);
+        text.clear();
+        chars(cx, &mut |c| text.push(c))?;
+        cx.bytes_mut(block, size)?.copy_from_slice(text.as_bytes());
+        cx.text = text;
+    }
+    Ok(())
+}
+
+/// `Utf16::from_utf8(text: &utf8) -> Self`.
+fn utf16_from_utf8(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(), Trap> {
+    let mut text = std::mem::take(&mut cx.text);
+    text.clear();
+    // `&utf8` is always well-formed.
+    let bytes = cx.bytes(args[0], args[1])?;
+    text.push_str(std::str::from_utf8(bytes).map_err(|_| Trap::BadAddress)?);
+    let len = text.encode_utf16().count();
+    if let Some(block) = new_text(cx, len, UNIT, out)? {
+        let (to, _) = cx.bytes_mut(block, len * UNIT)?.as_chunks_mut::<UNIT>();
+        for (to, unit) in to.iter_mut().zip(text.encode_utf16()) {
+            *to = unit.to_le_bytes();
+        }
+    }
+    cx.text = text;
+    Ok(())
+}
+
+/// A new `Vec` of `len` units of `unit` bytes in `out`: its block, to be
+/// written, or none if it is empty.
+fn new_text(
+    cx: &mut Cx<'_>,
+    len: usize,
+    unit: usize,
+    out: &mut [u64],
+) -> Result<Option<u64>, Trap> {
+    if len == 0 {
+        out.copy_from_slice(&[cyallo_bytecode::lower::NO_BLOCK, 0, 0]);
+        return Ok(None);
+    }
+    let block = cx.heap_resize(0, len * unit)?;
+    out.copy_from_slice(&[block, len as u64, len as u64]);
+    Ok(Some(block))
+}
+
+/// `Utf8::as_utf8(&self) -> &utf8`, and `Utf16`'s: the address and the
+/// length of the `Vec` that is all of `self`.
+fn vec_as_text(cx: &mut Cx<'_>, args: &[u64], out: &mut [u64]) -> Result<(), Trap> {
+    let (words, _) = cx
+        .bytes(args[0], size_of_val(out) as u64)?
+        .as_chunks::<{ size_of::<u64>() }>();
+    for (out, word) in out.iter_mut().zip(words) {
+        *out = u64::from_le_bytes(*word);
     }
     Ok(())
 }

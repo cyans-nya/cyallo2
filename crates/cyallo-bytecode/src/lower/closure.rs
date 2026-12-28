@@ -68,7 +68,9 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
         let env = CTy::Shape(ShapeKind::Record, fields.into());
         // What a closure captured is in a block of the heap's own: a `gc`
         // object there would need the block to be one too.
-        super::gc::not_in_heap(types, &env)?;
+        if types.traced(&env) {
+            return Err(Unlowered::GcOutsideGc(types.show(&env)));
+        }
         let mem = types.mem(&env).map_err(Unlowered::Type)?;
         let mut subst = self.subst.clone();
         subst.closure_env = Some(env.clone());

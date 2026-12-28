@@ -222,16 +222,16 @@ fn a_match_on_integers() {
 
 #[test]
 fn what_is_not_lowered_yet_says_why() {
-    let source = "fn first(s: gc string) -> gc string { s }
-                  fn uses_first(s: gc string) -> gc string { first(s) }
+    let source = "fn first(s: rc string) -> rc string { s }
+                  fn uses_first(s: rc string) -> rc string { first(s) }
                   fn fine(n: i32) -> i32 { n + 1 }";
     let (_, lowered) = lowered(source);
     let errors: Vec<String> = lowered.errors.iter().map(ToString::to_string).collect();
     assert_eq!(
         errors,
         [
-            "`first` isn't lowered to bytecode yet: it uses a value of type `gc string`",
-            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `gc string`",
+            "`first` isn't lowered to bytecode yet: it uses a value of type `rc string`",
+            "`uses_first` isn't lowered to bytecode yet: it uses a value of type `rc string`",
         ]
     );
     assert!(lowered.module.function("fine").is_some());
@@ -768,6 +768,8 @@ fn a_call_through_a_bad_vtable_traps() {
     let module = Module {
         functions: vec![bad_index, bad_width, target],
         vtables: Box::new([Box::new([2])]),
+        captures: Box::new([0]),
+        owned: Box::new([Box::default()]),
         ..Module::default()
     };
     let mut vm = Vm::new(&module).expect("the bytecode verifies");
