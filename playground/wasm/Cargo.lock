@@ -324,6 +324,7 @@ dependencies = [
  "cyallo-bytecode",
  "cyallo-winch",
  "dashu-int",
+ "rustc-hash",
  "thiserror",
 ]
 

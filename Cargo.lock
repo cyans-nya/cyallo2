@@ -536,6 +536,7 @@ dependencies = [
  "cyallo-mir",
  "cyallo-winch",
  "dashu-int",
+ "rustc-hash",
  "thiserror",
  "tracing",
 ]

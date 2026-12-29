@@ -25,7 +25,10 @@
 
 use std::alloc::{Layout, alloc_zeroed, dealloc, handle_alloc_error};
 use std::collections::BTreeMap;
+use std::ops::Deref;
 use std::ptr::NonNull;
+
+use rustc_hash::FxHashMap;
 
 use crate::Trap;
 use crate::area::CHUNK;
@@ -77,17 +80,32 @@ pub const DEFAULT_HEAP_BYTES: usize = 64 << 20;
 /// One page: its blocks, which never move, then how many bytes of them
 /// were handed out ([`Page::used`]), then a state byte for each chunk a
 /// block may start at. It is reached through its address alone, since
-/// translated code changes it too.
+/// translated code changes it too, so all that changes about it lies in
+/// that memory, and this is a handle to copy.
+#[derive(Clone, Copy)]
 struct Page {
     memory: NonNull<u8>,
-    layout: Layout,
     /// How many bytes its blocks take.
     len: usize,
     /// Its size class, or `None` for a large block's own page.
     class: Option<usize>,
 }
 
-impl Page {
+/// A page's memory, given back when this is dropped.
+struct PageMemory {
+    page: Page,
+    layout: Layout,
+}
+
+impl Deref for PageMemory {
+    type Target = Page;
+
+    fn deref(&self) -> &Page {
+        &self.page
+    }
+}
+
+impl PageMemory {
     /// A page of `len` zero bytes, a multiple of [`CHUNK`]; `None` if a
     /// page can't be that long.
     fn new(len: usize, class: Option<usize>) -> Option<Self> {
@@ -104,14 +122,12 @@ impl Page {
         // The heap is read and written through addresses alone, as the
         // data is (Q43.14).
         let _ = memory.as_ptr().expose_provenance();
-        Some(Self {
-            memory,
-            layout,
-            len,
-            class,
-        })
+        let page = Page { memory, len, class };
+        Some(Self { page, layout })
     }
+}
 
+impl Page {
     fn start(&self) -> usize {
         self.memory.addr().get()
     }
@@ -128,7 +144,7 @@ impl Page {
         unsafe { self.memory.as_ptr().add(self.len).cast::<usize>().read() }
     }
 
-    fn set_used(&mut self, used: usize) {
+    fn set_used(&self, used: usize) {
         // SAFETY: as in `used`.
         unsafe {
             self.memory
@@ -153,7 +169,7 @@ impl Page {
         unsafe { self.state_at(block).read() }
     }
 
-    fn set_state(&mut self, block: usize, state: u8) {
+    fn set_state(&self, block: usize, state: u8) {
         debug_assert!(block < self.blocks());
         // SAFETY: as in `state`.
         unsafe { self.state_at(block).write(state) };
@@ -169,13 +185,13 @@ impl Page {
     }
 
     /// A pointer to byte `offset`, to write through.
-    fn ptr_mut(&mut self, offset: usize) -> *mut u8 {
+    fn ptr_mut(&self, offset: usize) -> *mut u8 {
         self.memory.as_ptr().wrapping_add(offset)
     }
 
     /// Frees live block `block` of a class's page, putting it ahead of
     /// `head`, the first free block of the class.
-    fn push_free(&mut self, block: usize, head: &mut usize) {
+    fn push_free(&self, block: usize, head: &mut usize) {
         debug_assert!(self.is_live(block), "only a live block is freed");
         let offset = block * self.block();
         self.set_state(block, 0);
@@ -186,11 +202,11 @@ impl Page {
     }
 }
 
-impl Drop for Page {
+impl Drop for PageMemory {
     fn drop(&mut self) {
         // SAFETY: the memory was allocated with this layout, and is given
-        // back once.
-        unsafe { dealloc(self.memory.as_ptr(), self.layout) };
+        // back once. The heap forgets its handles as it drops it.
+        unsafe { dealloc(self.page.memory.as_ptr(), self.layout) };
     }
 }
 
@@ -216,8 +232,16 @@ pub(crate) struct Heads {
 
 /// A task's heap.
 pub(crate) struct Heap {
-    /// Every page, by its first byte's address.
-    pages: BTreeMap<usize, Page>,
+    /// Every page, by its first byte's address: the order the sweep walks
+    /// them in.
+    pages: BTreeMap<usize, PageMemory>,
+    /// The pages of small blocks, each by which multiple of [`PAGE`] it
+    /// starts at. Its blocks end at the next, so an address in one finds
+    /// it at once.
+    small: FxHashMap<usize, Page>,
+    /// The large blocks' pages, by their first byte's address: they end
+    /// anywhere, so an address in no small page is searched for here.
+    large: BTreeMap<usize, Page>,
     heads: Heads,
     /// How many bytes its pages take.
     bytes: usize,
@@ -240,6 +264,8 @@ impl Heap {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
             pages: BTreeMap::new(),
+            small: FxHashMap::default(),
+            large: BTreeMap::new(),
             heads: Heads::default(),
             bytes: 0,
             limit,
@@ -289,7 +315,6 @@ impl Heap {
         let head = self.heads.free[class];
         if head != 0 {
             let (page, block) = self.find(head).ok_or(Trap::BadAddress)?;
-            let page = self.pages.get_mut(&page).ok_or(Trap::BadAddress)?;
             let offset = head - page.start();
             let at = page.ptr_mut(offset);
             // SAFETY: `head` is the start of a free block of this page,
@@ -302,10 +327,10 @@ impl Heap {
             return Ok(head);
         }
         if self.heads.open[class] == 0 {
-            self.heads.open[class] = self.grow(PAGE, Some(class))?;
+            self.heads.open[class] = self.grow(PAGE, Some(class))?.start();
         }
         let start = self.heads.open[class];
-        let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
+        let page = self.small.get(&(start / PAGE)).ok_or(Trap::BadAddress)?;
         let offset = page.used();
         let used = offset + size;
         page.set_used(used);
@@ -317,16 +342,14 @@ impl Heap {
     }
 
     fn alloc_large(&mut self, size: usize) -> Result<usize, Trap> {
-        let start = self.grow(size, None)?;
-        if let Some(page) = self.pages.get_mut(&start) {
-            page.set_used(page.len);
-            page.set_state(0, LIVE);
-        }
-        Ok(start)
+        let page = self.grow(size, None)?;
+        page.set_used(page.len);
+        page.set_state(0, LIVE);
+        Ok(page.start())
     }
 
-    /// Makes a page of `bytes` bytes, within the limit; gives its start.
-    fn grow(&mut self, bytes: usize, class: Option<usize>) -> Result<usize, Trap> {
+    /// Makes a page of `bytes` bytes, within the limit.
+    fn grow(&mut self, bytes: usize, class: Option<usize>) -> Result<Page, Trap> {
         let bytes = bytes
             .max(CHUNK)
             .checked_next_multiple_of(CHUNK)
@@ -334,25 +357,31 @@ impl Heap {
         if self.bytes.saturating_add(bytes) > self.limit {
             return Err(Trap::OutOfMemory);
         }
-        let page = Page::new(bytes, class).ok_or(Trap::OutOfMemory)?;
+        let memory = PageMemory::new(bytes, class).ok_or(Trap::OutOfMemory)?;
+        let page = memory.page;
         let start = page.start();
         self.bytes += bytes;
-        self.pages.insert(start, page);
-        Ok(start)
+        self.pages.insert(start, memory);
+        match class {
+            Some(_) => self.small.insert(start / PAGE, page),
+            None => self.large.insert(start, page),
+        };
+        Ok(page)
     }
 
     /// Frees the block at `address`, which [`Self::alloc`] gave;
     /// [`Trap::BadAddress`] if it isn't the start of a live block.
     pub(crate) fn free(&mut self, address: u64) -> Result<(), Trap> {
         let at = usize::try_from(address).map_err(|_| Trap::BadAddress)?;
-        let (start, block) = self.find(at).ok_or(Trap::BadAddress)?;
-        let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
+        let (page, block) = self.find(at).ok_or(Trap::BadAddress)?;
+        let start = page.start();
         let offset = at - start;
         if !offset.is_multiple_of(page.block()) || !page.is_live(block) {
             return Err(Trap::BadAddress);
         }
         let Some(class) = page.class else {
             self.bytes -= page.len;
+            self.large.remove(&start);
             self.pages.remove(&start);
             return Ok(());
         };
@@ -391,28 +420,29 @@ impl Heap {
     /// How many bytes the live block starting at `address` has.
     pub(crate) fn block_len(&self, address: u64) -> Option<usize> {
         let at = usize::try_from(address).ok()?;
-        let (start, block) = self.find(at)?;
-        let page = self.pages.get(&start)?;
-        ((at - start).is_multiple_of(page.block()) && page.is_live(block)).then(|| page.block())
+        let (page, block) = self.find(at)?;
+        let at_start = (at - page.start()).is_multiple_of(page.block());
+        (at_start && page.is_live(block)).then(|| page.block())
     }
 
     /// The page holding `at` and the index of the block there.
-    fn find(&self, at: usize) -> Option<(usize, usize)> {
-        let (&start, page) = self.pages.range(..=at).next_back()?;
-        let offset = at - start;
-        (offset < page.used()).then(|| (start, offset / page.block()))
+    fn find(&self, at: usize) -> Option<(Page, usize)> {
+        let page = match self.small.get(&(at / PAGE)) {
+            Some(&page) => page,
+            None => *self.large.range(..=at).next_back()?.1,
+        };
+        let offset = at - page.start();
+        (offset < page.used()).then(|| (page, offset / page.block()))
     }
 
     /// True if the `bytes` bytes at `at` are all in one live block.
     pub(crate) fn contains(&self, at: usize, bytes: usize) -> bool {
-        let Some((start, block)) = self.find(at) else {
-            return false;
-        };
-        let Some(page) = self.pages.get(&start) else {
+        let Some((page, block)) = self.find(at) else {
             return false;
         };
         let end = (block + 1) * page.block();
-        page.is_live(block) && (at - start).checked_add(bytes).is_some_and(|e| e <= end)
+        let offset = at - page.start();
+        page.is_live(block) && offset.checked_add(bytes).is_some_and(|e| e <= end)
     }
 
     /// The `len` bytes at `at`, if they are all in one live block.
@@ -430,8 +460,7 @@ impl Heap {
     /// One made while the collector marks is born marked.
     pub(crate) fn alloc_gc(&mut self, size: usize, marked: bool) -> Result<(usize, usize), Trap> {
         let at = usize::try_from(self.alloc(size)?).map_err(|_| Trap::BadAddress)?;
-        let (start, block) = self.find(at).ok_or(Trap::BadAddress)?;
-        let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
+        let (page, block) = self.find(at).ok_or(Trap::BadAddress)?;
         page.set_state(block, born(marked));
         Ok((at, page.block()))
     }
@@ -441,18 +470,14 @@ impl Heap {
     /// block, the data or an `rc` block, or a stale value, is none.
     pub(crate) fn gc_block(&self, at: u64) -> Option<usize> {
         let at = usize::try_from(at).ok()?;
-        let (start, block) = self.find(at)?;
-        let page = self.pages.get(&start)?;
-        (page.state(block) & GC != 0).then(|| start + block * page.block())
+        let (page, block) = self.find(at)?;
+        (page.state(block) & GC != 0).then(|| page.start() + block * page.block())
     }
 
     /// Marks the `gc` block starting at `start`, which [`Self::gc_block`]
     /// gave; true if it wasn't marked yet.
     pub(crate) fn mark(&mut self, start: usize) -> bool {
-        let Some((page_start, block)) = self.find(start) else {
-            return false;
-        };
-        let Some(page) = self.pages.get_mut(&page_start) else {
+        let Some((page, block)) = self.find(start) else {
             return false;
         };
         let state = page.state(block);
@@ -463,10 +488,7 @@ impl Heap {
     /// True if the `gc` block starting at `start` is marked.
     pub(crate) fn is_marked(&self, start: usize) -> bool {
         self.find(start)
-            .and_then(|(page_start, block)| {
-                Some(self.pages.get(&page_start)?.state(block) & MARKED != 0)
-            })
-            .unwrap_or(false)
+            .is_some_and(|(page, block)| page.state(block) & MARKED != 0)
     }
 
     /// The start of every marked `gc` block.
@@ -523,8 +545,7 @@ impl Heap {
     /// True if the `gc` block starting at `start` is one of those.
     pub(crate) fn is_dead(&self, start: usize) -> bool {
         self.find(start)
-            .and_then(|(page, block)| Some(self.pages.get(&page)?.state(block) & DEAD != 0))
-            .unwrap_or(false)
+            .is_some_and(|(page, block)| page.state(block) & DEAD != 0)
     }
 
     /// Frees those, handing each one's start to `freed`.
@@ -542,6 +563,7 @@ impl Heap {
                 };
                 dead = rest;
                 self.bytes -= page.len;
+                self.large.remove(&start);
                 return false;
             };
             let end = start + page.len;
@@ -646,6 +668,7 @@ mod tests {
         assert!(freed.iter().copied().eq(dead.iter().map(|&(at, _)| at)));
         assert!(freed.contains(&dead_large));
         assert_eq!(heap.bytes(), bytes - large);
+        assert_eq!(heap.large.len(), 1, "the dead block's page is forgotten");
         assert!(heap.contains(kept_large, large));
         assert!(heap.contains(plain as usize, classes[0]));
         assert_eq!(heap.live_blocks(), live);
@@ -654,6 +677,33 @@ mod tests {
                 assert_eq!(heap.alloc(size), Ok(at as u64));
             }
         }
+    }
+
+    /// An address anywhere in a block finds it, in a page of small blocks
+    /// or in a large block's, and one in no block finds nothing, as one in
+    /// a large block freed since.
+    #[test]
+    fn an_address_finds_the_block_it_is_in() {
+        const SMALL: usize = CLASSES[2];
+        const LARGE: usize = PAGE * 2 + CHUNK;
+        let mut heap = Heap::default();
+        let (small, _) = heap.alloc_gc(SMALL, false).unwrap();
+        let (large, _) = heap.alloc_gc(LARGE, false).unwrap();
+        assert_eq!(heap.gc_block((small + SMALL - 1) as u64), Some(small));
+        for offset in [0, PAGE, LARGE - 1] {
+            assert_eq!(heap.gc_block((large + offset) as u64), Some(large));
+        }
+        // Past what a page handed out, past a large block, and outside the
+        // heap altogether.
+        let local = 0_u8;
+        let outside = std::ptr::from_ref(&local).addr();
+        for at in [small + SMALL, large + LARGE, outside, 0] {
+            assert_eq!(heap.gc_block(at as u64), None, "{at:#x}");
+        }
+        heap.free(large as u64).unwrap();
+        assert_eq!(heap.gc_block(large as u64), None);
+        assert_eq!(heap.gc_block((large + PAGE) as u64), None);
+        assert_eq!(heap.gc_block(small as u64), Some(small));
     }
 
     #[test]
