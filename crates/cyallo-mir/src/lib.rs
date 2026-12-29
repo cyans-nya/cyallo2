@@ -44,6 +44,7 @@ use derive_where::derive_where;
 
 pub use error::{
     Access, Behind, BuildError, Change, GcEffect, Immutable, LoanKind, MirError, RegionName,
+    listed, to_fix,
 };
 pub use mir::{Body, BodyId, BodyOwner, MirAlloc};
 

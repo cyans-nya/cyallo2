@@ -5,15 +5,14 @@
 //! runs off the end; every `addr.data` is in the data, and every stack map
 //! traces slots in the frame.
 
-use std::fmt;
-
 use crate::decode::{DecodeError, Insn, instructions};
 use crate::liveness::is_safepoint;
 use crate::module::{Function, Module, Owned, SLOT_BYTES, Trace, TrapCode};
 use crate::op::{BorrowMode, Op, OperandKind};
 
 /// A problem the verifier found.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("function {function} at {offset:04}: {kind}")]
 pub struct VerifyError {
     /// The function's index.
     pub function: u32,
@@ -24,94 +23,74 @@ pub struct VerifyError {
 }
 
 /// What the verifier found wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VerifyErrorKind {
     /// The bytes aren't an instruction.
+    #[error("{0}")]
     Decode(DecodeError),
     /// A register beyond the frame.
+    #[error("a register beyond the frame")]
     Register,
     /// A constant-pool index beyond the pool.
+    #[error("a constant beyond the pool")]
     Constant,
     /// A function index beyond the module.
+    #[error("a function beyond the module")]
     Function,
     /// An intrinsic index beyond the module's list.
+    #[error("an intrinsic beyond the module's list")]
     Intrinsic,
     /// A runtime routine's index beyond the module's list.
+    #[error("a runtime routine beyond the module's list")]
     Runtime,
     /// A switch-table index beyond the tables.
+    #[error("a switch table that doesn't exist")]
     Table,
     /// A trap code that names nothing.
+    #[error("a trap code that names nothing")]
     TrapCode,
     /// A jump that lands inside an instruction or outside the code.
+    #[error("a jump that lands inside an instruction or outside the code")]
     Target,
     /// A `br.loop` that doesn't jump back.
+    #[error("a `br.loop` that doesn't jump back")]
     LoopForward,
     /// A call whose callee's results and parameters run past the frame.
+    #[error("a call whose callee's results and parameters run past the frame")]
     CallWindow,
     /// The last instruction would go on past the end.
+    #[error("the code runs off its end")]
     FallsOff,
     /// The results and parameters take more registers than the frame has.
+    #[error("the results and parameters take more registers than the frame has")]
     Frame,
     /// A size, count or length that is negative.
+    #[error("a size, count or length that is negative")]
     Negative,
     /// A vtable naming a function beyond the module; `function` is the
     /// vtable's index.
+    #[error("a vtable naming a function beyond the module")]
     Vtable,
     /// An `addr.data` beyond the module's data.
+    #[error("an `addr.data` beyond the module's data")]
     Data,
     /// A stack map tracing a slot beyond the frame, or a call's map that
     /// isn't after a call, in order.
+    #[error("a stack map tracing a slot beyond the frame, or not after a call")]
     StackMap,
     /// A shadow instruction naming a mode that doesn't exist, or registers
     /// beyond the frame.
+    #[error("a shadow instruction with a bad mode, size or registers")]
     Shadow,
     /// A list of owned memory naming one beyond the module's, or a vtable
     /// with none for its captures.
+    #[error("a list of owned memory that doesn't exist")]
     Owned,
     /// A `gc.alloc` or `gc.resize` naming a `gc` type beyond the module's,
     /// or one that is, or isn't, a run; or a `gc` type tracing a slot beyond its payload; for the latter, `function` is
     /// the type's index.
+    #[error("a `gc` type beyond the module's, or tracing beyond its payload")]
     GcType,
-}
-
-impl fmt::Display for VerifyError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "function {} at {:04}: ", self.function, self.offset)?;
-        match self.kind {
-            VerifyErrorKind::Decode(e) => write!(f, "{e}"),
-            VerifyErrorKind::Register => f.write_str("a register beyond the frame"),
-            VerifyErrorKind::Constant => f.write_str("a constant beyond the pool"),
-            VerifyErrorKind::Function => f.write_str("a function beyond the module"),
-            VerifyErrorKind::Intrinsic => f.write_str("an intrinsic beyond the module's list"),
-            VerifyErrorKind::Runtime => f.write_str("a runtime routine beyond the module's list"),
-            VerifyErrorKind::Table => f.write_str("a switch table that doesn't exist"),
-            VerifyErrorKind::TrapCode => f.write_str("a trap code that names nothing"),
-            VerifyErrorKind::Target => {
-                f.write_str("a jump that lands inside an instruction or outside the code")
-            }
-            VerifyErrorKind::LoopForward => f.write_str("a `br.loop` that doesn't jump back"),
-            VerifyErrorKind::CallWindow => {
-                f.write_str("a call whose callee's results and parameters run past the frame")
-            }
-            VerifyErrorKind::FallsOff => f.write_str("the code runs off its end"),
-            VerifyErrorKind::Frame => {
-                f.write_str("the results and parameters take more registers than the frame has")
-            }
-            VerifyErrorKind::Negative => f.write_str("a size, count or length that is negative"),
-            VerifyErrorKind::Vtable => f.write_str("a vtable naming a function beyond the module"),
-            VerifyErrorKind::Data => f.write_str("an `addr.data` beyond the module's data"),
-            VerifyErrorKind::StackMap => {
-                f.write_str("a stack map tracing a slot beyond the frame, or not after a call")
-            }
-            VerifyErrorKind::Shadow => {
-                f.write_str("a shadow instruction with a bad mode, size or registers")
-            }
-            VerifyErrorKind::Owned => f.write_str("a list of owned memory that doesn't exist"),
-            VerifyErrorKind::GcType => {
-                f.write_str("a `gc` type beyond the module's, or tracing beyond its payload")
-            }
-        }
-    }
 }
 
 /// Checks every function of `module`.

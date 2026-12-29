@@ -18,7 +18,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::fmt;
 use std::sync::Arc;
 
 use cyallo_air::prim::{Prim, PrimClass};
@@ -175,16 +174,11 @@ impl Scalar {
 }
 
 /// A type the lowering can't lay out yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a value of type `{ty}`")]
 pub struct Unlaid {
     /// The type, as Cyallo writes it.
     pub ty: String,
-}
-
-impl fmt::Display for Unlaid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "a value of type `{}`", self.ty)
-    }
 }
 
 /// How deeply types nest before the layout gives up.

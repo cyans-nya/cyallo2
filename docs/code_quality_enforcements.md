@@ -29,23 +29,17 @@ Rules marked **(GPT)** apply only to GPT models.
 
 - **Pass `cargo check` and `cargo clippy` with no warnings.** Fix the code. Don't work around style warnings, for example by silencing them with `#[allow(...)]`.
 - **No error strings.** Use a Rust enum that implements `Display` / `Debug` to say what went wrong, rather than a `String`.
+  - Derive errors with [`thiserror`](https://docs.rs/thiserror): don't write `Display`, `Error` or a plain wrapping `From` by hand. Put each message on its variant. Where one depends on a field's value, have a helper return `impl Display` (`std::fmt::from_fn`), which allocates nothing.
   - The `Err` variant may carry related context.
   - If that context is large compared to the `Ok` value and the error is rare, `Box` it so the happy path stays small. (Clippy's `result_large_err` lint flags `Err` types over 128 bytes.)
 
   ```rust
-  #[derive(Debug)]
+  #[derive(Debug, thiserror::Error)]
   pub enum LexError {
+      #[error("unterminated string literal")]
       UnterminatedString { start: Span },
+      #[error("invalid escape `\\{found}`")]
       InvalidEscape { at: Span, found: char },
-  }
-
-  impl fmt::Display for LexError {
-      fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-          match self {
-              Self::UnterminatedString { .. } => f.write_str("unterminated string literal"),
-              Self::InvalidEscape { found, .. } => write!(f, "invalid escape `\\{found}`"),
-          }
-      }
   }
   ```
 

@@ -196,9 +196,10 @@ impl Fix {
 }
 
 /// A problem found while parsing. Each variant carries the span to report.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ParseError {
     /// Something other than what the grammar allows here.
+    #[error("expected {expected}, found {}", Describe(*.found))]
     Expected {
         /// What would have been accepted.
         expected: Expected,
@@ -208,6 +209,11 @@ pub enum ParseError {
         span: Span,
     },
     /// An opening delimiter with no matching closer.
+    #[error(
+        "{} is not closed: expected {}",
+        Describe(.delimiter.opener()),
+        Describe(.delimiter.closer())
+    )]
     Unclosed {
         /// Which delimiter.
         delimiter: Delimiter,
@@ -220,6 +226,7 @@ pub enum ParseError {
     },
     /// `return + 1` or `continue | x`: an operator after a jump with no
     /// value, which nothing can come of (Q24, parser 14).
+    #[error("{} with no value can't be combined with an operator", Describe(*.jump))]
     OperatorAfterJump {
         /// `return`, `break` or `continue`.
         jump: TokenKind,
@@ -228,6 +235,7 @@ pub enum ParseError {
     },
     /// An array or slice type right after `impl`, where brackets are
     /// generics (S37).
+    #[error("brackets right after `impl` are generics: put an array or slice type in parentheses")]
     ImplBracketType {
         /// The type.
         span: Span,
@@ -236,12 +244,16 @@ pub enum ParseError {
     },
     /// `delete x` where `x` is not a field: `delete` takes a field path,
     /// `delete o.score` (S13).
+    #[error("`delete` takes a field: write `delete value.field`")]
     DeleteNotField {
         /// The operand.
         span: Span,
     },
     /// `#![world(..)]`: a component's world is declared in its
     /// `cyallo.toml` (Q31).
+    #[error(
+        "a component's world is declared in its `cyallo.toml`, under `[world]`, not with an attribute"
+    )]
     WorldAttribute {
         /// The attribute.
         span: Span,
@@ -249,6 +261,9 @@ pub enum ParseError {
         fix: Fix,
     },
     /// Rust's `[T; N]` or `[T]`: Cyallo writes `[N]T` and `[]T` (S37).
+    #[error(
+        "the length goes before the element type: write `[N]T` for an array and `[]T` for a slice"
+    )]
     RustBracketType {
         /// The type.
         span: Span,
@@ -256,16 +271,19 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `a < b < c`: comparisons do not chain.
+    #[error("comparison operators cannot be chained; use parentheses")]
     ChainedComparison {
         /// The second comparison operator.
         span: Span,
     },
     /// `a..b..c`: ranges do not chain.
+    #[error("range operators cannot be chained; use parentheses")]
     ChainedRange {
         /// The second range operator.
         span: Span,
     },
     /// `a..=` with no end.
+    #[error("`..=` needs an end")]
     InclusiveRangeWithoutEnd {
         /// The `..=`.
         span: Span,
@@ -274,6 +292,7 @@ pub enum ParseError {
     },
     /// `u8 in 0..10`: a ranged integer's end is included, so that one range
     /// has one spelling (S44).
+    #[error("a ranged integer includes its end: write `0..=9`, not `0..10`")]
     ExclusiveRangeType {
         /// The `..`.
         span: Span,
@@ -281,18 +300,25 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `&u8 in 0..=9`: a range after a prefixed type (S44).
+    #[error(
+        "a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`"
+    )]
     RangeAfterPrefix {
         /// The type, with its range.
         span: Span,
     },
     /// `f(x) in 0..=9`: `in` gives a type its range, and tests nothing
     /// (S44).
+    #[error(
+        "`in` gives an integer type its range, and doesn't test a value: write `(0..=9).contains(&x)`"
+    )]
     RangeAfterValue {
         /// The `in`.
         span: Span,
     },
     /// `x as T?`, `x as T.f` or `x as T[i]`: a cast needs parentheses
     /// before a postfix operator.
+    #[error("a cast must be put in parentheses before a postfix operator")]
     PostfixAfterCast {
         /// The postfix operator.
         span: Span,
@@ -300,6 +326,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `*e`, Rust's dereference, which is written `e.*` (S39).
+    #[error("a dereference is written after its operand: `x.*`, not `*x`")]
     PrefixDeref {
         /// The `*`.
         span: Span,
@@ -308,6 +335,7 @@ pub enum ParseError {
     },
     /// `<..>`, `::<..>` or `::[..]` after a type, whose arguments go in
     /// parentheses.
+    #[error("a type takes its arguments in parentheses, as in `List(i32)`")]
     TypeArgumentsNotInParens {
         /// The `<` or `[`.
         span: Span,
@@ -316,6 +344,9 @@ pub enum ParseError {
     },
     /// `Iterator(Item = T)`: a constraint on an associated `const` in
     /// parentheses, where a call's arguments go (S34).
+    #[error(
+        "a constraint on an associated `const` goes in brackets after the trait: write `Iterator[Item = T]`, not `Iterator(Item = T)`"
+    )]
     ConstraintNotInBrackets {
         /// From the first misplaced constraint to the end of the last.
         span: Span,
@@ -323,16 +354,19 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `-` before a literal pattern that is not a number.
+    #[error("only a number can be negated")]
     NegatedPattern {
         /// The `-` and the literal.
         span: Span,
     },
     /// `..` as a pattern anywhere but in a tuple or variant pattern.
+    #[error("`..` can only be an element of a tuple or variant pattern")]
     RestPatternOutsideTuple {
         /// The `..`.
         span: Span,
     },
     /// `..` twice in one tuple or variant pattern.
+    #[error("`..` can be used only once here")]
     SecondRestPattern {
         /// The second one.
         span: Span,
@@ -340,11 +374,13 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `use *;`, `use {};`, `use self;` and the like.
+    #[error("this `use` names nothing to import")]
     UseNamesNothing {
         /// The tree.
         span: Span,
     },
     /// `unsafe { .. }` in the body of a `fn` or a `fn` closure (S25).
+    #[error("a `fn` has nothing unsafe to do: unchecked operations are all `proc`s")]
     UnsafeBlockInFn {
         /// The word.
         span: Span,
@@ -354,11 +390,13 @@ pub enum ParseError {
     },
     /// `unsafe { .. }` in a `const` declaration, which is a pure context
     /// (S25).
+    #[error("a `const` has to be pure: unchecked operations are all `proc`s")]
     UnsafeBlockInConst {
         /// The word.
         span: Span,
     },
     /// `unsafe fn`: a `fn` is never unsafe (S25).
+    #[error("a `fn` can't be `unsafe`: unchecked operations are all `proc`s")]
     UnsafeFn {
         /// The word.
         span: Span,
@@ -366,6 +404,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `unsafe impl`: only a `proc` or a block takes the word (S25).
+    #[error("an `impl` can't be `unsafe`: only a `proc` or a block can")]
     UnsafeImpl {
         /// The word.
         span: Span,
@@ -373,6 +412,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `::<..>`, Rust's way to write explicit arguments.
+    #[error("explicit arguments are written `::[..]`, not `::<..>`")]
     AngleBracketArguments {
         /// The `<`.
         span: Span,
@@ -380,6 +420,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A closure with neither `fn` nor `proc` before its parameters.
+    #[error("a closure must start with `fn` or `proc`")]
     ClosureWithoutKind {
         /// The closure.
         span: Span,
@@ -387,6 +428,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A `proc` closure without a capture list.
+    #[error("a `proc` closure needs a capture list, such as `[]`")]
     ProcWithoutCaptures {
         /// Where the list should be.
         span: Span,
@@ -394,6 +436,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A `fn` closure with a capture list.
+    #[error("a `fn` closure captures by copy and takes no capture list")]
     FnWithCaptures {
         /// The list.
         span: Span,
@@ -401,6 +444,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A closure with `-> T` whose body is not a block.
+    #[error("a closure with a return type needs a block body")]
     ClosureReturnNeedsBlock {
         /// The body.
         span: Span,
@@ -408,6 +452,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `name?: T` in a `record` or `object`.
+    #[error("only `dynamic` fields can be optional, not `{}` fields", shape_word(*.shape))]
     OptionalFieldOutsideDynamic {
         /// The shape the field is in.
         shape: ShapeKind,
@@ -418,6 +463,7 @@ pub enum ParseError {
     },
     /// `pub` on a field: a field takes its record's visibility, and only
     /// `priv` narrows it.
+    #[error("a field takes its record's visibility: only `priv` narrows it")]
     PubOnField {
         /// The `pub`.
         span: Span,
@@ -426,6 +472,7 @@ pub enum ParseError {
     },
     /// `pub` or `priv` on an enum variant, which takes the enum's
     /// visibility.
+    #[error("a variant takes its enum's visibility: write no `pub` or `priv` on it")]
     VisibilityOnVariant {
         /// The `pub` or `priv`.
         span: Span,
@@ -434,6 +481,7 @@ pub enum ParseError {
     },
     /// `pub` or `priv` on a field of `dynamic { .. }`, which is a view of
     /// another value's fields.
+    #[error("a `dynamic` field takes no visibility: it is a view of what the viewed value has")]
     PubFieldInView {
         /// The `pub`.
         span: Span,
@@ -441,6 +489,9 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `_` in `dynamic { .. }`, which is a view: it is open with `..`.
+    #[error(
+        "`_` marks a record or enum that may grow; a `dynamic` view that allows more fields is open with `..`"
+    )]
     NonExhaustiveView {
         /// The `_`.
         span: Span,
@@ -448,6 +499,9 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A marker in a type's header without its `!`: `record: Plain {}`.
+    #[error(
+        "a type's header lists the markers it gives up, each after `!`: `record: !Plain {{ .. }}`"
+    )]
     MarkerWithoutBang {
         /// The marker's first token.
         span: Span,
@@ -455,6 +509,9 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `..` in a `record`: only an `object` or `dynamic` view is open.
+    #[error(
+        "a record's fields are fixed: only an `object` or `dynamic` view can be open with `..`"
+    )]
     OpenRecord {
         /// The `..`.
         span: Span,
@@ -462,6 +519,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `weak`, `pinned` or `indirect` without the pointer it needs.
+    #[error("{qualifier}")]
     MissingPointer {
         /// Which word.
         qualifier: Qualifier,
@@ -471,22 +529,26 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `let` outside an `if` or `while` condition and a `match` guard.
+    #[error("`let` is only allowed in an `if` or `while` condition, or a `match` guard")]
     LetOutsideCondition {
         /// The `let` expression.
         span: Span,
     },
     /// A `let` as an operand of anything but `&&`.
+    #[error("a `let` can only be joined with `&&`")]
     LetNotUnderAnd {
         /// The operator.
         span: Span,
     },
     /// A statement where only declarations are allowed: the top level of
     /// a file (S20), or an inline module.
+    #[error("only declarations are allowed here, not statements")]
     StatementOutsideBlock {
         /// The skipped statement.
         span: Span,
     },
     /// Rust's `struct Name`, which Cyallo writes as a `record` (S3).
+    #[error("there is no `struct`: write `const {name} = record {{ .. }};`")]
     NoStruct {
         /// The name written after `struct`.
         name: String,
@@ -495,6 +557,7 @@ pub enum ParseError {
     },
     /// An item of a kind that `context` cannot hold, such as `use` in an
     /// `impl` or a `const` in a trait.
+    #[error("{}", not_allowed(*.context))]
     ItemNotAllowed {
         /// Where it was written.
         context: ItemContext,
@@ -502,6 +565,9 @@ pub enum ParseError {
         span: Span,
     },
     /// `pub` on a trait member or on a member of `impl Trait for Type`.
+    #[error(
+        "`pub` and `priv` are not allowed on trait members, trait implementations or world entries"
+    )]
     VisibilityNotAllowed {
         /// The `pub`.
         span: Span,
@@ -509,6 +575,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `pub(..)`: `pub` is the only visibility (S18).
+    #[error("`pub` takes no restriction: an item is `pub`, `priv`, or visible in its component")]
     RestrictedVisibility {
         /// The parenthesized part.
         span: Span,
@@ -516,6 +583,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A `fn` or `proc` with `;` instead of a body, outside a trait.
+    #[error("a `fn` or `proc` needs a body here, unless it is `#[cyallo::runtime]`")]
     MissingBody {
         /// The `;`.
         span: Span,
@@ -523,6 +591,7 @@ pub enum ParseError {
         fix: Fix,
     },
     /// A `#[cyallo::runtime]` routine with a body: the runtime implements it.
+    #[error("a `#[cyallo::runtime]` routine has no body: the runtime implements it")]
     NativeWithBody {
         /// The body.
         span: Span,
@@ -530,27 +599,34 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `$` outside the right side of a `|>`.
+    #[error("`$` is the value piped by `|>`, so it goes only on a `|>`'s right side")]
     TopicOutsidePipe {
         /// The `$`.
         span: Span,
     },
     /// A right side of `|>` that uses no `$` and isn't a callee.
+    #[error(
+        "the right side of `|>` uses no `$`: write `$` where the value goes, or a function to call with it"
+    )]
     PipeWithoutTopic {
         /// The right side.
         span: Span,
     },
     /// `#[cyallo::runtime]` on an item that is not a `fn` or `proc`.
+    #[error("only a `fn` or `proc` can be `#[cyallo::runtime]`")]
     NativeNotRoutine {
         /// The attribute.
         span: Span,
     },
     /// A `self` parameter that is not the first one.
+    #[error("`self` must be the first parameter")]
     SelfNotFirst {
         /// The parameter.
         span: Span,
     },
     /// `const T: type = ..`: a `const` parameter takes no default.
     /// Inferred parameters go in brackets, `[T: Ord]` (S4).
+    #[error("a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`")]
     ConstParamDefault {
         /// From `=` to the end of the value.
         span: Span,
@@ -558,17 +634,20 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `const Name: T;` without a value outside a trait or a world.
+    #[error("a `const` needs a value, except in a trait or a world")]
     MissingConstValue {
         /// The `;`.
         span: Span,
     },
     /// `#![..]` anywhere but the start of a file (S29).
+    #[error("`#![..]` is only allowed at the start of a file")]
     InnerAttributeNotAtStart {
         /// The attribute.
         span: Span,
     },
     /// `let x = if a { b } else { c } else { .. }`: the initializer of a
     /// `let .. else` may not end with `}`.
+    #[error("the value of a `let .. else` cannot end with `}}`; put it in parentheses")]
     LetElseAfterBrace {
         /// The `else`.
         span: Span,
@@ -577,6 +656,9 @@ pub enum ParseError {
     },
     /// `let x = a && b else { .. }`: `&&` or `||` directly before the
     /// `else` of a `let .. else`.
+    #[error(
+        "the value of a `let .. else` cannot be a `&&` or `||` expression; put it in parentheses"
+    )]
     LetElseAfterLazyBoolean {
         /// The `else`.
         span: Span,
@@ -584,17 +666,20 @@ pub enum ParseError {
         fix: Fix,
     },
     /// `x.N` with an index that does not fit in `u32`.
+    #[error("tuple index is too large")]
     TupleIndexTooLarge {
         /// The number.
         span: Span,
     },
     /// Nesting deeper than the parser allows.
+    #[error("nesting is too deep")]
     TooDeeplyNested {
         /// Where the limit was reached.
         span: Span,
     },
     /// A chain or nesting that would make the tree taller than
     /// [`ParseOptions::max_tree_height`](crate::ParseOptions).
+    #[error("this is more than {max_height} levels deep; split it into smaller parts")]
     TreeTooTall {
         /// The first node over the limit, which became an `Error` node.
         span: Span,
@@ -602,6 +687,7 @@ pub enum ParseError {
         max_height: u32,
     },
     /// Tokens left after a complete expression, type or pattern.
+    #[error("unexpected input after the end")]
     TrailingInput {
         /// The first token left over.
         span: Span,
@@ -726,189 +812,16 @@ fn shape_word(shape: ShapeKind) -> &'static str {
     }
 }
 
-impl fmt::Display for ParseError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Expected {
-                expected, found, ..
-            } => write!(f, "expected {expected}, found {}", Describe(*found)),
-            Self::Unclosed { delimiter, .. } => write!(
-                f,
-                "{} is not closed: expected {}",
-                Describe(delimiter.opener()),
-                Describe(delimiter.closer())
-            ),
-            Self::ChainedComparison { .. } => {
-                f.write_str("comparison operators cannot be chained; use parentheses")
-            }
-            Self::ImplBracketType { .. } => f.write_str(
-                "brackets right after `impl` are generics: put an array or slice type in parentheses",
-            ),
-            Self::DeleteNotField { .. } => f.write_str(
-                "`delete` takes a field: write `delete value.field`",
-            ),
-            Self::WorldAttribute { .. } => f.write_str(
-                "a component's world is declared in its `cyallo.toml`, under `[world]`, not with an attribute",
-            ),
-            Self::RustBracketType { .. } => f.write_str(
-                "the length goes before the element type: write `[N]T` for an array and `[]T` for a slice",
-            ),
-            Self::OperatorAfterJump { jump, .. } => write!(
-                f,
-                "{} with no value can't be combined with an operator",
-                Describe(*jump)
-            ),
-            Self::ChainedRange { .. } => {
-                f.write_str("range operators cannot be chained; use parentheses")
-            }
-            Self::InclusiveRangeWithoutEnd { .. } => f.write_str("`..=` needs an end"),
-            Self::ExclusiveRangeType { .. } => {
-                f.write_str("a ranged integer includes its end: write `0..=9`, not `0..10`")
-            }
-            Self::RangeAfterPrefix { .. } => f.write_str(
-                "a range can't follow a type with a prefix, such as `&` or `[4]`: name the ranged type, as in `const Digit = u8 in 0..=9;`, and write `&Digit`",
-            ),
-            Self::RangeAfterValue { .. } => f.write_str(
-                "`in` gives an integer type its range, and doesn't test a value: write `(0..=9).contains(&x)`",
-            ),
-            Self::PostfixAfterCast { .. } => {
-                f.write_str("a cast must be put in parentheses before a postfix operator")
-            }
-            Self::PrefixDeref { .. } => {
-                f.write_str("a dereference is written after its operand: `x.*`, not `*x`")
-            }
-            Self::TypeArgumentsNotInParens { .. } => {
-                f.write_str("a type takes its arguments in parentheses, as in `List(i32)`")
-            }
-            Self::ConstraintNotInBrackets { .. } => f.write_str(
-                "a constraint on an associated `const` goes in brackets after the trait: write `Iterator[Item = T]`, not `Iterator(Item = T)`",
-            ),
-            Self::NegatedPattern { .. } => f.write_str("only a number can be negated"),
-            Self::RestPatternOutsideTuple { .. } => {
-                f.write_str("`..` can only be an element of a tuple or variant pattern")
-            }
-            Self::SecondRestPattern { .. } => f.write_str("`..` can be used only once here"),
-            Self::UseNamesNothing { .. } => f.write_str("this `use` names nothing to import"),
-            Self::UnsafeBlockInFn { .. } => f.write_str(
-                "a `fn` has nothing unsafe to do: unchecked operations are all `proc`s",
-            ),
-            Self::UnsafeBlockInConst { .. } => f.write_str(
-                "a `const` has to be pure: unchecked operations are all `proc`s",
-            ),
-            Self::UnsafeFn { .. } => {
-                f.write_str("a `fn` can't be `unsafe`: unchecked operations are all `proc`s")
-            }
-            Self::UnsafeImpl { .. } => {
-                f.write_str("an `impl` can't be `unsafe`: only a `proc` or a block can")
-            }
-            Self::AngleBracketArguments { .. } => {
-                f.write_str("explicit arguments are written `::[..]`, not `::<..>`")
-            }
-            Self::ClosureWithoutKind { .. } => {
-                f.write_str("a closure must start with `fn` or `proc`")
-            }
-            Self::ProcWithoutCaptures { .. } => {
-                f.write_str("a `proc` closure needs a capture list, such as `[]`")
-            }
-            Self::FnWithCaptures { .. } => {
-                f.write_str("a `fn` closure captures by copy and takes no capture list")
-            }
-            Self::ClosureReturnNeedsBlock { .. } => {
-                f.write_str("a closure with a return type needs a block body")
-            }
-            Self::OptionalFieldOutsideDynamic { shape, .. } => write!(
-                f,
-                "only `dynamic` fields can be optional, not `{}` fields",
-                shape_word(*shape)
-            ),
-            Self::PubFieldInView { .. } => f.write_str(
-                "a `dynamic` field takes no visibility: it is a view of what the viewed value has",
-            ),
-            Self::PubOnField { .. } => f.write_str(
-                "a field takes its record's visibility: only `priv` narrows it",
-            ),
-            Self::VisibilityOnVariant { .. } => f.write_str(
-                "a variant takes its enum's visibility: write no `pub` or `priv` on it",
-            ),
-            Self::MarkerWithoutBang { .. } => f.write_str(
-                "a type's header lists the markers it gives up, each after `!`: `record: !Plain { .. }`",
-            ),
-            Self::NonExhaustiveView { .. } => f.write_str(
-                "`_` marks a record or enum that may grow; a `dynamic` view that allows more fields is open with `..`",
-            ),
-            Self::OpenRecord { .. } => f.write_str(
-                "a record's fields are fixed: only an `object` or `dynamic` view can be open with `..`",
-            ),
-            Self::MissingPointer { qualifier, .. } => write!(f, "{qualifier}"),
-            Self::LetOutsideCondition { .. } => {
-                f.write_str("`let` is only allowed in an `if` or `while` condition, or a `match` guard")
-            }
-            Self::LetNotUnderAnd { .. } => f.write_str("a `let` can only be joined with `&&`"),
-            Self::StatementOutsideBlock { .. } => {
-                f.write_str("only declarations are allowed here, not statements")
-            }
-            Self::NoStruct { name, .. } => write!(
-                f,
-                "there is no `struct`: write `const {name} = record {{ .. }};`"
-            ),
-            Self::ItemNotAllowed { context, .. } => f.write_str(match context {
-                ItemContext::File | ItemContext::Module | ItemContext::Block => {
-                    "this item is not allowed here"
-                }
-                ItemContext::Impl | ItemContext::TraitImpl => {
-                    "only `fn`, `proc` and `const` items are allowed in an `impl`"
-                }
-                ItemContext::Trait => {
-                    "only `fn`, `proc` and `const` members are allowed in a trait"
-                }
-                ItemContext::World => {
-                    "only `fn`, `proc` and `const` declarations are allowed in a world"
-                }
-            }),
-            Self::VisibilityNotAllowed { .. } => f.write_str(
-                "`pub` and `priv` are not allowed on trait members, trait implementations or world entries",
-            ),
-            Self::RestrictedVisibility { .. } => f.write_str(
-                "`pub` takes no restriction: an item is `pub`, `priv`, or visible in its component",
-            ),
-            Self::MissingBody { .. } => f.write_str(
-                "a `fn` or `proc` needs a body here, unless it is `#[cyallo::runtime]`",
-            ),
-            Self::NativeWithBody { .. } => f.write_str(
-                "a `#[cyallo::runtime]` routine has no body: the runtime implements it",
-            ),
-            Self::TopicOutsidePipe { .. } => f.write_str(
-                "`$` is the value piped by `|>`, so it goes only on a `|>`'s right side",
-            ),
-            Self::PipeWithoutTopic { .. } => f.write_str(
-                "the right side of `|>` uses no `$`: write `$` where the value goes, or a function to call with it",
-            ),
-            Self::NativeNotRoutine { .. } => f.write_str("only a `fn` or `proc` can be `#[cyallo::runtime]`"),
-            Self::SelfNotFirst { .. } => f.write_str("`self` must be the first parameter"),
-            Self::ConstParamDefault { .. } => f.write_str(
-                "a `const` parameter takes no default; inferred parameters go in brackets, `[T: Ord]`",
-            ),
-            Self::MissingConstValue { .. } => {
-                f.write_str("a `const` needs a value, except in a trait or a world")
-            }
-            Self::InnerAttributeNotAtStart { .. } => {
-                f.write_str("`#![..]` is only allowed at the start of a file")
-            }
-            Self::LetElseAfterBrace { .. } => f.write_str(
-                "the value of a `let .. else` cannot end with `}`; put it in parentheses",
-            ),
-            Self::LetElseAfterLazyBoolean { .. } => f.write_str(
-                "the value of a `let .. else` cannot be a `&&` or `||` expression; put it in parentheses",
-            ),
-            Self::TupleIndexTooLarge { .. } => f.write_str("tuple index is too large"),
-            Self::TooDeeplyNested { .. } => f.write_str("nesting is too deep"),
-            Self::TreeTooTall { max_height, .. } => write!(
-                f,
-                "this is more than {max_height} levels deep; split it into smaller parts"
-            ),
-            Self::TrailingInput { .. } => f.write_str("unexpected input after the end"),
+/// The message of [`ParseError::ItemNotAllowed`].
+fn not_allowed(context: ItemContext) -> &'static str {
+    match context {
+        ItemContext::File | ItemContext::Module | ItemContext::Block => {
+            "this item is not allowed here"
         }
+        ItemContext::Impl | ItemContext::TraitImpl => {
+            "only `fn`, `proc` and `const` items are allowed in an `impl`"
+        }
+        ItemContext::Trait => "only `fn`, `proc` and `const` members are allowed in a trait",
+        ItemContext::World => "only `fn`, `proc` and `const` declarations are allowed in a world",
     }
 }
-
-impl std::error::Error for ParseError {}

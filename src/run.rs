@@ -44,23 +44,12 @@ pub fn parse_work(text: &str) -> Result<u64, NotWork> {
 }
 
 /// Text after `--work-limit` that isn't an amount of work.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("`{text}` isn't an amount of work, such as `360M` or `2G`")]
 pub struct NotWork {
     /// What was written.
     pub text: String,
 }
-
-impl std::fmt::Display for NotWork {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "`{}` isn't an amount of work, such as `360M` or `2G`",
-            self.text
-        )
-    }
-}
-
-impl std::error::Error for NotWork {}
 
 /// How `main` is run.
 #[derive(Clone, Copy, Debug, Default)]

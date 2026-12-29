@@ -24,7 +24,6 @@
 //! loading API (Q22.2).
 
 use std::collections::HashMap;
-use std::fmt;
 use std::path::{Component as PathPart, Path, PathBuf};
 
 use cyallo_air::{ComponentId, Loader, Options, Program, load_with_core};
@@ -83,13 +82,16 @@ pub enum ImportSource {
 }
 
 /// Why a manifest can't be used.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ManifestError {
     /// The file isn't valid TOML.
+    #[error("invalid TOML: {0}")]
     Syntax(String),
     /// A required key is missing: `component.name`.
+    #[error("`{0}` is missing")]
     Missing(&'static str),
     /// A key has a value of the wrong kind.
+    #[error("`{key}` must be {expected}")]
     WrongType {
         /// The key, as `section.key`.
         key: String,
@@ -97,10 +99,16 @@ pub enum ManifestError {
         expected: &'static str,
     },
     /// A section or key the manifest doesn't have, probably misspelled.
+    #[error("unknown key `{0}`")]
     Unknown(String),
     /// An import that is a version range, which isn't resolved yet.
+    #[error("import `{0}`: only path imports are read for now; write `{0} = {{ path = \"..\" }}`")]
     VersionImport(String),
     /// A path import whose folder has no manifest.
+    #[error(
+        "import `{name}`: `{}` has no {MANIFEST_FILE}, so it isn't a component",
+        .dir.display()
+    )]
     NoManifestAt {
         /// The import's name.
         name: String,
@@ -108,28 +116,6 @@ pub enum ManifestError {
         dir: PathBuf,
     },
 }
-
-impl fmt::Display for ManifestError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Syntax(message) => write!(f, "invalid TOML: {message}"),
-            Self::Missing(key) => write!(f, "`{key}` is missing"),
-            Self::WrongType { key, expected } => write!(f, "`{key}` must be {expected}"),
-            Self::Unknown(key) => write!(f, "unknown key `{key}`"),
-            Self::VersionImport(name) => write!(
-                f,
-                "import `{name}`: only path imports are read for now; write `{name} = {{ path = \"..\" }}`"
-            ),
-            Self::NoManifestAt { name, dir } => write!(
-                f,
-                "import `{name}`: `{}` has no {MANIFEST_FILE}, so it isn't a component",
-                dir.display()
-            ),
-        }
-    }
-}
-
-impl std::error::Error for ManifestError {}
 
 impl Manifest {
     /// Parses a manifest. Every section and key must be one it knows.

@@ -479,6 +479,7 @@ dependencies = [
  "proptest",
  "rustc-hash",
  "rustfs-mimalloc",
+ "thiserror",
 ]
 
 [[package]]
@@ -490,6 +491,7 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-mir",
  "dashu-int",
+ "thiserror",
  "tracing",
 ]
 
@@ -522,6 +524,7 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-parser",
  "proptest",
+ "thiserror",
 ]
 
 [[package]]
@@ -533,6 +536,7 @@ dependencies = [
  "cyallo-mir",
  "cyallo-winch",
  "dashu-int",
+ "thiserror",
  "tracing",
 ]
 
@@ -541,6 +545,7 @@ name = "cyallo-lexer"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "thiserror",
  "unicode-ident",
 ]
 
@@ -559,6 +564,7 @@ dependencies = [
  "lsp-types",
  "proptest",
  "serde_json",
+ "thiserror",
 ]
 
 [[package]]
@@ -566,6 +572,7 @@ name = "cyallo-manifest"
 version = "0.1.0"
 dependencies = [
  "cyallo-air",
+ "thiserror",
  "toml_edit",
 ]
 
@@ -581,6 +588,7 @@ dependencies = [
  "derive-where",
  "hashbrown 0.17.2",
  "smol_str",
+ "thiserror",
 ]
 
 [[package]]
@@ -589,6 +597,7 @@ version = "0.1.0"
 dependencies = [
  "cyallo-lexer",
  "proptest",
+ "thiserror",
 ]
 
 [[package]]
@@ -603,6 +612,7 @@ dependencies = [
  "cyallo-mir",
  "proptest",
  "rustfs-mimalloc",
+ "thiserror",
 ]
 
 [[package]]
@@ -648,6 +658,7 @@ dependencies = [
  "oxc_diagnostics",
  "proptest",
  "rustfs-mimalloc",
+ "thiserror",
  "tracing",
  "tracing-subscriber",
 ]

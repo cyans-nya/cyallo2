@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+thiserror.workspace = true
 unicode-ident = "1.0.27"
 
 [dev-dependencies]

@@ -8,8 +8,6 @@
 //! of the instructions it crosses, so layout starts narrow and widens what
 //! doesn't fit until nothing changes.
 
-use std::fmt;
-
 use crate::decode::MAX_OPERANDS;
 use crate::module::{MirLocation, SwitchTable, TrapCode};
 use crate::op::{Op, OperandKind, WIDE16, WIDE32};
@@ -104,42 +102,23 @@ pub enum Arg {
 }
 
 /// What went wrong laying out code.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EncodeError {
     /// A jump goes to a label never bound.
+    #[error("a jump goes to a label that was never bound")]
     UnboundLabel,
     /// An operand doesn't fit in 32 bits.
+    #[error("an operand of `{}` doesn't fit in 32 bits", .op.mnemonic())]
     OperandTooLarge {
         /// The instruction's opcode.
         op: Op,
     },
     /// An operand isn't of the kind its slot takes.
+    #[error("an operand of `{}` isn't of the kind its slot takes", .op.mnemonic())]
     WrongOperand {
         /// The instruction's opcode.
         op: Op,
     },
-}
-
-impl fmt::Display for EncodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnboundLabel => f.write_str("a jump goes to a label that was never bound"),
-            Self::OperandTooLarge { op } => {
-                write!(
-                    f,
-                    "an operand of `{}` doesn't fit in 32 bits",
-                    op.mnemonic()
-                )
-            }
-            Self::WrongOperand { op } => {
-                write!(
-                    f,
-                    "an operand of `{}` isn't of the kind its slot takes",
-                    op.mnemonic()
-                )
-            }
-        }
-    }
 }
 
 /// An instruction's operands, held inline: no instruction has more than

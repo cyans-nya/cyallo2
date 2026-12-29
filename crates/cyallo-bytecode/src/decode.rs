@@ -1,8 +1,6 @@
 //! Reading bytecode back, instruction by instruction: for the verifier,
 //! the disassembler and tests. The interpreter decodes inline instead.
 
-use std::fmt;
-
 use crate::encode::Width;
 use crate::op::{EXTENDED, Op};
 
@@ -37,27 +35,20 @@ impl Insn {
 }
 
 /// What makes bytes not an instruction.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
     /// The byte names no opcode.
+    #[error("byte {byte:#04x} is no opcode")]
     BadOpcode {
         /// The byte.
         byte: u8,
     },
     /// An opcode beyond the first byte; none are defined yet.
+    #[error("no extended opcode is defined")]
     Extended,
     /// The code ends inside the instruction.
+    #[error("the code ends inside an instruction")]
     Truncated,
-}
-
-impl fmt::Display for DecodeError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::BadOpcode { byte } => write!(f, "byte {byte:#04x} is no opcode"),
-            Self::Extended => f.write_str("no extended opcode is defined"),
-            Self::Truncated => f.write_str("the code ends inside an instruction"),
-        }
-    }
 }
 
 /// Decodes the instruction at `offset`.

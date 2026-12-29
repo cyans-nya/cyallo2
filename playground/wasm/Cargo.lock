@@ -272,6 +272,7 @@ dependencies = [
  "dashu-int",
  "hashbrown 0.17.2",
  "rustc-hash",
+ "thiserror",
 ]
 
 [[package]]
@@ -283,6 +284,7 @@ dependencies = [
  "cyallo-lexer",
  "cyallo-mir",
  "dashu-int",
+ "thiserror",
 ]
 
 [[package]]
@@ -312,6 +314,7 @@ version = "0.1.0"
 dependencies = [
  "cyallo-lexer",
  "cyallo-parser",
+ "thiserror",
 ]
 
 [[package]]
@@ -321,12 +324,14 @@ dependencies = [
  "cyallo-bytecode",
  "cyallo-winch",
  "dashu-int",
+ "thiserror",
 ]
 
 [[package]]
 name = "cyallo-lexer"
 version = "0.1.0"
 dependencies = [
+ "thiserror",
  "unicode-ident",
 ]
 
@@ -341,6 +346,7 @@ dependencies = [
  "derive-where",
  "hashbrown 0.17.2",
  "smol_str",
+ "thiserror",
 ]
 
 [[package]]
@@ -348,6 +354,7 @@ name = "cyallo-parser"
 version = "0.1.0"
 dependencies = [
  "cyallo-lexer",
+ "thiserror",
 ]
 
 [[package]]
@@ -374,6 +381,7 @@ dependencies = [
  "cyallo-hir",
  "cyallo-interp",
  "cyallo-mir",
+ "thiserror",
 ]
 
 [[package]]

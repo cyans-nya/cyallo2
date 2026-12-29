@@ -2,7 +2,6 @@
 //! symbols `0..KEYWORD_COUNT`, so "is this a keyword" is one comparison.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::syntax::{KEYWORD_COUNT, KEYWORDS};
@@ -43,21 +42,12 @@ fn shard_of(name: &str) -> usize {
 }
 
 /// Interning failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum InternError {
     /// All symbol numbers of the shard are used.
+    #[error("too many distinct symbols")]
     TooManySymbols,
 }
-
-impl fmt::Display for InternError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::TooManySymbols => f.write_str("too many distinct symbols"),
-        }
-    }
-}
-
-impl std::error::Error for InternError {}
 
 /// One lock's worth of names.
 #[derive(Default)]

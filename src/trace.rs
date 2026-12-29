@@ -15,6 +15,7 @@
 #[cfg(feature = "tracing")]
 use anstyle::AnsiColor;
 use std::ffi::OsString;
+#[cfg(feature = "tracing")]
 use std::fmt;
 
 /// The variable saying what to trace.
@@ -24,44 +25,27 @@ pub const TRACE_VAR: &str = "CYALLO_TRACE";
 pub const TARGET_VAR: &str = "CYALLO_TRACE_TARGET";
 
 /// Why what was asked for can't be traced.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum TraceError {
     /// The binary was built without the feature.
     #[cfg(not(feature = "tracing"))]
+    #[error("{variable} is set, but cyallo was built without the `tracing` feature")]
     Built { variable: &'static str },
     /// The file asked for couldn't be opened.
     #[cfg(feature = "tracing")]
+    #[error("cannot write a trace to {}: {source}", .path.display())]
     File {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
     /// Stderr couldn't be opened again.
     #[cfg(feature = "tracing")]
+    #[error("cannot open stderr to trace on: {0}")]
     Stderr(std::io::Error),
     /// Something else listens already.
     #[cfg(feature = "tracing")]
+    #[error("cannot start tracing: {0}")]
     Subscriber(tracing_subscriber::util::TryInitError),
-}
-
-impl fmt::Display for TraceError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match *self {
-            #[cfg(not(feature = "tracing"))]
-            Self::Built { variable } => write!(
-                f,
-                "{variable} is set, but cyallo was built without the `tracing` feature"
-            ),
-            #[cfg(feature = "tracing")]
-            Self::File {
-                ref path,
-                ref source,
-            } => write!(f, "cannot write a trace to {}: {source}", path.display()),
-            #[cfg(feature = "tracing")]
-            Self::Stderr(ref error) => write!(f, "cannot open stderr to trace on: {error}"),
-            #[cfg(feature = "tracing")]
-            Self::Subscriber(ref error) => write!(f, "cannot start tracing: {error}"),
-        }
-    }
 }
 
 /// True if `wanted`, as the variable holds it, names `target`.

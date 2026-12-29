@@ -124,24 +124,34 @@ impl ColorChoice {
 }
 
 /// Why a command could not run to the end.
+#[derive(Debug, thiserror::Error)]
 enum CliError {
     /// The source file could not be read.
+    #[error("cannot read {}: {source}", .path.display())]
     Read { path: PathBuf, source: io::Error },
     /// The source file is too large to lex.
+    #[error("{}: {source}", .path.display())]
     TooLarge { path: PathBuf, source: SourceError },
     /// The output could not be written.
-    Write(io::Error),
+    #[error("cannot write output: {0}")]
+    Write(#[from] io::Error),
     /// A problem report could not be rendered.
+    #[error("cannot render a problem report: {0}")]
     Render(fmt::Error),
     /// The language server stopped with an error.
+    #[error(transparent)]
     Server(ServerError),
     /// [`STACK_SIZE_VAR`] is not a size.
+    #[error("{STACK_SIZE_VAR} must be a number of bytes above zero, not {value:?}")]
     StackSize { value: OsString },
     /// [`TREE_HEIGHT_VAR`] is not a height.
+    #[error("{TREE_HEIGHT_VAR} must be a number of levels above zero, not {value:?}")]
     TreeHeight { value: OsString },
     /// A thread with the asked-for stack could not be started.
+    #[error(transparent)]
     Thread(ThreadError),
     /// The trace asked for can't be given.
+    #[error(transparent)]
     Trace(trace::TraceError),
 }
 
@@ -152,34 +162,6 @@ impl From<check::CheckError> for CliError {
             check::CheckError::Render(source) => Self::Render(source),
             check::CheckError::Thread(source) => Self::Thread(source),
         }
-    }
-}
-
-impl fmt::Display for CliError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Read { path, source } => write!(f, "cannot read {}: {source}", path.display()),
-            Self::TooLarge { path, source } => write!(f, "{}: {source}", path.display()),
-            Self::Write(source) => write!(f, "cannot write output: {source}"),
-            Self::Render(source) => write!(f, "cannot render a problem report: {source}"),
-            Self::Server(source) => write!(f, "{source}"),
-            Self::StackSize { value } => write!(
-                f,
-                "{STACK_SIZE_VAR} must be a number of bytes above zero, not {value:?}"
-            ),
-            Self::TreeHeight { value } => write!(
-                f,
-                "{TREE_HEIGHT_VAR} must be a number of levels above zero, not {value:?}"
-            ),
-            Self::Thread(source) => write!(f, "{source}"),
-            Self::Trace(source) => write!(f, "{source}"),
-        }
-    }
-}
-
-impl From<io::Error> for CliError {
-    fn from(source: io::Error) -> Self {
-        Self::Write(source)
     }
 }
 

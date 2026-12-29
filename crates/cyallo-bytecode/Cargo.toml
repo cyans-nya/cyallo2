@@ -8,6 +8,7 @@ edition.workspace = true
 tracing = ["dep:tracing"]
 
 [dependencies]
+thiserror.workspace = true
 cyallo-air.workspace = true
 cyallo-hir.workspace = true
 cyallo-lexer.workspace = true

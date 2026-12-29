@@ -4,5 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+thiserror.workspace = true
 cyallo-air.workspace = true
 toml_edit = { version = "0.25.21", default-features = false, features = ["parse"] }

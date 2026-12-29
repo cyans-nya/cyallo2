@@ -3,7 +3,6 @@
 //! hovers. Everything else is declined.
 
 use std::collections::HashMap;
-use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -40,56 +39,23 @@ use crate::lines::LineIndex;
 use crate::tokens::{self, TokenType};
 
 /// Why the server stopped with an error.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub enum ServerError {
     /// A thread with the asked-for stack could not be started.
-    Thread(ThreadError),
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
     /// The client broke the protocol, for example during start-up.
-    Protocol(ProtocolError),
+    #[error("language server protocol error: {0}")]
+    Protocol(#[from] ProtocolError),
     /// A message that the server itself builds could not be turned into JSON.
-    Json(serde_json::Error),
+    #[error("cannot encode a message: {0}")]
+    Json(#[from] serde_json::Error),
     /// The client closed the connection while the server still had to answer.
+    #[error("the client closed the connection")]
     ClientGone,
     /// Reading or writing the standard streams failed.
-    Io(io::Error),
-}
-
-impl fmt::Display for ServerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Thread(error) => write!(f, "{error}"),
-            Self::Protocol(error) => write!(f, "language server protocol error: {error}"),
-            Self::Json(error) => write!(f, "cannot encode a message: {error}"),
-            Self::ClientGone => f.write_str("the client closed the connection"),
-            Self::Io(error) => write!(f, "language server input or output failed: {error}"),
-        }
-    }
-}
-
-impl std::error::Error for ServerError {}
-
-impl From<ThreadError> for ServerError {
-    fn from(error: ThreadError) -> Self {
-        Self::Thread(error)
-    }
-}
-
-impl From<ProtocolError> for ServerError {
-    fn from(error: ProtocolError) -> Self {
-        Self::Protocol(error)
-    }
-}
-
-impl From<serde_json::Error> for ServerError {
-    fn from(error: serde_json::Error) -> Self {
-        Self::Json(error)
-    }
-}
-
-impl From<io::Error> for ServerError {
-    fn from(error: io::Error) -> Self {
-        Self::Io(error)
-    }
+    #[error("language server input or output failed: {0}")]
+    Io(#[from] io::Error),
 }
 
 /// Runs the server on standard input and output until the client shuts it

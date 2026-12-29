@@ -10,7 +10,6 @@
 
 use hashbrown::{HashMap, HashSet};
 use std::collections::VecDeque;
-use std::fmt;
 
 use cyallo_hir::hir::ItemKind;
 use cyallo_lexer::Symbol;
@@ -47,40 +46,25 @@ pub struct Required {
 }
 
 /// Why [`Analyzer::require`] has nothing to run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RequireError {
     /// The root module has nothing of that name.
+    #[error("there is no item of that name")]
     Missing,
     /// The name stands for something that is no item, such as a module or an
     /// enum's variant.
+    #[error("that name is not an item")]
     NotAnItem(Res),
     /// Two `*` imports give the name different meanings.
+    #[error("that name comes from more than one `*` import")]
     Ambiguous,
     /// A `use` that gives the name, or a `*` import that might have, does
     /// not resolve. This is its problem.
+    #[error("an import does not resolve")]
     Import(AirError),
     /// No thread could be started to analyse on.
-    Thread(ThreadError),
-}
-
-impl fmt::Display for RequireError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Missing => f.write_str("there is no item of that name"),
-            Self::NotAnItem(_) => f.write_str("that name is not an item"),
-            Self::Ambiguous => f.write_str("that name comes from more than one `*` import"),
-            Self::Import(_) => f.write_str("an import does not resolve"),
-            Self::Thread(error) => write!(f, "{error}"),
-        }
-    }
-}
-
-impl std::error::Error for RequireError {}
-
-impl From<ThreadError> for RequireError {
-    fn from(error: ThreadError) -> Self {
-        Self::Thread(error)
-    }
+    #[error(transparent)]
+    Thread(#[from] ThreadError),
 }
 
 impl Analyzer {

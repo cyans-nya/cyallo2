@@ -67,8 +67,6 @@ mod trace;
 #[cfg(baseline_jit)]
 mod worker;
 
-use std::fmt;
-
 use cyallo_bytecode::decode::instructions;
 use cyallo_bytecode::{Module, Op, VerifyError, verify};
 
@@ -84,114 +82,93 @@ pub use runtime::{Memory, Runtime, RuntimeRoutine};
 pub use shadow::{Unmodelled, Unsound};
 
 /// Why running stopped before returning.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Trap {
     /// Integer arithmetic overflowed (Q17.3).
+    #[error("integer arithmetic overflowed")]
     Overflow,
     /// An integer was divided by zero.
+    #[error("an integer was divided by zero")]
     DivideByZero,
     /// A shift by at least the width of its type.
+    #[error("a shift by at least the width of its type")]
     ShiftOverflow,
     /// Code MIR says can't be reached was reached.
+    #[error("unreachable code was reached")]
     Unreachable,
     /// A call that never returns returned.
+    #[error("a call that never returns returned")]
     NoReturn,
     /// The register stack or the frame areas would grow past their limit.
+    #[error("the stack overflowed")]
     StackOverflow,
     /// A call from the host with the wrong number of arguments.
+    #[error("the call was given the wrong number of arguments")]
     Arguments,
     /// A load, store or copy through an address outside the frame areas
     /// in use.
+    #[error("a load or store went outside the memory it may reach")]
     BadAddress,
     /// An array's index was not below its length.
+    #[error("an index was out of bounds")]
     OutOfBounds,
     /// Text was cut inside a character.
+    #[error("text was cut inside a character")]
     CharBoundary,
     /// The run went past its work limit ([`Vm::with_work_limit`]).
+    #[error("the run went past its work limit")]
     WorkLimit,
     /// A routine the host provides failed ([`Runtime::call`]).
+    #[error("a routine the host provides failed")]
     Host,
     /// A call through a trait object found no function with its frame:
     /// a bad vtable index or slot.
+    #[error("a call through a trait object found no function")]
     BadVtable,
     /// Code run while checking used up its fuel (Q17.5, [`Vm::with_fuel`]).
+    #[error("the run used up its fuel")]
     Fuel,
     /// Calls run while checking nested too deeply ([`Vm::with_fuel`]).
+    #[error("calls nested too deeply")]
     TooDeep,
     /// The heap would grow past its limit ([`Vm::with_heap_limit`]).
+    #[error("the heap ran out of memory")]
     OutOfMemory,
     /// Code run while checking had to decide something it can't yet, as
     /// whether a type with a generic parameter in it is `u8` (Q44.8): a
     /// host routine says so.
+    #[error("the run needed what isn't known yet")]
     Undecided,
     /// A routine the host provides refused what it was given, for the
     /// reason given: an error in the program, reported where it called.
+    #[error("{0}")]
     Refused(&'static str),
     /// Shadow mode ([`Vm::with_shadow`]) saw the program do what no
     /// accepted program may.
+    #[error(transparent)]
     Unsound(Unsound),
 }
 
-impl fmt::Display for Trap {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match *self {
-            Self::Refused(why) => why,
-            Self::Unsound(unsound) => return write!(f, "{unsound}"),
-            Self::Overflow => "integer arithmetic overflowed",
-            Self::DivideByZero => "an integer was divided by zero",
-            Self::ShiftOverflow => "a shift by at least the width of its type",
-            Self::Unreachable => "unreachable code was reached",
-            Self::NoReturn => "a call that never returns returned",
-            Self::StackOverflow => "the stack overflowed",
-            Self::Arguments => "the call was given the wrong number of arguments",
-            Self::BadAddress => "a load or store went outside the memory it may reach",
-            Self::OutOfBounds => "an index was out of bounds",
-            Self::CharBoundary => "text was cut inside a character",
-            Self::WorkLimit => "the run went past its work limit",
-            Self::Host => "a routine the host provides failed",
-            Self::BadVtable => "a call through a trait object found no function",
-            Self::Fuel => "the run used up its fuel",
-            Self::TooDeep => "calls nested too deeply",
-            Self::OutOfMemory => "the heap ran out of memory",
-            Self::Undecided => "the run needed what isn't known yet",
-        })
-    }
-}
-
 /// Why a module can't be loaded.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LoadError {
     /// Its bytecode doesn't verify: a bug in lowering.
-    Verify(VerifyError),
+    #[error("the bytecode doesn't verify: {0}")]
+    Verify(#[from] VerifyError),
     /// It invokes an intrinsic the VM doesn't have (Q43.2).
+    #[error("the VM has no intrinsic `{0}`")]
     NoIntrinsic(Box<str>),
     /// A stub's results and parameters don't take the registers its
     /// intrinsic's do.
+    #[error("the stub of `{0}` doesn't take the registers it does")]
     IntrinsicFrame(Box<str>),
     /// It calls a runtime routine the host doesn't provide (Q43.2).
+    #[error("the host doesn't provide `{0}`")]
     NoRuntime(Box<str>),
     /// A stub's results and parameters don't take the registers its
     /// runtime routine's do, or the routine takes more than the VM passes.
+    #[error("the stub of `{0}` doesn't take the registers it does")]
     RuntimeFrame(Box<str>),
-}
-
-impl From<VerifyError> for LoadError {
-    fn from(error: VerifyError) -> Self {
-        Self::Verify(error)
-    }
-}
-
-impl fmt::Display for LoadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Verify(error) => write!(f, "the bytecode doesn't verify: {error}"),
-            Self::NoIntrinsic(path) => write!(f, "the VM has no intrinsic `{path}`"),
-            Self::IntrinsicFrame(path) | Self::RuntimeFrame(path) => {
-                write!(f, "the stub of `{path}` doesn't take the registers it does")
-            }
-            Self::NoRuntime(path) => write!(f, "the host doesn't provide `{path}`"),
-        }
-    }
 }
 
 /// The most registers the stack holds by default: 8 MiB of them.

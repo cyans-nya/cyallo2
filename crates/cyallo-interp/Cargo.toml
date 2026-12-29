@@ -19,6 +19,7 @@ dispatch-become = []
 tracing = ["dep:tracing"]
 
 [dependencies]
+thiserror.workspace = true
 cyallo-bytecode.workspace = true
 dashu-int.workspace = true
 tracing = { workspace = true, optional = true }

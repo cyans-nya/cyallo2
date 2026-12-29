@@ -8,7 +8,6 @@
 //! WebAssembly has no threads to start, so there everything runs on the
 //! caller's stack, whose size is set when the module is linked.
 
-use std::fmt;
 use std::io;
 
 use cyallo_parser::{DEFAULT_MAX_HEIGHT, ParseOptions};
@@ -78,7 +77,8 @@ impl Options {
 
 /// A thread of the asked-for size could not be started, for example because
 /// there is not that much memory.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("cannot start a thread with a {stack_size}-byte stack: {kind}")]
 pub struct ThreadError {
     /// The stack size asked for, in bytes.
     pub stack_size: usize,
@@ -94,15 +94,3 @@ impl ThreadError {
         }
     }
 }
-
-impl fmt::Display for ThreadError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "cannot start a thread with a {}-byte stack: {}",
-            self.stack_size, self.kind
-        )
-    }
-}
-
-impl std::error::Error for ThreadError {}

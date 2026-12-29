@@ -7,37 +7,20 @@
 //! so no caller can skip it.
 
 use cyallo_mir::MirAlloc;
-use std::fmt;
 
 use cyallo_air::{AnalysisRef, Program};
-use cyallo_mir::{Mir, MirError};
+use cyallo_mir::{Mir, MirError, listed, to_fix};
 
 /// Why a program isn't lowered. A warning is not an error.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Rejected {
     /// Loading, lexing, parsing, HIR lowering or analysis found this many
     /// errors.
+    #[error("{}", to_fix(*.errors))]
     Earlier { errors: usize },
     /// MIR's checks found these.
+    #[error("the program has problems to fix first{}", listed(.0))]
     Mir(Vec<MirError>),
-}
-
-impl fmt::Display for Rejected {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Earlier { errors: 1 } => f.write_str("the program has an error to fix first"),
-            Self::Earlier { errors } => {
-                write!(f, "the program has {errors} errors to fix first")
-            }
-            Self::Mir(errors) => {
-                f.write_str("the program has problems to fix first")?;
-                for error in errors {
-                    write!(f, "\n  {error}")?;
-                }
-                Ok(())
-            }
-        }
-    }
 }
 
 /// Fails if any stage before bytecode found an error in `program`.

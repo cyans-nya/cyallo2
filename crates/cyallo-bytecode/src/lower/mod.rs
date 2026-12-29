@@ -89,7 +89,6 @@ use cyallo_air::types::{TyArg, TyKind};
 use cyallo_hir::hir::ItemKind;
 use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::Arc;
 pub use unlowered::{Built, CallKind};
 
@@ -153,7 +152,8 @@ pub enum Root {
 }
 
 /// An instance that wasn't lowered.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("`{routine}` isn't lowered to bytecode yet: {what}")]
 pub struct LowerError {
     /// The file its routine is written in.
     pub file: FileId,
@@ -166,81 +166,63 @@ pub struct LowerError {
 }
 
 /// What isn't lowered to bytecode yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unlowered {
     /// A local, place or operand of a type that doesn't lay out yet.
+    #[error("it uses {0}")]
     Type(Unlaid),
     /// A generic parameter the call's types don't fill.
+    #[error("the types it is called with don't fill its generic parameters")]
     Generic,
     /// A place with no memory to address it, or reached through a
     /// pointer or a reference to an unsized value other than a slice.
+    #[error("it reaches a value it can't address yet")]
     Place,
     /// A kind of value MIR builds.
+    #[error("it builds {0}")]
     Rvalue(Built),
     /// A kind of call.
+    #[error("it calls {0}")]
     Callee(CallKind),
     /// A call of an instance that isn't lowered.
+    #[error("it calls `{0}`, which isn't")]
     Call(String),
     /// A routine with no body here, as a `#[cyallo::runtime]` one.
+    #[error("it calls `{0}`, which has no body here")]
     NoBody(String),
     /// A trait member for a type with no `impl` of it.
+    #[error("it calls `{member}` for `{ty}`, which has no `impl` of it")]
     NoImpl { member: String, ty: String },
     /// A `const` item's value.
+    #[error("it reads a `const` item")]
     Const,
     /// A `const` item checking hasn't evaluated yet: lowering on demand
     /// while checking (Q44.2) evaluates it and tries again.
+    #[error("it reads a `const` not evaluated yet")]
     Unevaluated(DefId),
     /// A routine whose body was written but isn't among the MIR lowered:
     /// lowering on demand while checking builds it and tries again.
+    #[error("it calls `{name}`, whose body isn't built")]
     Unbuilt { name: String, def: DefId },
     /// Writing a property of an object or view.
+    #[error("it writes a property of an object or view")]
     SetProp,
     /// A cast this type pair has no instruction for.
+    #[error("it casts between types with no instruction for it")]
     Cast,
     /// Laying out the code failed.
+    #[error("{0}")]
     Encode(EncodeError),
     /// Its frame area would be too large to address.
+    #[error("its frame area would be too large")]
     TooLarge,
     /// A closure would capture a `gc` pointer: its captures, a record of
     /// this type, are where the collector doesn't look (Q60.8).
+    #[error(
+        "it puts a `{0}`, which holds a `gc` pointer, in memory the collector doesn't \
+         trace; use `pinned gc` or `indirect gc` there"
+    )]
     GcOutsideGc(String),
-}
-
-impl fmt::Display for LowerError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "`{}` isn't lowered to bytecode yet: ", self.routine)?;
-        match &self.what {
-            Unlowered::Type(t) => write!(f, "it uses {t}"),
-            Unlowered::Generic => {
-                f.write_str("the types it is called with don't fill its generic parameters")
-            }
-            Unlowered::Place => f.write_str("it reaches a value it can't address yet"),
-            Unlowered::Rvalue(kind) => write!(f, "it builds {kind}"),
-            Unlowered::Callee(kind) => write!(f, "it calls {kind}"),
-            Unlowered::Call(name) => write!(f, "it calls `{name}`, which isn't"),
-            Unlowered::NoBody(name) => write!(f, "it calls `{name}`, which has no body here"),
-            Unlowered::NoImpl { member, ty } => {
-                write!(
-                    f,
-                    "it calls `{member}` for `{ty}`, which has no `impl` of it"
-                )
-            }
-            Unlowered::Const => f.write_str("it reads a `const` item"),
-            Unlowered::Unevaluated(_) => f.write_str("it reads a `const` not evaluated yet"),
-            Unlowered::Unbuilt { name, .. } => {
-                write!(f, "it calls `{name}`, whose body isn't built")
-            }
-            Unlowered::SetProp => f.write_str("it writes a property of an object or view"),
-            Unlowered::Cast => f.write_str("it casts between types with no instruction for it"),
-            Unlowered::Encode(e) => write!(f, "{e}"),
-            Unlowered::TooLarge => f.write_str("its frame area would be too large"),
-            Unlowered::GcOutsideGc(ty) => write!(
-                f,
-                "it puts a `{ty}`, which holds a `gc` pointer, in memory the collector doesn't \
-                 trace; use `pinned gc` or `indirect gc` there"
-            ),
-        }
-    }
 }
 
 /// What tells two instances apart, in every pass of [`lower_from`].

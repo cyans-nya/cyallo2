@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+thiserror.workspace = true
 cyallo-air.workspace = true
 cyallo-eval.workspace = true
 cyallo-hir.workspace = true

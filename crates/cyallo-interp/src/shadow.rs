@@ -18,8 +18,6 @@
 
 mod state;
 
-use std::fmt;
-
 use cyallo_bytecode::decode::{Insn, decode};
 use cyallo_bytecode::encode::Width;
 use cyallo_bytecode::{BorrowMode, GC_HEADER, Op};
@@ -31,53 +29,41 @@ use crate::intrinsic::{OK, UNIT};
 use state::{Borrow, Kind, Liveness, Memory, Region, Tag, Tags, access, borrow};
 
 /// What the shadow state found a program to do wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unsound {
     /// A value used, or moved again, after it was moved out.
+    #[error("a value was used after it was moved out")]
     UseAfterMove,
     /// A local used after its storage ended: a reference outlived it.
+    #[error("a local was used after its storage ended")]
     UseAfterStorageEnd,
     /// A heap block used after it was freed or resized.
+    #[error("a heap block was used after it was freed")]
     UseAfterFree,
     /// A reference used after another access took its place: its tag is no
     /// longer on the byte's stack.
+    #[error("a reference was used after another access invalidated it")]
     InvalidatedBorrow,
     /// A write through a shared reference.
+    #[error("a write went through a shared reference")]
     WriteThroughShared,
     /// Something the shadow can't follow, so it can't say.
+    #[error(transparent)]
     Unmodelled(Unmodelled),
 }
 
 /// What shadow mode doesn't model.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Unmodelled {
     /// The intrinsic at this index of the module's list.
+    #[error("an intrinsic that shadow mode doesn't model was called")]
     Intrinsic(u32),
     /// The runtime routine at this index of the module's list.
+    #[error("a runtime routine that shadow mode doesn't model was called")]
     Runtime(u32),
     /// More borrows than there are tags: a run of over four billion.
+    #[error("the run made more borrows than shadow mode can tell apart")]
     Borrows,
-}
-
-impl fmt::Display for Unsound {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::UseAfterMove => "a value was used after it was moved out",
-            Self::UseAfterStorageEnd => "a local was used after its storage ended",
-            Self::UseAfterFree => "a heap block was used after it was freed",
-            Self::InvalidatedBorrow => "a reference was used after another access invalidated it",
-            Self::WriteThroughShared => "a write went through a shared reference",
-            Self::Unmodelled(Unmodelled::Intrinsic(_)) => {
-                "an intrinsic that shadow mode doesn't model was called"
-            }
-            Self::Unmodelled(Unmodelled::Runtime(_)) => {
-                "a runtime routine that shadow mode doesn't model was called"
-            }
-            Self::Unmodelled(Unmodelled::Borrows) => {
-                "the run made more borrows than shadow mode can tell apart"
-            }
-        })
-    }
 }
 
 /// What shadow mode knows of one register.

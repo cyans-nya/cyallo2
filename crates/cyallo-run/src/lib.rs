@@ -15,7 +15,6 @@
 //! playground the Run tab.
 
 use std::alloc::Global;
-use std::fmt;
 use std::io;
 
 use cyallo_air::types::TyKind;
@@ -28,7 +27,7 @@ use cyallo_interp::{
     Compile, DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
 };
 pub use cyallo_interp::{GcStress, JitStats};
-use cyallo_mir::{BuildError, MirError};
+use cyallo_mir::{BuildError, MirError, listed, to_fix};
 
 /// The routine a program runs from.
 pub const MAIN: &str = "main";
@@ -107,25 +106,33 @@ pub enum Returned {
 }
 
 /// Why a program didn't run, or stopped.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RunError {
     /// The program has errors to fix first.
+    #[error("not run: {}", to_fix(*.errors))]
     Unchecked { errors: usize },
     /// MIR's checks found problems, such as a use after a move.
+    #[error("not run: the program has problems to fix first{}", listed(.0))]
     Mir(Vec<MirError>),
     /// A thread to build MIR on couldn't be started.
+    #[error(transparent)]
     Thread(ThreadError),
     /// The root module has no `main`, or two `*` imports give it.
+    #[error("nothing to run: the root module has no `{MAIN}`")]
     NoMain,
     /// `main` is something other than a plain `proc` with no parameters.
+    #[error("`{MAIN}` can't be run: it must be a `proc` with no parameters")]
     BadMain,
     /// `main`, or what it calls, isn't lowered to bytecode yet. Each error
     /// is one step from `main` down to what stopped it.
+    #[error("`{MAIN}` can't be run yet{}", listed(.0))]
     NotLowered(Vec<LowerError>),
     /// The module doesn't load: its bytecode doesn't verify, a bug in
     /// lowering, or it invokes an intrinsic the VM doesn't have.
+    #[error(transparent)]
     Load(LoadError),
     /// The run stopped.
+    #[error("program terminated: {0}")]
     Trap(Trap),
 }
 
@@ -143,41 +150,6 @@ impl From<BuildError> for RunError {
         match error {
             BuildError::Unchecked { errors } => Self::Unchecked { errors },
             BuildError::Thread(error) => Self::Thread(error),
-        }
-    }
-}
-
-impl fmt::Display for RunError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unchecked { errors: 1 } => {
-                f.write_str("not run: the program has an error to fix first")
-            }
-            Self::Unchecked { errors } => {
-                write!(f, "not run: the program has {errors} errors to fix first")
-            }
-            Self::Mir(errors) => {
-                f.write_str("not run: the program has problems to fix first")?;
-                for error in errors {
-                    write!(f, "\n  {error}")?;
-                }
-                Ok(())
-            }
-            Self::Thread(error) => write!(f, "{error}"),
-            Self::NoMain => write!(f, "nothing to run: the root module has no `{MAIN}`"),
-            Self::BadMain => write!(
-                f,
-                "`{MAIN}` can't be run: it must be a `proc` with no parameters"
-            ),
-            Self::NotLowered(errors) => {
-                write!(f, "`{MAIN}` can't be run yet")?;
-                for error in errors {
-                    write!(f, "\n  {error}")?;
-                }
-                Ok(())
-            }
-            Self::Load(error) => write!(f, "{error}"),
-            Self::Trap(trap) => write!(f, "program terminated: {trap}"),
         }
     }
 }

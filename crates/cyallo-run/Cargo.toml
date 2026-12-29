@@ -9,6 +9,7 @@ description = "Runs a checked program's `main` on the interpreter, for the comma
 tracing = ["cyallo-bytecode/tracing", "cyallo-interp/tracing"]
 
 [dependencies]
+thiserror.workspace = true
 cyallo-air.workspace = true
 cyallo-bytecode.workspace = true
 cyallo-hir.workspace = true
