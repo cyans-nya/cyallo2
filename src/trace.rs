@@ -9,8 +9,8 @@
 //! Each line is the target and its fields, the target colored by feature on
 //! a terminal. A file gets no color, nor does anything with `NO_COLOR` set.
 //!
-//! A build without the feature refuses either variable: nobody asking for a
-//! trace should get silence for it.
+//! A build without the feature refuses either variable, and `run`'s
+//! `--gc-trace` flag: nobody asking for a trace should get silence for it.
 
 #[cfg(feature = "tracing")]
 use anstyle::AnsiColor;
@@ -29,8 +29,8 @@ pub const TARGET_VAR: &str = "CYALLO_TRACE_TARGET";
 pub enum TraceError {
     /// The binary was built without the feature.
     #[cfg(not(feature = "tracing"))]
-    #[error("{variable} is set, but cyallo was built without the `tracing` feature")]
-    Built { variable: &'static str },
+    #[error("{asked} is set, but cyallo was built without the `tracing` feature")]
+    Built { asked: &'static str },
     /// The file asked for couldn't be opened.
     #[cfg(feature = "tracing")]
     #[error("cannot write a trace to {}: {source}", .path.display())]
@@ -156,12 +156,8 @@ fn stderr() -> std::io::Result<std::fs::File> {
 #[cfg(not(feature = "tracing"))]
 pub fn start(wanted: Option<OsString>, path: Option<OsString>) -> Result<(), TraceError> {
     match (wanted, path) {
-        (Some(_), _) => Err(TraceError::Built {
-            variable: TRACE_VAR,
-        }),
-        (None, Some(_)) => Err(TraceError::Built {
-            variable: TARGET_VAR,
-        }),
+        (Some(_), _) => Err(TraceError::Built { asked: TRACE_VAR }),
+        (None, Some(_)) => Err(TraceError::Built { asked: TARGET_VAR }),
         (None, None) => Ok(()),
     }
 }

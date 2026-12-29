@@ -9,6 +9,8 @@ use std::alloc::Global;
 use std::collections::HashMap;
 use std::io::{self, Write};
 use std::path::Path;
+#[cfg(feature = "tracing")]
+use std::path::PathBuf;
 
 use cyallo_air::types::TypeTable;
 use cyallo_air::{AirError, Analysis, FileId, Options, Program, ThreadError};
@@ -44,6 +46,9 @@ pub enum CheckError {
     Render(std::fmt::Error),
     /// A thread for the analysis could not be started.
     Thread(ThreadError),
+    /// The file `run --gc-trace` names could not be written.
+    #[cfg(feature = "tracing")]
+    GcTrace { path: PathBuf, source: io::Error },
 }
 
 impl From<io::Error> for CheckError {

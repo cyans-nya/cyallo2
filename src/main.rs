@@ -2,6 +2,8 @@
 
 mod check;
 mod diagnostics;
+#[cfg(feature = "tracing")]
+mod gc_trace;
 mod pretty;
 mod run;
 #[cfg(test)]
@@ -95,6 +97,12 @@ enum Command {
         /// returns.
         #[arg(long, requires = "jit")]
         jit_stats: bool,
+        /// Write what the collector does to this file, which is made, or
+        /// emptied: a line for each cycle as it ends, with its pauses and
+        /// what it freed, then one for the run. Needs cyallo built with the
+        /// `tracing` feature.
+        #[arg(long, value_name = "FILE")]
+        gc_trace: Option<PathBuf>,
     },
     /// Run the language server on standard input and output, for editors.
     Lsp,
@@ -129,6 +137,10 @@ enum CliError {
     /// The source file could not be read.
     #[error("cannot read {}: {source}", .path.display())]
     Read { path: PathBuf, source: io::Error },
+    /// The file `--gc-trace` names couldn't be written.
+    #[cfg(feature = "tracing")]
+    #[error("cannot write a GC trace to {}: {source}", .path.display())]
+    GcTrace { path: PathBuf, source: io::Error },
     /// The source file is too large to lex.
     #[error("{}: {source}", .path.display())]
     TooLarge { path: PathBuf, source: SourceError },
@@ -161,6 +173,8 @@ impl From<check::CheckError> for CliError {
             check::CheckError::Write(source) => Self::Write(source),
             check::CheckError::Render(source) => Self::Render(source),
             check::CheckError::Thread(source) => Self::Thread(source),
+            #[cfg(feature = "tracing")]
+            check::CheckError::GcTrace { path, source } => Self::GcTrace { path, source },
         }
     }
 }
@@ -226,11 +240,19 @@ fn run(command: Command, options: Options) -> Result<Outcome, CliError> {
             work_limit,
             jit,
             jit_stats,
+            gc_trace,
         } => {
+            #[cfg(not(feature = "tracing"))]
+            if gc_trace.is_some() {
+                let asked = "--gc-trace";
+                return Err(CliError::Trace(trace::TraceError::Built { asked }));
+            }
             let how = run::Execution {
                 work_limit,
                 jit,
                 jit_stats,
+                #[cfg(feature = "tracing")]
+                gc_trace,
             };
             run_program(&file, color, how, options)
         }

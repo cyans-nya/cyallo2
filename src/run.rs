@@ -6,14 +6,20 @@
 
 use std::io::Write;
 use std::path::Path;
+#[cfg(feature = "tracing")]
+use std::path::PathBuf;
+#[cfg(feature = "tracing")]
+use std::time::Instant;
 
-use cyallo_air::Options;
-use cyallo_run::{Limits, Returned, RunError};
+use cyallo_air::{Analysis, ComponentId, Options, Program};
+use cyallo_run::{Limits, Ran, Returned, RunError};
 
 use crate::check::{
     CheckError, air, analyze_component, front_end, has_problem, load_component, mir, report,
 };
 use crate::diagnostics::{Level, label};
+#[cfg(feature = "tracing")]
+use crate::gc_trace::GcTrace;
 
 /// How a run ended.
 pub enum RunOutcome {
@@ -52,7 +58,7 @@ pub struct NotWork {
 }
 
 /// How `main` is run.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Execution {
     /// Stop after this much work.
     pub work_limit: Option<u64>,
@@ -60,6 +66,9 @@ pub struct Execution {
     pub jit: bool,
     /// Report what the JIT did, once `main` returns.
     pub jit_stats: bool,
+    /// Trace the collector to this file.
+    #[cfg(feature = "tracing")]
+    pub gc_trace: Option<PathBuf>,
 }
 
 /// Runs the component `path` belongs to, as `how` says. What `main` returns goes to `out`; what it prints
@@ -95,7 +104,8 @@ pub fn run(
         jit: how.jit,
         ..Limits::default()
     };
-    match cyallo_run::run(program, &analysis, component, limits, err) {
+    let ran = run_main(program, &analysis, component, limits, &how, err)?;
+    match ran {
         Ok(ran) => {
             match ran.result {
                 Returned::Unit => {}
@@ -132,12 +142,53 @@ pub fn run(
     }
 }
 
+/// Runs `main`, tracing the collector if `how` says to.
+#[cfg(feature = "tracing")]
+fn run_main(
+    program: &Program,
+    analysis: &Analysis,
+    component: ComponentId,
+    limits: Limits,
+    how: &Execution,
+    debug: &mut dyn Write,
+) -> Result<Result<Ran, RunError>, CheckError> {
+    let Some(path) = &how.gc_trace else {
+        return Ok(cyallo_run::run(program, analysis, component, limits, debug));
+    };
+    let failed = |source| CheckError::GcTrace {
+        path: path.clone(),
+        source,
+    };
+    let mut trace = GcTrace::create(path).map_err(failed)?;
+    let ran = cyallo_run::run_watched(program, analysis, component, limits, debug, &mut |event| {
+        trace.see(event, Instant::now());
+    });
+    trace.finish().map_err(failed)?;
+    Ok(ran)
+}
+
+/// Runs `main`: a build without the `tracing` feature traces nothing, and
+/// refuses `--gc-trace` before it gets here.
+#[cfg(not(feature = "tracing"))]
+fn run_main(
+    program: &Program,
+    analysis: &Analysis,
+    component: ComponentId,
+    limits: Limits,
+    _how: &Execution,
+    debug: &mut dyn Write,
+) -> Result<Result<Ran, RunError>, CheckError> {
+    Ok(cyallo_run::run(program, analysis, component, limits, debug))
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use cyallo_air::Options;
 
+    #[cfg(feature = "tracing")]
+    use super::CheckError;
     use super::{Execution, RunOutcome, parse_work, run};
 
     /// A fresh directory for one test, under the system's temporary
@@ -259,6 +310,52 @@ mod tests {
         .unwrap_or_else(|_| panic!("{} runs", path.display()));
         assert!(matches!(outcome, RunOutcome::Stopped));
         assert!(String::from_utf8_lossy(&err).contains("work limit"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[cfg(feature = "tracing")]
+    #[test]
+    fn a_run_traces_its_collector_to_a_file() {
+        let source = "
+            const Link = enum { End, To: gc Node };
+            const Node = record { val: i64, next: Link };
+            proc main() -> i64 {
+                let mut i: i64 = 0;
+                while i < 50000 {
+                    let a = gc Node { val: i, next: Link::End };
+                    let b = gc Node { val: i, next: Link::To(a) };
+                    a.next = Link::To(b);
+                    i = i + 1;
+                }
+                i
+            }";
+        let root = tree("gc-trace", &[("churn.ya", source)]);
+        let (path, trace) = (root.join("churn.ya"), root.join("gc.log"));
+        for jit in [false, true] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let how = Execution {
+                jit,
+                gc_trace: Some(trace.clone()),
+                ..Execution::default()
+            };
+            let outcome = run(&path, false, how, &mut out, &mut err, Options::default())
+                .unwrap_or_else(|_| panic!("{} runs", path.display()));
+            assert!(matches!(outcome, RunOutcome::Returned), "jit: {jit}");
+            let traced = std::fs::read_to_string(&trace).expect("the trace is written");
+            let lines: Vec<&str> = traced.lines().collect();
+            let (last, cycles) = lines.split_last().expect("a line for the run");
+            assert!(cycles.len() > 1, "jit: {jit}: {traced}");
+            assert!(cycles.iter().all(|l| l.starts_with("gc ")), "{traced}");
+            let summary = format!("gc: {} cycles, paused ", cycles.len());
+            assert!(last.starts_with(&summary), "jit: {jit}: {traced}");
+        }
+        let how = Execution {
+            gc_trace: Some(root.clone()),
+            ..Execution::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let failed = run(&path, false, how, &mut out, &mut err, Options::default());
+        assert!(matches!(failed, Err(CheckError::GcTrace { .. })));
         let _ = std::fs::remove_dir_all(root);
     }
 }
