@@ -632,6 +632,7 @@ pub fn build<'a>(
     builder.check_impl_members(&cx);
     builder.check_markers(&cx);
     builder.expand_reached();
+    builder.check_frozen_types(&cx);
     builder.record_markers(&cx);
     builder.check_type_args(&cx);
     builder.check_plain_gc_in_heap(&cx);

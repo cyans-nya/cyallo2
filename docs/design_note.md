@@ -131,6 +131,8 @@ spawn(proc [shared] || { shared.hits.lock().* += 1; });  // the change goes thro
 shared.name = Utf8::from("d");                           // error: shared is frozen
 ```
 
+**The type checker requires `T: Sync`** of every `frozen gc value` and every `frozen gc T` written (`types/check/frozen.rs`). So a mutable `gc`, `weak gc` or `rc` pointer can't be inside, nor an `object` or `dynamic`, which also means neither can itself be frozen. A generic `T` needs the bound `T: Sync`. A `Self` in such a type is checked as the `impl`'s type; a trait's default method that freezes `self` needs the trait to require `Sync`. `Mutex`, `RwLock` and atomics aren't built yet.
+
 **`Send` and `Sync` are computed from fields**, as in Rust, like `Plain` and `Owned`:
 
 | Type | `Send` (may move to another task) | `Sync` (may be shared) |

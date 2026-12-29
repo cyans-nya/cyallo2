@@ -59,7 +59,7 @@ fn registered_roots_and_the_gc_heap_are_accepted() {
          fn roots(a: Vec(pinned gc Node), b: Vec(indirect gc Node)) {}
          fn records(a: rc Pinned, b: Box(Indirect), c: Vec(Shared), d: Vec(Kinds)) {}
          fn others(a: Vec(rc Node), b: Box(Shared), c: rc Vec(i32), d: Box(Box(i32))) {}
-         fn on_gc_heap(a: gc Vec(gc Node), b: frozen gc Box(gc Node)) {}
+         fn on_gc_heap(a: gc Vec(gc Node), b: frozen gc Box(frozen gc Node)) {}
          const Weak = record { node: weak gc Node, n: Vec(i32) };
          fn weak(a: Vec(weak gc Node), b: rc Weak, c: Box(Weak), d: gc Vec(weak gc Node)) {}
          fn generic[T](v: Vec(T), r: rc T, b: Box(T)) {}

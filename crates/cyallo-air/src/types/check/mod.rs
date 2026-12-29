@@ -50,6 +50,7 @@ mod body;
 mod call;
 mod expr;
 mod field;
+mod frozen;
 mod gc_ref;
 mod hidden;
 mod init;

@@ -8,6 +8,8 @@ use cyallo_hir::hir::{BindingName, PatKind};
 mod coherence;
 #[path = "check/endless.rs"]
 mod endless;
+#[path = "check/frozen.rs"]
+mod frozen;
 #[path = "check/gc_ref.rs"]
 mod gc_ref;
 #[path = "check/impls.rs"]
@@ -751,7 +753,8 @@ fn the_review_findings_stay_fixed() {
 fn delete_needs_mutable_access() {
     // Q36.7: through `&mut` or `gc` a view's `?` field may be deleted, and
     // a record underneath gives `Err(Fixed)` at runtime; through `&` or
-    // `frozen gc` it can't be.
+    // `frozen gc` it can't be. A `dynamic` isn't `Sync`, so a frozen one
+    // is refused too (Q34.2).
     let (program, analysis) = check(
         "const P = record { x: i32, y: i32 };
          proc main() {
@@ -766,10 +769,13 @@ fn delete_needs_mutable_access() {
              let frozen = delete f.score;
          }",
     );
+    let not_sync = "`dynamic { score?: i32, .. }` isn't `Sync`, so a `frozen gc` object, which tasks may share, can't hold it: nothing reachable from one may change without synchronization, as through a `gc` or `rc` pointer, an `object` or a `dynamic`; a generic type needs the bound `T: Sync`";
     assert_eq!(
         errors(&program, &analysis),
         [
             "`delete w.x`: `delete` changes what it deletes from, and `&dynamic { x?: i32 }` gives no mutable access; use `&mut` or a `gc` pointer",
+            &format!("`frozen gc dynamic {{ score?: i32, .. }}`: {not_sync}"),
+            &format!("`frozen gc .{{ score: 1 }}`: {not_sync}"),
             "`delete f.score`: `delete` changes what it deletes from, and `frozen gc dynamic { score?: i32, .. }` gives no mutable access; use `&mut` or a `gc` pointer",
         ]
     );

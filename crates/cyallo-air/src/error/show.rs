@@ -90,6 +90,7 @@ impl AirError {
             | Self::AmbiguousAssociatedType { file, span, .. }
             | Self::NotSized { file, span, .. }
             | Self::PlainGcInHeap { file, span, .. }
+            | Self::FrozenNotSync { file, span, .. }
             | Self::InfiniteType { file, span, .. }
             | Self::EndlessAssociatedType { file, span }
             | Self::NotImplemented { file, span, .. }
@@ -481,6 +482,13 @@ impl fmt::Display for Shown<'_, AirError> {
                 write!(
                     f,
                     "`{ty}` keeps `{inner}`, which holds a `gc` pointer, in memory the collector doesn't scan: make the pointer a registered root, `pinned gc T` with `x.pin()` or `indirect gc T` with `x.indirect()`, or put the container itself on the gc heap, as `gc Vec(gc Node)`"
+                )
+            }
+            AirError::FrozenNotSync { ty, .. } => {
+                let ty = words.ty(*ty);
+                write!(
+                    f,
+                    "`{ty}` isn't `Sync`, so a `frozen gc` object, which tasks may share, can't hold it: nothing reachable from one may change without synchronization, as through a `gc` or `rc` pointer, an `object` or a `dynamic`; a generic type needs the bound `T: Sync`"
                 )
             }
             AirError::EndlessAssociatedType { .. } => f.write_str(

@@ -641,6 +641,16 @@ pub enum AirError {
         /// What it keeps.
         inner: TyId,
     },
+    /// A `frozen gc` object whose type isn't `Sync`: tasks share it, so
+    /// nothing in it may change without synchronization (Q34.2).
+    FrozenNotSync {
+        /// The file.
+        file: FileId,
+        /// Where the type is written, or the object is allocated.
+        span: Span,
+        /// What the object holds.
+        ty: TyId,
+    },
     /// A type that holds itself by value, and so has no size.
     InfiniteType {
         /// The file.
