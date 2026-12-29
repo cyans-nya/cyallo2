@@ -289,7 +289,7 @@ const MAX_JUMP_CHAIN: usize = 8;
 
 /// True if control never goes on to the next instruction.
 fn ends_flow(op: Op) -> bool {
-    matches!(op, Op::Br | Op::BrLoop | Op::BrRet | Op::Trap)
+    matches!(op, Op::Br | Op::BrCase | Op::BrLoop | Op::BrRet | Op::Trap)
 }
 
 impl Assembler {

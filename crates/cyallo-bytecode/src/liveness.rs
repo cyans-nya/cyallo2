@@ -282,4 +282,26 @@ mod tests {
         // Not yet at the allocation that gives it; `r5` never is.
         assert_eq!(live(&mut a, &traces), [0b00, 0b01]);
     }
+
+    #[test]
+    fn nothing_falls_through_a_switch() {
+        // The code that reads `r4` comes right after the switch, but is only
+        // reached past what sets it.
+        let traces = [Trace::Addr(4)];
+        let mut a = Assembler::new();
+        let (switch, set, read, end) = (a.label(), a.label(), a.label(), a.label());
+        let table = a.table(vec![(0, set)], end);
+        a.emit(Op::GcAlloc, &[Arg::Reg(16), Arg::Imm(0)]);
+        a.emit(Op::Br, &[Arg::Target(switch)]);
+        a.bind(set);
+        a.emit(Op::MoveReg, &[Arg::Reg(4), Arg::Reg(16)]);
+        a.emit(Op::Br, &[Arg::Target(read)]);
+        a.bind(switch);
+        a.emit(Op::BrCase, &[Arg::Reg(17), Arg::Table(table)]);
+        a.bind(read);
+        a.emit(Op::MemStoreI64, &[Arg::Reg(16), Arg::Imm(0), Arg::Reg(4)]);
+        a.bind(end);
+        a.emit(Op::BrRet, &[]);
+        assert_eq!(live(&mut a, &traces), [0b0]);
+    }
 }
