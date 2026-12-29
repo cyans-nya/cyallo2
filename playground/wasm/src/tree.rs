@@ -211,6 +211,9 @@ impl<'a> Converter<'a> {
             ExprKind::Alloc { kind, value } => n("Alloc")
                 .debug("kind", kind)
                 .child("value", self.expr(value)),
+            ExprKind::GcRef { frozen, place } => n("GcRef")
+                .debug("frozen", frozen)
+                .child("place", self.expr(place)),
             ExprKind::Delete(place) => n("Delete").child("place", self.expr(place)),
             ExprKind::Binary { first, rest } => {
                 n("Binary").child("first", self.expr(first)).children(
