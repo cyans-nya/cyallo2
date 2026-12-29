@@ -1,0 +1,16 @@
+// Everything stays reachable, so there is nothing to free: the heap grows
+// to its limit and the run stops. Try other sizes under Limits.
+
+const Link = enum { End, To: gc Node };
+const Node = record { value: i64, next: Link };
+
+proc main() -> i64 {
+    let mut head = Link::End;
+    for i in 0..10000000 {
+        head = Link::To(gc Node { value: i, next: head });
+    }
+    match &head {
+        Link::To(node) => node.value,
+        Link::End => 0,
+    }
+}

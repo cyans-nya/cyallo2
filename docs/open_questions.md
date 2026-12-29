@@ -602,6 +602,8 @@ Options: **(a)** `impl` in argument position only: shorthand for a generic param
 10. **What a dead object owns outside the `gc` heap is freed with it.** A `gc` object has no destructor, but the buffer of a `Vec(i64)` in one belongs to nothing else. Each `gc` type lists what its payload owns: buffers, boxes, a count of an `rc` value or a big `Int`, a pin or a root, a routine value's captures. The sweep goes through the lists of the dead (`release.rs`) and frees that memory. A user's `Drop` is **not** run for it. An object that owns such memory never stays in its frame. Memory outside the `gc` heap counts towards the next cycle, since a small object may hold a large buffer.
 11. **`gc string`.** One word: the address of the text, which is UTF-8 in a run of bytes, so its length is in the header. `core/string.ya` has `string::from_utf8`, `string::from_utf16`, `to_utf8`, `to_utf16`, `is_empty`, `+` and `==`, all `proc`s, and gives out no reference to the text, so the representation can change. It has no length: whether that should count bytes, code points or something else is open. `rc string` isn't laid out.
 
+*Watching it:* a host is told as each pause starts and ends and as each cycle ends, with the bytes of `gc` blocks kept and freed and what the heap's pages take (`Runtime::collector`, `GcEvent`); the playground shows it. With the `tracing` feature, `CYALLO_TRACE=gc` prints events, and `cyallo run --gc-trace <file>` writes a line for each cycle, with its pauses, and one for the run, with or without the JIT.
+
 *Built,* except:
 
 - a `proc` closure that captures a `gc` pointer passes the checker and can't be lowered: what it captured is in a heap block the collector doesn't trace, which would have to be a `gc` object;

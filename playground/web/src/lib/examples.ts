@@ -8,6 +8,11 @@ import closures from "./examples/closures.ya?raw";
 import desugar from "./examples/desugar.ya?raw";
 import fibonacci from "./examples/fibonacci.ya?raw";
 import fizzbuzz from "./examples/fizzbuzz.ya?raw";
+import gcChurn from "./examples/gc-churn.ya?raw";
+import gcLiveSet from "./examples/gc-live-set.ya?raw";
+import gcWeak from "./examples/gc-weak.ya?raw";
+import gcVec from "./examples/gc-vec.ya?raw";
+import gcOutOfMemory from "./examples/gc-out-of-memory.ya?raw";
 import generics from "./examples/generics.ya?raw";
 import memory from "./examples/memory.ya?raw";
 import patterns from "./examples/patterns.ya?raw";
@@ -19,7 +24,7 @@ import sorting from "./examples/sorting.ya?raw";
 import tour from "./examples/tour.ya?raw";
 import worlds from "./examples/worlds.ya?raw";
 
-export type ExampleGroup = "runnable" | "language";
+export type ExampleGroup = "runnable" | "gc" | "language";
 
 export interface Example {
   title: string;
@@ -75,6 +80,41 @@ export const EXAMPLES: Example[] = [
     group: "runnable",
     tab: "run",
     source: pipes,
+  },
+  {
+    title: "Short-lived garbage",
+    blurb: "Rings the collector frees",
+    group: "gc",
+    tab: "run",
+    source: gcChurn,
+  },
+  {
+    title: "A live set",
+    blurb: "Garbage around data that stays",
+    group: "gc",
+    tab: "run",
+    source: gcLiveSet,
+  },
+  {
+    title: "Weak and gc ref",
+    blurb: "What keeps an object alive",
+    group: "gc",
+    tab: "run",
+    source: gcWeak,
+  },
+  {
+    title: "A Vec of objects",
+    blurb: "Items and storage freed",
+    group: "gc",
+    tab: "run",
+    source: gcVec,
+  },
+  {
+    title: "Out of memory",
+    blurb: "Nothing to free, on purpose",
+    group: "gc",
+    tab: "run",
+    source: gcOutOfMemory,
   },
   {
     title: "Tour",

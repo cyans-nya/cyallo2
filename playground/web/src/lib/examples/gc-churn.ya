@@ -1,0 +1,22 @@
+// Short-lived garbage. Each round makes two objects that point at each
+// other, then forgets both. Counting references would never free such a
+// ring; the collector does. Press Run and watch the memory fall.
+
+const Link = enum { End, To: gc Node };
+const Node = record { value: i64, next: Link };
+
+proc ring(value: i64) -> i64 {
+    let a = gc Node { value, next: Link::End };
+    let b = gc Node { value, next: Link::To(a) };
+    a.next = Link::To(b);
+    b.value
+}
+
+proc main() -> i64 {
+    let mut sum: i64 = 0;
+    for round in 0..200000 {
+        sum += ring(round);
+    }
+    debug::println(&"400000 objects made, none kept");
+    sum
+}

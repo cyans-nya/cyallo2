@@ -41,6 +41,7 @@
   const problemCounts = $derived(playground.problemCounts)
   const tokenCount = $derived(report ? report.tokens.filter((t) => !t.trivia).length : 0)
   const runnableExamples = EXAMPLES.filter((e) => e.group === 'runnable')
+  const gcExamples = EXAMPLES.filter((e) => e.group === 'gc')
   const languageExamples = EXAMPLES.filter((e) => e.group === 'language')
   const activeExample = $derived(
     playground.entry === 'file' ? (EXAMPLES.find((e) => e.source === playground.source) ?? null) : null,
@@ -124,6 +125,27 @@
   })
 </script>
 
+{#snippet runnable(label: string, examples: Example[])}
+    <DropdownMenu.Label>{label}</DropdownMenu.Label>
+    {#each examples as example (example.title)}
+      {const active = $derived(activeExample?.title === example.title)}
+      <DropdownMenu.Item onclick={() => openExample(example)} class="items-start gap-2 py-2">
+        <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+          {#if active}
+            <Check class="text-brand size-3.5" />
+          {:else}
+            <Play class="text-muted-foreground size-3" />
+          {/if}
+        </span>
+        <span class="min-w-0 flex-1">
+          <span class="block text-sm leading-tight font-medium">{example.title}</span>
+          <span class="text-muted-foreground mt-0.5 block truncate font-mono text-xs">{example.blurb}</span>
+        </span>
+      </DropdownMenu.Item>
+    {/each}
+    <DropdownMenu.Separator />
+{/snippet}
+
 <header class="bg-surface flex h-12 shrink-0 items-center gap-2.5 px-3 sm:gap-3 sm:px-4">
   <!-- Wordmark (no placeholder logo) -->
   <h1 class="cy-label shrink-0 text-sm font-semibold tracking-tight">
@@ -153,24 +175,8 @@
         <span>Reset to {entryLabel(playground.entry)} sample</span>
       </DropdownMenu.Item>
       <DropdownMenu.Separator />
-      <DropdownMenu.Label>Runnable programs</DropdownMenu.Label>
-      {#each runnableExamples as example (example.title)}
-        {const active = $derived(activeExample?.title === example.title)}
-        <DropdownMenu.Item onclick={() => openExample(example)} class="items-start gap-2 py-2">
-          <span class="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-            {#if active}
-              <Check class="text-brand size-3.5" />
-            {:else}
-              <Play class="text-muted-foreground size-3" />
-            {/if}
-          </span>
-          <span class="min-w-0 flex-1">
-            <span class="block text-sm leading-tight font-medium">{example.title}</span>
-            <span class="text-muted-foreground mt-0.5 block truncate font-mono text-xs">{example.blurb}</span>
-          </span>
-        </DropdownMenu.Item>
-      {/each}
-      <DropdownMenu.Separator />
+      {@render runnable('Runnable programs', runnableExamples)}
+      {@render runnable('Garbage collection', gcExamples)}
       <DropdownMenu.Label>Language &amp; compiler</DropdownMenu.Label>
       {#each languageExamples as example (example.title)}
         {const active = $derived(activeExample?.title === example.title)}

@@ -3,7 +3,6 @@
     ArrowRight,
     Check,
     CheckCircle2,
-    ChevronDown,
     CircleAlert,
     Command,
     Copy,
@@ -14,13 +13,13 @@
     Square,
     Trash2,
   } from '@lucide/svelte'
-  import { Button, buttonVariants } from '$lib/components/ui/button'
-  import * as DropdownMenu from '$lib/components/ui/dropdown-menu'
+  import { Button } from '$lib/components/ui/button'
   import { count } from '$lib/output'
   import { entryLabel } from '$lib/sample'
-  import { customWorkLimit, parseWorkBudget, playground, WORK_LIMITS } from '$lib/state.svelte'
-  import { cn } from '$lib/utils'
+  import { playground } from '$lib/state.svelte'
+  import CollectorView from './CollectorView.svelte'
   import EmptyState from './EmptyState.svelte'
+  import LimitsMenu from './LimitsMenu.svelte'
   import PaneToolbar from './PaneToolbar.svelte'
 
   const COPIED_MS = 1500
@@ -33,32 +32,14 @@
   const stale = $derived(run !== null && run.source !== playground.source)
   const kindLabel = $derived(entryLabel(playground.entry))
 
-  let consoleEl = $state<HTMLDivElement | null>(null)
+  /** Where what the program printed ends. */
+  let printedEnd = $state<HTMLDivElement | null>(null)
   let copied = $state(false)
-  let limitMenuOpen = $state(false)
-  let customInput = $state(playground.workLimit.label === 'Custom' ? (playground.workLimit.budget ?? '') : '')
-  let customInvalid = $state(false)
-
-  function applyCustomLimit(e: SubmitEvent) {
-    e.preventDefault()
-    const parsed = parseWorkBudget(customInput)
-    if (parsed === null) {
-      customInvalid = true
-      return
-    }
-    customInvalid = false
-    const limit = customWorkLimit(parsed)
-    playground.setWorkLimit(limit)
-    customInput = limit.budget ?? ''
-    limitMenuOpen = false
-  }
 
   // Keep streamed output scrolled to the bottom while running.
   $effect(() => {
     const _len = run?.printed.length ?? 0
-    if (running && consoleEl) {
-      consoleEl.scrollTop = consoleEl.scrollHeight
-    }
+    if (running) printedEnd?.scrollIntoView({ block: 'nearest' })
   })
 
   function cleanOutcomeMessage(status: string, message: string): string {
@@ -115,73 +96,7 @@
           <span class="cy-label">{run ? 'Re-run' : 'Run'}</span>
         </Button>
       {/if}
-      <DropdownMenu.Root
-        bind:open={limitMenuOpen}
-        onOpenChange={(open) => {
-          if (open) {
-            customInput = playground.workLimit.label === 'Custom' ? (playground.workLimit.budget ?? '') : ''
-            customInvalid = false
-          }
-        }}
-      >
-        <DropdownMenu.Trigger
-          class={cn(buttonVariants({ variant: 'ghost', size: 'xs' }), 'shrink-0 gap-1')}
-          title="Interpreter work budget before stopping"
-          aria-label="Work limit: {playground.workLimit.label}"
-        >
-          <span class="cy-label">
-            Budget: <span class="text-foreground font-medium">{playground.workLimit.label}</span>{#if playground.workLimit.budget}
-              <span class="text-muted-foreground ml-1 font-mono">({playground.workLimit.budget})</span>
-            {/if}
-          </span>
-          <ChevronDown class="text-muted-foreground size-3.5" />
-        </DropdownMenu.Trigger>
-        <DropdownMenu.Content align="start" class="w-56">
-          <DropdownMenu.Label>Work budget</DropdownMenu.Label>
-          <DropdownMenu.RadioGroup
-            value={playground.workLimit.label}
-            onValueChange={(v) => {
-              const limit = WORK_LIMITS.find((l) => l.label === v)
-              if (limit) playground.setWorkLimit(limit)
-            }}
-          >
-            {#each WORK_LIMITS as limit (limit.label)}
-              <DropdownMenu.RadioItem value={limit.label} closeOnSelect>
-                <span class="font-medium">{limit.label}</span>
-                {#if limit.budget}
-                  <span class="text-muted-foreground ml-auto font-mono tabular-nums">{limit.budget}</span>
-                {/if}
-              </DropdownMenu.RadioItem>
-            {/each}
-          </DropdownMenu.RadioGroup>
-          <DropdownMenu.Separator />
-          <form class="space-y-1.5 px-2 py-1.5" onsubmit={applyCustomLimit}>
-            <label for="custom-work-limit" class="text-muted-foreground block text-[11px] font-medium">
-              Custom budget
-            </label>
-            <div class="flex items-center gap-1.5">
-              <input
-                id="custom-work-limit"
-                type="text"
-                inputmode="text"
-                placeholder="e.g. 500M, 1.5G"
-                bind:value={customInput}
-                oninput={() => (customInvalid = false)}
-                onkeydown={(e) => {
-                  if (e.key !== 'Escape') e.stopPropagation()
-                }}
-                class="bg-background border-input placeholder:text-muted-foreground/70 focus-visible:ring-ring/60 h-7 min-w-0 flex-1 rounded-md border px-2 font-mono text-xs outline-none focus-visible:ring-2 {customInvalid
-                  ? 'border-destructive'
-                  : ''}"
-              />
-              <Button type="submit" size="xs" variant="secondary">Set</Button>
-            </div>
-            {#if customInvalid}
-              <p class="text-destructive text-[11px]">Enter a positive number (optional K, M, G).</p>
-            {/if}
-          </form>
-        </DropdownMenu.Content>
-      </DropdownMenu.Root>
+      <LimitsMenu />
 
       {#if run}
         <div class="ml-auto flex shrink-0 items-center gap-1">
@@ -278,7 +193,6 @@
       {/if}
     {:else}
       <div
-        bind:this={consoleEl}
         class="cy-scroll flex min-h-0 flex-1 flex-col overflow-auto {stale ? 'opacity-65' : ''}"
       >
         {#if run.printed}
@@ -291,7 +205,9 @@
           <p class="text-muted-foreground px-4 py-3.5 font-mono text-xs italic">Program produced no output.</p>
         {/if}
 
-        <div class="px-4 py-3 {run.printed ? 'border-t' : ''}">
+        <div bind:this={printedEnd}></div>
+
+        <div class="shrink-0 px-4 py-3 {run.printed ? 'border-t' : ''}">
           {#if !outcome}
             {#if runningSlow}
               <div class="text-muted-foreground flex items-center gap-2 text-xs">
@@ -354,6 +270,12 @@
             </div>
           {/if}
         </div>
+
+        {#if run.collector && outcome?.status !== 'not_run'}
+          <div class="shrink-0">
+            <CollectorView collector={run.collector} millis={outcome ? run.millis : 0} {running} />
+          </div>
+        {/if}
       </div>
     {/if}
   </div>

@@ -1,0 +1,42 @@
+// What keeps an object alive. A `gc ref` into it does; a `weak gc`
+// pointer does not, and is emptied once the object is collected.
+
+const Link = enum { End, To: gc Node };
+const Node = record { value: i64, next: Link };
+const Player = record { level: i64, score: i64 };
+
+/// A reference to one field is all that is left of the player, and it is
+/// enough to keep the whole object.
+proc score_of_a_new_player() -> gc ref i64 {
+    let player = gc Player { level: 3, score: 42 };
+    gc ref player.score
+}
+
+proc watch() -> weak gc Node {
+    let node = gc Node { value: 7, next: Link::End };
+    node
+}
+
+proc churn() {
+    for i in 0..100000 {
+        let a = gc Node { value: i, next: Link::End };
+        let b = gc Node { value: i, next: Link::To(a) };
+        a.next = Link::To(b);
+    }
+}
+
+proc show(node: weak gc Node) {
+    match node.upgrade() {
+        Some(node) => debug::println(&"the node is still there"),
+        None => debug::println(&"the node was collected"),
+    }
+}
+
+proc main() -> i64 {
+    let score = score_of_a_new_player();
+    let node = watch();
+    show(node);
+    churn();
+    show(node);
+    score.*
+}

@@ -2,6 +2,8 @@
 // hovered or selected. Offsets in `hover` and `cursor` are byte offsets.
 
 import type { Analyzer, AstNode, Report, RunOutcome } from "./analysis";
+import type { GcSummary } from "./collector";
+import { defaultLimits, readLimits, type RunLimits } from "./limits";
 import { SourceMap, type ByteRange } from "./offsets";
 import {
   isOutputTab,
@@ -17,6 +19,7 @@ import type { RunMessage, RunRequest } from "./run.worker";
 const STORAGE_KEY = "cyallo-playground-source";
 const ENTRY_KEY = "cyallo-playground-entry";
 const WORK_LIMIT_KEY = "cyallo-playground-work-limit";
+const LIMITS_KEY = "cyallo-playground-limits";
 /** Kept in session storage: a new browser tab starts on the default pane. */
 const TAB_KEY = "cyallo-playground-tab";
 const STAGE_KEY = "cyallo-playground-stage";
@@ -101,6 +104,8 @@ export interface LastRun {
   printed: string;
   /** More was printed than the worker sends. */
   cut: boolean;
+  /** What the collector did, as far as the worker has said. */
+  collector: GcSummary | null;
   /** When it started, from `performance.now()`. */
   started: number;
 }
@@ -209,6 +214,8 @@ class Playground {
   lastRun = $state.raw<LastRun | null>(null);
   /** The most work a run may do. */
   workLimit = $state.raw<WorkLimit>(initialWorkLimit());
+  /** What a run may use besides work. */
+  limits = $state.raw<RunLimits>(readLimits(readStorage(LIMITS_KEY)));
   /** A run is going on, on the worker. */
   running = $derived(this.lastRun !== null && this.lastRun.outcome === null);
   /** True only once a run has lasted longer than `RUNNING_INDICATOR_DELAY_MS`,
@@ -334,13 +341,18 @@ class Playground {
         source,
         printed: "",
         cut: false,
+        collector: null,
         started: performance.now(),
       };
       this.clearRunningTimer();
       this.runningTimer = setTimeout(() => {
         if (this.running) this.runningSlow = true;
       }, RUNNING_INDICATOR_DELAY_MS);
-      this.worker.postMessage({ source, work: this.workLimit.work } satisfies RunRequest);
+      this.worker.postMessage({
+        source,
+        work: this.workLimit.work,
+        limits: this.limits,
+      } satisfies RunRequest);
     } catch (cause) {
       this.clearRunningTimer();
       this.error = { kind: "run", cause };
@@ -358,6 +370,16 @@ class Playground {
     const stored =
       limit.label === "Custom" && limit.work !== null ? `custom:${limit.work}` : limit.label;
     writeStorage(WORK_LIMIT_KEY, stored);
+  }
+
+  setLimits(changed: Partial<RunLimits>) {
+    this.limits = { ...this.limits, ...changed };
+    writeStorage(LIMITS_KEY, JSON.stringify(this.limits));
+  }
+
+  resetLimits() {
+    this.setLimits(defaultLimits());
+    this.setWorkLimit(DEFAULT_WORK_LIMIT);
   }
 
   clearRun() {
@@ -406,6 +428,10 @@ class Playground {
     }
     const run = this.showPrinted();
     if (!run || run.outcome) return;
+    if (message.kind === "collector") {
+      this.lastRun = { ...run, collector: message.collector };
+      return;
+    }
     this.clearRunningTimer();
     switch (message.kind) {
       case "done":
@@ -414,10 +440,14 @@ class Playground {
           outcome: message.outcome,
           millis: message.millis,
           cut: message.cut,
+          collector: message.collector,
         };
         if (this.error?.kind === "run") this.error = null;
         break;
       case "failed":
+        // The module may have stopped halfway: the next run gets a new one.
+        this.worker?.terminate();
+        this.worker = null;
         this.error = { kind: "run", cause: message.message };
         this.lastRun = {
           ...run,

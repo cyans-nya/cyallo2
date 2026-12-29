@@ -173,18 +173,24 @@ export interface RunOutcome {
 }
 
 /** What the module imports from the page: `debug_write(ptr, len)`, called
- *  with each piece of text a run prints. Only a run on the worker prints, so
- *  the page's own instance gets one that ignores it. */
-export function imports(debugWrite: (ptr: number, len: number) => void): WebAssembly.Imports {
-  return { env: { debug_write: debugWrite } };
+ *  with each piece of text a run prints, and `gc_event(kind, kept, freed,
+ *  reserved)`, called as the collector works. Only a run on the worker does
+ *  either, so the page's own instance gets ones that ignore them. */
+export function imports(
+  debugWrite: (ptr: number, len: number) => void,
+  gcEvent: (kind: number, kept: number, freed: number, reserved: number) => void,
+): WebAssembly.Imports {
+  return { env: { debug_write: debugWrite, gc_event: gcEvent } };
 }
 
 export interface Exports {
   memory: WebAssembly.Memory;
   input_buffer(len: number): number;
   analyze(entry: number): void;
-  /** Runs `main` doing at most `work` (`2 ** 64 - 1` for no limit). */
-  run(work: bigint): void;
+  /** Runs `main` doing at most `work` (`2 ** 64 - 1` for no limit), with
+   *  the heap, stack and frame area limits in bytes, and the collector
+   *  stressed as `stress` says (`GC_STRESS`). */
+  run(work: bigint, heap: number, stack: number, area: number, stress: number): void;
   output_ptr(): number;
   output_len(): number;
 }
@@ -218,7 +224,10 @@ export interface Analyzer {
 
 export async function loadAnalyzer(): Promise<Analyzer> {
   const ignore = () => {};
-  const { instance } = await WebAssembly.instantiateStreaming(fetch(wasmUrl), imports(ignore));
+  const { instance } = await WebAssembly.instantiateStreaming(
+    fetch(wasmUrl),
+    imports(ignore, ignore),
+  );
   const wasm = instance.exports as unknown as Exports;
   return {
     analyze(source: string, entry: Entry) {

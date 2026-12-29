@@ -1,0 +1,35 @@
+// A `Vec` in the collected heap. Each round fills one with objects and
+// drops it, so the next cycles free the items and the storage it grew.
+
+use core::collections::Vec;
+use core::option::Option;
+
+const Item = record { value: i64 };
+
+proc round(length: i64) -> i64 {
+    let items: gc Vec(gc Item) = gc Vec::new();
+    for i in 0..length {
+        items.push(gc Item { value: i });
+    }
+    let mut total: i64 = 0;
+    let mut at: usize = 0;
+    while at < items.len() {
+        match items.get(at) {
+            Option::Some(item) => total += item.value,
+            Option::None => {}
+        }
+        at += 1;
+    }
+    total
+}
+
+proc main() -> i64 {
+    let mut total: i64 = 0;
+    for i in 0..10 {
+        total += round(20000);
+        debug::print(&total);
+        debug::print(" ");
+    }
+    debug::print("\n");
+    total
+}

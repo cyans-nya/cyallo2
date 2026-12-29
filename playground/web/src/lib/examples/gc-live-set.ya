@@ -1,0 +1,39 @@
+// Garbage around data that stays. The list is reachable to the end, so
+// every cycle keeps it: the chart never falls below it.
+
+const Link = enum { End, To: gc Node };
+const Node = record { value: i64, next: Link };
+
+proc list(length: i64) -> Link {
+    let mut head = Link::End;
+    for i in 0..length {
+        head = Link::To(gc Node { value: i, next: head });
+    }
+    head
+}
+
+proc sum(list: Link) -> i64 {
+    let mut head = list;
+    let mut total: i64 = 0;
+    loop {
+        let node = match &head {
+            Link::To(node) => node,
+            Link::End => break,
+        };
+        total += node.value;
+        head = match &node.next {
+            Link::To(next) => Link::To(next),
+            Link::End => Link::End,
+        };
+    }
+    total
+}
+
+proc main() -> i64 {
+    let kept = list(50000);
+    // A hundred lists that are dropped as soon as they are made.
+    for round in 0..100 {
+        let garbage = list(10000);
+    }
+    sum(kept)
+}
