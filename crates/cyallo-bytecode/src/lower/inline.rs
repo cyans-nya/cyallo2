@@ -232,7 +232,7 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
         let labels: Vec<Label> = callee.block_ids().map(|_| self.asm.label()).collect();
         let exit = self.asm.label();
         let mut scope = Scope {
-            stays: super::escape::staying(callee, &tys),
+            stays: super::escape::staying(&self.types, callee, &tys),
             body: callee,
             subst: subst.clone(),
             tys,

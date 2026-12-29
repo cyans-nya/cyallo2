@@ -387,24 +387,35 @@ fn objects_of_one_loop_are_kept_apart() {
 }
 
 /// What an object in a frame points to is traced, and its address follows
-/// the frame block when that grows and moves.
+/// the frame block when that grows and moves, whether the other object is
+/// in the frame too or on the heap.
 #[test]
 fn an_object_in_a_frame_is_traced_and_moves_with_it() {
-    let source = format!(
-        "{LIST}
-        proc deep(n: i64) -> i64 {{
-            let here = gc Node {{ val: n, next: Link::To(gc Node {{ val: n * 2, next: Link::End }}) }};
-            let below = if n == 0 {{ 0 }} else {{ deep(n - 1) }};
-            let next = match here.next {{ Link::To(m) => m.val, Link::End => 1000000 }};
-            here.val = here.val + 1;
-            below + here.val + next
-        }}
-        proc main() -> i64 {{ deep(300) }}"
-    );
+    let program = |inner: &str| {
+        format!(
+            "{LIST}
+            proc leaf(n: i64) -> gc Node {{ gc Node {{ val: n, next: Link::End }} }}
+            proc deep(n: i64) -> i64 {{
+                let here = gc Node {{ val: n, next: Link::To({inner}) }};
+                let below = if n == 0 {{ 0 }} else {{ deep(n - 1) }};
+                let next = match here.next {{ Link::To(m) => m.val, Link::End => 1000000 }};
+                here.val = here.val + 1;
+                below + here.val + next
+            }}
+            proc main() -> i64 {{ deep(300) }}"
+        )
+    };
     // n + 1 + 2n, for each n up to 300.
-    both_ways(&source, &(3 * 300 * 301 / 2 + 301).to_string());
-    // One of the two objects of each call.
-    assert_eq!(allocations(&source), 301);
+    let expected = (3 * 300 * 301 / 2 + 301).to_string();
+    // In the frame both, or the one a call gives on the heap.
+    for (inner, allocated) in [
+        ("gc Node { val: n * 2, next: Link::End }", 0),
+        ("leaf(n * 2)", 301),
+    ] {
+        let source = program(inner);
+        both_ways(&source, &expected);
+        assert_eq!(allocations(&source), allocated, "{inner}");
+    }
 }
 
 /// What is never read again keeps no object alive, though its frame is
@@ -572,6 +583,102 @@ fn an_object_in_a_frame_keeps_what_it_points_to() {
     );
     // i + 5 for each i below 20, 21, and 1005.
     both_ways(&source, "1316");
+}
+
+/// Objects made once that only hold one another stay in the frame.
+#[test]
+fn a_chain_of_objects_stays_in_its_frame() {
+    let source = "
+        const Link = enum { End, To: gc Node };
+        const Node = record { val: i64, next: Link };
+        proc chain() -> i64 {
+            let a = gc Node { val: 1, next: Link::End };
+            let b = gc Node { val: 20, next: Link::To(a) };
+            let c = gc Node { val: 300, next: Link::To(b) };
+            match c.next {
+                Link::To(n) => match n.next {
+                    Link::To(m) => c.val + n.val + m.val,
+                    Link::End => 0,
+                },
+                Link::End => 0,
+            }
+        }
+        // A field read out of a held object, and returned as it is.
+        proc held() -> i64 {
+            let a = gc Node { val: 4000, next: Link::End };
+            let b = gc Node { val: 0, next: Link::To(a) };
+            match b.next {
+                Link::To(n) => n.val,
+                Link::End => 0,
+            }
+        }
+        proc main() -> i64 {
+            let mut i: i64 = 0;
+            let mut sum: i64 = 0;
+            while i < 100 { sum = sum + chain() + held(); i = i + 1; }
+            sum
+        }";
+    both_ways(source, "432100");
+    let limits = Limits {
+        gc_stress: GcStress::Full,
+        ..Limits::default()
+    };
+    let ran = run_with(source, limits).expect("it runs");
+    assert_eq!(ran.gc_cycles, 0, "nothing is allocated");
+}
+
+/// An object that is read out of one that holds it, or that a weak pointer
+/// refers to, or that is made again in a loop, lives as before.
+#[test]
+fn an_object_held_by_another_outlives_it_where_it_may() {
+    let source = format!(
+        "const Link = enum {{ End, To: gc Node }};
+        const Node = record {{ val: i64, next: Link }};
+        const Watch = record {{ seen: weak gc Node }};
+        proc churn() {{
+            let mut i: i64 = 0;
+            while i < 100000 {{
+                let g = gc Node {{ val: i, next: Link::End }};
+                let w: weak gc Node = g;
+                i = i + 1;
+            }}
+        }}
+        proc second(n: gc Node) -> i64 {{ n.val }}
+        proc out() -> i64 {{
+            let a = gc Node {{ val: 1, next: Link::End }};
+            let b = gc Node {{ val: 2, next: Link::To(a) }};
+            match b.next {{
+                Link::To(n) => {{ churn(); second(n) }},
+                Link::End => 0,
+            }}
+        }}
+        proc watched() -> i64 {{
+            let a = gc Node {{ val: 4, next: Link::End }};
+            let w = gc Watch {{ seen: a }};
+            churn();
+            let seen = match w.seen.upgrade() {{ Some(n) => n.val, None => 0 }};
+            seen + a.val * 10
+        }}
+        proc list() -> i64 {{
+            let mut head = Link::End;
+            let mut i: i64 = 0;
+            while i < 3 {{
+                head = Link::To(gc Node {{ val: i, next: head }});
+                i = i + 1;
+            }}
+            churn();
+            match head {{
+                Link::To(n) => match n.next {{
+                    Link::To(m) => n.val * 10 + m.val,
+                    Link::End => 0,
+                }},
+                Link::End => 0,
+            }}
+        }}
+        proc main() -> i64 {{ out() * 100000 + watched() * 1000 + list() }}"
+    );
+    // The list's two newest nodes are 2 and 1.
+    both_ways(&source, "144021");
 }
 
 /// Blocks outside the `gc` heap made and freed again take nothing off what

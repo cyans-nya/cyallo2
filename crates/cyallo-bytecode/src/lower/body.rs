@@ -70,7 +70,7 @@ pub(super) fn lower_instance<A: MirAlloc>(
     let mut stays = if driver.shadow {
         Vec::new()
     } else {
-        super::escape::staying(body, &tys)
+        super::escape::staying(&types, body, &tys)
     };
     let (mut lowerer, mut frame, area_start) = loop {
         let promoted: HashSet<usize> = candidates.difference(&denied).copied().collect();
