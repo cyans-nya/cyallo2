@@ -50,6 +50,7 @@ mod body;
 mod call;
 mod expr;
 mod field;
+mod gc_ref;
 mod hidden;
 mod init;
 mod known;
@@ -399,6 +400,8 @@ struct Checker<'c, 'b, 'a> {
     /// The values of `gc` and `frozen gc` allocations: one put straight
     /// on the `gc` heap, as `gc Vec::new()`, is traced there.
     gc_values: Vec<ExprId>,
+    /// The `gc ref`s made, checked once types are known (Q34.5).
+    gc_refs: Vec<gc_ref::Made>,
     /// Each expression whose anonymous record became a record type, and
     /// that type.
     records: Vec<(ExprId, TyId)>,
@@ -491,6 +494,7 @@ pub(in crate::types) struct Buffers {
     unresolved: HashMap<TyId, u64>,
     inits: Vec<(ExprId, TyId)>,
     gc_values: Vec<ExprId>,
+    gc_refs: Vec<gc_ref::Made>,
     records: Vec<(ExprId, TyId)>,
     pending_sites: Vec<purity::Site>,
     targets: Vec<assign::Target>,
@@ -525,6 +529,7 @@ impl Buffers {
         self.unresolved.clear();
         self.inits.clear();
         self.gc_values.clear();
+        self.gc_refs.clear();
         self.records.clear();
         self.pending_sites.clear();
         self.targets.clear();
@@ -560,6 +565,7 @@ impl Drop for Checker<'_, '_, '_> {
             unresolved: std::mem::take(&mut self.unresolved),
             inits: std::mem::take(&mut self.inits),
             gc_values: std::mem::take(&mut self.gc_values),
+            gc_refs: std::mem::take(&mut self.gc_refs),
             records: std::mem::take(&mut self.records),
             pending_sites: std::mem::take(&mut self.pending_sites),
             targets: std::mem::take(&mut self.targets),
@@ -625,6 +631,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             goals: buffers.goals,
             inits: buffers.inits,
             gc_values: buffers.gc_values,
+            gc_refs: buffers.gc_refs,
             records: buffers.records,
             unsafe_depth: 0,
             proc_operator: false,

@@ -10,7 +10,7 @@
 //! - each `a[i]` in it that goes through `Index` goes through `IndexMut`
 //!   instead (Q35.9), once the body's types are known.
 
-use cyallo_hir::hir::{BindingMode, ExprKind, PatKind, PointerKind, UnaryOp};
+use cyallo_hir::hir::{BindingMode, ExprKind, PatKind, UnaryOp};
 use cyallo_hir::{ExprId, LangDecl, PatId};
 
 use super::{Checker, Wanted, traits};
@@ -39,10 +39,7 @@ impl Checker<'_, '_, '_> {
         let mut step = self.shallow(ty);
         for _ in 0..derefs {
             match self.kind(step) {
-                TyKind::Pointer {
-                    kind: PointerKind::FrozenGc,
-                    ..
-                } => {
+                TyKind::Pointer { kind, .. } if kind.is_frozen() => {
                     self.frozen_write(expr, ty);
                     return;
                 }
@@ -109,7 +106,7 @@ impl Checker<'_, '_, '_> {
     }
 
     /// The place `expr` is a part of or is reached through.
-    fn place_base(&self, expr: ExprId) -> Option<ExprId> {
+    pub(super) fn place_base(&self, expr: ExprId) -> Option<ExprId> {
         match self.b.program.file(self.file).hir.expr(expr).kind {
             ExprKind::Field { base, .. }
             | ExprKind::TupleIndex { base, .. }

@@ -6,7 +6,8 @@
 //! then its branch. A read uses a local, as does a write through it or to
 //! part of it; setting a whole local, or a call giving its result to one,
 //! ends it. A local whose address is taken is live at every point, since a
-//! reference reads it later and this pass does not follow references. A
+//! reference reads it later and this pass does not follow references; so is
+//! a `frozen gc ref` borrowed through, which keeps the object (B5.7). A
 //! local that holds an object for a reference into it is live until its
 //! storage ends (B5.5).
 //!
@@ -57,7 +58,10 @@ fn rvalue_uses<A: MirAlloc>(rvalue: &Rvalue<A>, out: &mut impl Extend<usize>) {
         | Rvalue::ToDyn { operand: o, .. }
         | Rvalue::GetProp { object: o, .. }
         | Rvalue::DeleteProp { object: o, .. } => operand_uses(o, out),
-        Rvalue::Ref { place, .. } | Rvalue::Discriminant(place) | Rvalue::Len(place) => {
+        Rvalue::Ref { place, .. }
+        | Rvalue::Discriminant(place)
+        | Rvalue::Len(place)
+        | Rvalue::GcRef { place, .. } => {
             place_uses(place, out);
         }
         Rvalue::Binary(_, a, b) | Rvalue::Repeat(a, b) => {
@@ -125,19 +129,24 @@ fn terminator_point<A: MirAlloc>(kind: &TerminatorKind<A>) -> Point {
     point
 }
 
-/// The locals whose address is taken.
-fn address_taken<A: MirAlloc>(body: &Body<A>) -> Vec<usize> {
-    let mut taken = Vec::new();
-    for block in &body.blocks {
-        for statement in &block.statements {
-            if let StatementKind::Assign(_, Rvalue::Ref { place, .. }) = &statement.kind
-                && !place.projection.contains(&Projection::Deref)
+/// The locals that are live wherever a reference to them, or into what
+/// they keep alive, may be used: those whose address is taken, and each
+/// `frozen gc ref` borrowed through (B5.7).
+fn address_taken<A: MirAlloc>(body: &Body<A>) -> impl Iterator<Item = usize> + '_ {
+    let taken = body
+        .blocks
+        .iter()
+        .flat_map(|block| &block.statements)
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Assign(_, Rvalue::Ref { place, .. })
+                if !place.projection.contains(&Projection::Deref) =>
             {
-                taken.push(place.local.index());
+                Some(place.local.index())
             }
-        }
-    }
-    taken
+            _ => None,
+        });
+    let kept = body.locals.iter().enumerate();
+    taken.chain(kept.filter_map(|(i, local)| local.kept.then_some(i)))
 }
 
 /// The locals live at each point of `body`.

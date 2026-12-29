@@ -8,7 +8,6 @@ use std::collections::VecDeque;
 
 use cyallo_air::program::Program;
 use cyallo_air::types::TyKind;
-use cyallo_hir::hir::PointerKind;
 use cyallo_lexer::Span;
 
 use super::closures::{Captured, Closures};
@@ -43,6 +42,10 @@ struct Loan<A: MirAlloc> {
     hold: Option<LocalId>,
     /// It is into one that nothing holds.
     unheld: bool,
+    /// The position of the last dereference of `place` that isn't a
+    /// lasting one (B5.7). Writing what comes before it leaves what is
+    /// borrowed as it was.
+    breaks: Option<usize>,
 }
 
 /// Where each hold of a body was copied from (B5.5), by local. A reference
@@ -234,7 +237,8 @@ fn lent<A: MirAlloc>(value: &Rvalue<A>) -> Option<Lent<'_, A>> {
         | Rvalue::Binary(..)
         | Rvalue::Unary(..)
         | Rvalue::Discriminant(_)
-        | Rvalue::Len(_) => None,
+        | Rvalue::Len(_)
+        | Rvalue::GcRef { .. } => None,
     }
 }
 
@@ -275,7 +279,12 @@ fn loans<A: MirAlloc>(
             if property {
                 place = place.project(Projection::Deref);
             }
+            let breaks = gc::derefs(facts.types, closure, body, &place)
+                .filter(|&(_, lasting)| !lasting)
+                .last()
+                .map(|(i, _)| i);
             out.push(Loan {
+                breaks,
                 point,
                 place,
                 mutable,
@@ -363,11 +372,12 @@ fn advance<A: MirAlloc>(state: &mut State, flow: &Flow<A>, at: &At<'_, A>) {
 /// pointers may name one object, so the places may overlap whatever local
 /// each starts at (B5.2).
 fn conflicts<A: MirAlloc>(
-    loan: &Place<A>,
+    of: &Loan<A>,
     access: &Place<A>,
     depth: Depth,
     aliased: impl FnOnce() -> bool,
 ) -> bool {
+    let loan = &of.place;
     if loan.local != access.local {
         return aliased();
     }
@@ -388,7 +398,7 @@ fn conflicts<A: MirAlloc>(
     if loan.projection.len() <= shared {
         return true;
     }
-    depth == Depth::Deep || !loan.projection[shared..].contains(&Projection::Deref)
+    depth == Depth::Deep || of.breaks.is_none_or(|at| at < shared)
 }
 
 struct Checker<'a, 'f, 't, A: MirAlloc> {
@@ -489,7 +499,7 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                     let loan = &self.loans[i];
                     match loan.hold {
                         Some(hold) => hold == local,
-                        None => loan.place.local == local && loan.place.has_deref() && !loan.gc,
+                        None => loan.place.local == local && loan.breaks.is_some() && !loan.gc,
                     }
                 })
                 .collect();
@@ -572,7 +582,9 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                                 activates: None,
                             }]);
                         }
-                        Rvalue::Discriminant(place) | Rvalue::Len(place) => {
+                        Rvalue::Discriminant(place)
+                        | Rvalue::Len(place)
+                        | Rvalue::GcRef { place, .. } => {
                             self.index_reads(place, out);
                             out.extend([Touch {
                                 place: Cow::Borrowed(place),
@@ -695,7 +707,7 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                         &touch.place,
                     )
             };
-            if !conflicts(&loan.place, &touch.place, touch.depth, aliased) {
+            if !conflicts(loan, &touch.place, touch.depth, aliased) {
                 continue;
             }
             let lends_mut = loan.mutable && !self.reserved(loan, point);
@@ -972,7 +984,7 @@ impl<'a, A: MirAlloc> Checker<'a, '_, '_, A> {
                     TyKind::Ref { mutable, .. } => !mutable,
                     // AIR reports a write into a `frozen gc` object by its
                     // type; one it missed is caught here.
-                    TyKind::Pointer { kind, .. } => *kind == PointerKind::FrozenGc,
+                    TyKind::Pointer { kind, .. } => kind.is_frozen(),
                     // Reported already.
                     TyKind::Error => false,
                     _ => true,

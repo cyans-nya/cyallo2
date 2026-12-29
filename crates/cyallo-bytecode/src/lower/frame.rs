@@ -179,9 +179,11 @@ fn trace_area(
 }
 
 /// Which locals have their own address taken: those must live in memory.
-/// A reference through a `.*` points elsewhere, so it takes none.
+/// A reference through a `.*` points elsewhere, so it takes none; but a
+/// `frozen gc ref` borrowed through is kept there too, live as long as the
+/// body, for it keeps the object (B5.7).
 fn address_taken<A: MirAlloc>(body: &Body<A>) -> Vec<bool> {
-    let mut taken = vec![false; body.locals.len()];
+    let mut taken: Vec<bool> = body.locals.iter().map(|local| local.kept).collect();
     for block in &body.blocks {
         for statement in &block.statements {
             if let StatementKind::Assign(_, Rvalue::Ref { place, .. }) = &statement.kind

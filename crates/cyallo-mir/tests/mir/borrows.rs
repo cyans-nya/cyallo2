@@ -582,3 +582,81 @@ fn a_field_of_a_captured_gc_pointer_is_typed() {
         "{GC}proc f(g: gc P) {{ let k = proc [&g] || {{ match &g.x {{ r => r.* }} }}; let v = k(); }}"
     ));
 }
+
+/// A guard's shape, and a routine that makes its `frozen gc ref`, for
+/// B5.7's tests.
+const REF: &str = "const Pos = record { x: i64 };
+const Guard = record { data: frozen gc ref Pos };
+proc pos(v: i64) -> frozen gc ref Pos { frozen gc ref (frozen gc Pos { x: v }).* }
+proc touch() {}
+";
+
+#[test]
+fn a_borrow_through_a_frozen_gc_ref_lasts_while_the_ref_stays() {
+    // B5.7: across statements, `proc` calls, a `Vec` and a method's result.
+    accepts(&format!(
+        "{REF}proc f() {{ let r = pos(1); let a = &r.x; touch(); let v = a.*; }}"
+    ));
+    accepts(&format!(
+        "{REF}proc f(r: frozen gc ref Pos) {{ let mut s: Vec(&i64) = Vec::new(); s.push(&r.x); touch(); let n = s.pop(); }}"
+    ));
+    accepts(&format!(
+        "{REF}impl Guard {{ fn get(&self) -> &i64 {{ &self.data.x }} }}\n\
+         proc f() {{ let g = Guard {{ data: pos(1) }}; let a = g.get(); touch(); let v = a.*; }}"
+    ));
+    accepts(&format!(
+        "{REF}fn out['a](r: &'a frozen gc ref Pos) -> &'a i64 {{ &r.x }}"
+    ));
+    // The ref may be replaced once nothing borrows through it.
+    accepts(&format!(
+        "{REF}proc f() {{ let mut r = pos(1); let a = &r.x; let v = a.*; r = pos(2); }}"
+    ));
+}
+
+#[test]
+fn a_borrowed_frozen_gc_ref_is_neither_replaced_nor_outlived() {
+    // B5.7: what keeps the object is the ref itself.
+    rejects(
+        &format!("{REF}proc f() {{ let mut r = pos(1); let a = &r.x; r = pos(2); let v = a.*; }}"),
+        &["`r = pos(2)`: `r` can't be assigned while it is borrowed"],
+    );
+    rejects(
+        &format!(
+            "{REF}proc f(g: &mut Guard) {{ let a = &g.data.x; g.data = pos(2); let v = a.*; }}"
+        ),
+        &["`g.data = pos(2)`: `g.data` can't be assigned while it is borrowed"],
+    );
+    rejects(
+        &format!("{REF}proc f() {{ let a; {{ let r = pos(1); a = &r.x; }} let v = a.*; }}"),
+        &["`&r.x`: `r` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+    rejects(
+        &format!("{REF}fn f['a](r: frozen gc ref Pos) -> &'a i64 {{ &r.x }}"),
+        &["`&r.x`: `r` doesn't live long enough: it is still borrowed where it goes out of scope"],
+    );
+}
+
+#[test]
+fn a_frozen_gc_ref_behind_a_gc_pointer_is_borrowed_for_a_statement() {
+    // B5.7: another pointer may replace the ref, so B5.5 applies.
+    rejects(
+        &format!("{REF}proc f(g: gc Guard) {{ let a = &g.data.x; let v = a.*; }}"),
+        &[&format!("`&g.data.x`: {OUTLIVES}")],
+    );
+    // B5.5: a `gc ref` is borrowed through as a `gc` pointer is.
+    rejects(
+        &format!("{REF}proc f(p: gc Pos) {{ let r = gc ref p.*; let a = &r.x; let v = a.*; }}"),
+        &[&format!("`&r.x`: {OUTLIVES}")],
+    );
+    rejects(
+        &format!(
+            "{REF}proc f(p: gc Pos) {{ let r = gc ref p.*; match &r.x {{ a => {{ touch(); let v = a.*; }} }} }}"
+        ),
+        &["`touch()`: reference into a `gc` object used after a `proc` call"],
+    );
+    // Once the ref is copied out, the copy is borrowed through for as long
+    // as it stays.
+    accepts(&format!(
+        "{REF}proc f(g: gc Guard) {{ let r = g.data; let a = &r.x; g.data = pos(2); let v = a.*; }}"
+    ));
+}

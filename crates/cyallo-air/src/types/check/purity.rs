@@ -26,7 +26,7 @@ use crate::error::AirError;
 use crate::program::FileId;
 use crate::reasons::Impurity;
 use crate::res::{DefId, Local, Res};
-use crate::types::{Builder, Expansion, PointerKind, RoutineKind, TyId, TyKind};
+use crate::types::{Builder, Expansion, RoutineKind, TyId, TyKind};
 
 /// What a pure context did that may be impure, decided once types are
 /// inferred.
@@ -336,10 +336,7 @@ impl Checker<'_, '_, '_> {
         let mut t = self.shallow(ty);
         for _ in 0..crate::types::MAX_NESTING {
             match self.kind(t) {
-                TyKind::Pointer {
-                    kind: PointerKind::FrozenGc,
-                    ..
-                } => return true,
+                TyKind::Pointer { kind, .. } if kind.is_frozen() => return true,
                 TyKind::Ref { inner, .. } | TyKind::Pointer { inner, .. } => {
                     t = self.shallow(inner);
                 }
@@ -416,7 +413,7 @@ impl Checker<'_, '_, '_> {
                 return None;
             }
             let bad = match self.kind(t) {
-                TyKind::Pointer { kind, .. } => kind != PointerKind::FrozenGc,
+                TyKind::Pointer { kind, .. } => !kind.is_frozen(),
                 _ => matches!(
                     self.shape_of(t),
                     Some((ShapeKind::Object | ShapeKind::Dynamic, ..))

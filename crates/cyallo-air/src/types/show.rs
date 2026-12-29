@@ -178,6 +178,8 @@ impl Show<'_> {
                     PointerKind::PinnedGc => "pinned gc ",
                     PointerKind::IndirectGc => "indirect gc ",
                     PointerKind::FrozenGc => "frozen gc ",
+                    PointerKind::GcRef => "gc ref ",
+                    PointerKind::FrozenGcRef => "frozen gc ref ",
                 });
                 self.ty(out, *inner);
             }

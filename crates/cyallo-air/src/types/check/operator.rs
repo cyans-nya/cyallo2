@@ -182,7 +182,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.kind(t) {
             TyKind::Ref { inner, .. }
             | TyKind::Pointer {
-                kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
+                kind:
+                    PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::Rc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
                 inner,
             } => inner,
             TyKind::Prim(_) | TyKind::Ranged(_) => self.bad_operand(expr, ".*", t),

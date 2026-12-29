@@ -461,6 +461,15 @@ pub enum AirError {
         /// The frozen pointer's type.
         ty: TyId,
     },
+    /// A `gc ref` that can't be made or written (Q34.5).
+    BadGcRef {
+        /// The file.
+        file: FileId,
+        /// The `gc ref`.
+        span: Span,
+        /// Why not.
+        why: GcRefWhy,
+    },
     /// A trait member implemented as a `fn` where the trait says `proc`,
     /// or the other way round.
     MemberKind {
@@ -1336,6 +1345,19 @@ impl fmt::Display for ArgKind {
             Self::Lifetime => "a lifetime",
         })
     }
+}
+
+/// Why there can be no such `gc ref`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GcRefWhy {
+    /// The place doesn't lie inline in a `gc` object.
+    NotInGc,
+    /// The object is frozen, so only a `frozen gc ref` refers into it.
+    Frozen,
+    /// The object may change, so no `frozen gc ref` refers into it.
+    NotFrozen,
+    /// What it refers to has no fixed size.
+    Unsized,
 }
 
 /// Why an expression can't be assigned to.

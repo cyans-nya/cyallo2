@@ -59,6 +59,8 @@ enum Receiver {
     Value,
     Ref,
     RefMut,
+    /// `self: gc ref Self`: the reference a receiver already is.
+    GcRef,
 }
 
 impl<'a, A: MirAlloc> Builder<'a, '_, A> {
@@ -298,6 +300,10 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                 }
             }
             ExprKind::Alloc { kind, value } => Rvalue::Alloc(kind, self.as_operand(value)),
+            ExprKind::GcRef { frozen, place } => {
+                let place = self.as_place_value(place);
+                Rvalue::GcRef { frozen, place }
+            }
             ExprKind::Delete(target) => match self.cx.hir.expr(target).kind {
                 ExprKind::Field { base, name } => {
                     let object = self.as_operand(base);

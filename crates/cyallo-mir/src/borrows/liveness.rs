@@ -72,7 +72,8 @@ fn point_uses<A: MirAlloc>(
                 match value {
                     Rvalue::Ref { place, .. }
                     | Rvalue::Discriminant(place)
-                    | Rvalue::Len(place) => {
+                    | Rvalue::Len(place)
+                    | Rvalue::GcRef { place, .. } => {
                         read(place, &mut uses);
                     }
                     other => {

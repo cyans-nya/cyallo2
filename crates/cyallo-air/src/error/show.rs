@@ -1,6 +1,6 @@
 //! How each [`AirError`] is located and written.
 
-use super::{AirError, FileId, LoopKind, Span, Unassignable, fmt};
+use super::{AirError, FileId, GcRefWhy, LoopKind, Span, Unassignable, fmt};
 use crate::program::Program;
 use crate::types::TypeTable;
 use crate::words::{Shown, Words};
@@ -72,6 +72,7 @@ impl AirError {
             | Self::PatternMismatch { file, span, .. }
             | Self::UnsafeCall { file, span }
             | Self::FrozenWrite { file, span, .. }
+            | Self::BadGcRef { file, span, .. }
             | Self::Unassignable { file, span, .. }
             | Self::HiddenConversion { file, span, .. }
             | Self::EvalMemory { file, span }
@@ -368,6 +369,18 @@ impl fmt::Display for Shown<'_, AirError> {
                 "this writes into a `{ty}` object, whose fields never change once it is made"
             )
             }
+            AirError::BadGcRef { why, .. } => f.write_str(match why {
+                GcRefWhy::NotInGc => {
+                    "a `gc ref` points into a `gc` object: this is no field, tuple item or array item of one"
+                }
+                GcRefWhy::Frozen => {
+                    "the object is frozen, so a reference into it is a `frozen gc ref`"
+                }
+                GcRefWhy::NotFrozen => {
+                    "the object may change, so a reference into it is a `gc ref`, not a `frozen gc ref`"
+                }
+                GcRefWhy::Unsized => "a `gc ref` points to a value of a fixed size",
+            }),
             AirError::MemberKind { name, declared, .. } => {
                 let name = words.name(*name);
                 write!(

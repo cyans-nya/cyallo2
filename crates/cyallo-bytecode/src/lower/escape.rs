@@ -105,7 +105,8 @@ impl Groups<'_> {
         self.written(dest);
         match rvalue {
             // One past a second pointer is not into this object.
-            Rvalue::Ref { place, .. } => {
+            // A `gc ref` is a pointer to the object, as a reference is.
+            Rvalue::Ref { place, .. } | Rvalue::GcRef { place, .. } => {
                 let derefs = place.projection.iter();
                 if derefs.filter(|p| **p == Projection::Deref).count() < 2 {
                     self.escape(place.local);

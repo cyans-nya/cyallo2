@@ -462,6 +462,10 @@ impl<A: MirAlloc> Printer<'_, A> {
             Rvalue::Repeat(v, n) => format!("[{}; {}]", self.operand(v), self.operand(n)),
             Rvalue::Discriminant(p) => format!("discriminant({})", self.place(p)),
             Rvalue::Len(p) => format!("len({})", self.place(p)),
+            Rvalue::GcRef { frozen, place } => {
+                let word = if *frozen { "frozen gc ref" } else { "gc ref" };
+                format!("{word} {}", self.place(place))
+            }
             Rvalue::Alloc(kind, op) => {
                 let k = match kind {
                     AllocKind::Gc => "gc",

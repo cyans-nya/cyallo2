@@ -182,7 +182,9 @@ pub(super) fn rvalue_operands<A: MirAlloc>(value: &Rvalue<A>) -> impl Iterator<I
         Rvalue::Binary(_, a, b) | Rvalue::Repeat(a, b) => ([Some(a), Some(b)], &[], &[]),
         Rvalue::Aggregate(_, ops) => ([None, None], ops, &[]),
         Rvalue::Closure { captures, .. } => ([None, None], &[], captures),
-        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) => ([None, None], &[], &[]),
+        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) | Rvalue::GcRef { .. } => {
+            ([None, None], &[], &[])
+        }
     };
     pair.into_iter()
         .flatten()

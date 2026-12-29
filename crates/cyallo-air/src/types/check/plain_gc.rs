@@ -65,7 +65,11 @@ impl Checker<'_, '_, '_> {
     fn compute_plain_gc(&mut self, ty: TyId) -> bool {
         match self.kind(ty) {
             TyKind::Pointer { kind, .. } => match kind {
-                PointerKind::Gc | PointerKind::FrozenGc => true,
+                // A `gc ref` keeps its object alive too.
+                PointerKind::Gc
+                | PointerKind::FrozenGc
+                | PointerKind::GcRef
+                | PointerKind::FrozenGcRef => true,
                 // Keeps nothing alive; registered roots; and `rc` blocks,
                 // which are checked where they are written.
                 PointerKind::WeakGc
@@ -225,7 +229,11 @@ impl Builder<'_> {
                 // An `rc` block isn't on the `gc` heap wherever its
                 // pointer is, so `gc rc H` doesn't exempt `rc H`.
                 if let TypeKind::Pointer {
-                    kind: HirPointer::Gc | HirPointer::FrozenGc,
+                    kind:
+                        HirPointer::Gc
+                        | HirPointer::FrozenGc
+                        | HirPointer::GcRef
+                        | HirPointer::FrozenGcRef,
                     inner,
                 } = source.hir.ty(t).kind
                     && !matches!(

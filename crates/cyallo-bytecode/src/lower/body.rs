@@ -34,7 +34,7 @@ pub(in crate::lower) mod typing;
 
 use typing::{has_unknown, is_comparison};
 pub(super) use typing::{
-    local_types, operand_ty, place_ty, resolve, signature_types, trait_path_member,
+    local_types, operand_ty, path_ty, place_ty, resolve, signature_types, trait_path_member,
 };
 
 /// Why a body doesn't lower, and where.
@@ -573,6 +573,7 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 let shadow = self.shadow();
                 tag.load(&mut self.asm, dest.first, &at, temp, shadow)
             }
+            Rvalue::GcRef { place, .. } => self.gc_ref(dest, place),
             Rvalue::Repeat(..) => Err(Unlowered::Rvalue(Built::Array)),
             Rvalue::Len(place) => {
                 let ty = place_ty(self.types, &self.tys, place).0;

@@ -50,8 +50,9 @@ pub(super) fn through_gc<A: MirAlloc>(
             TyKind::Ref { .. } | TyKind::Error => false,
             TyKind::Pointer { kind, .. } => match kind {
                 // B5.3: its fields never change (Q34.2).
-                PointerKind::FrozenGc => false,
+                PointerKind::FrozenGc | PointerKind::FrozenGcRef => false,
                 PointerKind::Gc
+                | PointerKind::GcRef
                 | PointerKind::Rc
                 | PointerKind::WeakGc
                 | PointerKind::WeakRc
@@ -91,24 +92,47 @@ pub(super) fn through_gc<A: MirAlloc>(
 }
 
 /// B5.5: true if `place` goes into a `gc` or `frozen gc` object that no
-/// hold keeps alive. MIR building holds every one it borrows from, so this
-/// is a borrow it missed.
+/// hold keeps alive, and not by a lasting dereference (B5.7). MIR building
+/// holds every other one it borrows from, so this is a borrow it missed.
 pub(super) fn unheld<A: MirAlloc>(
+    types: Types<'_>,
+    closure: (BodyId, &Closures<A>),
+    body: &Body<A>,
+    place: &Place<A>,
+) -> bool {
+    derefs(types, closure, body, place).any(|(i, lasting)| {
+        !lasting
+            && !(i == 0 && body.local(place.local).kind == LocalKind::Hold)
+            && derefed_ty(types, closure, body, place, i).is_some_and(|ty| types.is_collected(ty))
+    })
+}
+
+/// The type `place` dereferences at `i`, or `None` if it is known to be a
+/// reference's.
+fn derefed_ty<A: MirAlloc>(
     types: Types<'_>,
     (id, closures): (BodyId, &Closures<A>),
     body: &Body<A>,
     place: &Place<A>,
-) -> bool {
-    place.projection.iter().enumerate().any(|(i, step)| {
-        if *step != Projection::Deref || i == 0 && body.local(place.local).kind == LocalKind::Hold {
-            return false;
-        }
-        let ty = match closures.place(types, id, body, place.local, &place.projection[..i]) {
-            Some(captured) if captured.by_ref.is_some() => return false,
-            Some(captured) => captured.ty,
-            None => steps_ty(types, body, place.local, &place.projection[..i]),
-        };
-        types.is_collected(ty)
+    i: usize,
+) -> Option<TyId> {
+    match closures.place(types, id, body, place.local, &place.projection[..i]) {
+        Some(captured) if captured.by_ref.is_some() => None,
+        _ if i == 0 && body.local(place.local).borrow.is_some() => None,
+        Some(captured) => Some(captured.ty),
+        None => Some(steps_ty(types, body, place.local, &place.projection[..i])),
+    }
+}
+
+/// [`Types::derefs`] of `place`.
+pub(super) fn derefs<'a, A: MirAlloc>(
+    types: Types<'a>,
+    closure: (BodyId, &'a Closures<A>),
+    body: &'a Body<A>,
+    place: &'a Place<A>,
+) -> impl Iterator<Item = (usize, bool)> + 'a {
+    types.derefs(&place.projection, move |i| {
+        derefed_ty(types, closure, body, place, i)
     })
 }
 

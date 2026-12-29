@@ -235,6 +235,10 @@ pub struct LocalDecl {
     pub mutable: bool,
     /// True if its type is `Copy`, so reading it never moves it.
     pub copy: bool,
+    /// Set on a `frozen gc ref` that a reference was made through (B5.7):
+    /// lowering keeps it in memory, live wherever the body is, since it is
+    /// what keeps the object.
+    pub kept: bool,
     /// Where it is declared, or the expression a temporary holds.
     pub span: Span,
 }
@@ -472,6 +476,15 @@ pub enum Rvalue<A: MirAlloc> {
     Discriminant(Place<A>),
     /// The number of elements of an array or slice.
     Len(Place<A>),
+    /// `gc ref place` or `frozen gc ref place` (Q34.5): the object the
+    /// last `gc` pointer in the place points to, and where in it the place
+    /// lies.
+    GcRef {
+        /// Written `frozen gc ref`.
+        frozen: bool,
+        /// The place.
+        place: Place<A>,
+    },
     /// `gc value`, `frozen gc value` or `rc value`.
     Alloc(AllocKind, Operand<A>),
     /// Reads a property of an `object` or `dynamic` value, through its

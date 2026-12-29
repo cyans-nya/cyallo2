@@ -29,6 +29,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
                     self.out.exprs.insert((self.file, id), res);
                 }
             }
+            ExprKind::GcRef { place, .. } => self.expr(place),
             ExprKind::Delete(inner) => self.expr(inner),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Alloc { value, .. } => self.expr(value),

@@ -568,6 +568,7 @@ impl<'a, 'm, A: MirAlloc> Builder<'a, 'm, A> {
             name,
             mutable: false,
             copy,
+            kept: false,
             span,
         });
         id

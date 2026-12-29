@@ -72,7 +72,8 @@ impl Parser<'_> {
                 op: UnaryOp::Ref | UnaryOp::RefMut,
                 ..
             }
-            | ExprKind::Alloc { .. } => {
+            | ExprKind::Alloc { .. }
+            | ExprKind::GcRef { .. } => {
                 self.range_after_prefix(start);
                 return lhs;
             }

@@ -237,10 +237,12 @@ impl Checker<'_, '_, '_> {
                         | PointerKind::Rc
                         | PointerKind::PinnedGc
                         | PointerKind::IndirectGc
-                        | PointerKind::FrozenGc),
+                        | PointerKind::FrozenGc
+                        | PointerKind::GcRef
+                        | PointerKind::FrozenGcRef),
                     inner,
                 } => {
-                    mutable = Some(kind != PointerKind::FrozenGc);
+                    mutable = Some(!kind.is_frozen());
                     ty = self.shallow(inner);
                 }
                 _ => break,

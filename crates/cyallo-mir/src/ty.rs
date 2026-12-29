@@ -1,7 +1,7 @@
 //! What MIR asks of AIR's types, read only: fields, variants, what a
 //! reference or pointer points to, and whether a type is `Copy`.
 
-use crate::mir::MirAlloc;
+use crate::mir::{MirAlloc, Projection};
 use cyallo_air::DefId;
 use cyallo_air::prim::Prim;
 use cyallo_air::program::Program;
@@ -125,23 +125,64 @@ impl<'a> Types<'a> {
         match self.kind(ty) {
             TyKind::Ref { inner, .. }
             | TyKind::Pointer {
-                kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
+                kind:
+                    PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::Rc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
                 inner,
             } => Some(*inner),
             _ => None,
         }
     }
 
-    /// True for a pointer to an object the collector frees: `gc T` or
-    /// `frozen gc T`.
+    /// True for a pointer into an object the collector frees: `gc T`,
+    /// `frozen gc T` or a `gc ref`.
     pub fn is_collected(&self, ty: TyId) -> bool {
         matches!(
             self.kind(ty),
             TyKind::Pointer {
-                kind: PointerKind::Gc | PointerKind::FrozenGc,
+                kind: PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
                 ..
             }
         )
+    }
+
+    /// B5.7: each dereference of `projection`, by its position, and whether
+    /// it is a lasting one: of a `frozen gc ref` reached through nothing
+    /// but references and other such. `ty_at(i)` is the type dereferenced
+    /// at `i`, or `None` if it is known to be a reference's.
+    pub fn derefs(
+        self,
+        projection: &[Projection],
+        mut ty_at: impl FnMut(usize) -> Option<TyId>,
+    ) -> impl Iterator<Item = (usize, bool)> {
+        let mut changeable = false;
+        projection
+            .iter()
+            .enumerate()
+            .filter(|(_, step)| **step == Projection::Deref)
+            .map(move |(i, _)| {
+                let Some(ty) = ty_at(i) else {
+                    return (i, false);
+                };
+                let lasting = match self.kind(ty) {
+                    TyKind::Ref { .. } => false,
+                    TyKind::Pointer {
+                        kind: PointerKind::FrozenGcRef,
+                        ..
+                    } => !changeable,
+                    _ => {
+                        changeable = true;
+                        false
+                    }
+                };
+                (i, lasting)
+            })
     }
 
     /// `usize`, which AIR has made wherever MIR indexes by itself.
@@ -283,6 +324,19 @@ pub(crate) fn place_ty<A: MirAlloc>(
 
 /// The type of the place `local` then `steps`, as [`place_ty`]: for a
 /// prefix of a place, with no place built for it.
+pub(crate) fn derefed_ty<A: MirAlloc>(
+    types: Types<'_>,
+    body: &crate::mir::Body<A>,
+    local: crate::mir::LocalId,
+    steps: &[Projection],
+) -> Option<TyId> {
+    // A borrow MIR took has no type of its own: it is a reference.
+    if steps.is_empty() && body.local(local).borrow.is_some() {
+        return None;
+    }
+    Some(steps_ty(types, body, local, steps))
+}
+
 pub(crate) fn steps_ty<A: MirAlloc>(
     types: Types<'_>,
     body: &crate::mir::Body<A>,

@@ -150,10 +150,12 @@ impl Parser<'_> {
                 }
             }
             TokenKind::KwGc | TokenKind::KwRc => {
-                let kind = if self.bump().kind == TokenKind::KwGc {
-                    PointerKind::Gc
-                } else {
+                let kind = if self.bump().kind == TokenKind::KwRc {
                     PointerKind::Rc
+                } else if self.eat(TokenKind::KwRef) {
+                    PointerKind::GcRef
+                } else {
+                    PointerKind::Gc
                 };
                 let inner = self.ty_without_range();
                 TypeKind::Pointer { kind, inner }
@@ -683,8 +685,11 @@ impl Parser<'_> {
             _ => None,
         };
         match kind {
-            Some(kind) => {
+            Some(mut kind) => {
                 self.bump();
+                if kind == PointerKind::FrozenGc && self.eat(TokenKind::KwRef) {
+                    kind = PointerKind::FrozenGcRef;
+                }
                 let inner = self.ty_without_range();
                 TypeKind::Pointer { kind, inner }
             }

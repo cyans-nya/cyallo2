@@ -279,6 +279,7 @@ impl<'a, E: Extend<AirError>> Walker<'a, E> {
             | ExprKind::Path(_)
             | ExprKind::Generated(_)
             | ExprKind::Underscore => {}
+            ExprKind::GcRef { place, .. } => self.expr(place),
             ExprKind::Delete(inner) => self.expr(inner),
             ExprKind::Unary { operand, .. } => self.expr(operand),
             ExprKind::Alloc { value, .. } => self.expr(value),

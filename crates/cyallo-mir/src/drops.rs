@@ -103,7 +103,11 @@ impl<A: MirAlloc> Inert<'_, A> {
             // `gc` values have no destructors (Q28); `rc` ones count.
             TyKind::Pointer { kind, .. } => matches!(
                 kind,
-                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc
+                PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::WeakGc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef
             ),
             TyKind::Tuple(items) => items.iter().all(|&t| inner(t)),
             TyKind::Array { elem, .. } => inner(*elem),
@@ -199,6 +203,7 @@ pub fn elaborate<A: MirAlloc>(program: &Program, analysis: AnalysisRef<'_>, body
                     name: None,
                     mutable: true,
                     copy: true,
+                    kept: false,
                     span: body.span,
                 });
                 local
@@ -272,6 +277,7 @@ fn chain<A: MirAlloc>(
                     name: None,
                     mutable: true,
                     copy: true,
+                    kept: false,
                     span,
                 });
                 let switch = push_block(

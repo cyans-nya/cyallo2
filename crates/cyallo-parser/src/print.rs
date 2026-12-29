@@ -210,6 +210,10 @@ impl<'a> Printer<'a> {
                 };
                 self.node_expr(head, &[value]);
             }
+            ExprKind::GcRef { frozen, place } => {
+                let head = if frozen { "frozen-gc-ref" } else { "gc-ref" };
+                self.node_expr(head, &[place]);
+            }
             ExprKind::Delete(place) => self.node_expr("delete", &[place]),
             ExprKind::Binary { first, rest } => match ast.list(rest) {
                 [term] => self.node_expr(binary_head(term.op), &[first, term.operand]),
@@ -869,5 +873,7 @@ fn pointer_head(kind: PointerKind) -> &'static str {
         PointerKind::PinnedGc => "pinned-gc",
         PointerKind::IndirectGc => "indirect-gc",
         PointerKind::FrozenGc => "frozen-gc",
+        PointerKind::GcRef => "gc-ref",
+        PointerKind::FrozenGcRef => "frozen-gc-ref",
     }
 }

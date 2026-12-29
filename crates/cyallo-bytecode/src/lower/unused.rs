@@ -174,7 +174,9 @@ impl Types<'_> {
                 PointerKind::Rc
                 | PointerKind::Gc
                 | PointerKind::FrozenGc
-                | PointerKind::PinnedGc => Some(Unused::ADDRESS),
+                | PointerKind::PinnedGc
+                | PointerKind::GcRef
+                | PointerKind::FrozenGcRef => Some(Unused::ADDRESS),
                 // The collector clears a weak one to 0 (Q60.5), and an
                 // `indirect gc` is the index of a root, from 0.
                 PointerKind::WeakGc | PointerKind::WeakRc | PointerKind::IndirectGc => None,

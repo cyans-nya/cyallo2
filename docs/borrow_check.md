@@ -305,6 +305,12 @@ A call to a **native routine of `core`** is none either, `fn` or `proc`, unless 
 
 **B5.6. A receiver in a `gc` object is borrowed after the arguments.** In `v.push(make())`, with `v: gc Vec(T)`, the hold is made first, then the arguments are evaluated, then `&mut _h.*` is taken. So an argument may be a gc effect, though it could change the very object: nothing is borrowed yet, and the hold says which object the method gets. This applies to an automatic `&self` or `&mut self` of an object or a field in one; a receiver behind something the object owns, which an argument could replace, is borrowed first as any other is (B2.6).
 
+**B5.7. A borrow through a `frozen gc ref` lasts while the reference stays** (Q34.5). With `r: frozen gc ref T`, `&r.x` borrows `r.*`, whose fields never change, so it is no gc loan and takes no hold. It is a loan of `r` as a reference through a `Box` is of the `Box`: writing `r`, or `r` going out of scope, while the borrow is in use is an error, and nothing else ends it, so it may cross statements and `proc` calls and be kept in a `Vec`.
+
+- **What keeps the object** is `r` itself, so MIR keeps a local borrowed through this way live for as long as the body runs.
+- **Only a reference that nothing else can write.** `r` must be reached through nothing but references and other `frozen gc ref`s. Through a `gc`, `frozen gc` or `rc` pointer or a `gc ref` it is someone else's to replace or free, and the borrow is held for one statement (B5.5).
+- **A `gc ref`** is borrowed through as a `gc` pointer is: B5.1 to B5.6 apply to it.
+
 *Built* (`borrows/gc.rs`, holds in `build/hold.rs`), with these choices:
 
 - **What is dereferenced.** A dereference of a type MIR doesn't know counts as one of a `gc` pointer, except the first of a temporary a borrow set, which is a reference. `weak`, `pinned` and `indirect` pointers count as `gc` and `rc` ones do.

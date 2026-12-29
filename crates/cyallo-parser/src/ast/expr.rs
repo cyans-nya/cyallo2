@@ -70,6 +70,14 @@ pub enum ExprKind {
         /// The value to allocate.
         value: ExprId,
     },
+    /// `gc ref place` or `frozen gc ref place`: the place inside a `gc`
+    /// object, as the object and an offset (Q34.5).
+    GcRef {
+        /// Written `frozen gc ref`.
+        frozen: bool,
+        /// The place.
+        place: ExprId,
+    },
     /// `delete place`.
     Delete(ExprId),
     /// A run of binary operators of one precedence level, other than

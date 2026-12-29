@@ -121,7 +121,7 @@ match a.items.get(0) {
 
 - It is created frozen, `frozen gc value`, so no mutable pointer to it ever exists, and no field of it can be assigned.
 - `T` must be `Sync`: nothing reachable from it changes without synchronization. Inside go plain data, other `frozen gc` pointers, and `Mutex`, `RwLock` and atomics, whose locks wait rather than fail. A mutable `gc U` can't be inside.
-- So `frozen gc Mutex(T)` is Rust's `Arc<Mutex<T>>`. A reference into a frozen object doesn't end at a gc effect, since its fields never change, but it does end with its statement, as any into a `gc` object does. So a lock guard, which lives across `proc` calls, can't hold one: it needs `frozen gc ref T` (Q34.5, not built).
+- So `frozen gc Mutex(T)` is Rust's `Arc<Mutex<T>>`. A reference into a frozen object doesn't end at a gc effect, since its fields never change, but it does end with its statement, as any into a `gc` object does. So a lock guard, which lives across `proc` calls, holds a `frozen gc ref T` instead ([References into `gc` objects](#references-into-gc-objects)).
 - `Mutex(T)` needs `T: Send`, so a mutable `gc` graph can't be shared under a lock: a pointer copied out could be used after the lock is released. Heap regions guarded by one lock, as in Project Verona, may come later.
 
 ```
@@ -137,7 +137,8 @@ shared.name = Utf8::from("d");                           // error: shared is fro
 | --- | --- | --- |
 | plain data, owned collections of `Send` data | yes | yes |
 | `gc T`, `rc T`, `object`, `dynamic` | no | no |
-| `frozen gc T` | if `T: Sync` | if `T: Sync` |
+| `gc ref T` | no | no |
+| `frozen gc T`, `frozen gc ref T` | if `T: Sync` | if `T: Sync` |
 | `Mutex(T)`, `RwLock(T)` | if `T: Send` | if `T: Send` |
 | atomics | yes | yes |
 
@@ -217,7 +218,28 @@ Rules and consequences:
 
 **When objects move,** one that is lent must stay where it is until its statement ends, or be updated in the callee's frame too. The hold says which objects those are.
 
-A reference that lasts is planned as a type of its own, `gc ref T`: the object and an offset (Q34.5).
+**A reference that lasts** is a type of its own, `gc ref T`: the object and a byte offset into it (Q34.5). It is `Copy`, it is stored where a `gc T` may be, and the collector traces its first word as a `gc` pointer, so it keeps the whole object alive. `frozen gc ref T` is the one into a `frozen gc` object.
+
+```
+let p = gc Player { pos: Pos { x: 1, y: 2 } };
+let x: gc ref i64 = gc ref p.pos.x;   // made explicitly, never by itself
+x.* = 3;
+
+const Guard = record { data: frozen gc ref Data };
+impl Deref for Guard {
+    const Target = Data;
+    fn deref(&self) -> &Data { &self.data.* }   // lasts as long as the guard
+}
+```
+
+- **What it can refer to** is a place that can't go stale: a whole object, or a field, tuple item or item of a fixed-size array in one, at any depth. Not an enum's payload, which is there only while its variant is, nor anything in a `Vec`, `Box`, `rc` value or behind a `&`, which can move or be freed.
+- **A `gc ref` is used as a `gc` pointer is:** read and written in a `proc`, and a `&` borrowed through it is a loan for one statement.
+- **A `frozen gc ref` is read anywhere, a `fn` included,** and a `&` borrowed through one lasts as long as the `frozen gc ref` itself stays where it is, as through an `Arc` (B5.7). So a guard can implement `Deref`. Such a `&` may be kept where the collector doesn't look: the object is held by the `frozen gc ref`, not by the `&`. One reached through a `gc` pointer may be overwritten by anyone, so there the loan is for one statement.
+- **A method may take one:** `proc bump(self: gc ref Self)` works on a `Counter` that is part of a bigger object. It is called on a `gc ref` already made.
+
+**A moving collector** could update a `gc ref` as it does a `gc` pointer, but not a `&` borrowed through a `frozen gc ref` and kept in a `Vec`: it must not move a frozen object while one is borrowed.
+
+**Not built:** slices, which need a length; running a reference to an array item, since a fixed-size array doesn't lower yet (the checker accepts it); and `Mutex`, `RwLock` and tasks, so no real lock guard yet.
 
 #### Native runtime code
 

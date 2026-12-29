@@ -229,9 +229,10 @@ fn rvalue_cost<A: MirAlloc>(rvalue: &Rvalue<A>, block: &mut impl FnMut(Blocked))
     1 + match rvalue {
         Rvalue::Use(o) | Rvalue::Unary(_, o) => operand_cost(o),
         Rvalue::Cast { operand, .. } | Rvalue::ToDyn { operand, .. } => operand_cost(operand),
-        Rvalue::Ref { place, .. } | Rvalue::Discriminant(place) | Rvalue::Len(place) => {
-            place_cost(place)
-        }
+        Rvalue::Ref { place, .. }
+        | Rvalue::Discriminant(place)
+        | Rvalue::Len(place)
+        | Rvalue::GcRef { place, .. } => place_cost(place),
         Rvalue::Binary(op, a, b) => {
             let heavy = matches!(
                 op,

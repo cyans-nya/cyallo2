@@ -136,6 +136,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         let needed = self.settle_waiting();
         self.index_changed();
         self.check_bounds(needed);
+        self.check_gc_refs();
         self.finish_purity();
         for (expr, ty) in std::mem::take(&mut self.exprs) {
             let ty = self.resolve(ty);

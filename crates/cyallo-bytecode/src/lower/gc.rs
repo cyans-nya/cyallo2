@@ -18,12 +18,12 @@
 use cyallo_mir::MirAlloc;
 use std::collections::HashMap;
 
-use cyallo_mir::mir::{Operand, Place};
+use cyallo_mir::mir::{Operand, Place, Projection};
 
 use cyallo_hir::hir::PointerKind;
 
 use super::Unlowered;
-use super::body::{BodyLowerer, place_ty};
+use super::body::{BodyLowerer, path_ty, place_ty};
 use super::cty::{CTy, Types};
 use super::drop::RC_HEADER;
 use super::layout::{Unlaid, is_run};
@@ -150,7 +150,11 @@ impl GcTypes {
             CTy::Prim(_) | CTy::Ranged(_) | CTy::Ref { .. } => None,
             CTy::Routine { .. } => Some(Owned::Routine),
             CTy::Pointer { kind, inner } => match kind {
-                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc => None,
+                PointerKind::Gc
+                | PointerKind::FrozenGc
+                | PointerKind::WeakGc
+                | PointerKind::GcRef
+                | PointerKind::FrozenGcRef => None,
                 PointerKind::PinnedGc => Some(Owned::Pin),
                 PointerKind::IndirectGc => Some(Owned::Root),
                 PointerKind::Rc => Some(Owned::Rc {
@@ -223,6 +227,58 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             Loc::Mem { .. } => self.commit(&at, &pointer)?,
         }
         Ok(())
+    }
+
+    /// `dest = gc ref place` or `frozen gc ref place` (Q34.5): the object
+    /// the last `gc` pointer on the way to `place` points to, then how far
+    /// into it `place` is.
+    pub(super) fn gc_ref(&mut self, dest: &Regs, place: &Place<A>) -> Result<(), Unlowered> {
+        let through = self
+            .collected_derefs(place)
+            .last()
+            .ok_or(Unlowered::Place)?;
+        // A `gc ref`'s own first word is the object too.
+        let pointer = self.path(place.local, &place.projection[..through])?;
+        let object = self.read(&pointer)?.first;
+        let at = self.place(place)?;
+        let Loc::Mem { ptr, offset } = at.loc else {
+            return Err(Unlowered::Place);
+        };
+        self.set_address(dest.first + 1, ptr, offset);
+        self.copy(dest.first, object, 1);
+        self.asm.emit(
+            Op::MathSubU64,
+            &[
+                Arg::Reg(dest.first + 1),
+                Arg::Reg(dest.first + 1),
+                Arg::Reg(dest.first),
+            ],
+        );
+        Ok(())
+    }
+
+    /// The positions in `place` of its dereferences of pointers to objects
+    /// the collector frees.
+    fn collected_derefs<'p>(&'p self, place: &'p Place<A>) -> impl Iterator<Item = usize> + 'p {
+        let steps = place.projection.iter().enumerate();
+        steps.filter_map(move |(i, step)| {
+            if *step != Projection::Deref {
+                return None;
+            }
+            let from = &self.tys[place.local.index()];
+            let (ty, _) = path_ty(self.types, from, &place.projection[..i]);
+            matches!(
+                ty,
+                CTy::Pointer {
+                    kind: PointerKind::Gc
+                        | PointerKind::FrozenGc
+                        | PointerKind::GcRef
+                        | PointerKind::FrozenGcRef,
+                    ..
+                }
+            )
+            .then_some(i)
+        })
     }
 
     /// `dest = gc operand` or `frozen gc operand` for an object that stays

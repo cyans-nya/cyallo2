@@ -314,6 +314,14 @@ impl Parser<'_> {
         expr
     }
 
+    /// The place after `gc ref` or `frozen gc ref` (Q34.5), which began at
+    /// `start`.
+    fn gc_ref(&mut self, frozen: bool, start: u32, r: Restrictions) -> ExprId {
+        let place = self.unary(r);
+        let span = self.span_from(start);
+        self.ast.alloc_expr(ExprKind::GcRef { frozen, place }, span)
+    }
+
     /// See [`Self::unary`].
     fn unary_inner(&mut self, start: u32, r: Restrictions) -> ExprId {
         let operand_r = r.without_let();
@@ -358,8 +366,12 @@ impl Parser<'_> {
             // Decided (Q24, parser 1): `gc` and `rc` bind like the other
             // prefix operators (Rust's unary level), so `gc a + b` is
             // `(gc a) + b`. `delete` is an atom instead (S13).
+            // `gc ref place` (Q34.5) takes its operand as `gc` does.
             TokenKind::KwGc | TokenKind::KwRc => {
                 let kind = if self.bump().kind == TokenKind::KwGc {
+                    if self.eat(TokenKind::KwRef) {
+                        return self.gc_ref(false, start, operand_r);
+                    }
                     AllocKind::Gc
                 } else {
                     AllocKind::Rc
@@ -384,6 +396,8 @@ impl Parser<'_> {
                         span: self.span_from(start),
                         fix,
                     });
+                } else if self.eat(TokenKind::KwRef) {
+                    return self.gc_ref(true, start, operand_r);
                 }
                 let value = self.unary(operand_r);
                 let span = self.span_from(start);
@@ -486,6 +500,7 @@ impl Parser<'_> {
             ExprKind::Unary { op, .. } => op == UnaryOp::Deref,
             ExprKind::Lit(kind) => !matches!(kind, LitKind::Int | LitKind::Float),
             ExprKind::Alloc { .. }
+            | ExprKind::GcRef { .. }
             | ExprKind::Range { .. }
             | ExprKind::Closure(_)
             | ExprKind::Return(_)

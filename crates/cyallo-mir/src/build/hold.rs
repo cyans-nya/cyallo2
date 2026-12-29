@@ -13,6 +13,15 @@ use super::Builder;
 use crate::mir::{LocalId, LocalKind, MirAlloc, Operand, Place, Projection, Rvalue, StatementKind};
 use crate::ty::walk_ty;
 
+/// What a lasting dereference (B5.7) is reached by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lasting {
+    /// As it is: the reference is borrowed through.
+    Borrowed,
+    /// Through a hold, as any other.
+    Held,
+}
+
 impl<A: MirAlloc> Builder<'_, '_, A> {
     /// `value`, borrowing through a hold if it borrows from a `gc` object.
     /// Every assignment comes through here, so no borrow is missed.
@@ -22,11 +31,17 @@ impl<A: MirAlloc> Builder<'_, '_, A> {
                 mutable,
                 place,
                 two_phase,
-            } => Rvalue::Ref {
-                mutable,
-                place: self.held(place, span),
-                two_phase,
-            },
+            } => {
+                let first = self.derefs(&place).next();
+                if first.is_some_and(|(_, lasting)| lasting) {
+                    self.body.locals[place.local.index()].kept = true;
+                }
+                Rvalue::Ref {
+                    mutable,
+                    place: self.held(place, span, Lasting::Borrowed),
+                    two_phase,
+                }
+            }
             // A property the type doesn't declare is read as a reference
             // into the object.
             Rvalue::GetProp {
@@ -34,7 +49,10 @@ impl<A: MirAlloc> Builder<'_, '_, A> {
                 name,
                 feedback,
             } => {
-                let mut object = self.held(pointer.project(Projection::Deref), span);
+                // Held even through a `frozen gc ref`: liveness keeps one
+                // for a borrow, not for a property.
+                let pointer = pointer.project(Projection::Deref);
+                let mut object = self.held(pointer, span, Lasting::Held);
                 object.projection.pop();
                 Rvalue::GetProp {
                     object: Operand::Copy(object),
@@ -51,34 +69,36 @@ impl<A: MirAlloc> Builder<'_, '_, A> {
     /// `gc` object or a field in one, which is there however the arguments
     /// change the object. Any other place as it is, to be borrowed now.
     pub(super) fn held_first(&mut self, place: Place<A>, span: Span) -> Result<Place<A>, Place<A>> {
-        let last = place
-            .projection
-            .iter()
-            .rposition(|step| *step == Projection::Deref);
-        let fits = last.is_some_and(|at| {
-            place.projection[at + 1..]
-                .iter()
-                .all(|step| matches!(step, Projection::Field(_) | Projection::TupleField(_)))
+        // A lasting one is borrowed now: it is the reference itself that
+        // keeps the object, and the arguments may write it.
+        let last = self.derefs(&place).last();
+        let fits = last.is_some_and(|(at, lasting)| {
+            !lasting
+                && place.projection[at + 1..]
+                    .iter()
+                    .all(|step| matches!(step, Projection::Field(_) | Projection::TupleField(_)))
                 && self.cx.types.is_collected(self.prefix_ty(&place, at))
         });
         if fits {
-            Ok(self.held(place, span))
+            Ok(self.held(place, span, Lasting::Borrowed))
         } else {
             Err(place)
         }
     }
 
     /// `place`, reached through a hold of the last `gc` object it goes
-    /// into; `place` itself if it goes into none.
-    fn held(&mut self, mut place: Place<A>, span: Span) -> Place<A> {
-        let through = (0..place.projection.len()).rev().find_map(|i| {
-            if place.projection[i] != Projection::Deref {
-                return None;
-            }
-            let ty = self.prefix_ty(&place, i);
-            self.cx.types.is_collected(ty).then_some((i, ty))
-        });
-        let Some((at, ty)) = through else {
+    /// into; `place` itself if it goes into none, or into that one by a
+    /// lasting dereference that `lasting` lets be borrowed (B5.7).
+    fn held(&mut self, mut place: Place<A>, span: Span, lasting: Lasting) -> Place<A> {
+        let through = self
+            .derefs(&place)
+            .filter_map(|(i, lasts)| {
+                let ty = self.prefix_ty(&place, i);
+                let borrowed = lasts && lasting == Lasting::Borrowed;
+                self.cx.types.is_collected(ty).then_some((i, borrowed, ty))
+            })
+            .last();
+        let Some((at, false, ty)) = through else {
             return place;
         };
         if at == 0 && self.body.local(place.local).kind == LocalKind::Hold {
@@ -95,6 +115,19 @@ impl<A: MirAlloc> Builder<'_, '_, A> {
             span,
         );
         rest
+    }
+
+    /// [`crate::ty::Types::derefs`] of `place`.
+    fn derefs<'p>(&'p self, place: &'p Place<A>) -> impl Iterator<Item = (usize, bool)> + 'p {
+        self.cx.types.derefs(&place.projection, move |i| {
+            let steps = &place.projection[..i];
+            match self.captured_field(place.local, steps) {
+                // The reference a capture by reference is.
+                Some((TyId::NONE, [])) => None,
+                Some((ty, rest)) => Some(walk_ty(self.cx.types, ty, rest)),
+                None => crate::ty::derefed_ty(self.cx.types, &self.body, place.local, steps),
+            }
+        })
     }
 
     /// The type of the first `len` steps of `place`. A closure's captures

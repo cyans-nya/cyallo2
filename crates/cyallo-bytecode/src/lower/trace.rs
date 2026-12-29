@@ -55,7 +55,11 @@ impl Types<'_> {
         let inner = |t: &CTy| self.traced_at(t, depth + 1);
         match ty {
             CTy::Pointer { kind, inner: held } => match kind {
-                PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc => true,
+                PointerKind::Gc
+                | PointerKind::FrozenGc
+                | PointerKind::WeakGc
+                | PointerKind::GcRef
+                | PointerKind::FrozenGcRef => true,
                 // Roots, registered apart.
                 PointerKind::PinnedGc | PointerKind::IndirectGc => false,
                 PointerKind::Rc | PointerKind::WeakRc => self.traced_named(held, depth),
@@ -356,9 +360,13 @@ impl Types<'_> {
     /// a root, not an address.
     fn pointer_trace(&self, kind: PointerKind, held: &CTy, at: u32) -> Option<Trace> {
         match kind {
-            PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => {
-                Some(Trace::Addr(at))
-            }
+            // A `gc ref`'s first word is its object's address; the offset
+            // beside it is no reference.
+            PointerKind::Gc
+            | PointerKind::FrozenGc
+            | PointerKind::PinnedGc
+            | PointerKind::GcRef
+            | PointerKind::FrozenGcRef => Some(Trace::Addr(at)),
             PointerKind::WeakGc => Some(Trace::Weak(at)),
             PointerKind::Rc | PointerKind::WeakRc => self.traced(held).then_some(Trace::Addr(at)),
             PointerKind::IndirectGc => None,

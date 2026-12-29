@@ -274,7 +274,10 @@ fn for_rvalue<'a, A: MirAlloc>(value: &'a Rvalue<A>, f: &mut impl FnMut(Event<'a
         Rvalue::Closure { captures, .. } => {
             captures.iter().for_each(|c| for_operand(&c.operand, f));
         }
-        Rvalue::Ref { place, .. } | Rvalue::Discriminant(place) | Rvalue::Len(place) => {
+        Rvalue::Ref { place, .. }
+        | Rvalue::Discriminant(place)
+        | Rvalue::Len(place)
+        | Rvalue::GcRef { place, .. } => {
             f(Event::Read {
                 place,
                 moves: false,

@@ -238,6 +238,7 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
                 fields,
                 rest,
             } => self.fields_init(expr, target, fields, rest, expected),
+            ExprKind::GcRef { frozen, place } => self.gc_ref(expr, frozen, place, expected),
             ExprKind::Delete(place) => self.delete(expr, place),
             ExprKind::Instantiate { target, args } => self.instantiation(expr, target, args),
             ExprKind::Specialize { base, args } => self.specialization(expr, base, args),

@@ -212,6 +212,12 @@ pub fn is_fat_ref(ty: &CTy) -> bool {
     matches!(ty, CTy::Ref { inner, sized: false, .. } if is_run(inner) || matches!(**inner, CTy::Dyn(_)))
 }
 
+/// True if `ty` is a `gc ref` or `frozen gc ref` (Q34.5): the address of
+/// an object, which the collector traces, then a byte offset into it.
+pub fn is_gc_ref(ty: &CTy) -> bool {
+    matches!(ty, CTy::Pointer { kind, .. } if kind.is_gc_ref())
+}
+
 /// True if `ty` is a run of units whose length a reference holds: a
 /// slice, `utf8` or `utf16`.
 pub fn is_run(ty: &CTy) -> bool {
@@ -319,7 +325,7 @@ impl Types<'_> {
             _ if is_word_pointer(ty) => out.extend([Scalar::Word]),
             // A slice or text carries its length beside the address, and
             // a trait object its vtable's index.
-            _ if is_fat_ref(ty) => out.extend(FAT_REF),
+            _ if is_fat_ref(ty) || is_gc_ref(ty) => out.extend(FAT_REF),
             // A routine value the same: the address of what it captured,
             // and the vtable of its code.
             CTy::Routine { .. } => out.extend(FAT_REF),
@@ -454,7 +460,7 @@ impl Types<'_> {
             _ if is_word_pointer(ty) => Mem::scalar(Scalar::Word),
             _ if self.is_int(ty) => Mem::scalar(Scalar::Int),
             // A routine value is two words too: its block and its vtable.
-            _ if is_fat_ref(ty) || matches!(ty, CTy::Routine { .. }) => {
+            _ if is_fat_ref(ty) || is_gc_ref(ty) || matches!(ty, CTy::Routine { .. }) => {
                 sequence(FAT_REF.map(Mem::scalar), &mut Vec::new()).ok_or_else(unlaid)?
             }
             _ if let Some(words) = self.owned_words(ty) => {
@@ -611,6 +617,8 @@ fn word_pointer(kind: PointerKind) -> bool {
         | PointerKind::WeakGc
         | PointerKind::PinnedGc
         | PointerKind::IndirectGc => true,
+        // Two words.
+        PointerKind::GcRef | PointerKind::FrozenGcRef => false,
         // Not lowered yet: reported where it is laid out.
         PointerKind::WeakRc => false,
     }

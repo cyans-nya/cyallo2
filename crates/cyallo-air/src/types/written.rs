@@ -4,8 +4,8 @@
 use super::{
     AirError, Arc, ArgKind, Builder, ConstArg, ConstClass, DefId, ExprId, ExprKind, FieldTy,
     FileId, GenericParamKind, GenericSig, ItemKind, List, Local, NominalKind, ParamKind, ParamSig,
-    Prim, Region, Res, RoutineSig, ShapeKind, Slot, Span, Symbol, TyArg, TyId, TyKind, TypeArgUse,
-    TypeId, TypeKind, Wanted, Written, generics_of, span_text, to_index,
+    PointerKind, Prim, Region, Res, RoutineSig, ShapeKind, Slot, Span, Symbol, TyArg, TyId, TyKind,
+    TypeArgUse, TypeId, TypeKind, Wanted, Written, generics_of, span_text, to_index,
 };
 use crate::program::Program;
 use crate::reasons::Hider;
@@ -620,6 +620,7 @@ impl<'a> Builder<'a> {
             | ExprKind::Call { .. }
             | ExprKind::Tuple(_)
             | ExprKind::Alloc { .. }
+            | ExprKind::GcRef { .. }
             | ExprKind::Unary { .. } => self.expr_type(file, value).map(ConstClass::Alias),
             _ => None,
         }
@@ -646,6 +647,12 @@ impl<'a> Builder<'a> {
             ExprKind::Alloc { kind, value } => {
                 let inner = self.expr_type(file, value)?;
                 let kind = kind.pointer();
+                Some(self.table.intern(TyKind::Pointer { kind, inner }))
+            }
+            // And `gc ref T` and `frozen gc ref T` (Q34.5).
+            ExprKind::GcRef { frozen, place } => {
+                let inner = self.expr_type(file, place)?;
+                let kind = PointerKind::gc_ref(frozen);
                 Some(self.table.intern(TyKind::Pointer { kind, inner }))
             }
             ExprKind::Path(_) => {

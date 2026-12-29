@@ -19,7 +19,7 @@ use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
 use super::gc::Block;
-use super::layout::{FAT_REF, Mem, Scalar, Scalars, is_fat_ref, is_word_pointer};
+use super::layout::{FAT_REF, Mem, Scalar, Scalars, is_fat_ref, is_gc_ref, is_word_pointer};
 use super::ops::{const_bits, literal, to_u32};
 use super::tag::Tag;
 use super::unlowered::Built;
@@ -142,24 +142,28 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// Where a place is. Going through a reference held in memory loads
     /// it into a scratch register, and so does an element's address.
     pub(super) fn place(&mut self, place: &Place<A>) -> Result<At, Unlowered> {
+        self.path(place.local, &place.projection)
+    }
+
+    /// [`Self::place`] of the steps `projection` from `local`.
+    pub(super) fn path(
+        &mut self,
+        local: cyallo_mir::mir::LocalId,
+        projection: &[Projection],
+    ) -> Result<At, Unlowered> {
         let types = self.types;
-        let local = place.local.index();
+        let local = local.index();
         // A virtual reference stands for what it points to; `r.*` starts
         // there, and any other use of it needs an address it hasn't.
         let (mut loc, mut ty, mut len, steps) = match &self.vrefs[local] {
-            Some(v) if place.projection.first() == Some(&Projection::Deref) => {
-                (v.at.loc, v.at.ty.clone(), v.at.len, &place.projection[1..])
+            Some(v) if projection.first() == Some(&Projection::Deref) => {
+                (v.at.loc, v.at.ty.clone(), v.at.len, &projection[1..])
             }
             Some(v) => {
                 let root = v.root;
                 return Err(self.escape(root));
             }
-            None => (
-                self.home(local)?,
-                self.tys[local].clone(),
-                None,
-                &place.projection[..],
-            ),
+            None => (self.home(local)?, self.tys[local].clone(), None, projection),
         };
         for step in steps {
             // A closure's body reaches a capture as `_1.name`, though `_1`
@@ -262,6 +266,9 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
     /// `loc` points to: where, its type, and the register of its length if
     /// it has one.
     fn deref_loc(&mut self, loc: Loc, ty: &CTy) -> Result<(Loc, CTy, Option<u32>), Unlowered> {
+        if is_gc_ref(ty) {
+            return self.deref_gc_ref(loc, ty);
+        }
         // An `rc` value or a `gc` pointer is reached as a reference to a
         // sized value is: its one register is the address.
         let (inner, sized) = match ty {
@@ -295,6 +302,39 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             (**inner).clone(),
             len,
         ))
+    }
+
+    /// [`Self::deref_loc`] of a `gc ref`: what it refers to lies its offset
+    /// into its object. The address is in a register no stack map
+    /// describes: MIR writes only operands it already has to a place behind
+    /// a `gc` pointer, so nothing collects while it is in use.
+    fn deref_gc_ref(&mut self, loc: Loc, ty: &CTy) -> Result<(Loc, CTy, Option<u32>), Unlowered> {
+        let CTy::Pointer { inner, .. } = ty else {
+            return Err(Unlowered::Place);
+        };
+        let first = match loc {
+            Loc::Regs(r) => r,
+            Loc::Mem { ptr, offset } => {
+                let s = self.scratch(FAT_REF.len());
+                self.transfer(Dir::Load, s, ptr, offset, ty)?;
+                s
+            }
+        };
+        let address = self.scratch(1);
+        self.asm.emit(
+            Op::AddrStep,
+            &[
+                Arg::Reg(address),
+                Arg::Reg(first),
+                Arg::Reg(first + 1),
+                Arg::Imm(1),
+            ],
+        );
+        let loc = Loc::Mem {
+            ptr: address,
+            offset: 0,
+        };
+        Ok((loc, (**inner).clone(), None))
     }
 
     /// The register holding the index in local `local`.
@@ -750,7 +790,8 @@ pub(super) fn transfer(
             // One scalar, or a slice's address and length, a word each.
             flat(asm, reg, offset, &scalars, scalar);
         }
-        _ if is_word_pointer(ty) => {
+        // A `gc ref` is an address and an offset, a word each.
+        _ if is_word_pointer(ty) || is_gc_ref(ty) => {
             flat(asm, reg, offset, &scalars, scalar);
         }
         // A `Vec` or `Box` is words, as Rust's are, and so is a routine
@@ -868,7 +909,12 @@ fn transfer_payload(
 /// gc` is upgraded first, and an `indirect gc` holds the index of a root.
 pub(super) fn derefs_as_address(kind: PointerKind) -> bool {
     match kind {
-        PointerKind::Rc | PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => true,
+        PointerKind::Rc
+        | PointerKind::Gc
+        | PointerKind::FrozenGc
+        | PointerKind::PinnedGc
+        | PointerKind::GcRef
+        | PointerKind::FrozenGcRef => true,
         PointerKind::WeakGc | PointerKind::WeakRc | PointerKind::IndirectGc => false,
     }
 }

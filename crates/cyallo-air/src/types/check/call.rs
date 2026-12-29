@@ -375,6 +375,9 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         if self.takes_self_by_ref(found.def, true) {
             self.changes_receiver(receiver, recv, derefs);
         }
+        if let Some(self_param) = self_param {
+            self.check_ref_receiver(receiver, recv, derefs, self_param);
+        }
         let ret = self.check_args(expr, &params, args, ret, expected);
         let kind = self
             .b
@@ -767,7 +770,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
         match self.kind(ty) {
             TyKind::Ref { inner, .. }
             | TyKind::Pointer {
-                kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
+                kind:
+                    PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::Rc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
                 inner,
             } => Some(inner),
             // Last, an array as a slice, so `[N]T` gets `[]T`'s methods.

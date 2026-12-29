@@ -8,6 +8,8 @@ use cyallo_hir::hir::{BindingName, PatKind};
 mod coherence;
 #[path = "check/endless.rs"]
 mod endless;
+#[path = "check/gc_ref.rs"]
+mod gc_ref;
 #[path = "check/impls.rs"]
 mod impls;
 #[path = "check/markers.rs"]

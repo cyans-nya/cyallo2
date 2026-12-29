@@ -215,7 +215,11 @@ fn gc_pointer(ty: &CTy) -> Option<PointerKind> {
             | PointerKind::WeakGc
             | PointerKind::PinnedGc
             | PointerKind::IndirectGc => Some(*kind),
-            PointerKind::FrozenGc | PointerKind::Rc | PointerKind::WeakRc => None,
+            PointerKind::FrozenGc
+            | PointerKind::Rc
+            | PointerKind::WeakRc
+            | PointerKind::GcRef
+            | PointerKind::FrozenGcRef => None,
         },
         _ => None,
     }

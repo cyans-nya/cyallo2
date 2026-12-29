@@ -267,6 +267,10 @@ impl<'a> Printer<'a> {
                 };
                 self.node_expr(head, mark, &[value]);
             }
+            ExprKind::GcRef { frozen, place } => {
+                let head = if frozen { "frozen-gc-ref" } else { "gc-ref" };
+                self.node_expr(head, mark, &[place]);
+            }
             ExprKind::Delete(place) => self.node_expr("delete", mark, &[place]),
             ExprKind::Binary { first, rest } => match hir.list(rest) {
                 [term] => self.node_expr(binary_head(term.op), mark, &[first, term.operand]),

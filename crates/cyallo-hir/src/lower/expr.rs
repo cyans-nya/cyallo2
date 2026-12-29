@@ -46,6 +46,10 @@ impl Lowerer<'_> {
                 kind,
                 value: self.expr(value),
             },
+            A::GcRef { frozen, place } => ExprKind::GcRef {
+                frozen,
+                place: self.expr(place),
+            },
             A::Delete(place) => ExprKind::Delete(self.expr(place)),
             A::Binary { first, rest } => ExprKind::Binary {
                 first: self.expr(first),

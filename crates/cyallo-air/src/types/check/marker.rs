@@ -135,11 +135,20 @@ impl Checker<'_, '_, '_> {
             },
             TyKind::Pointer { kind, inner } => match (kind, m) {
                 (_, M::Owned) => self.has_marker(inner, M::Owned),
-                (PointerKind::FrozenGc, M::Send | M::Sync) => self.has_marker(inner, M::Sync),
+                (PointerKind::FrozenGc | PointerKind::FrozenGcRef, M::Send | M::Sync) => {
+                    self.has_marker(inner, M::Sync)
+                }
                 (_, M::Plain | M::Send | M::Sync) => false,
                 // `gc` pointers are identities, copied freely; `pinned`
                 // and `indirect` ones are registrations, moved.
-                (PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc, M::Copy) => true,
+                (
+                    PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::WeakGc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
+                    M::Copy,
+                ) => true,
                 (_, M::Copy) => false,
                 (_, M::Sized) => true,
             },

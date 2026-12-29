@@ -13,7 +13,7 @@ use cyallo_air::res::Res;
 use cyallo_air::types::TyId;
 use cyallo_hir::ExprId;
 use cyallo_hir::LangDecl;
-use cyallo_hir::hir::{ExprKind, LitKind, PathRef, SegmentName};
+use cyallo_hir::hir::{ExprKind, LitKind, PathRef, PointerKind, SegmentName};
 use cyallo_mir::MirAlloc;
 use cyallo_mir::mir::LocalDecl;
 use std::sync::Arc;
@@ -215,6 +215,10 @@ pub(super) fn rvalue_ty<A: MirAlloc>(
                 sized,
             }
         }
+        Rvalue::GcRef { frozen, place } => CTy::Pointer {
+            kind: PointerKind::gc_ref(*frozen),
+            inner: Arc::new(place_ty(types, tys, place).0),
+        },
         Rvalue::Discriminant(_) => CTy::Prim(Prim::U64),
         Rvalue::Len(_) => CTy::Prim(Prim::Usize),
         Rvalue::Binary(op, a, b) => {
@@ -396,9 +400,18 @@ pub(in crate::lower) fn place_ty<A: MirAlloc>(
     tys: &[CTy],
     place: &Place<A>,
 ) -> (CTy, bool) {
-    let mut ty = tys[place.local.index()].clone();
+    path_ty(types, &tys[place.local.index()], &place.projection)
+}
+
+/// [`place_ty`] of the steps `projection` from a value of type `from`.
+pub(in crate::lower) fn path_ty(
+    types: Types<'_>,
+    from: &CTy,
+    projection: &[Projection],
+) -> (CTy, bool) {
+    let mut ty = from.clone();
     let mut sized = true;
-    for step in &place.projection {
+    for step in projection {
         (ty, sized) = match (step, ty) {
             (Projection::Deref, CTy::Ref { inner, sized, .. }) => {
                 (Arc::unwrap_or_clone(inner), sized)

@@ -635,6 +635,7 @@ pub fn build<'a>(
     builder.record_markers(&cx);
     builder.check_type_args(&cx);
     builder.check_plain_gc_in_heap(&cx);
+    builder.check_written_gc_refs(&cx);
     // Last, so every type checking made is in the table.
     builder.record_supertraits();
     builder.record_const_args();

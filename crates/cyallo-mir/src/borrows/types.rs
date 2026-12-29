@@ -161,7 +161,12 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             TyKind::Routine { .. } => true,
             // `gc` values have no destructors (Q28).
             TyKind::Pointer {
-                kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc,
+                kind:
+                    PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::WeakGc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
                 ..
             } => false,
             TyKind::Pointer { inner, .. } => self.reaches_destructor(*inner, seen),
@@ -294,9 +299,7 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             TyKind::Routine { kind, .. } => *kind != RoutineKind::Fn,
             TyKind::Ref { inner, .. } => self.reaches_proc(*inner, seen),
             // A `fn` can read through only a `frozen gc` pointer (Q36.5).
-            TyKind::Pointer { kind, inner } => {
-                *kind == PointerKind::FrozenGc && self.reaches_proc(*inner, seen)
-            }
+            TyKind::Pointer { kind, inner } => kind.is_frozen() && self.reaches_proc(*inner, seen),
             TyKind::Tuple(items) => items.iter().any(|&t| self.reaches_proc(t, seen)),
             TyKind::Array { elem, .. } | TyKind::Slice(elem) => self.reaches_proc(*elem, seen),
             TyKind::Shape { .. } | TyKind::Enum(..) | TyKind::Named(_) => {
@@ -365,7 +368,12 @@ impl<'a, A: MirAlloc> TypeFacts<'a, A> {
             TyKind::Ref { .. } => true,
             TyKind::Routine { .. } => false,
             TyKind::Pointer {
-                kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::WeakGc,
+                kind:
+                    PointerKind::Gc
+                    | PointerKind::FrozenGc
+                    | PointerKind::WeakGc
+                    | PointerKind::GcRef
+                    | PointerKind::FrozenGcRef,
                 ..
             } => true,
             TyKind::Tuple(items) => items.iter().all(|&t| self.trivial_drop(t)),

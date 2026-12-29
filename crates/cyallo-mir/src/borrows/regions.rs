@@ -903,6 +903,15 @@ impl<A: MirAlloc> Builder<'_, '_, '_, A> {
                 let src = self.operand(object).vars();
                 self.g.equate_all(&src, &d.vars());
             }
+            // What the reference is to is what the object holds there.
+            Rvalue::GcRef { place, .. } => {
+                let held = self.place(place).vars();
+                let part = match &d {
+                    RTy::Node { parts, .. } if parts.len() == 1 => parts[0].1.vars(),
+                    other => other.vars(),
+                };
+                self.g.equate_all(&held, &part);
+            }
             Rvalue::Binary(..) | Rvalue::Discriminant(_) | Rvalue::Len(_) => {}
             other => {
                 for op in rvalue_operands(other) {

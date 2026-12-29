@@ -6,7 +6,7 @@ use crate::map::{Map, Set, map_in, set_in};
 use crate::mir::MirAlloc;
 use cyallo_air::DefId;
 use cyallo_air::types::{Expansion, ParamSig, Region, TyArg, TyId, TyKind};
-use cyallo_hir::hir::{ExprKind, ItemKind, PointerKind, ShapeKind};
+use cyallo_hir::hir::{ExprKind, ItemKind, ShapeKind};
 use cyallo_lexer::Symbol;
 
 use super::rty::{Graph, Head, Key, Lt, RTy, RoutineRTy, Var, Variance};
@@ -323,7 +323,7 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
                 }
             }
             TyKind::Pointer { kind, inner } => {
-                let v = if *kind == PointerKind::FrozenGc {
+                let v = if kind.is_frozen() {
                     Variance::Co
                 } else {
                     Variance::Inv
@@ -635,7 +635,7 @@ impl<'a, A: MirAlloc> Layouts<'a, A> {
                 self.uses(def, lifetimes, *inner, v.then(inner_v), out);
             }
             TyKind::Pointer { kind, inner } => {
-                let inner_v = if *kind == PointerKind::FrozenGc {
+                let inner_v = if kind.is_frozen() {
                     Variance::Co
                 } else {
                     Variance::Inv

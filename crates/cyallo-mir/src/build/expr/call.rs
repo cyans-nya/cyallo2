@@ -402,6 +402,7 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                 ParamSig::SelfTyped(ty) => Some(match self.cx.types.kind(*ty) {
                     TyKind::Ref { mutable: true, .. } => Receiver::RefMut,
                     TyKind::Ref { .. } => Receiver::Ref,
+                    TyKind::Pointer { kind, .. } if kind.is_gc_ref() => Receiver::GcRef,
                     _ => Receiver::Value,
                 }),
                 _ => None,
@@ -414,7 +415,13 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
             let mut ty = self.cx.ty(receiver);
             // Set when the receiver is an array seen as a slice.
             let mut slice = false;
-            for _ in 0..resolved.derefs {
+            // A `gc ref` receiver is itself what is passed, so the last
+            // step, to what it refers to, isn't taken.
+            let derefs = match mode {
+                Receiver::GcRef => resolved.derefs.saturating_sub(1),
+                Receiver::Value | Receiver::Ref | Receiver::RefMut => resolved.derefs,
+            };
+            for _ in 0..derefs {
                 // An array seen as a slice is the same place: only its
                 // reference differs.
                 if let Some(elem) = self.cx.types.elem(ty) {
@@ -425,7 +432,7 @@ impl<'a, A: MirAlloc> Builder<'a, '_, A> {
                 ty = self.cx.types.deref(ty).unwrap_or(TyId::NONE);
             }
             operands.push(match mode {
-                Receiver::Value => self.read(place, ty),
+                Receiver::Value | Receiver::GcRef => self.read(place, ty),
                 Receiver::Ref | Receiver::RefMut => {
                     let mutable = mode == Receiver::RefMut;
                     let borrow = Borrow { mutable, slice };

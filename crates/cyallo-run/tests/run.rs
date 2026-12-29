@@ -10,6 +10,8 @@ use cyallo_run::{Limits, Ran, Returned, RunError, run};
 mod aliases;
 #[path = "run/gc.rs"]
 mod gc;
+#[path = "run/gc_ref.rs"]
+mod gc_ref;
 #[path = "run/gc_values.rs"]
 mod gc_values;
 #[path = "run/overload.rs"]

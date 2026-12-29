@@ -159,6 +159,52 @@ pub enum PointerKind {
     /// `frozen gc T`: a `gc` object that never changes, which tasks may
     /// share (Q34).
     FrozenGc,
+    /// `gc ref T`: a `T` inside a `gc` object, as the object and an
+    /// offset (Q34.5).
+    GcRef,
+    /// `frozen gc ref T`: a `T` inside a `frozen gc` object (Q34.5).
+    FrozenGcRef,
+}
+
+impl PointerKind {
+    /// `gc ref` or `frozen gc ref`.
+    pub fn gc_ref(frozen: bool) -> Self {
+        if frozen {
+            Self::FrozenGcRef
+        } else {
+            Self::GcRef
+        }
+    }
+
+    /// True for `frozen gc` and `frozen gc ref`, whose object never
+    /// changes.
+    pub fn is_frozen(self) -> bool {
+        match self {
+            Self::FrozenGc | Self::FrozenGcRef => true,
+            Self::Gc
+            | Self::Rc
+            | Self::WeakGc
+            | Self::WeakRc
+            | Self::PinnedGc
+            | Self::IndirectGc
+            | Self::GcRef => false,
+        }
+    }
+
+    /// True for `gc ref` and `frozen gc ref`, two words: an object and an
+    /// offset into it.
+    pub fn is_gc_ref(self) -> bool {
+        match self {
+            Self::GcRef | Self::FrozenGcRef => true,
+            Self::Gc
+            | Self::Rc
+            | Self::WeakGc
+            | Self::WeakRc
+            | Self::PinnedGc
+            | Self::IndirectGc
+            | Self::FrozenGc => false,
+        }
+    }
 }
 
 /// The three shape types.

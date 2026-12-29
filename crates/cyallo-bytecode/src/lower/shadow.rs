@@ -41,7 +41,7 @@ pub(super) fn each_operand<'r, A: MirAlloc>(
         }
         Rvalue::Aggregate(_, operands) => operands.iter().for_each(each),
         Rvalue::Closure { captures, .. } => captures.iter().for_each(|c| each(&c.operand)),
-        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) => {}
+        Rvalue::Ref { .. } | Rvalue::Discriminant(_) | Rvalue::Len(_) | Rvalue::GcRef { .. } => {}
     }
 }
 

@@ -44,7 +44,12 @@ impl<'c, 'b, 'a> Checker<'c, 'b, 'a> {
             match self.kind(ty) {
                 TyKind::Ref { inner, .. }
                 | TyKind::Pointer {
-                    kind: PointerKind::Gc | PointerKind::FrozenGc | PointerKind::Rc,
+                    kind:
+                        PointerKind::Gc
+                        | PointerKind::FrozenGc
+                        | PointerKind::Rc
+                        | PointerKind::GcRef
+                        | PointerKind::FrozenGcRef,
                     inner,
                 } => ty = self.shallow(inner),
                 _ => return ty,
