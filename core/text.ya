@@ -5,7 +5,7 @@
 //! other records' fields take the record's own visibility, `pub`.
 
 use crate::result::Result;
-use crate::vec::Vec;
+use crate::collections::Vec;
 
 /// Bytes, or 16-bit units, that are not well-formed text.
 pub const EncodingError = record {

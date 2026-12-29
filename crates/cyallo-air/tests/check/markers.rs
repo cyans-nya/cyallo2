@@ -5,7 +5,7 @@ use super::*;
 #[test]
 fn markers_are_computed_and_copy_is_checked() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          const P = record { x: i32, y: f64 };
          const G = record { p: gc P };
          pub const Promise = record: !Plain { x: i32 };
@@ -48,7 +48,7 @@ fn markers_are_computed_and_copy_is_checked() {
 #[test]
 fn copy_is_opted_into_with_no_header() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          fn Pair(const T: type) -> type { record { a: T, b: T } }
          fn One(const T: type) -> type { record { a: T } }
          fn Two(const T: type) -> type { record { a: T } }
@@ -141,7 +141,7 @@ fn a_reference_is_seen_as_a_trait_object() {
 #[test]
 fn a_fn_stays_pure() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          const P = record { x: i32 };
          const Handler = record { run: proc(i32) };
          fn read(g: gc P) -> i32 { g.x }

@@ -24,7 +24,7 @@ fn gives(source: &str, name: &str, value: i64) {
 
 #[test]
 fn a_vec_grows_and_gives_its_items_back() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         use core::option::Option;
         proc main() -> i64 {
             let mut v: Vec(i64) = Vec::new();
@@ -41,7 +41,7 @@ fn a_vec_grows_and_gives_its_items_back() {
 
 #[test]
 fn an_empty_vec_allocates_nothing_and_pops_none() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         use core::option::Option;
         proc main() -> i64 {
             let mut v: Vec(i64) = Vec::new();
@@ -52,7 +52,7 @@ fn an_empty_vec_allocates_nothing_and_pops_none() {
 
 #[test]
 fn a_vec_from_a_list_and_of_records() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         use core::option::Option;
         const P = record { a: i32, b: u8, c: i64 };
         proc main() -> i64 {
@@ -70,7 +70,7 @@ fn a_vec_from_a_list_and_of_records() {
 
 #[test]
 fn items_that_live_in_memory_move_in_and_out() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         use core::option::Option;
         proc main() -> i64 {
             let mut v: Vec([3]i64) = Vec::new();
@@ -83,7 +83,7 @@ fn items_that_live_in_memory_move_in_and_out() {
 
 #[test]
 fn dropping_a_vec_drops_its_items() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         use core::boxed::Box;
         proc main() -> i64 {
             let mut outer: Vec(Vec(Box(i64))) = Vec::new();
@@ -114,7 +114,7 @@ fn a_box_holds_a_value_and_frees_it() {
 
 #[test]
 fn zero_sized_items_are_counted_not_stored() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         proc main() -> i64 {
             let mut v: Vec(()) = Vec::new();
             v.push(());
@@ -134,7 +134,7 @@ fn a_generic_length_is_found_from_the_array_passed() {
 
 #[test]
 fn a_vec_of_rc_values_releases_each() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
         const P = record { x: i64 };
         proc main() -> i64 {
             let shared = rc P { x: 5i64 };

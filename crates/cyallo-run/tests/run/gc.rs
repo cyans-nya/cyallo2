@@ -238,7 +238,7 @@ fn a_weak_pointer_upgrades_while_its_target_lives() {
 #[test]
 fn registered_roots_keep_objects_alive() {
     let source = format!(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
         const Node = record {{ val: i64 }};
         const Holder = record {{ node: indirect gc Node }};
         {CHURN}

@@ -21,7 +21,10 @@ pub const FILES: [(&str, &str); 22] = [
     ("init.ya", include_str!("../../../core/init.ya")),
     ("property.ya", include_str!("../../../core/property.ya")),
     ("slice.ya", include_str!("../../../core/slice.ya")),
-    ("vec.ya", include_str!("../../../core/vec.ya")),
+    (
+        "collections.ya",
+        include_str!("../../../core/collections.ya"),
+    ),
     ("pointer.ya", include_str!("../../../core/pointer.ya")),
     ("boxed.ya", include_str!("../../../core/boxed.ya")),
     ("string.ya", include_str!("../../../core/string.ya")),

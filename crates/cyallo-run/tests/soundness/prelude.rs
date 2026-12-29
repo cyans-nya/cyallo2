@@ -15,7 +15,7 @@
 /// caller may hold a reference into, and what the routines of
 /// [`escape`](super::escape) and the programs of [`keep`](super::keep)
 /// use.
-pub const START: &str = "use core::vec::Vec; use core::option::Option; use core::boxed::Box;
+pub const START: &str = "use core::collections::Vec; use core::option::Option; use core::boxed::Box;
 const Pair = record { a: i64, b: i64 };
 fn Get(const T: type) -> constraint { trait { fn get(&self) -> T; } }
 fn Holder('a) -> type { record { r: &'a i64 } }

@@ -1,6 +1,6 @@
 // What every program of the gc model fuzzer starts with. Each `print_*`
 // prints whole lines, so that what a weak pointer gives is a line of its own.
-use core::vec::Vec;
+use core::collections::Vec;
 use core::option::Option;
 use core::boxed::Box;
 use core::text::Utf8;

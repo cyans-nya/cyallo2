@@ -12,7 +12,7 @@ fn kept(ty: &str, inner: &str) -> String {
 #[test]
 fn rc_box_and_vec_reject_a_plain_gc_pointer_at_any_depth() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          use core::boxed::Box;
          const Node = record { x: i32 };
          const Holder = record { id: i32, node: gc Node };
@@ -49,7 +49,7 @@ fn rc_box_and_vec_reject_a_plain_gc_pointer_at_any_depth() {
 #[test]
 fn registered_roots_and_the_gc_heap_are_accepted() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          use core::boxed::Box;
          const Node = record { x: i32 };
          const Pinned = record { node: pinned gc Node };
@@ -74,7 +74,7 @@ fn registered_roots_and_the_gc_heap_are_accepted() {
 #[test]
 fn an_inferred_container_is_reported_where_it_is_made() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          const Node = record { x: i32 };
          const Holder = record { node: gc Node };
          proc main() {
@@ -102,7 +102,7 @@ fn an_inferred_container_is_reported_where_it_is_made() {
 #[test]
 fn a_written_type_takes_the_place_of_the_expression_that_has_it() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          const Node = record { x: i32 };
          proc main() {
              let v: Vec(gc Node) = Vec::new();

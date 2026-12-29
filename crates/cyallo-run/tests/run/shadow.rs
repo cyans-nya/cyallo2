@@ -61,7 +61,7 @@ fn unsound(source: &str) -> Unsound {
 }
 
 /// The first line of `Vec`'s source, for the programs that use one.
-const VEC: &str = "use core::vec::Vec; use core::option::Option;";
+const VEC: &str = "use core::collections::Vec; use core::option::Option;";
 
 #[test]
 fn a_value_used_after_it_moved() {
@@ -358,7 +358,7 @@ fn routine_values_run_clean() {
             "13",
         ),
         (
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              proc run(f: proc() -> usize) -> usize { f() }
              proc main() -> usize {
                  let v: Vec(i64) = Vec::[1, 2];

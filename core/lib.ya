@@ -20,7 +20,7 @@ pub mod iter;
 pub mod init;
 pub mod property;
 pub mod slice;
-pub mod vec;
+pub mod collections;
 pub mod pointer;
 pub mod boxed;
 pub mod text;

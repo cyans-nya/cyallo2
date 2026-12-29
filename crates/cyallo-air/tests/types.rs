@@ -267,7 +267,7 @@ fn calls_expand_to_what_their_body_builds() {
          fn pick(x: Pick(i32)) {}
          fn Same(const T: type) -> type { if T == u8 { T } else { u16 } }
          fn same[T](x: Same(T)) {}
-         fn vec(x: core::vec::Vec(i32)) {}
+         fn vec(x: core::collections::Vec(i32)) {}
          fn buf(x: Buf(16)) {}
          fn parser(x: Parser('_, bool)) {}
          fn pair(x: Pair(u8, i64)) {}
@@ -412,7 +412,7 @@ fn reading_an_optional_field_gives_an_option_and_writing_it_takes_the_value() {
 #[test]
 fn parameters_are_sized_unless_their_bound_says_otherwise() {
     let (program, analysis) = check(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          use core::boxed::Box;
          pub const Num = trait {};
          impl Num for f64 {}
@@ -474,7 +474,7 @@ fn references_know_whether_their_target_is_sized() {
     let (program, analysis) = check(
         "const Point = record { x: i32, y: i32 };
          fn Shown('a) -> type { record { name: &'a utf8 } }
-         use core::vec::Vec;
+         use core::collections::Vec;
          fn f['a](a: &i32, b: &utf8, c: &[]i32, d: &Point, e: &Shown('a), g: &Vec(i32), h: &[4]u8) {}",
     );
     assert_eq!(errors(&program, &analysis), Vec::<String>::new());

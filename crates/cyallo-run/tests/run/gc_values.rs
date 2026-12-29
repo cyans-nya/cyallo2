@@ -20,7 +20,7 @@ const NODE: &str = "const Node = record { val: i64 };
         }
     }";
 
-const USES: &str = "use core::vec::Vec; use core::boxed::Box;";
+const USES: &str = "use core::collections::Vec; use core::boxed::Box;";
 
 fn both(source: &str, expected: &str) {
     both_ways(&format!("{USES} {NODE} {source}"), expected);

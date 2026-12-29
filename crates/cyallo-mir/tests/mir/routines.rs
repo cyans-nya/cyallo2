@@ -95,7 +95,7 @@ fn a_fn_closure_captures_only_what_it_can_copy() {
         "let v: Vec(i64) = Vec::[1]; let f = fn || take(v); let n = f();",
     ] {
         let source = format!(
-            "use core::vec::Vec; fn take(v: Vec(i64)) -> i64 {{ 1 }} proc main() {{ {body} }}"
+            "use core::collections::Vec; fn take(v: Vec(i64)) -> i64 {{ 1 }} proc main() {{ {body} }}"
         );
         let found = mir_errors(&source);
         assert!(
@@ -110,7 +110,7 @@ fn a_fn_closure_captures_only_what_it_can_copy() {
         "let v: Vec(i64) = Vec::[1]; let f = proc [v] || take(v); let n = f();",
     ] {
         let source = format!(
-            "use core::vec::Vec; fn take(v: Vec(i64)) -> i64 {{ 1 }} proc main() {{ {body} }}"
+            "use core::collections::Vec; fn take(v: Vec(i64)) -> i64 {{ 1 }} proc main() {{ {body} }}"
         );
         assert_eq!(mir_errors(&source), Vec::<String>::new(), "{body}");
     }

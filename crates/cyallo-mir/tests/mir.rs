@@ -222,7 +222,7 @@ fn closures_are_bodies_of_their_own() {
 fn an_instance_is_copy_where_its_fields_are() {
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              fn Pair(const T: type) -> type { record { a: T, b: T } }
              impl Copy for Pair {}
              proc copies(p: Pair(i32)) { let a = p; let b = p; }
@@ -237,7 +237,7 @@ fn an_instance_is_copy_where_its_fields_are() {
 fn a_use_after_a_move_is_reported() {
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              proc f(v: Vec(i32)) { let a = v; let b = v; }"
         ),
         ["`v`: `v` is used after it was moved"]
@@ -245,7 +245,7 @@ fn a_use_after_a_move_is_reported() {
     // On one path only.
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              proc f(v: Vec(i32), c: bool) { if c { let a = v; } let b = v; }"
         ),
         ["`v`: `v` is used after it was moved"]
@@ -253,7 +253,7 @@ fn a_use_after_a_move_is_reported() {
     // In the next turn of a loop.
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              proc f(v: Vec(i32)) { loop { let a = v; } }"
         ),
         ["`v`: `v` is used after it was moved"]
@@ -261,7 +261,7 @@ fn a_use_after_a_move_is_reported() {
     // Into a closure that captures it by value.
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              proc f(v: Vec(i32)) { let g = proc [v] || {}; let b = v; }"
         ),
         ["`v`: `v` is used after it was moved"]
@@ -272,7 +272,7 @@ fn a_use_after_a_move_is_reported() {
 fn copies_reassignment_and_other_fields_are_fine() {
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              const Pair = record { a: Vec(i32), b: Vec(i32) };
              proc copies(n: i32) { let a = n; let b = n; }
              proc again(v: Vec(i32)) {
@@ -292,7 +292,7 @@ fn copies_reassignment_and_other_fields_are_fine() {
 fn a_partly_moved_value_is_not_used_whole() {
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              const Pair = record { a: Vec(i32), b: Vec(i32) };
              proc f(p: Pair) { let x = p.a; let y = p; }"
         ),
@@ -316,7 +316,7 @@ fn a_read_before_a_set_is_reported() {
 fn moving_out_from_behind_a_reference_pointer_or_index_is_reported() {
     assert_eq!(
         mir_errors(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              const Pair = record { a: Vec(i32), b: Vec(i32) };
              fn by_ref(r: &Pair) -> Vec(i32) { r.a }
              proc by_gc(p: gc Pair) -> Vec(i32) { p.a }
@@ -333,7 +333,7 @@ fn moving_out_from_behind_a_reference_pointer_or_index_is_reported() {
 
 #[test]
 fn drops_are_elaborated_with_flags() {
-    let source = "use core::vec::Vec;
+    let source = "use core::collections::Vec;
                   const Pair = record { a: Vec(i32), b: Vec(i32) };
                   proc maybe(v: Vec(i32), c: bool) { if c { let w = v; } }
                   proc always(v: Vec(i32)) { let w = v; }
@@ -609,7 +609,7 @@ fn a_drop_stays_only_where_there_is_something_to_destroy() {
                   proc noisy() { let x = Noisy { id: 1 }; }
                   proc counted() { let x = rc 1i64; }
                   proc generic[T](x: T) {}
-                  proc vector(x: core::vec::Vec(i64)) {}
+                  proc vector(x: core::collections::Vec(i64)) {}
                   proc boxed(x: core::boxed::Box(i64)) {}
                   proc option(x: Option(Noisy)) {}
                   proc plain() { let x = Plain { id: 1 }; let y = Some(2i64); }";
@@ -624,7 +624,7 @@ fn a_drop_stays_only_where_there_is_something_to_destroy() {
 #[test]
 fn a_piped_value_moves_as_a_local_does() {
     let errors = mir_errors(
-        "use core::vec::Vec;
+        "use core::collections::Vec;
          fn pair(a: Vec(i32), b: Vec(i32)) {}
          proc f(v: Vec(i32)) { v |> pair($, $) }",
     );

@@ -132,7 +132,7 @@ fn a_write_through_the_payload_keeps_the_variant() {
 #[test]
 fn conversions_and_vectors_give_options_without_a_tag() {
     every_way(
-        "use core::vec::Vec; fn digit(n: i32) -> u32 { match Digit::try_from(n) { Ok(d) => d as u32, Err(_) => 100 } } \
+        "use core::collections::Vec; fn digit(n: i32) -> u32 { match Digit::try_from(n) { Ok(d) => d as u32, Err(_) => 100 } } \
          proc main() -> u32 { \
              let mut v = Vec::[3 as Digit, 9 as Digit]; \
              let mut sum = 0; \
@@ -229,7 +229,7 @@ fn a_reference_to_an_item_of_no_size_is_not_none() {
     // An empty `Vec`, or one whose items take no bytes, has no block for
     // an address to be in.
     every_way(
-        "use core::vec::Vec; \
+        "use core::collections::Vec; \
          fn there[T](v: &Vec(T), at: usize) -> bool { match v.get(at) { Some(_) => true, None => false } } \
          proc main() -> bool { \
              let mut pushed: Vec(()) = Vec::new(); \
@@ -246,7 +246,7 @@ fn a_reference_to_an_item_of_no_size_is_not_none() {
 #[test]
 fn a_vec_grows_from_empty_and_from_full() {
     every_way(
-        "use core::vec::Vec; \
+        "use core::collections::Vec; \
          proc main() -> u64 { \
              let mut v: Vec(u64) = Vec::new(); \
              for i in 0..100u64 { v.push(i); } \

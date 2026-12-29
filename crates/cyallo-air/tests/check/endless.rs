@@ -54,7 +54,7 @@ fn a_type_does_not_hold_itself() {
         let found = reports(&format!("{decls} proc main() {{}}"));
         assert!(found.contains(&endless(name, ty)), "{decls}: {found:?}");
     }
-    let behind = "use core::boxed::Box; use core::option::Option; use core::vec::Vec;
+    let behind = "use core::boxed::Box; use core::option::Option; use core::collections::Vec;
          const A = record { b: Option(Box(A)), c: Vec(A), d: rc A, e: fn(A) -> A };
          const Node = record { next: Option(gc Node) };
          fn f(x: &A, y: gc Node) {} proc main() {}";
@@ -112,7 +112,7 @@ fn a_type_deep_in_another_is_looked_into_once() {
     let twice = nest("Twice(", "i64");
     let borrowed = nest("Twice(", "&'a i64");
     let source = format!(
-        "use core::option::Option; use core::vec::Vec;
+        "use core::option::Option; use core::collections::Vec;
          fn Twice(const T: type) -> type {{ record {{ a: (T, T), b: Option(T) }} }}
          fn f(a: {twice}, v: Vec({twice})) {{ let b = a; }}
          fn g['a](a: {borrowed}) {{ let b = a; }}

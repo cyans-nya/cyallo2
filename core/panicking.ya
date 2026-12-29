@@ -3,7 +3,7 @@
 
 use crate::result::Result;
 use crate::text::Utf8;
-use crate::vec::Vec;
+use crate::collections::Vec;
 
 /// What went wrong. No panic is a bare string.
 pub const PanicKind = enum {

@@ -6,7 +6,7 @@ use crate::common::{air_errors, errors, load};
 
 /// The MIR problems for `source`, which must have no analysis problem.
 fn problems(source: &str) -> Vec<String> {
-    let source = format!("use core::vec::Vec;\nuse core::option::Option;\n{source}");
+    let source = format!("use core::collections::Vec;\nuse core::option::Option;\n{source}");
     let (program, analysis, mir) = load(&source);
     assert_eq!(air_errors(&program, &analysis), Vec::<String>::new());
     errors(&program, &mir)

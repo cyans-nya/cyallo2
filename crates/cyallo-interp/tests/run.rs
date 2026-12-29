@@ -1038,7 +1038,7 @@ fn an_enum_s_tag_is_in_its_payload_where_that_has_unused_values() {
         };
         let value = value.replace("Self", "T");
         let source = format!(
-            "use core::boxed::Box; use core::vec::Vec; {decl} const Held = record {{ it: {field} }};
+            "use core::boxed::Box; use core::collections::Vec; {decl} const Held = record {{ it: {field} }};
              proc f() -> gc Held {{ gc Held {{ it: {value} }} }}"
         );
         let (_, lowered) = lowered(&source);

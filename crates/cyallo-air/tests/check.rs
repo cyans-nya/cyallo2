@@ -352,7 +352,7 @@ fn text_has_methods_ranges_and_equality() {
 fn initializers_delete_and_the_methods_core_gives() {
     let (program, analysis) = check(
         "use core::init::FromFields;
-         use core::vec::Vec;
+         use core::collections::Vec;
          const Point = record { x: i32 };
          const Params = record { size: i32 };
          const Opts = record { verbose: bool };
@@ -600,7 +600,7 @@ fn only_traits_in_scope_give_methods() {
 fn hidden_fields_stay_hidden() {
     let (program, analysis) = check(
         "use core::text::Utf8;
-         use core::vec::Vec;
+         use core::collections::Vec;
          mod shapes {
              pub const Secret = record { shown: i32, priv inner: i32 };
              pub fn make() -> Secret { Secret{ shown: 1, inner: 2 } }
@@ -632,7 +632,7 @@ fn frozen_objects_operator_procs_and_record_conversions() {
     let (program, analysis) = check(
         "use core::ops::Add;
          use core::text::Utf8;
-         use core::vec::Vec;
+         use core::collections::Vec;
          const P = record { x: i32 };
          const Shared = record { n: i32, inner: P };
          const Text = record { s: gc P };

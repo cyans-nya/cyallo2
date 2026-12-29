@@ -66,7 +66,7 @@ fn a_proc_closure_owns_what_it_captured_and_frees_it() {
         ),
     ] {
         let source = format!(
-            "use core::vec::Vec;
+            "use core::collections::Vec;
              proc run(f: proc() -> usize) -> usize {{ f() }}
              proc main() -> usize {{ {body} }}"
         );
