@@ -172,6 +172,18 @@ impl Page {
     fn ptr_mut(&mut self, offset: usize) -> *mut u8 {
         self.memory.as_ptr().wrapping_add(offset)
     }
+
+    /// Frees live block `block` of a class's page, putting it ahead of
+    /// `head`, the first free block of the class.
+    fn push_free(&mut self, block: usize, head: &mut usize) {
+        debug_assert!(self.is_live(block), "only a live block is freed");
+        let offset = block * self.block();
+        self.set_state(block, 0);
+        let next = *head as u64;
+        // SAFETY: the block is this page's, at least a word long.
+        unsafe { self.ptr_mut(offset).cast::<u64>().write_unaligned(next) };
+        *head = self.start() + offset;
+    }
 }
 
 impl Drop for Page {
@@ -344,11 +356,7 @@ impl Heap {
             self.pages.remove(&start);
             return Ok(());
         };
-        page.set_state(block, 0);
-        let next = self.heads.free[class] as u64;
-        // SAFETY: the block is this page's, at least a word long.
-        unsafe { page.ptr_mut(offset).cast::<u64>().write_unaligned(next) };
-        self.heads.free[class] = at;
+        page.push_free(block, &mut self.heads.free[class]);
         Ok(())
     }
 
@@ -521,14 +529,32 @@ impl Heap {
 
     /// Frees those, handing each one's start to `freed`.
     pub(crate) fn free_dead(&mut self, freed: &mut impl Extend<usize>) {
-        let mut dead = std::mem::take(&mut self.dead);
-        freed.extend(dead.iter().copied());
-        for &at in &dead {
-            let freed = self.free(at as u64);
-            debug_assert!(freed.is_ok(), "a dead block is the start of a live one");
-        }
-        dead.clear();
-        self.dead = dead;
+        freed.extend(self.dead.iter().copied());
+        // The pages and the dead blocks are both in address order, so one
+        // pass over the pages frees them all, searching for none, which
+        // [`Self::free`] would do for each.
+        let mut dead = self.dead.as_slice();
+        self.pages.retain(|&start, page| {
+            let Some(class) = page.class else {
+                // A large block's page goes with it.
+                let Some(rest) = dead.strip_prefix(&[start]) else {
+                    return true;
+                };
+                dead = rest;
+                self.bytes -= page.len;
+                return false;
+            };
+            let end = start + page.len;
+            while let Some((&at, rest)) = dead.split_first()
+                && at < end
+            {
+                dead = rest;
+                page.push_free((at - start) / page.block(), &mut self.heads.free[class]);
+            }
+            true
+        });
+        debug_assert!(dead.is_empty(), "each dead block is in a page");
+        self.dead.clear();
     }
 
     /// How many blocks are live: what a test counts to find a leak.
@@ -579,6 +605,55 @@ mod tests {
         assert!(!heap.contains(a as usize, PAGE * 2 + 1));
         heap.free(a).unwrap();
         assert_eq!(heap.bytes(), 0);
+    }
+
+    /// Blocks of two classes on several pages each, among large blocks and
+    /// ones the collector doesn't own: the sweep frees the unmarked `gc`
+    /// ones alone, and they are handed out again, the highest first.
+    #[test]
+    fn the_sweep_frees_dead_blocks_on_every_page() {
+        const KEEP_EVERY: usize = 3;
+        let classes = [CLASSES[1], CLASSES[CLASSES.len() - 1]];
+        let large = PAGE * 2;
+        let mut heap = Heap::default();
+        let plain = heap.alloc(classes[0]).unwrap();
+        let mut live = 1;
+        let mut keep = |heap: &mut Heap, size: usize, kept: bool| {
+            let (at, _) = heap.alloc_gc(size, false).unwrap();
+            if kept {
+                heap.mark(at);
+                live += 1;
+            }
+            at
+        };
+        let kept_large = keep(&mut heap, large, true);
+        let dead_large = keep(&mut heap, large, false);
+        for size in classes {
+            for i in 0..2 * PAGE / size + 1 {
+                keep(&mut heap, size, i % KEEP_EVERY == 0);
+            }
+        }
+        heap.find_dead();
+        let dead: Vec<_> = heap
+            .dead()
+            .iter()
+            .map(|&at| (at, heap.block_len(at as u64).unwrap()))
+            .collect();
+        let bytes = heap.bytes();
+        let mut freed = Vec::new();
+        heap.free_dead(&mut freed);
+
+        assert!(freed.iter().copied().eq(dead.iter().map(|&(at, _)| at)));
+        assert!(freed.contains(&dead_large));
+        assert_eq!(heap.bytes(), bytes - large);
+        assert!(heap.contains(kept_large, large));
+        assert!(heap.contains(plain as usize, classes[0]));
+        assert_eq!(heap.live_blocks(), live);
+        for size in classes {
+            for &(at, _) in dead.iter().rev().filter(|&&(_, len)| len == size) {
+                assert_eq!(heap.alloc(size), Ok(at as u64));
+            }
+        }
     }
 
     #[test]
