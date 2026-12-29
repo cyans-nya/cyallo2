@@ -67,3 +67,6 @@ tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 proptest.workspace = true
+
+[profile.release]
+lto = "thin"
