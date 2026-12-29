@@ -36,11 +36,11 @@ use std::collections::{HashMap, HashSet};
 
 use cyallo_bytecode::{GC_COUNT, GC_HEADER, GcType, Module, Trace};
 
-use crate::Trap;
 use crate::cx::{Cx, Frame};
 use crate::heap::Heap;
 use crate::slots::{Slots, Strength, walk};
 use crate::trace;
+use crate::{GcEvent, Trap};
 
 /// How many bytes are allocated before the first cycle, and at least
 /// between any two, unless the heap's limit is near.
@@ -346,6 +346,7 @@ impl Cx<'_> {
         let running = (base, offset);
         let pace = self.collector.pace;
         if pace.since.saturating_add(size) > pace.threshold {
+            self.tell(GcEvent::Pause);
             if self.collector.marking {
                 self.mark_slice(size, running);
             } else {
@@ -354,11 +355,14 @@ impl Cx<'_> {
                     self.finish_cycle(Some(running));
                 }
             }
+            self.tell(GcEvent::Resume);
         }
         let born_marked = self.collector.marking;
         let (start, bytes) = match self.heap.alloc_gc(size, born_marked) {
             Err(Trap::OutOfMemory) => {
+                self.tell(GcEvent::Pause);
                 self.collect(Some(running));
+                self.tell(GcEvent::Resume);
                 self.heap.alloc_gc(size, false)?
             }
             other => other?,
@@ -479,6 +483,13 @@ impl Cx<'_> {
         Ok(())
     }
 
+    /// Tells the host, if there is one, what the collector does.
+    fn tell(&mut self, event: GcEvent) {
+        if let Some(runtime) = &mut self.runtime {
+            runtime.collector(event);
+        }
+    }
+
     /// Marks the object `ptr` points to, if a cycle is marking.
     fn shade(&mut self, ptr: u64) {
         if self.collector.marking {
@@ -585,6 +596,7 @@ impl Cx<'_> {
     /// remove and add.
     fn start_cycle(&mut self, running: Option<Running>) {
         let collector = &mut self.collector;
+        trace::gc_started(collector.cycles + 1);
         collector.gray.clear();
         collector.marking = true;
         let pace = collector.pace;
@@ -622,7 +634,8 @@ impl Cx<'_> {
             }
         };
         collector.sliced = since;
-        self.trace_gray(budget);
+        let traced = self.trace_gray(budget);
+        trace::gc_marked(self.collector.cycles + 1, traced);
         if self.collector.gray.is_empty() {
             self.finish_cycle(Some(running));
         } else {
@@ -631,8 +644,8 @@ impl Cx<'_> {
     }
 
     /// Traces marked objects, one at least, until `budget` bytes of them
-    /// are traced or none is left.
-    fn trace_gray(&mut self, budget: usize) {
+    /// are traced or none is left; gives how many bytes it traced.
+    fn trace_gray(&mut self, budget: usize) -> usize {
         let module = self.module;
         let Self {
             heap, collector, ..
@@ -655,6 +668,7 @@ impl Cx<'_> {
                 break;
             }
         }
+        traced
     }
 
     /// Traces what is left, clears the weak slots of what wasn't reached,
@@ -685,7 +699,13 @@ impl Cx<'_> {
             },
         };
         collector.cycles += 1;
-        trace::gc_collected(collector.cycles, kept.gc);
+        let reserved = heap.bytes();
+        trace::gc_collected(collector.cycles, kept.gc, kept.freed, reserved);
+        self.tell(GcEvent::Swept {
+            kept: kept.gc,
+            freed: kept.freed,
+            reserved,
+        });
     }
 
     /// Sets to zero each weak slot, in the frames and in the objects kept,

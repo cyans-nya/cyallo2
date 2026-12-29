@@ -21,7 +21,27 @@ pub struct RuntimeRoutine {
     pub returns: u32,
 }
 
-/// What a host gives the VM for `br.call.rt`.
+/// What the collector does, as it does it, for a host that watches it. The
+/// host times a pause from [`GcEvent::Pause`] to [`GcEvent::Resume`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GcEvent {
+    /// The program stops for the collector to work.
+    Pause,
+    /// A cycle ended, in this pause. The sizes are in bytes.
+    Swept {
+        /// Taken by the `gc` blocks the cycle kept.
+        kept: usize,
+        /// Taken by the `gc` blocks it freed, not counting what they owned.
+        freed: usize,
+        /// Taken by the heap's pages, used or not.
+        reserved: usize,
+    },
+    /// The program goes on.
+    Resume,
+}
+
+/// What a host gives the VM: the routines `br.call.rt` runs, and somewhere
+/// to tell what the collector does.
 pub trait Runtime {
     /// The routine at `path`, such as `debug::write`, if the host has it.
     fn find(&self, path: &str) -> Option<RuntimeRoutine>;
@@ -36,6 +56,10 @@ pub trait Runtime {
         args: &[u64],
         out: &mut [u64],
     ) -> Result<(), Trap>;
+
+    /// Told of what the collector does while a call runs; a host that
+    /// doesn't watch it leaves this as it is.
+    fn collector(&mut self, _event: GcEvent) {}
 }
 
 /// The memory a runtime routine may read, as the code that called it sees

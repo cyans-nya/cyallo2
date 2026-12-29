@@ -4,7 +4,7 @@ use cyallo_air::{MemoryLoader, Options, load_with_core};
 use cyallo_bytecode::lower::Unlowered;
 use cyallo_eval::analyze;
 use cyallo_interp::Trap;
-use cyallo_run::{Limits, Ran, Returned, RunError, run};
+use cyallo_run::{GcEvent, Limits, Ran, Returned, RunError, run, run_watched};
 
 #[path = "run/aliases.rs"]
 mod aliases;
@@ -31,11 +31,27 @@ mod trait_paths;
 
 /// Loads `source` as `main.ya` and runs it within `limits`.
 fn run_with(source: &str, limits: Limits) -> Result<Ran, RunError> {
+    run_watching(source, limits, &mut |_| {})
+}
+
+/// As [`run_with`], telling `collector` what the collector does.
+fn run_watching(
+    source: &str,
+    limits: Limits,
+    collector: &mut dyn FnMut(GcEvent),
+) -> Result<Ran, RunError> {
     let loader = MemoryLoader::new().file("main.ya", source);
     let (program, root) = load_with_core(&loader, "main.ya", Options::default());
     let component = root.expect("the entry file loads");
     let analysis = analyze(&program).expect("a thread starts");
-    run(&program, &analysis, component, limits, &mut std::io::sink())
+    run_watched(
+        &program,
+        &analysis,
+        component,
+        limits,
+        &mut std::io::sink(),
+        collector,
+    )
 }
 
 /// What `main` in `source` prints through `debug`.

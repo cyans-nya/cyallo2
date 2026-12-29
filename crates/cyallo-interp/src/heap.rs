@@ -217,6 +217,8 @@ pub(crate) struct Kept {
     pub(crate) gc: usize,
     /// In other blocks, those of what dead objects own included.
     pub(crate) other: usize,
+    /// In `gc` blocks it did not mark, which the sweep frees.
+    pub(crate) freed: usize,
 }
 
 /// Where the next block of each class comes from.
@@ -285,7 +287,6 @@ impl Heap {
     }
 
     /// How many bytes its pages take.
-    #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
         self.bytes
     }
@@ -529,6 +530,7 @@ impl Heap {
                     kept.gc += size;
                     page.set_state(block, state & !MARKED);
                 } else {
+                    kept.freed += size;
                     page.set_state(block, state | DEAD);
                     self.dead.push(start + block * size);
                 }

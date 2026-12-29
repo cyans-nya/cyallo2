@@ -23,10 +23,10 @@ use cyallo_bytecode::lower::{
     LowerError, MirChecks, Rejected, Scalar, Unlowered, gate, gate_earlier, lower, lower_shadow,
 };
 use cyallo_hir::hir::RoutineKind;
-use cyallo_interp::{
-    Compile, DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
+use cyallo_interp::{Compile, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm};
+pub use cyallo_interp::{
+    DEFAULT_AREA_BYTES, DEFAULT_HEAP_BYTES, DEFAULT_STACK_REGISTERS, GcEvent, GcStress, JitStats,
 };
-pub use cyallo_interp::{GcStress, JitStats};
 use cyallo_mir::{BuildError, MirError, listed, to_fix};
 
 /// The routine a program runs from.
@@ -37,6 +37,9 @@ pub const MAIN: &str = "main";
 pub struct Limits {
     /// How many registers the interpreter's stack may hold.
     pub stack_registers: usize,
+    /// How many bytes the frame areas may take, where arrays and whatever
+    /// has its address taken live ([`Vm::with_area_limit`]).
+    pub area_bytes: usize,
     /// How much work a run may do, in bytes of code as the interpreter's
     /// budgets count them ([`Vm::with_work_limit`]).
     pub work: u64,
@@ -62,10 +65,11 @@ pub struct Limits {
 }
 
 impl Default for Limits {
-    /// The interpreter's stack limit, no work limit, and no shadow mode.
+    /// The interpreter's stack limits, no work limit, and no shadow mode.
     fn default() -> Self {
         Self {
             stack_registers: DEFAULT_STACK_REGISTERS,
+            area_bytes: DEFAULT_AREA_BYTES,
             work: u64::MAX,
             shadow: false,
             stable_frames: false,
@@ -172,12 +176,29 @@ pub fn run(
     limits: Limits,
     debug: &mut dyn io::Write,
 ) -> Result<Ran, RunError> {
+    run_watched(program, analysis, component, limits, debug, &mut |_| {})
+}
+
+/// As [`run`], telling `collector` what the collector does while `main`
+/// runs, so a host can time its pauses and show what it freed.
+pub fn run_watched(
+    program: &Program,
+    analysis: &Analysis,
+    component: ComponentId,
+    limits: Limits,
+    debug: &mut dyn io::Write,
+    collector: &mut dyn FnMut(GcEvent),
+) -> Result<Ran, RunError> {
     let mode = if limits.shadow {
         Mode::Shadow(MirChecks::Enforce)
     } else {
         Mode::Plain
     };
-    run_in(program, analysis, component, limits, debug, mode)
+    let host = Host {
+        out: debug,
+        collector,
+    };
+    run_in(program, analysis, component, limits, host, mode)
 }
 
 /// As [`run`] in shadow mode, but a program MIR's borrow and move checks
@@ -193,7 +214,11 @@ pub fn run_rejected(
     debug: &mut dyn io::Write,
 ) -> Result<Ran, RunError> {
     let mode = Mode::Shadow(MirChecks::LetThrough);
-    run_in(program, analysis, component, limits, debug, mode)
+    let host = Host {
+        out: debug,
+        collector: &mut |_| {},
+    };
+    run_in(program, analysis, component, limits, host, mode)
 }
 
 fn run_in(
@@ -201,7 +226,7 @@ fn run_in(
     analysis: &Analysis,
     component: ComponentId,
     limits: Limits,
-    debug: &mut dyn io::Write,
+    mut host: Host<'_>,
     mode: Mode,
 ) -> Result<Ran, RunError> {
     // First whether the program checks, which says more than a missing
@@ -234,10 +259,10 @@ fn run_in(
         return Err(RunError::NotLowered(why_not_lowered(&lowered.errors, MAIN)));
     };
     let function = u32::try_from(function).unwrap_or(u32::MAX);
-    let mut runtime = DebugOutput { out: debug };
-    let mut vm = Vm::with_runtime(&lowered.module, &mut runtime)
+    let mut vm = Vm::with_runtime(&lowered.module, &mut host)
         .map_err(RunError::Load)?
         .with_stack_limit(limits.stack_registers)
+        .with_area_limit(limits.area_bytes)
         .with_work_limit(limits.work);
     if mode != Mode::Plain {
         vm = vm.with_shadow();
@@ -287,12 +312,14 @@ const DEBUG_WRITE: &str = "debug::write";
 /// nothing.
 const DEBUG_WRITE_PARAMS: u32 = 2;
 
-/// The runtime routines a run provides: `debug`'s, writing to `out`.
-struct DebugOutput<'w> {
+/// What a run gives the VM: `debug`'s routines, writing to `out`, and who
+/// is told of what the collector does.
+struct Host<'w> {
     out: &'w mut dyn io::Write,
+    collector: &'w mut dyn FnMut(GcEvent),
 }
 
-impl Runtime for DebugOutput<'_> {
+impl Runtime for Host<'_> {
     fn find(&self, path: &str) -> Option<RuntimeRoutine> {
         (path == DEBUG_WRITE).then_some(RuntimeRoutine {
             id: 0,
@@ -311,6 +338,10 @@ impl Runtime for DebugOutput<'_> {
         let [address, len] = [args[0], args[1]];
         let text = memory.bytes(address, len)?;
         self.out.write_all(text).map_err(|_| Trap::Host)
+    }
+
+    fn collector(&mut self, event: GcEvent) {
+        (self.collector)(event);
     }
 }
 

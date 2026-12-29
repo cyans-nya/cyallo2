@@ -75,6 +75,10 @@ events! {
     /// The register stack or the frame block, `which`, grew, `depth` calls
     /// deep; `moved` if what it held is now elsewhere.
     stack_grew(which: &str, from_bytes: usize, to_bytes: usize, depth: usize, moved: bool) = "stack:grow";
+    /// The collector started a cycle: its roots are marked next.
+    gc_started(cycle: u64) = "gc:start";
+    /// A slice of a cycle traced marked objects.
+    gc_marked(cycle: u64, traced_bytes: usize) = "gc:mark";
     /// The collector ran a cycle.
-    gc_collected(cycle: u64, kept_bytes: usize) = "gc:collect";
+    gc_collected(cycle: u64, kept_bytes: usize, freed_bytes: usize, reserved_bytes: usize) = "gc:collect";
 }

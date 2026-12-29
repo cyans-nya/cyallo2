@@ -78,7 +78,7 @@ pub use collect::GcStress;
 pub use cx::{BUDGET_FACTOR, RC_HEADER};
 pub use heap::DEFAULT_HEAP_BYTES;
 pub use jit::{Compile, JitStats};
-pub use runtime::{Memory, Runtime, RuntimeRoutine};
+pub use runtime::{GcEvent, Memory, Runtime, RuntimeRoutine};
 pub use shadow::{Unmodelled, Unsound};
 
 /// Why running stopped before returning.

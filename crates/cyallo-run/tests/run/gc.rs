@@ -1,9 +1,10 @@
 //! `gc` values and the collector (Q60).
 
 use cyallo_bytecode::lower::Unlowered;
-use cyallo_run::{GcStress, Limits, RunError};
+use cyallo_interp::Trap;
+use cyallo_run::{GcEvent, GcStress, Limits, RunError};
 
-use super::{run_with, value};
+use super::{run_watching, run_with, value};
 
 /// Runs `source` normally, collecting at every `gc` allocation, and so in
 /// shadow mode too, where using an object the collector freed traps, and
@@ -757,4 +758,131 @@ fn an_upgraded_weak_pointer_keeps_its_object() {
          };",
     );
     both_ways(&source, SUM);
+}
+
+/// What a run told of its collector: how many cycles ended, how many bytes
+/// they freed, and whether every event came inside a pause.
+#[derive(Debug, Default)]
+struct Watched {
+    paused: bool,
+    pauses: u64,
+    cycles: u64,
+    freed: usize,
+}
+
+impl Watched {
+    fn see(&mut self, event: GcEvent) {
+        match event {
+            GcEvent::Pause => {
+                assert!(!self.paused, "a pause inside a pause");
+                self.paused = true;
+                self.pauses += 1;
+            }
+            GcEvent::Swept {
+                kept,
+                freed,
+                reserved,
+            } => {
+                assert!(self.paused, "a sweep outside a pause");
+                assert!(kept + freed <= reserved, "{event:?}");
+                self.cycles += 1;
+                self.freed += freed;
+            }
+            GcEvent::Resume => {
+                assert!(self.paused, "a resume with no pause");
+                self.paused = false;
+            }
+        }
+    }
+}
+
+/// Allocates `count` pairs of objects that point at each other, so that
+/// they are on the heap, and keeps one object.
+fn allocating(count: u64) -> String {
+    format!(
+        "const Link = enum {{ End, To: gc Node }};
+        const Node = record {{ val: i64, next: Link }};
+        proc main() -> i64 {{
+            let keep = gc Node {{ val: 7, next: Link::End }};
+            let mut i: i64 = 0;
+            while i < {count} {{
+                let a = gc Node {{ val: i, next: Link::End }};
+                let b = gc Node {{ val: i, next: Link::To(a) }};
+                a.next = Link::To(b);
+                i = i + 1;
+            }}
+            keep.val
+        }}"
+    )
+}
+
+/// The host sees every cycle, inside a pause, with what it freed; with
+/// nothing to collect, it sees nothing.
+#[test]
+fn a_host_is_told_of_each_pause_and_cycle() {
+    let limits = Limits {
+        heap: Some(1 << 20),
+        ..Limits::default()
+    };
+    let mut watched = Watched::default();
+    let ran = run_watching(&allocating(50_000), limits, &mut |e| watched.see(e)).expect("it runs");
+    assert_eq!(ran.result, value("7"));
+    assert!(!watched.paused, "{watched:?}");
+    assert_eq!(watched.cycles, ran.gc_cycles, "{watched:?}");
+    assert!(watched.cycles > 1, "{watched:?}");
+    // Each cycle marked in slices takes more than one pause.
+    assert!(watched.pauses >= watched.cycles, "{watched:?}");
+    assert!(watched.freed > 0, "{watched:?}");
+
+    let mut idle = Watched::default();
+    run_watching(&allocating(10), limits, &mut |e| idle.see(e)).expect("it runs");
+    assert_eq!((idle.pauses, idle.cycles), (0, 0), "{idle:?}");
+}
+
+/// An allocation the heap has no room for collects once more before the run
+/// stops, and the host sees that too.
+#[test]
+fn a_host_is_told_of_the_cycles_before_the_heap_runs_out() {
+    let source = "
+        const Link = enum { End, To: gc Node };
+        const Node = record { val: i64, next: Link };
+        proc main() -> i64 {
+            let mut head = Link::End;
+            let mut i: i64 = 0;
+            while i < 1000000 {
+                head = Link::To(gc Node { val: i, next: head });
+                i = i + 1;
+            }
+            match &head { Link::To(n) => n.val, Link::End => 0 }
+        }";
+    let limits = Limits {
+        heap: Some(1 << 20),
+        ..Limits::default()
+    };
+    let mut watched = Watched::default();
+    let ran = run_watching(source, limits, &mut |e| watched.see(e));
+    assert_eq!(ran, Err(RunError::Trap(Trap::OutOfMemory)));
+    assert!(!watched.paused, "{watched:?}");
+    assert!(watched.cycles > 0 && watched.freed == 0, "{watched:?}");
+}
+
+/// The frame areas take no more than the limit.
+#[test]
+fn the_area_limit_stops_deep_frames_that_hold_arrays() {
+    let source = "
+        proc deep(n: i64) -> i64 {
+            let xs = [n; 64];
+            if n == 0 { 0 } else { deep(n - 1) + xs[0] - n }
+        }
+        proc main() -> i64 { deep(1000) }";
+    let ran = run_with(source, Limits::default()).expect("it fits by default");
+    assert_eq!(ran.result, value("0"));
+    let limits = Limits {
+        area_bytes: 16 << 10,
+        ..Limits::default()
+    };
+    assert_eq!(
+        run_with(source, limits),
+        Err(RunError::Trap(Trap::StackOverflow))
+    );
 }
