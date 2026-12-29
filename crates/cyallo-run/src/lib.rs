@@ -24,10 +24,10 @@ use cyallo_bytecode::lower::{
     LowerError, MirChecks, Rejected, Scalar, Unlowered, gate, gate_earlier, lower, lower_shadow,
 };
 use cyallo_hir::hir::RoutineKind;
-pub use cyallo_interp::JitStats;
 use cyallo_interp::{
     Compile, DEFAULT_STACK_REGISTERS, LoadError, Memory, Runtime, RuntimeRoutine, Trap, Vm,
 };
+pub use cyallo_interp::{GcStress, JitStats};
 use cyallo_mir::{BuildError, MirError};
 
 /// The routine a program runs from.
@@ -50,9 +50,10 @@ pub struct Limits {
     /// ([`Vm::with_stable_frames`]), so a reference to a frame held in the
     /// heap stays good (Q58).
     pub stable_frames: bool,
-    /// True to collect at every `gc` allocation ([`Vm::with_gc_stress`]),
-    /// which shows a `gc` pointer the stack maps miss. Slow.
-    pub gc_stress: bool,
+    /// How much more often than it would the collector runs
+    /// ([`Vm::with_gc_stress`]), which shows a `gc` pointer the stack maps
+    /// miss, or a write with no barrier. Slow.
+    pub gc_stress: GcStress,
     /// How many bytes the heap may take, if not the interpreter's default
     /// ([`Vm::with_heap_limit`]).
     pub heap: Option<usize>,
@@ -69,7 +70,7 @@ impl Default for Limits {
             work: u64::MAX,
             shadow: false,
             stable_frames: false,
-            gc_stress: false,
+            gc_stress: GcStress::Off,
             heap: None,
             jit: false,
         }
@@ -272,8 +273,8 @@ fn run_in(
     if limits.stable_frames {
         vm = vm.with_stable_frames();
     }
-    if limits.gc_stress {
-        vm = vm.with_gc_stress();
+    if limits.gc_stress != GcStress::Off {
+        vm = vm.with_gc_stress(limits.gc_stress);
     }
     if let Some(bytes) = limits.heap {
         vm = vm.with_heap_limit(bytes);
@@ -295,7 +296,7 @@ fn run_in(
         _ => unshown(program, analysis, sig.ret),
     };
     let gc_cycles = vm.gc_cycles();
-    if limits.gc_stress {
+    if limits.gc_stress != GcStress::Off {
         vm.collect_garbage();
     }
     Ok(Ran {

@@ -1,4 +1,5 @@
-//! `gc.alloc` for a small object, as the interpreter's heap does it (Q60).
+//! `gc.alloc` for a small object, as the interpreter's heap does it (Q60),
+//! and `gc.barrier`.
 //!
 //! Native code takes a block from its size class's free list, or the next
 //! one of the class's open page, and leaves the heap as the interpreter
@@ -37,8 +38,6 @@ pub struct GcHeap {
     pub chunk: u32,
     /// Where the state bytes start, past the blocks.
     pub states: u32,
-    /// The state of a live `gc` block.
-    pub live: u8,
     /// The size of each class's blocks, ascending.
     pub classes: &'static [usize],
 }
@@ -118,7 +117,19 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
         self.write(dst, at)
     }
 
-    /// Marks the block at `at` as a live `gc` one.
+    /// `gc.barrier`: nothing unless a cycle is marking, when the
+    /// interpreter runs it (Q60.7).
+    pub(super) fn gc_barrier(&mut self) -> Result<(), CompileError> {
+        let out = self.exit(Exit::Unsupported)?;
+        let marking = self.field(offset_of!(Context, gc_marking))?;
+        let zero = self.constant(0)?;
+        self.jump_if(Ne, marking, zero, out)?;
+        self.free(marking);
+        self.free(zero);
+        Ok(())
+    }
+
+    /// Marks the block at `at` as a new `gc` one.
     fn set_state(&mut self, at: Reg, heap: GcHeap) -> Result<(), CompileError> {
         let chunk = self.reg()?;
         self.mov(chunk, at)?;
@@ -133,9 +144,9 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             .shift_ir(Self::to(chunk), shift, chunk, ShiftKind::ShrU, S64)?;
         self.add(state, chunk)?;
         self.free(chunk);
-        let live = self.constant(u64::from(heap.live))?;
-        self.store_at(state, heap.page + heap.states, live, S8)?;
-        self.free(live);
+        let born = self.field(offset_of!(Context, gc_born))?;
+        self.store_at(state, heap.page + heap.states, born, S8)?;
+        self.free(born);
         self.free(state);
         Ok(())
     }

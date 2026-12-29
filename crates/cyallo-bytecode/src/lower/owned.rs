@@ -27,7 +27,7 @@ use super::cty::{CArg, CTy, Types};
 use super::gc::Block;
 use super::layout::{FAT_REF, Scalar, is_run};
 use super::ops::to_u32;
-use super::place::{Dir, Slot, imm, transfer};
+use super::place::{Dir, Slot, emit_barrier, imm, transfer};
 use super::string::is_string;
 use super::stub::native_signature;
 use super::unlowered::CallKind;
@@ -400,6 +400,28 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         );
     }
 
+    /// Emits the write barrier that comes before a write of a value of type
+    /// `ty` to `ptr`, and gives what [`Self::barrier_after`] takes once it
+    /// is written; none where the value holds nothing the collector
+    /// follows.
+    fn barrier(&mut self, ptr: u32, ty: &CTy) -> Result<Option<(u32, u32)>, Unlowered> {
+        let types = self.types();
+        if !types.traced(ty) {
+            return Ok(None);
+        }
+        let index = self.driver.gc_types.index(types, Block::One, ty)?;
+        emit_barrier(&mut self.asm, ptr, index);
+        Ok(Some((ptr, index)))
+    }
+
+    /// Emits the write barrier that follows the write [`Self::barrier`]
+    /// came before.
+    fn barrier_after(&mut self, barrier: Option<(u32, u32)>) {
+        if let Some((at, index)) = barrier {
+            emit_barrier(&mut self.asm, at, index);
+        }
+    }
+
     /// Jumps to `to` if `cond` is true.
     fn branch_if(&mut self, cond: u32, to: Label) {
         self.asm.emit(Op::BrIf, &[Arg::Reg(cond), Arg::Target(to)]);
@@ -473,7 +495,9 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
                 Op::AddrStep,
                 &[Arg::Reg(at), Arg::Reg(at), Arg::Reg(len), Arg::Imm(stride)],
             );
+            let barrier = self.barrier(at, item)?;
             self.store_value(1, item, at)?;
+            self.barrier_after(barrier);
         }
         self.asm.load(scratch, 1);
         self.asm.emit(
@@ -593,6 +617,11 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
             Op::AddrStep,
             &[Arg::Reg(at), Arg::Reg(at), Arg::Reg(len), Arg::Imm(stride)],
         );
+        // A result in memory may be a place in a `gc` object.
+        let moved_to = match result {
+            Pass::Addr(dst) => self.barrier(dst, &option)?,
+            Pass::Regs(_) => None,
+        };
         self.set_variant(SOME, tag)?;
         let types = self.types();
         match result {
@@ -617,7 +646,10 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
                     .emit(Op::MemCopy, &[Arg::Reg(to), Arg::Reg(at), Arg::Imm(stride)]);
             }
         }
+        self.barrier_after(moved_to);
         if types.traced(item) {
+            // The item leaves the block: after the write nothing is left.
+            self.barrier(at, item)?;
             self.clear(at, item)?;
         }
         self.asm.bind(end);
@@ -635,6 +667,14 @@ impl<'d, 'a, A: MirAlloc> Native<'d, 'a, A> {
         self.load_word(pointer, weak, 0);
         self.set_variant(NONE, temp)?;
         self.branch_if_zero(pointer, end);
+        // The object may have been about to die: the barrier on the weak
+        // word, read as a `gc` pointer, marks it.
+        let (option, _) = &self.sig[0];
+        let (_, strong) = self
+            .types()
+            .payload(option, SOME)
+            .map_err(Unlowered::Type)?;
+        self.barrier(weak, &strong)?;
         self.asm
             .emit(Op::MoveReg, &[Arg::Reg(held), Arg::Reg(pointer)]);
         self.set_variant(SOME, temp)?;

@@ -140,6 +140,8 @@ fn context(
         limit: std::ptr::NonNull::dangling().as_ptr(),
         gc_since: 0,
         gc_threshold: 0,
+        gc_marking: 0,
+        gc_born: 0,
         gc_free: std::ptr::null_mut(),
         gc_open: std::ptr::null_mut(),
         exit_offset: 0,

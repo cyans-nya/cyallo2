@@ -247,6 +247,13 @@ fn verify_function(module: &Module, index: u32, function: &Function) -> Result<(
                     return Err(fail(insn.offset, VerifyErrorKind::GcType));
                 }
             }
+            Op::GcBarrier => {
+                let ty = usize::try_from(insn.operand(1));
+                let ty = ty.ok().and_then(|ty| module.gc_types.get(ty));
+                if ty.is_none_or(|ty| ty.run) {
+                    return Err(fail(insn.offset, VerifyErrorKind::GcType));
+                }
+            }
             Op::BrLoop if insn.operand(0) > 0 => {
                 return Err(fail(insn.offset, VerifyErrorKind::LoopForward));
             }

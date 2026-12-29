@@ -18,6 +18,7 @@ use cyallo_mir::mir::{Aggregate, Constant, Operand, Place, Projection, Rvalue};
 use super::Unlowered;
 use super::body::BodyLowerer;
 use super::cty::{CArg, CTy, Types};
+use super::gc::Block;
 use super::layout::{FAT_REF, Mem, Scalar, Scalars, is_fat_ref, is_word_pointer};
 use super::ops::{const_bits, literal, to_u32};
 use super::tag::Tag;
@@ -47,16 +48,13 @@ pub(super) enum Loc {
     Mem { ptr: u32, offset: i64 },
 }
 
-/// A place: where it is, its type, for a slice, the register holding its
-/// length, and if it lies in a `gc` object that may change, the register
-/// holding where it was reached through that object's pointer: a write
-/// there is followed by `gc.barrier` (Q60.7).
+/// A place: where it is, its type and, for a slice, the register holding
+/// its length.
 #[derive(Clone, Debug)]
 pub(super) struct At {
     pub(super) loc: Loc,
     pub(super) ty: CTy,
     pub(super) len: Option<u32>,
-    pub(super) barrier: Option<u32>,
 }
 
 /// Registers of the frame and what each holds.
@@ -148,10 +146,8 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
         let local = place.local.index();
         // A virtual reference stands for what it points to; `r.*` starts
         // there, and any other use of it needs an address it hasn't.
-        let mut gc = None;
         let (mut loc, mut ty, mut len, steps) = match &self.vrefs[local] {
             Some(v) if place.projection.first() == Some(&Projection::Deref) => {
-                gc = v.at.barrier;
                 (v.at.loc, v.at.ty.clone(), v.at.len, &place.projection[1..])
             }
             Some(v) => {
@@ -218,11 +214,6 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
                 }
                 (Projection::Deref, loc) => {
                     let (loc, inner, len) = self.deref_loc(loc, &ty)?;
-                    if let (CTy::Pointer { kind, .. }, Loc::Mem { ptr, .. }) = (&ty, loc)
-                        && needs_barrier(*kind)
-                    {
-                        gc = Some(ptr);
-                    }
                     next_len = len;
                     (loc, inner)
                 }
@@ -264,12 +255,7 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
             ty = next_ty;
             len = next_len;
         }
-        Ok(At {
-            loc,
-            ty,
-            len,
-            barrier: gc,
-        })
+        Ok(At { loc, ty, len })
     }
 
     /// What the reference, `rc` value or `gc` pointer of type `ty` at
@@ -346,11 +332,46 @@ impl<'a, A: MirAlloc> BodyLowerer<'_, 'a, A> {
         Ok(Regs { first, scalars })
     }
 
-    /// Stores what was computed in `regs` to a place in memory.
+    /// Stores what was computed in `regs` to a place in memory, between
+    /// its write barriers.
     pub(super) fn commit(&mut self, at: &At, regs: &Regs) -> Result<(), Unlowered> {
         match at.loc {
             Loc::Regs(_) => Ok(()),
-            Loc::Mem { ptr, offset } => self.transfer(Dir::Store, regs.first, ptr, offset, &at.ty),
+            Loc::Mem { ptr, offset } => {
+                let barrier = self.barrier(ptr, offset, &at.ty)?;
+                self.transfer(Dir::Store, regs.first, ptr, offset, &at.ty)?;
+                self.barrier_after(barrier);
+                Ok(())
+            }
+        }
+    }
+
+    /// Emits the write barrier that comes before a write of a value of type
+    /// `ty` to `ptr + offset`, and gives what [`Self::barrier_after`] takes
+    /// once it is written. There is none where the value holds nothing the
+    /// collector follows, nor in the frame's own slots, which it reads
+    /// whole when a cycle starts (Q60.7). Nothing that may collect can come
+    /// between the two.
+    pub(super) fn barrier(
+        &mut self,
+        ptr: u32,
+        offset: i64,
+        ty: &CTy,
+    ) -> Result<Option<(u32, u32)>, Unlowered> {
+        if Some(ptr) == self.base || !self.types.traced(ty) {
+            return Ok(None);
+        }
+        let index = self.driver.gc_types.index(self.types, Block::One, ty)?;
+        let at = self.address_register(ptr, offset);
+        emit_barrier(&mut self.asm, at, index);
+        Ok(Some((at, index)))
+    }
+
+    /// Emits the write barrier that follows the write [`Self::barrier`]
+    /// came before.
+    pub(super) fn barrier_after(&mut self, barrier: Option<(u32, u32)>) {
+        if let Some((at, index)) = barrier {
+            emit_barrier(&mut self.asm, at, index);
         }
     }
 
@@ -678,6 +699,11 @@ pub(super) struct Slot {
     pub(super) offset: i64,
 }
 
+/// `gc.barrier` for the value of the `gc` type `ty` that `ptr` points to.
+pub(super) fn emit_barrier(asm: &mut Assembler, ptr: u32, ty: u32) {
+    asm.emit(Op::GcBarrier, &[Arg::Reg(ptr), Arg::Imm(i64::from(ty))]);
+}
+
 /// `dst = memory[ptr + offset]`, a `scalar`.
 pub(super) fn load_scalar(asm: &mut Assembler, dst: u32, ptr: u32, offset: i64, scalar: Scalar) {
     asm.emit(
@@ -844,16 +870,5 @@ pub(super) fn derefs_as_address(kind: PointerKind) -> bool {
     match kind {
         PointerKind::Rc | PointerKind::Gc | PointerKind::FrozenGc | PointerKind::PinnedGc => true,
         PointerKind::WeakGc | PointerKind::WeakRc | PointerKind::IndirectGc => false,
-    }
-}
-
-/// True if a pointer of kind `kind` reaches a `gc` object that may be
-/// written, so a write through it is followed by `gc.barrier`.
-fn needs_barrier(kind: PointerKind) -> bool {
-    match kind {
-        PointerKind::Gc | PointerKind::PinnedGc | PointerKind::IndirectGc => true,
-        PointerKind::FrozenGc | PointerKind::WeakGc | PointerKind::Rc | PointerKind::WeakRc => {
-            false
-        }
     }
 }

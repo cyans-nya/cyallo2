@@ -366,9 +366,7 @@ impl<M: MacroAssembler> Translator<'_, '_, M> {
             Op::RcRelease => self.release(r(0), r(1)),
             Op::IntRetain => self.int_retain(r(0)),
             Op::IntRelease => self.int_release(r(0)),
-            // No barrier while marking stops the task, as in the
-            // interpreter.
-            Op::GcBarrier => Ok(()),
+            Op::GcBarrier => self.gc_barrier(),
             Op::GcAlloc => self.gc_alloc(r(0), r(1)),
             // The interpreter runs these: they need the heap or the host.
             Op::HeapAlloc

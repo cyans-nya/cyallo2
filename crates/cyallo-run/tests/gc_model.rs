@@ -16,7 +16,7 @@
 
 use cyallo_air::{MemoryLoader, Options, load_with_core};
 use cyallo_eval::analyze;
-use cyallo_run::{Limits, run};
+use cyallo_run::{GcStress, Limits, run};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, FileFailurePersistence, TestError, TestRunner};
 
@@ -45,8 +45,10 @@ struct Mode {
 
 /// Plainly; collecting at every allocation, so that a pointer the stack
 /// maps miss dangles at once; in shadow mode, where using what was freed
-/// stops the run; and with the JIT, whose code allocates by itself.
-fn modes() -> [Mode; 5] {
+/// stops the run; with the JIT, whose code allocates by itself; and marking
+/// a slice at a time, where a write with no barrier fails.
+fn modes() -> [Mode; 7] {
+    use GcStress::{Full, Incremental, Off};
     let mode = |name, gc_stress, shadow, jit, rounds| Mode {
         name,
         limits: Limits {
@@ -58,11 +60,13 @@ fn modes() -> [Mode; 5] {
         rounds,
     };
     [
-        mode("plain", false, false, false, 1),
-        mode("stress", true, false, false, 1),
-        mode("shadow", true, true, false, 1),
-        mode("jit", false, false, true, HOT),
-        mode("jit stress", true, false, true, HOT / 4),
+        mode("plain", Off, false, false, 1),
+        mode("stress", Full, false, false, 1),
+        mode("shadow", Full, true, false, 1),
+        mode("jit", Off, false, true, HOT),
+        mode("jit stress", Full, false, true, HOT / 4),
+        mode("incremental", Incremental, false, false, 1),
+        mode("jit incremental", Incremental, false, true, HOT / 4),
     ]
 }
 
@@ -75,7 +79,7 @@ fn printed(source: &str, mode: &Mode) -> Result<String, String> {
     let mut out = Vec::new();
     let ran = run(&program, &analysis, component, mode.limits, &mut out)
         .map_err(|why| format!("{why}\nerrors: {:?}", analysis.errors))?;
-    if mode.limits.gc_stress && ran.live_blocks != 0 {
+    if mode.limits.gc_stress != GcStress::Off && ran.live_blocks != 0 {
         return Err(format!("{} blocks leaked", ran.live_blocks));
     }
     String::from_utf8(out).map_err(|_| "it printed what isn't UTF-8".to_owned())

@@ -113,7 +113,7 @@ Every line a program prints is worked out beforehand on a model of the heap that
 - What a strong pointer leads to is printed whole, so an object freed or overwritten too early shows.
 - A weak pointer must give its target if a variable used later still leads to it. Otherwise it may give nothing, but what it does give must be right.
 
-Each program runs plainly, collecting at every allocation, that in shadow mode, and with the JIT, many times over, plainly and collecting at every allocation. Wherever it collects at every allocation, no block may be left at the end. `PROPTEST_CASES` and `PROPTEST_RNG_SEED` work as for the soundness fuzzer.
+Each program runs plainly, collecting at every allocation, that in shadow mode, and with the JIT, many times over, plainly and collecting at every allocation; and marking a slice at a time, plainly and with the JIT, where a write with no barrier fails the run. In a stress mode, no block may be left at the end. `PROPTEST_CASES` and `PROPTEST_RNG_SEED` work as for the soundness fuzzer.
 
 ### When a property fails
 

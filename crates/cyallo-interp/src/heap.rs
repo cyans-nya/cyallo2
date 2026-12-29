@@ -61,6 +61,16 @@ const MARKED: u8 = 1 << 2;
 /// ...or that it didn't, and is about to free.
 const DEAD: u8 = 1 << 3;
 
+/// The state of a new `gc` block, marked if it is made while the collector
+/// marks.
+pub(crate) fn born(marked: bool) -> u8 {
+    if marked {
+        LIVE | GC | MARKED
+    } else {
+        LIVE | GC
+    }
+}
+
 /// The most bytes the heap takes by default: 64 MiB.
 pub const DEFAULT_HEAP_BYTES: usize = 64 << 20;
 
@@ -409,11 +419,12 @@ impl Heap {
 
     /// The start of a new `gc` block of at least `size` bytes, all zero,
     /// and how many bytes it has; [`Trap::OutOfMemory`] past the limit.
-    pub(crate) fn alloc_gc(&mut self, size: usize) -> Result<(usize, usize), Trap> {
+    /// One made while the collector marks is born marked.
+    pub(crate) fn alloc_gc(&mut self, size: usize, marked: bool) -> Result<(usize, usize), Trap> {
         let at = usize::try_from(self.alloc(size)?).map_err(|_| Trap::BadAddress)?;
         let (start, block) = self.find(at).ok_or(Trap::BadAddress)?;
         let page = self.pages.get_mut(&start).ok_or(Trap::BadAddress)?;
-        page.set_state(block, LIVE | GC);
+        page.set_state(block, born(marked));
         Ok((at, page.block()))
     }
 
@@ -448,6 +459,25 @@ impl Heap {
                 Some(self.pages.get(&page_start)?.state(block) & MARKED != 0)
             })
             .unwrap_or(false)
+    }
+
+    /// The start of every marked `gc` block.
+    pub(crate) fn marked(&self) -> impl Iterator<Item = usize> + '_ {
+        self.with_state(MARKED)
+    }
+
+    /// The start of every `gc` block.
+    pub(crate) fn gc_blocks(&self) -> impl Iterator<Item = usize> + '_ {
+        self.with_state(GC)
+    }
+
+    /// The start of every block whose state has `bit`.
+    fn with_state(&self, bit: u8) -> impl Iterator<Item = usize> + '_ {
+        self.pages.iter().flat_map(move |(&start, page)| {
+            (0..page.blocks())
+                .filter(move |&block| page.state(block) & bit != 0)
+                .map(move |block| start + block * page.block())
+        })
     }
 
     /// Gathers every `gc` block not marked, for [`Self::dead`] and then

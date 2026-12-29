@@ -1,21 +1,26 @@
 //! `gc` values and the collector (Q60).
 
 use cyallo_bytecode::lower::Unlowered;
-use cyallo_run::{Limits, RunError};
+use cyallo_run::{GcStress, Limits, RunError};
 
 use super::{run_with, value};
 
 /// Runs `source` normally, collecting at every `gc` allocation, and so in
 /// shadow mode too, where using an object the collector freed traps, and
 /// with the baseline JIT, plainly and collecting at every allocation; and
-/// checks that each gives `expected`.
+/// marking a slice at a time, plainly and with the JIT, which fails at a
+/// write with no barrier; and checks that each gives `expected`.
 pub(super) fn both_ways(source: &str, expected: &str) {
+    use GcStress::{Full, Incremental, Off};
     let modes = [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (false, false, true),
-        (true, false, true),
+        (Off, false, false),
+        (Full, false, false),
+        (Full, true, false),
+        (Off, false, true),
+        (Full, false, true),
+        (Incremental, false, false),
+        (Incremental, true, false),
+        (Incremental, false, true),
     ];
     for (gc_stress, shadow, jit) in modes {
         let limits = Limits {
@@ -28,12 +33,13 @@ pub(super) fn both_ways(source: &str, expected: &str) {
         assert_eq!(
             ran.result,
             value(expected),
-            "gc_stress: {gc_stress}, shadow: {shadow}, jit: {jit}"
+            "gc_stress: {gc_stress:?}, shadow: {shadow}, jit: {jit}"
         );
-        assert!(!gc_stress || ran.live_blocks == 0, "a leak: {ran:?}");
+        assert!(gc_stress == Off || ran.live_blocks == 0, "a leak: {ran:?}");
         // Only in shadow mode is every object allocated: elsewhere one that
-        // stays in its frame isn't.
-        assert!(!shadow || ran.gc_cycles > 0, "{ran:?}");
+        // stays in its frame isn't. A cycle marked in slices may not end
+        // before `main` does.
+        assert!(!shadow || gc_stress != Full || ran.gc_cycles > 0, "{ran:?}");
     }
 }
 
@@ -41,7 +47,7 @@ pub(super) fn both_ways(source: &str, expected: &str) {
 /// one for each object allocated.
 fn allocations(source: &str) -> u64 {
     let limits = Limits {
-        gc_stress: true,
+        gc_stress: GcStress::Full,
         ..Limits::default()
     };
     run_with(source, limits).expect("it runs").gc_cycles
@@ -57,16 +63,20 @@ fn translated_code_allocates_natively() {
         proc main() -> i64 {{
             let mut head = Link::End;
             let mut i: i64 = 0;
-            while i < 20000 {{
-                head = Link::To(gc Node {{ val: i % 10, next: head }});
+            while i < 40000 {{
+                head = Link::To(gc Node {{ val: i, next: head }});
                 let garbage = Link::To(gc Node {{ val: i, next: Link::End }});
                 i = i + 1;
             }}
             let mut sum: i64 = 0;
-            loop {{
+            // Counted, so a list whose nodes were freed and used again,
+            // which may go round, ends.
+            let mut left: i64 = 40000;
+            while left > 0 {{
                 let n = match &head {{ Link::To(n) => n, Link::End => break }};
                 sum = sum + n.val;
                 head = match &n.next {{ Link::To(m) => Link::To(m), Link::End => Link::End }};
+                left = left - 1;
             }}
             sum
         }}"
@@ -77,7 +87,7 @@ fn translated_code_allocates_natively() {
         ..Limits::default()
     };
     let ran = run_with(&source, limits).expect("it runs");
-    assert_eq!(ran.result, value("90000"));
+    assert_eq!(ran.result, value("799980000"));
     assert!(ran.gc_cycles > 0, "{ran:?}");
     if cfg!(all(
         unix,
@@ -85,7 +95,7 @@ fn translated_code_allocates_natively() {
     )) {
         let stats = ran.jit.expect("this machine has a back end");
         assert!(stats.entries > 0 && stats.failed == 0, "{stats}");
-        // Of 40,000 allocations. A debug build leaves at each write to the
+        // Of 80,000 allocations. A debug build leaves at each write to the
         // heap too, which counts apart.
         assert!(stats.unsupported < 400, "{stats}");
     }
@@ -473,7 +483,7 @@ fn a_native_frame_waiting_at_a_call_is_traced_by_what_it_reads() {
         }";
     let limits = Limits {
         jit: true,
-        gc_stress: true,
+        gc_stress: GcStress::Full,
         ..Limits::default()
     };
     let ran = run_with(source, limits).expect("it runs");
@@ -596,4 +606,155 @@ fn freed_blocks_do_not_put_off_a_collection() {
         assert_eq!(ran.result, value("40000"));
         assert!(ran.gc_cycles > 1, "{ran:?}");
     }
+}
+
+// ---- Marking in slices (Q60.7) ----
+//
+// Each of these moves a pointer from where a cycle may not have looked yet
+// to where it has, over many allocations, so that some cycle starts just
+// before the move. With no write barrier there, `GcStress::Incremental`
+// fails the run.
+
+/// An object holding one in a field, or a `Vec` of them, and `tick`, which
+/// allocates a few times, more or fewer as `i` says, so that cycles start at
+/// different places in the loops.
+const HOLDERS: &str = "
+    use core::collections::Vec;
+    const Node = record { val: i64 };
+    const Slot = enum { Empty, Full: gc Node };
+    const Holder = record { slot: Slot };
+    proc keep(n: gc Node) -> gc Node { n }
+    proc share(h: gc Holder) -> gc Holder { h }
+    proc stock(s: gc Vec(gc Node)) -> gc Vec(gc Node) { s }
+    proc tick(i: i64) {
+        let mut t: i64 = 0;
+        while t < i % 7 {
+            let spare = keep(gc Node { val: 0 });
+            t = t + 1;
+        }
+    }
+    proc value(slot: Slot) -> i64 {
+        match slot { Slot::Full(n) => n.val, Slot::Empty => 1000000 }
+    }";
+
+/// The sum of `0..100`, which each loop below gives.
+const SUM: &str = "4950";
+
+/// Runs `items`, then `body` 100 times, `i` counting, adding to `sum`.
+fn moving(items: &str, body: &str) -> String {
+    format!(
+        "{HOLDERS}
+        {items}
+        proc main() -> i64 {{
+            let mut sum: i64 = 0;
+            let mut i: i64 = 0;
+            while i < 100 {{
+                {body}
+                i = i + 1;
+            }}
+            sum
+        }}"
+    )
+}
+
+#[test]
+fn a_pointer_overwritten_in_an_object_is_kept() {
+    let source = moving(
+        "",
+        "let holder = share(gc Holder { slot: Slot::Full(gc Node { val: i }) });
+         tick(i);
+         let taken = match &holder.slot { Slot::Full(n) => Slot::Full(n), Slot::Empty => Slot::Empty };
+         holder.slot = Slot::Empty;
+         tick(i + 3);
+         sum = sum + value(taken);",
+    );
+    both_ways(&source, SUM);
+}
+
+#[test]
+fn a_pointer_popped_from_a_vec_is_kept() {
+    let source = moving(
+        "",
+        "let shelf = stock(gc Vec::new());
+         shelf.push(gc Node { val: i });
+         tick(i);
+         let taken = shelf.pop();
+         tick(i + 3);
+         sum = sum + match taken { Some(n) => n.val, None => 1000000 };",
+    );
+    both_ways(&source, SUM);
+}
+
+/// Growing a `Vec` moves its items to a new buffer, born marked, and frees
+/// the old one, which may not have been traced yet. The list made after the
+/// `Vec` is traced before it, which keeps the buffer unmarked long enough.
+#[test]
+fn pointers_moved_by_a_growing_vec_are_kept() {
+    let source = moving(
+        "const Chain = enum { End, To: gc Link };
+         const Link = record { next: Chain };
+         proc chain() -> Chain {
+             let mut head = Chain::End;
+             let mut k: i64 = 0;
+             while k < 30 {
+                 head = Chain::To(gc Link { next: head });
+                 k = k + 1;
+             }
+             head
+         }",
+        "let shelf = stock(gc Vec::new());
+         let mut k: i64 = 0;
+         while k < 4 {
+             shelf.push(gc Node { val: i });
+             k = k + 1;
+         }
+         let last = keep(gc Node { val: i });
+         let ahead = chain();
+         tick(i);
+         shelf.push(last);
+         tick(i + 3);
+         while let Some(n) = shelf.pop() {
+             sum = sum + n.val;
+             tick(3);
+         }
+         match ahead { Chain::To(link) => {}, Chain::End => { sum = 0; } }",
+    );
+    // Five of each `i`.
+    both_ways(&source, "24750");
+}
+
+#[test]
+fn a_pointer_taken_through_a_reference_is_kept() {
+    let source = moving(
+        "proc swap_out(slot: &mut Slot) -> Slot {
+            let old = match slot { Slot::Full(n) => Slot::Full(n), Slot::Empty => Slot::Empty };
+            slot.* = Slot::Empty;
+            old
+        }",
+        "let mut slot = Slot::Full(gc Node { val: i });
+         let holder = share(gc Holder { slot: slot });
+         slot = Slot::Empty;
+         tick(i);
+         let taken = match &holder.slot { Slot::Full(n) => Slot::Full(n), Slot::Empty => Slot::Empty };
+         holder.slot = slot;
+         tick(i + 3);
+         sum = sum + value(taken);",
+    );
+    both_ways(&source, SUM);
+}
+
+/// The object is only weakly held when a cycle may start, so upgrading it
+/// then must mark it. Whether it still lives is the collector's choice.
+#[test]
+fn an_upgraded_weak_pointer_keeps_its_object() {
+    let source = moving(
+        "proc weakly(n: gc Node) -> weak gc Node { n }",
+        "let held = weakly(keep(gc Node { val: i }));
+         tick(i);
+         sum = sum + match held.upgrade() {
+             Some(n) => { tick(i + 3); n.val }
+             None => i,
+         };",
+    );
+    both_ways(&source, SUM);
 }

@@ -55,8 +55,14 @@ pub struct Context {
     pub limit: *mut CallFrame,
     /// How many `gc` bytes were allocated since the last collection.
     pub gc_since: u64,
-    /// How many may be before the next, which is the interpreter's to run.
+    /// How many may be before the collector runs again, which is the
+    /// interpreter's to do.
     pub gc_threshold: u64,
+    /// Not zero while a cycle is marking, when a `gc.barrier` is the
+    /// interpreter's to run.
+    pub gc_marking: u64,
+    /// The state of a new `gc` block, in its low byte.
+    pub gc_born: u64,
     /// The first free block of each size class of [`super::GcHeap`], each
     /// holding the address of the next; zero for none.
     pub gc_free: *mut usize,

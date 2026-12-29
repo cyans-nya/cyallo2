@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use cyallo_air::{MemoryLoader, Options, load_with_core};
 use cyallo_eval::analyze;
 use cyallo_interp::Trap;
-use cyallo_run::{Limits, RunError, run, run_rejected};
+use cyallo_run::{GcStress, Limits, RunError, run, run_rejected};
 use proptest::test_runner::{Config, RngSeed, TestRunner};
 
 /// What came of one program.
@@ -44,7 +44,7 @@ pub fn judge(source: &str, through: bool) -> Verdict {
     let limits = Limits {
         shadow: true,
         stable_frames: true,
-        gc_stress: true,
+        gc_stress: GcStress::Full,
         ..Limits::default()
     };
     let sink = &mut std::io::sink();
@@ -58,26 +58,34 @@ pub fn judge(source: &str, through: bool) -> Verdict {
         // frame and native code allocates, neither of which shadow mode
         // does. When a weak pointer is cleared may differ, so what it
         // gives is compared only without one.
-        Ok(checked) if !through => {
-            let limits = Limits {
-                shadow: false,
-                jit: true,
-                ..limits
-            };
-            match run(&program, &analysis, component, limits, sink) {
-                Ok(plain) if plain.result == checked.result || source.contains("upgrade") => {
-                    Verdict::Clean
+        // Outside shadow mode, collecting at every allocation, and then
+        // marking a slice at a time, which fails at a write with no
+        // barrier.
+        Ok(checked) if !through => [GcStress::Full, GcStress::Incremental]
+            .into_iter()
+            .map(|gc_stress| {
+                let limits = Limits {
+                    shadow: false,
+                    jit: true,
+                    gc_stress,
+                    ..limits
+                };
+                match run(&program, &analysis, component, limits, &mut std::io::sink()) {
+                    Ok(plain) if plain.result == checked.result || source.contains("upgrade") => {
+                        Verdict::Clean
+                    }
+                    Ok(plain) => Verdict::Fails(format!(
+                        "gives {:?} in shadow mode and {:?} outside it, {gc_stress:?}",
+                        checked.result, plain.result
+                    )),
+                    // Lowering says so where it can't do something yet, and
+                    // more can be asked of it here, where it inlines.
+                    Err(RunError::NotLowered(_)) => Verdict::Clean,
+                    Err(why) => Verdict::Fails(format!("not run outside shadow mode: {why}")),
                 }
-                Ok(plain) => Verdict::Fails(format!(
-                    "gives {:?} in shadow mode and {:?} outside it",
-                    checked.result, plain.result
-                )),
-                // Lowering says so where it can't do something yet, and
-                // more can be asked of it here, where it inlines.
-                Err(RunError::NotLowered(_)) => Verdict::Clean,
-                Err(why) => Verdict::Fails(format!("not run outside shadow mode: {why}")),
-            }
-        }
+            })
+            .find(|verdict| !matches!(verdict, Verdict::Clean))
+            .unwrap_or(Verdict::Clean),
         Ok(_) => Verdict::Clean,
         Err(RunError::Mir(_)) => Verdict::Rejected,
         Err(RunError::Unchecked { .. }) => Verdict::IllTyped,

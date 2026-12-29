@@ -585,8 +585,10 @@ pub(crate) fn exec<const W: usize>(op: Op, cx: &mut Cx<'_>, ip: Ip, fp: Fp) -> S
             let pointer = get(cx, fp, operand!(0));
             try_trap!(cx.gc_free(pointer));
         }
-        // No barrier while marking stops the task (Q60.7).
-        Op::GcBarrier => {}
+        Op::GcBarrier => {
+            let pointer = get(cx, fp, operand!(0));
+            try_trap!(cx.gc_barrier(pointer, operand!(1)));
+        }
         Op::GcPin => {
             let pointer = get(cx, fp, operand!(0));
             try_trap!(cx.gc_pin(pointer));

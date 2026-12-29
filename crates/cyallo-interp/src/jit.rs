@@ -108,6 +108,8 @@ pub(crate) struct Machine {
     pub(crate) max_depth: usize,
     /// The collector's and the heap's, for `gc.alloc`.
     pub(crate) pace: Pace,
+    /// True while the collector is marking.
+    pub(crate) marking: bool,
     pub(crate) heads: *mut Heads,
 }
 
@@ -166,7 +168,7 @@ mod native {
     use crate::area::CHUNK;
     use crate::cx::Frame;
     use crate::cx::{BUDGET_FACTOR, RC_HEADER};
-    use crate::heap::{CLASSES, GC, LIVE, PAGE, STATES};
+    use crate::heap::{CLASSES, PAGE, STATES, born};
     use crate::trace;
     use crate::worker::{Message, Worker};
 
@@ -185,7 +187,6 @@ mod native {
         page: PAGE as u32,
         chunk: CHUNK as u32,
         states: STATES as u32,
-        live: LIVE | GC,
         classes: &CLASSES,
     };
 
@@ -391,6 +392,8 @@ mod native {
                 limit: frames.wrapping_add(machine.max_depth),
                 gc_since: machine.pace.since as u64,
                 gc_threshold: machine.pace.threshold as u64,
+                gc_marking: u64::from(machine.marking),
+                gc_born: u64::from(born(machine.marking)),
                 gc_free: free.cast(),
                 gc_open: open.cast(),
                 exit_offset: 0,
@@ -442,7 +445,9 @@ mod native {
                     && context.interrupts == 0
                     && context.top == top
                     && looped + straight.max(0) <= SHORT;
-                if !at_call {
+                // Nor does leaving while the collector marks, which makes
+                // barriers the interpreter's for a while.
+                if !at_call && !machine.marking {
                     short[from] = if brief {
                         short[from].saturating_add(1)
                     } else {

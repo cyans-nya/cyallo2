@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5a4871cb580c2e0fb12b75cff07c3f768eb03ba6cb236aa72c24c08d68496603 # shrinks to [Grow { list: 0, name: 0, by: 3 }, If(0, [NewNode { name: 0, next: None, kept: false }], [NewNode { name: 4, next: Some(0), kept: true }, Block([NewList { elem: 131, kept: true }, Push { list: 0, with: 1, or: 0, k: 2 }]), NewList { elem: 18, kept: true }]), Pop(0), Call { body: [Block([Call { body: [Push { list: 0, with: 1, or: 0, k: 8 }, Churn, SetNext { node: 0, to: None }, SetNext { node: 61, to: None }, SetWeaks { node: 108, to: 3, len: 5 }], gives: 0, kept: true }, NewList { elem: 89, kept: false }]), SetInts { node: 1, len: 3 }, Loop(2, [PushNew { list: 117, name: 3 }, PushInt { node: 1, k: 168 }]), PushInt { node: 3, k: 225 }, Loop(2, [Call { body: [SetKids { node: 1, to: 3 }, NewStr { text: 1, kept: true }], gives: 0, kept: false }, NewWeakStr(1), SetInts { node: 1, len: 0 }, NewList { elem: 130, kept: false }])], gives: 0, kept: false }, Call { body: [Get { list: 243, at: 0 }, Recode { from: 1, kept: false }, NewWeak(0), Join { a: 0, b: 230, kept: false }, Show { kind: 164, var: 0 }], gives: 1, kept: false }, Grow { list: 2, name: 110, by: 10 }]

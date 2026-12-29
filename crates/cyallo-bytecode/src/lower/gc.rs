@@ -222,7 +222,6 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             Loc::Regs(first) => self.copy(first, object, pointer.scalars.len()),
             Loc::Mem { .. } => self.commit(&at, &pointer)?,
         }
-        self.barrier(&at);
         Ok(())
     }
 

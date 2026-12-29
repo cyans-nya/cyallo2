@@ -76,6 +76,7 @@ use cx::{Calls, Cx, Fuel, Limits, Parts, area_above, full_budget};
 use intrinsic::{Intrinsic, MAX_REGISTERS};
 
 pub use bigint::int_value;
+pub use collect::GcStress;
 pub use cx::{BUDGET_FACTOR, RC_HEADER};
 pub use heap::DEFAULT_HEAP_BYTES;
 pub use jit::{Compile, JitStats};
@@ -355,10 +356,10 @@ impl<'m> Vm<'m> {
         self
     }
 
-    /// Collects at every `gc` allocation: slow, and meant for tests, where
-    /// it shows a `gc` pointer the stack maps miss.
-    pub fn with_gc_stress(mut self) -> Self {
-        self.parts.collector.stress();
+    /// Collects as `stress` says: slow, and meant for tests, where it shows
+    /// a `gc` pointer the stack maps miss, or a write with no barrier.
+    pub fn with_gc_stress(mut self, stress: GcStress) -> Self {
+        self.parts.collector.stress(stress);
         self
     }
 

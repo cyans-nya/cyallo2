@@ -161,10 +161,12 @@ opcodes! { $
     /// owned is dropped: a `Vec`'s, a `Box`'s or an `rc` value's, whose one
     /// owner is gone.
     GcFree = "gc.free" (Reg);
-    /// Follows a store through the `gc` pointer `ptr`: where a write
-    /// barrier goes once marking runs beside the program; nothing yet
-    /// (Q60.7).
-    GcBarrier = "gc.barrier" (Reg);
+    /// The write barrier (Q60.7), before a write to memory of a value of
+    /// the module's `gc` type `type` and again after it, `ptr` being
+    /// where the value is: while the collector is marking, what each
+    /// strong pointer in it points to is marked, what the write removes
+    /// and then what it adds. Otherwise it does nothing.
+    GcBarrier = "gc.barrier" (Reg, Imm);
     /// Registers the `gc` object `ptr` points to as a root, once more:
     /// `pinned gc` (Q60.6). Its pointer may then be kept anywhere.
     GcPin = "gc.pin" (Reg);

@@ -1,7 +1,7 @@
 //! Enums that keep their variant in a value their payload can't be
 //! (Q61.7), and so have no tag.
 
-use cyallo_run::Limits;
+use cyallo_run::{GcStress, Limits};
 
 use super::{printed, run_with, value};
 
@@ -13,13 +13,15 @@ const DECLS: &str = "const Digit = u8 in 0..=9; \
 /// What `source`'s `main` gives: interpreted, with the baseline JIT, with
 /// the shadow checks, and collecting at every `gc` allocation.
 fn every_way(source: &str, expected: &str) {
+    use GcStress::{Full, Incremental, Off};
     for (jit, shadow, gc_stress) in [
-        (false, false, false),
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
-        (true, false, true),
-        (false, true, true),
+        (false, false, Off),
+        (true, false, Off),
+        (false, true, Off),
+        (false, false, Full),
+        (true, false, Full),
+        (false, true, Full),
+        (false, false, Incremental),
     ] {
         let limits = Limits {
             jit,
@@ -32,7 +34,7 @@ fn every_way(source: &str, expected: &str) {
         assert_eq!(
             ran.result,
             value(expected),
-            "jit: {jit}, shadow: {shadow}, gc_stress: {gc_stress}: {source}"
+            "jit: {jit}, shadow: {shadow}, gc_stress: {gc_stress:?}: {source}"
         );
     }
 }

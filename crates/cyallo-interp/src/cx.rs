@@ -629,6 +629,7 @@ impl<'m> Cx<'m> {
             depth: self.frames.len(),
             max_depth,
             pace: self.collector.pace,
+            marking: self.collector.marking(),
             heads: self.heap.heads(),
         };
         let jit = self.jit.as_mut()?;

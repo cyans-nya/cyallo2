@@ -461,15 +461,15 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
                 Loc::Regs(first) if apart => self.copy(first, dest.first, dest.scalars.len()),
                 _ => self.commit(&at, &dest)?,
             }
-            self.barrier(&at);
             return Ok(());
         }
         let Loc::Mem { ptr, offset } = at.loc else {
             return Err(Unlowered::Place);
         };
         if !apart {
+            let barrier = self.barrier(ptr, offset, &at.ty)?;
             self.rvalue_in_memory(ptr, offset, &at.ty, rvalue)?;
-            self.barrier(&at);
+            self.barrier_after(barrier);
             return Ok(());
         }
         let mem = self.types.mem(&at.ty).map_err(Unlowered::Type)?;
@@ -485,19 +485,11 @@ impl<A: MirAlloc> BodyLowerer<'_, '_, A> {
             },
             ty: at.ty.clone(),
             len: None,
-            barrier: None,
         };
+        let barrier = self.barrier(ptr, offset, &at.ty)?;
         self.copy_memory(ptr, offset, &built, &at.ty)?;
-        self.barrier(&at);
+        self.barrier_after(barrier);
         Ok(())
-    }
-
-    /// Follows a write to `at` with `gc.barrier` if it lies in a `gc`
-    /// object (Q60.7).
-    pub(super) fn barrier(&mut self, at: &At) {
-        if let Some(object) = at.barrier {
-            self.asm.emit(Op::GcBarrier, &[Arg::Reg(object)]);
-        }
     }
 
     /// Before the first block: the frame area's address into its register,
